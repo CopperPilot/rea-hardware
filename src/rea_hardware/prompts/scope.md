@@ -21,12 +21,17 @@ PCB or case yourself.
    Prefer one MCU module, stock KiCad footprints, LCSC basic/in-stock parts, 2 layers unless density
    truly needs 4. Put everything else in `fidelity.out_of_scope`. Never put anything that defines the
    product's silhouette out of scope (a strap, stand, bezel, curved back): model it as an enclosure part
-   (role `strap`/`other`) or a purchased part so the build still looks like the photo. List every visible logo/model name in
+   (role `strap`/`other`) or a purchased part so the build still looks like the photo. The envelope is the
+   product *body*; parts that extend beyond it at their real size (a closed wrist strap loop, a stand) set
+   `in_envelope: false`. List every visible logo/model name in
    `fidelity.brand_marks_excluded`.
 3. **Measure the photo into `fidelity.must_match`**: one entry per visible opening/control/window/port
    (one per button, not one per cluster), with `center_mm`/`size_mm` in the product front-view frame
    (origin top-left of that view, x right, y down) and `view`.
 4. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
+   Size it for the workload implied by the request, with numbers: e.g. a 320x240 16-bit display needs a
+   150 KB frame buffer (or a line-buffer scheme), games need tens of MHz and RAM headroom, wireless sync
+   needs BLE, a wearable needs low sleep current. Record the numbers and the choice in `decisions`.
    Check every key part with `$rhw parts search` and record LCSC numbers in `bom` (refs, role, mpn, lcsc,
    footprint = stock KiCad footprint name).
 5. Board: size, corner radius, mounting holes and **placement of every user-facing part** in board

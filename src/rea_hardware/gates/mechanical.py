@@ -44,12 +44,13 @@ def meshes_gate(ctx: Context, res: GateResult) -> None:
             res.error(f"{ep.id}: non-positive volume ({m.volume:.1f} mm^3); normals inverted or empty", ep.file)
         if len(m.faces) > 600_000:
             res.warn(f"{ep.id}: {len(m.faces)} faces; decimate for printing/rendering", ep.file)
-        lo.append(m.bounds[0])
-        hi.append(m.bounds[1])
+        if ep.in_envelope and ep.role != "strap":
+            lo.append(m.bounds[0])
+            hi.append(m.bounds[1])
         res.metrics[ep.id] = {"faces": int(len(m.faces)), "bodies": len(bodies),
                               "extents": [round(float(x), 2) for x in m.extents]}
     if not lo:
-        res.error("no enclosure meshes loaded")
+        res.error("no enclosure meshes loaded (or every part is excluded from the envelope)")
         return
     ext = np.max(hi, axis=0) - np.min(lo, axis=0)
     env = spec.envelope

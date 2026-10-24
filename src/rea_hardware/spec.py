@@ -148,6 +148,9 @@ class EnclosurePart(_M):
     id: str
     file: str  # e.g. case/out/front_shell.stl
     role: Literal["shell", "button", "door", "window", "strap", "other"] = "shell"
+    # Parts that extend beyond the product body (wrist straps, stands, lanyards) are excluded from the
+    # envelope size check; everything else must fit the envelope.
+    in_envelope: bool = True
     color: str = "#3b3f46"
     description: str = ""
 
