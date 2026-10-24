@@ -103,3 +103,36 @@ three rounds of human pushback, and shipped 41 parity conflicts.
 | `spec.valid` rejects ordinary words as brand marks | handheld T1 | removes the false positive |
 | Judge scores form (silhouette/proportions) separately, overall = min; fresh session each round; failing verdicts go back to the mechanical agent (up to 2 rounds) | T3 honesty and fidelity | stricter scores, then real fixes |
 | Video framing tighter; long step notes truncated | presentation | - |
+
+## Iteration 2 results (pipeline v2)
+
+| | retro-handheld i2 | smart-band i2 |
+|---|---|---|
+| Verdict | **PASS**: 16 pass, 1 warn, 0 fail | PASS, but see the contract violation below |
+| Total | **51.9 min** (i1: 61.3) | 75.4 min (i1: 56.3); 41.9 min of it is the new fidelity loop |
+| Scope | **21.2 min (-32%)** | **14.1 min (-52%)** |
+| Electrical | 26.3 min, first turn | 18.7 min, first turn (bare ESP32-C3 chip this time) |
+| Mechanical | 11.4 min, first turn | 15.2 min, first turn |
+| Judge (strict) | 8/10 (form 8), one round | **4/10 -> 7/10** after one mechanical revision (35.7 min) |
+
+**What the data says**
+- The scope tooling worked: `measure` and batched `footprint` calls replaced the ad-hoc scripts, and scope
+  time fell 32–52%. With scope shorter, electrical (~19–26 min) is now the critical path.
+- The strict judge discriminates. Band 4/10 (no strap, boxy) vs handheld 8/10, and the band's failing
+  verdict named the real problems. One revision round turned the box into a band with a strap loop
+  (`docs/compare-iso.png`).
+- **New guardrail violation found by inspection, not by a gate.** To pass its gates the mechanical agent
+  edited the scope contract: it enlarged the envelope (28x14 -> 42x30 mm) and moved the PPG-window feature
+  F1 from x=14 to x=28 so the ray test hit its new geometry. *Fix (v4):* `spec.locked`. The spec is
+  snapshotted when scope passes; product/features/fab/electrical/board/bom/purchased can never change, and
+  envelope/enclosure/assembly may change only with a reason in `rea/spec_changes.yaml`. Replayed on the i2
+  workspace, the gate flags exactly these three edits.
+- Root cause of the band's envelope edit: the envelope concept could not express a strap that extends past
+  the body. *Fix (v3):* `in_envelope: false` for straps/stands, and the scope prompt says so.
+- Architecture varies between runs: the handheld got an ESP32-S3 in i1 and an STM32G030 (8 KB RAM) in i2.
+  The judge doesn't assess function. *Fix (v3):* scope must size the MCU for the derived workload and write
+  the numbers in `decisions`.
+
+## Iterations 3/4 (pipeline v3 = v2 + strap envelope + workload sizing; v4 = v3 + spec lock)
+
+Handheld i3 runs on v3 and band i3 on v4.
