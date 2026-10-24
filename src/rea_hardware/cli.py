@@ -155,7 +155,14 @@ def cmd_readme(a) -> int:
 def cmd_spec_schema(a) -> int:
     from .spec import field_reference, json_schema
 
-    print(json.dumps(json_schema(), indent=1) if a.json else field_reference())
+    if a.json:
+        # Written to a file, never stdout: raw JSON Schema text in a tool result crashes some hosted agents.
+        out = Path(a.out or "build/rea/spec.schema.json")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(json_schema(), indent=1))
+        print(f"JSON schema written to {out} (use the field list from `rea-hw spec-schema` in prompts)")
+    else:
+        print(field_reference())
     return 0
 
 
@@ -219,6 +226,26 @@ def cmd_footprint(a) -> int:
                   f"height={r.get('height_above_board_mm', '?')} mm below={r.get('below_board_mm', '?')} mm "
                   f"model_xy={r.get('model_bbox_xy_mm')} {'SMD' if r['smd'] else 'THT/other'}")
     return 0
+
+
+def cmd_publish(a) -> int:
+    """Create a GitHub repo for a generated design and push it. Explicit, never automatic."""
+    import subprocess
+
+    ws = Path(a.workspace).resolve()
+    from .gates import run_gates
+
+    report = run_gates(ws)
+    if report["verdict"] != "PASS" and not a.allow_failing:
+        print(f"refusing to publish: gates verdict {report['verdict']} (use --allow-failing to override)", file=sys.stderr)
+        return 1
+    vis = "--public" if a.public else "--private"
+    cmd = ["gh", "repo", "create", a.repo, vis, "--source", str(ws), "--push",
+           "--description", a.description or "Hardware design generated with rea-hardware"]
+    print(" ".join(cmd))
+    if a.dry_run:
+        return 0
+    return subprocess.run(cmd).returncode
 
 
 def cmd_agents(a) -> int:
@@ -302,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_kicad_project)
 
     s = sub.add_parser("spec-schema", help="print the rea/spec.yaml field reference (--json for JSON schema)")
-    s.add_argument("--json", action="store_true")
+    s.add_argument("--json", action="store_true", help="write the JSON schema to a file")
+    s.add_argument("--out")
     s.set_defaults(fn=cmd_spec_schema)
 
     s = sub.add_parser("mcp", help="serve the rea-hardware MCP server on stdio")
@@ -331,6 +359,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-height", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_footprint)
+
+    s = sub.add_parser("publish", help="create a GitHub repo for a generated design (gates must pass)")
+    s.add_argument("workspace")
+    s.add_argument("--repo", required=True, help="owner/name")
+    s.add_argument("--public", action="store_true", help="default is private")
+    s.add_argument("--description")
+    s.add_argument("--allow-failing", action="store_true")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_publish)
 
     s = sub.add_parser("agents", help="list ACP agents")
     s.set_defaults(fn=cmd_agents)

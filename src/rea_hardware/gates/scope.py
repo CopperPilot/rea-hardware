@@ -113,7 +113,7 @@ def _flatten(d, prefix=""):
     return out
 
 
-@gate("spec.locked", "scope", "Scope contract unchanged since scope (or changes justified)")
+@gate("spec.locked", "release", "Scope contract unchanged since scope (or changes justified)")
 def spec_locked(ctx: Context, res: GateResult) -> None:
     import yaml
 
