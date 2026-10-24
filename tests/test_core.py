@@ -1,0 +1,132 @@
+"""Core unit tests: s-expressions, spec contract, CAD kit, collision engine (including must-fail cases)."""
+
+from __future__ import annotations
+
+import copy
+from importlib import resources
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+from rea_hardware import cad, mech, sexpr
+from rea_hardware.gates import run_gates
+from rea_hardware.spec import Spec, semantic_problems
+
+EXAMPLE = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+
+
+def test_sexpr_roundtrip_basics():
+    node = sexpr.parse('(kicad_pcb (version 1) (footprint "R:R_0603" (at 1.5 -2 90) (property "Reference" "R1")))')
+    fp = sexpr.child(node, "footprint")
+    assert fp[1] == "R:R_0603"
+    assert sexpr.num(sexpr.child(fp, "at"), 3) == 90
+    assert sexpr.prop(fp, "Reference") == "R1"
+    assert sexpr.parse('(a "esc\\"aped")')[1] == 'esc"aped'
+
+
+def test_example_spec_is_valid():
+    spec = Spec.model_validate(EXAMPLE)
+    assert semantic_problems(spec) == []
+
+
+@pytest.mark.parametrize("mutate,needle", [
+    (lambda s: s["board"].update(width_mm=500), "does not fit the envelope"),
+    (lambda s: s["assembly"].pop(), "never assembled"),
+    (lambda s: s["board"]["placement"][0].update(feature="F99"), "unknown feature"),
+    (lambda s: s["product"].update(name="Acmetime clone"), "brand mark"),
+])
+def test_spec_semantic_problems(mutate, needle):
+    data = copy.deepcopy(EXAMPLE)
+    mutate(data)
+    problems = semantic_problems(Spec.model_validate(data))
+    assert any(needle in p for p in problems), problems
+
+
+def test_cad_booleans_are_watertight_and_cut():
+    shell = cad.rounded_box(40, 30, 8, r=3) - cad.rounded_box(36, 26, 8, r=2, at=(2, 2, -1.5))
+    shell = shell - cad.slot(20, 15, 10, 6, r=1)
+    tm = cad.to_trimesh(shell)
+    assert tm.is_watertight
+    locs, _, _ = tm.ray.intersects_location(np.array([[20, 15, 50]]), np.array([[0, 0, -1]]))
+    assert len(locs) == 0, "slot did not cut through"
+
+
+def test_collision_self_test_detects_planted_overlap():
+    box = cad.to_trimesh(cad.box(10, 10, 10))
+    assert mech.self_test(box) is None
+
+
+# ----------------------------------------------------------------------------- mechanical fixture
+
+
+def _mech_workspace(tmp: Path, button_z: float = 3.5, order_ok: bool = True) -> Path:
+    """Board 40x30 at Z 0..1.6; a front shell with one bore; one button in the bore."""
+    (tmp / "rea").mkdir(parents=True)
+    (tmp / "case" / "out").mkdir(parents=True)
+    (tmp / "inputs").mkdir()
+    (tmp / "inputs" / "front.png").write_bytes(b"\x89PNG\r\n")
+    shell = cad.rounded_box(45, 35, 9, r=3, at=(-2.5, -32.5, -2)) - cad.rounded_box(43, 33, 9, r=1.5, at=(-1.5, -31.5, -3.3))
+    shell = shell - cad.hole(20, -15, 8.0)
+    cad.export(shell, tmp / "case/out/front_shell.stl")
+    cad.export(cad.button_cap("round", (7.0,), 4.0, flange=0.6, flange_t=0.8, at=(20, -15, button_z)),
+               tmp / "case/out/buttons.stl")
+    spec = {
+        "product": {"slug": "fixture", "name": "Fixture", "summary": "test"},
+        "envelope": {"width_mm": 44, "height_mm": 34, "depth_mm": 9, "front_origin_world_mm": [-2, 2, 7]},
+        "fidelity": {"brand_marks_excluded": ["acme"], "must_match": [
+            {"id": "F1", "name": "button", "kind": "button", "view": "front", "center_mm": [22, 17],
+             "size_mm": [8, 8], "implement": "case"},
+            {"id": "F2", "name": "solid", "kind": "texture", "view": "front"},
+            {"id": "F3", "name": "solid2", "kind": "texture", "view": "front"}]},
+        "electrical": {"mcu": "x", "power": "x", "blocks": [{"id": "a", "purpose": "b"}]},
+        "board": {"width_mm": 40, "height_mm": 30},
+        "enclosure": {"clearance_floor_mm": 0.2, "parts": [
+            {"id": "front_shell", "file": "case/out/front_shell.stl", "role": "shell"},
+            {"id": "buttons", "file": "case/out/buttons.stl", "role": "button"}]},
+        "assembly": ([{"part": "pcba", "travel_mm": 0},
+                      {"part": "buttons", "direction": [0, 0, -1], "travel_mm": 20, "may_touch": ["pcba"]},
+                      {"part": "front_shell", "direction": [0, 0, -1], "travel_mm": 20, "may_touch": ["buttons"]}]
+                     if order_ok else
+                     [{"part": "pcba", "travel_mm": 0},
+                      {"part": "front_shell", "direction": [0, 0, -1], "travel_mm": 20},
+                      {"part": "buttons", "direction": [0, 0, -1], "travel_mm": 20, "may_touch": ["pcba"]}]),
+    }
+    (tmp / "rea" / "spec.yaml").write_text(yaml.safe_dump(spec))
+    return tmp
+
+
+def _gate(ws: Path, gid: str) -> dict:
+    return next(r for r in run_gates(ws, only=[gid], offline=True)["results"])
+
+
+def test_mech_fixture_good_passes(tmp_path):
+    ws = _mech_workspace(tmp_path)
+    r = _gate(ws, "mech.assembly")
+    assert r["status"] in ("PASS", "WARN"), r["findings"]
+    assert _gate(ws, "mech.openings")["status"] == "PASS"
+
+
+def test_mech_fixture_wrong_order_fails(tmp_path):
+    """Shell installed before the button: the button's flange must hit the shell on the way in."""
+    ws = _mech_workspace(tmp_path, order_ok=False)
+    r = _gate(ws, "mech.assembly")
+    assert r["status"] == "FAIL"
+    assert any("path:" in f["message"] for f in r["findings"])
+
+
+def test_mech_fixture_seated_interference_fails(tmp_path):
+    """Button pushed down into the board: seated collision with the PCBA proxy."""
+    ws = _mech_workspace(tmp_path, button_z=1.0)
+    r = _gate(ws, "mech.assembly")
+    assert r["status"] == "FAIL"
+    assert any("intersects" in f["message"] for f in r["findings"])
+
+
+def test_mech_opening_blocked_fails(tmp_path):
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    spec["fidelity"]["must_match"][0]["center_mm"] = [8, 8]  # no hole there
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    assert _gate(ws, "mech.openings")["status"] == "FAIL"

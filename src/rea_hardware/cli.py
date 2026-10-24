@@ -1,0 +1,322 @@
+"""rea-hw: Reverse Engineer Anything, for hardware."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
+
+def _csv(v: str | None) -> list[str] | None:
+    return [x.strip() for x in v.split(",") if x.strip()] if v else None
+
+
+def cmd_doctor(a) -> int:
+    from . import kicad
+    from .acp import AGENTS
+
+    ok = True
+    print(f"python      {sys.version.split()[0]} ({sys.executable})")
+    try:
+        print(f"kicad-cli   {kicad.kicad_version()} ({kicad.kicad_cli()})")
+    except kicad.KiCadError as exc:
+        ok = False
+        print(f"kicad-cli   MISSING: {exc}")
+    for mod in ("trimesh", "manifold3d", "fcl", "pyvista", "imageio_ffmpeg"):
+        try:
+            __import__(mod)
+            print(f"{mod:11} ok")
+        except ImportError:
+            print(f"{mod:11} missing" + (" (pip install rea-hardware[video])" if mod in ("pyvista", "imageio_ffmpeg") else ""))
+            ok = ok and mod in ("pyvista", "imageio_ffmpeg")
+    try:
+        from . import cad, mech
+
+        box = cad.to_trimesh(cad.box(10, 10, 10) - cad.hole(5, 5, 3))
+        err = mech.self_test(box)
+        print(f"geometry    {'ok' if box.is_watertight and not err else 'BROKEN: ' + str(err)}")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        print(f"geometry    BROKEN: {exc}")
+    for name, spec in AGENTS.items():
+        print(f"agent       {name:13} {'found' if spec.available() else 'not on PATH'}  ({' '.join(spec.command)})")
+    if shutil.which("copper-pilot"):
+        import subprocess
+
+        out = subprocess.run(["copper-pilot", "auth", "status"], capture_output=True, text=True, timeout=30)
+        print(f"copper-pilot {(out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else '?'}")
+    return 0 if ok else 1
+
+
+def cmd_gates(a) -> int:
+    from . import gates
+
+    report = gates.run_gates(a.workspace, stages=_csv(a.stage), only=_csv(a.only), offline=a.offline)
+    if a.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(gates.format_report(report, verbose=a.verbose))
+        print(f"report: {report.get('report_path')}")
+    return 0 if report["verdict"] == "PASS" else (3 if report["verdict"] == "INCOMPLETE" else 1)
+
+
+def cmd_parts(a) -> int:
+    from . import lcsc
+
+    if a.action == "search":
+        results = sorted(lcsc.search(" ".join(a.query), limit=max(a.limit * 3, 20)), key=lambda p: (-p.basic, -p.stock))
+        rows = [p for p in results if p.stock > 0][: a.limit] or results[: a.limit]
+        if a.json:
+            print(json.dumps([p.__dict__ for p in rows], indent=2))
+        for p in rows:
+            print(f"{p.lcsc:12} {('basic' if p.basic else 'extended'):8} stock={p.stock:<9} {p.mpn:28} {p.package:18} {p.description[:70]}")
+        return 0 if rows else 1
+    bad = 0
+    for code in a.query:
+        p = lcsc.lookup(code, use_cache=not a.no_cache)
+        if a.json:
+            print(json.dumps(p.__dict__))
+            continue
+        if p.found:
+            print(f"{p.lcsc:12} OK  {('basic' if p.basic else 'extended'):8} stock={p.stock:<9} {p.mpn} | {p.package} | {p.description[:80]} | {p.datasheet}")
+        else:
+            bad += 1
+            print(f"{code:12} NOT FOUND  {p.error}")
+    return 1 if bad else 0
+
+
+def cmd_init(a) -> int:
+    from .scaffold import init_workspace
+
+    prompt = Path(a.prompt_file).read_text() if a.prompt_file else (a.prompt or "")
+    ws = init_workspace(Path(a.workspace), [Path(p) for p in a.images], prompt, fab=a.fab, force=a.force)
+    print(ws)
+    return 0
+
+
+def cmd_build(a) -> int:
+    from .pipeline import BuildConfig, build, load_example
+
+    images = [Path(p) for p in a.images]
+    prompt = Path(a.prompt_file).read_text() if a.prompt_file else (a.prompt or "")
+    denylist: list[str] = []
+    if a.example:
+        ex_images, ex_prompt, meta = load_example(a.example)
+        images = images or ex_images
+        prompt = prompt or ex_prompt
+        denylist = meta.get("brand_denylist", [])
+    if not images:
+        print("need --images or --example", file=sys.stderr)
+        return 2
+    cfg = BuildConfig(workspace=Path(a.workspace), images=images, prompt=prompt, agent=a.agent,
+                      mech_agent=a.mech_agent, judge_agent=a.judge_agent, fab=a.fab, effort=a.effort,
+                      parallel=not a.sequential, judge=not a.no_judge, video=not a.no_video, echo=a.echo,
+                      stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds,
+                      brand_denylist=denylist)
+    metrics = build(cfg)
+    print(json.dumps({k: metrics.get(k) for k in ("status", "elapsed_s")}, indent=2))
+    print(f"run dir: {Path(a.workspace).resolve() / 'rea' / 'runs' / 'latest'}")
+    return 0 if metrics.get("status") == "pass" else 1
+
+
+def cmd_fab(a) -> int:
+    from . import fab
+    from .spec import load_spec
+
+    profile = a.fab or load_spec(a.workspace).fab.profile
+    print(json.dumps(fab.build_package(Path(a.workspace).resolve(), profile), indent=2))
+    return 0
+
+
+def cmd_render(a) -> int:
+    from . import render
+
+    for p in render.stills(Path(a.workspace).resolve()):
+        print(p)
+    return 0
+
+
+def cmd_video(a) -> int:
+    from . import render
+
+    print(render.build_video(Path(a.workspace).resolve(), fps=a.fps))
+    return 0
+
+
+def cmd_readme(a) -> int:
+    from . import readme
+
+    print(readme.generate(Path(a.workspace).resolve()))
+    return 0
+
+
+def cmd_spec_schema(a) -> int:
+    from .spec import field_reference, json_schema
+
+    print(json.dumps(json_schema(), indent=1) if a.json else field_reference())
+    return 0
+
+
+def cmd_kicad_project(a) -> int:
+    from .scaffold import create_kicad_project
+    from .spec import load_spec
+
+    ws = Path(a.workspace).resolve()
+    print(create_kicad_project(ws, load_spec(ws), overwrite=a.overwrite))
+    return 0
+
+
+def cmd_mcp(a) -> int:
+    from .mcp_server import main as serve
+
+    serve()
+    return 0
+
+
+def cmd_setup(a) -> int:
+    from .setup import setup
+
+    return setup(a.agents, dry_run=a.dry_run)
+
+
+def cmd_bench(a) -> int:
+    from .bench import summarize
+
+    print(summarize([Path(p) for p in a.runs], markdown=not a.json))
+    return 0
+
+
+def cmd_measure(a) -> int:
+    from .measure import measure
+
+    known = {"width_mm": a.width_mm} if a.width_mm else ({"height_mm": a.height_mm} if a.height_mm else None)
+    out = Path(a.out) if a.out else Path("build/rea")
+    for img in a.images:
+        r = measure(img, known, out)
+        if a.json:
+            print(json.dumps(r, indent=1, default=float))
+            continue
+        print(f"{img}: product {r['product_size'][0]:.1f} x {r['product_size'][1]:.1f} {r['units'].split()[0]} "
+              f"(h/w {r['aspect_h_over_w']}), annotated: {r.get('annotated')}")
+        for g in r["regions"]:
+            print(f"  #{g['id']:<3} center ({g['center'][0]:7.2f}, {g['center'][1]:7.2f})  size {g['size'][0]:6.2f} x "
+                  f"{g['size'][1]:6.2f}  {g['shade']:7} {g['shape']:9} fill {g['fill']}")
+    return 0
+
+
+def cmd_agents(a) -> int:
+    from .acp import AGENTS
+
+    for name, spec in AGENTS.items():
+        print(f"{name:13} {'found' if spec.available() else 'missing':8} {' '.join(spec.command)}\n              {spec.description}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="rea-hw", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("doctor", help="check KiCad, geometry stack and ACP agents")
+    s.set_defaults(fn=cmd_doctor)
+
+    s = sub.add_parser("build", help="photos + prompt -> gated design repo + build video")
+    s.add_argument("workspace")
+    s.add_argument("--images", nargs="*", default=[])
+    s.add_argument("--prompt")
+    s.add_argument("--prompt-file")
+    s.add_argument("--example", help="examples/<name> (retro-handheld, smart-band)")
+    s.add_argument("--agent", default="copper-pilot", help="ACP agent for scope/electrical (default copper-pilot)")
+    s.add_argument("--mech-agent", help="ACP agent for the enclosure (default: --agent)")
+    s.add_argument("--judge-agent", help="ACP agent for the fidelity judge (default: --agent)")
+    s.add_argument("--effort", default="auto", help="auto (intelligence if the plan allows) | intelligence | balanced")
+    s.add_argument("--fab", default="jlcpcb")
+    s.add_argument("--sequential", action="store_true", help="run electrical and mechanical one after the other")
+    s.add_argument("--no-judge", action="store_true")
+    s.add_argument("--no-video", action="store_true")
+    s.add_argument("--stop-after", choices=["scope", "parallel"])
+    s.add_argument("--fix-rounds", type=int, default=5)
+    s.add_argument("--label")
+    s.add_argument("--echo", action="store_true", help="stream agent text to the terminal")
+    s.set_defaults(fn=cmd_build)
+
+    s = sub.add_parser("init", help="create a workspace from photos + prompt")
+    s.add_argument("workspace")
+    s.add_argument("--images", nargs="+", required=True)
+    s.add_argument("--prompt")
+    s.add_argument("--prompt-file")
+    s.add_argument("--fab", default="jlcpcb")
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("gates", help="run deterministic design gates")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--stage", help="comma list: scope,sourcing,electrical,mechanical,integration,package,release")
+    s.add_argument("--only", help="comma list of gate ids")
+    s.add_argument("--offline", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("-v", "--verbose", action="store_true")
+    s.set_defaults(fn=cmd_gates)
+
+    s = sub.add_parser("parts", help="live JLCPCB/LCSC part search and check")
+    s.add_argument("action", choices=["search", "check"])
+    s.add_argument("query", nargs="+")
+    s.add_argument("--limit", type=int, default=8)
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--no-cache", action="store_true")
+    s.set_defaults(fn=cmd_parts)
+
+    for name, fn, helptext in (("fab", cmd_fab, "gerbers, drill, BOM/CPL, STEP, PDF -> fab/"),
+                               ("render", cmd_render, "stills + reference comparisons -> docs/"),
+                               ("readme", cmd_readme, "regenerate README.md from reports")):
+        s = sub.add_parser(name, help=helptext)
+        s.add_argument("workspace", nargs="?", default=".")
+        if name == "fab":
+            s.add_argument("--fab")
+        s.set_defaults(fn=fn)
+
+    s = sub.add_parser("video", help="3D build video from the spec's assembly order")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--fps", type=int, default=30)
+    s.set_defaults(fn=cmd_video)
+
+    s = sub.add_parser("kicad-project", help="(re)generate the KiCad project skeleton from rea/spec.yaml")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--overwrite", action="store_true")
+    s.set_defaults(fn=cmd_kicad_project)
+
+    s = sub.add_parser("spec-schema", help="print the rea/spec.yaml field reference (--json for JSON schema)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_spec_schema)
+
+    s = sub.add_parser("mcp", help="serve the rea-hardware MCP server on stdio")
+    s.set_defaults(fn=cmd_mcp)
+
+    s = sub.add_parser("setup", help="register the MCP server with Claude Code / Codex / Cursor")
+    s.add_argument("agents", nargs="*", default=["claude", "codex", "cursor"])
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_setup)
+
+    s = sub.add_parser("bench", help="compare build runs (metrics.json) for the experiment log")
+    s.add_argument("runs", nargs="+")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_bench)
+
+    s = sub.add_parser("measure", help="measure product outline + features in photos (mm from one known size)")
+    s.add_argument("images", nargs="+")
+    s.add_argument("--width-mm", type=float)
+    s.add_argument("--height-mm", type=float)
+    s.add_argument("--out", help="directory for annotated images (default build/rea)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_measure)
+
+    s = sub.add_parser("agents", help="list ACP agents")
+    s.set_defaults(fn=cmd_agents)
+
+    a = p.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

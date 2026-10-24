@@ -1,0 +1,7 @@
+name: retro-handheld
+description: Vertical handheld game console with a 2.4-3 inch screen, d-pad, four face buttons, start/select.
+images_dir: inputs
+# Words that must never appear in generated files (brand names visible in or implied by the photos).
+brand_denylist: [gkd, "gkd pixel", "game boy", gameboy, nintendo]
+# The hand-steered build of the same photos, for comparison of outcomes (not given to the agents).
+reference_repo: https://github.com/CopperPilot/copperpilot-retro-handheld

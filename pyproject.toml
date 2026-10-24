@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rea-hardware"
+version = "0.1.0"
+description = "Reverse Engineer Anything, for hardware: photos in, manufacturable KiCad + enclosure + tests + build video out."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "CopperPilot Contributors" }]
+keywords = ["kicad", "pcb", "hardware", "reverse-engineering", "mcp", "acp", "agents", "jlcpcb"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+]
+dependencies = [
+  "agent-client-protocol>=0.12,<1",
+  "mcp>=2.3,<3",
+  "pydantic>=2.7,<3",
+  "pyyaml>=6",
+  "numpy>=1.26",
+  "trimesh>=4.4",
+  "manifold3d>=3.0",
+  "python-fcl>=0.7",
+  "rtree>=1.2",
+  "shapely>=2.0",
+  "scipy>=1.11",
+  "networkx>=3.2",
+  "pillow>=10",
+  "pytest>=8",
+]
+
+[project.optional-dependencies]
+video = ["pyvista>=0.44", "imageio>=2.34", "imageio-ffmpeg>=0.5"]
+dev = ["ruff>=0.6", "pytest-asyncio>=0.24"]
+
+[project.scripts]
+rea-hw = "rea_hardware.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/CopperPilot/rea-hardware"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rea_hardware"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["runs/", "examples/*/runs/"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "kicad: needs kicad-cli on PATH",
+  "network: needs internet (LCSC / GitHub)",
+  "slow: renders or long-running checks",
+]

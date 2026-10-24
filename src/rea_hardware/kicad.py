@@ -1,0 +1,338 @@
+"""kicad-cli wrappers and read-only board/schematic models."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import sexpr as sx
+
+
+class KiCadError(RuntimeError):
+    pass
+
+
+def kicad_cli() -> str:
+    exe = os.environ.get("REA_HW_KICAD_CLI") or shutil.which("kicad-cli")
+    if not exe:
+        mac = "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
+        if Path(mac).exists():
+            return mac
+        raise KiCadError("kicad-cli not found; install KiCad 10 or set REA_HW_KICAD_CLI")
+    return exe
+
+
+def kicad_version() -> str:
+    out = subprocess.run([kicad_cli(), "--version"], capture_output=True, text=True, timeout=60)
+    return out.stdout.strip()
+
+
+def run_cli(*args: str, timeout: int = 900, cwd: str | Path | None = None) -> subprocess.CompletedProcess:
+    proc = subprocess.run([kicad_cli(), *args], capture_output=True, text=True, timeout=timeout, cwd=cwd)
+    return proc
+
+
+@dataclass
+class Project:
+    root: Path
+    pro: Path
+    sch: Path
+    pcb: Path
+
+    @property
+    def name(self) -> str:
+        return self.pro.stem
+
+
+def find_project(workspace: str | Path) -> Project:
+    ws = Path(workspace)
+    candidates = sorted(
+        p for p in ws.rglob("*.kicad_pro")
+        if not any(part.startswith(".") or part in {"build", "runs", "node_modules"} for part in p.relative_to(ws).parts)
+    )
+    if not candidates:
+        raise KiCadError(f"no .kicad_pro under {ws}")
+    pro = min(candidates, key=lambda p: len(p.parts))
+    return Project(ws, pro, pro.with_suffix(".kicad_sch"), pro.with_suffix(".kicad_pcb"))
+
+
+def erc(project: Project, out: Path) -> dict:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    proc = run_cli("sch", "erc", "--format", "json", "--severity-all", "-o", str(out), str(project.sch))
+    if not out.exists():
+        raise KiCadError(f"ERC failed: {proc.stderr[-2000:]}")
+    return json.loads(out.read_text())
+
+
+def drc(project: Project, out: Path, parity: bool = True, refill: bool = True) -> dict:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    args = ["pcb", "drc", "--format", "json", "--severity-all", "-o", str(out)]
+    if parity:
+        args.append("--schematic-parity")
+    if refill:
+        args.append("--refill-zones")
+    proc = run_cli(*args, str(project.pcb))
+    if not out.exists():
+        raise KiCadError(f"DRC failed: {proc.stderr[-2000:]}")
+    return json.loads(out.read_text())
+
+
+def export_3d(project: Project, out: Path, fmt: str = "stl", extra: list[str] | None = None) -> Path:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    args = ["pcb", "export", fmt, "-f", "-o", str(out)]
+    if fmt in {"stl", "glb", "step", "ply"}:
+        args += ["--subst-models"]
+    args += list(extra or [])
+    proc = run_cli(*args, str(project.pcb))
+    if not out.exists():
+        raise KiCadError(f"3D export {fmt} failed: {proc.stderr[-2000:]}")
+    return out
+
+
+def render(project: Project, out: Path, side: str = "top", width: int = 1600, height: int = 1200,
+           quality: str = "basic", extra: list[str] | None = None) -> Path:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    args = ["pcb", "render", "-o", str(out), "--side", side, "--width", str(width), "--height", str(height),
+            "--quality", quality, *(extra or []), str(project.pcb)]
+    proc = run_cli(*args)
+    if not out.exists():
+        raise KiCadError(f"render failed: {proc.stderr[-2000:]}")
+    return out
+
+
+# ----------------------------------------------------------------------------- board model
+
+
+@dataclass
+class Footprint:
+    ref: str
+    value: str
+    lib_id: str
+    x: float
+    y: float
+    rot: float
+    layer: str
+    fields: dict[str, str] = field(default_factory=dict)
+    models: list[str] = field(default_factory=list)
+    attrs: list[str] = field(default_factory=list)
+    pads: int = 0
+
+    @property
+    def side(self) -> str:
+        return "bottom" if self.layer.startswith("B.") else "top"
+
+    @property
+    def dnp(self) -> bool:
+        return "dnp" in self.attrs or self.fields.get("DNP", "").lower() in {"1", "yes", "true", "dnp"}
+
+    @property
+    def mount(self) -> str:
+        if "smd" in self.attrs:
+            return "smd"
+        if "through_hole" in self.attrs:
+            return "tht"
+        return "other"
+
+    def field_ci(self, *names: str) -> str | None:
+        low = {k.lower(): v for k, v in self.fields.items()}
+        for n in names:
+            v = low.get(n.lower())
+            if v not in (None, "", "~"):
+                return v
+        return None
+
+
+@dataclass
+class Board:
+    path: Path
+    footprints: list[Footprint]
+    copper_layers: list[str]
+    outline_bbox: tuple[float, float, float, float] | None  # xmin, ymin, xmax, ymax (KiCad coords, y down)
+    thickness: float
+    tracks: int
+    vias: int
+    zones: list[dict]
+    via_sizes: list[tuple[float, float]]  # (diameter, drill)
+    track_widths: list[float]
+
+    def by_ref(self) -> dict[str, Footprint]:
+        return {f.ref: f for f in self.footprints}
+
+    @property
+    def size(self) -> tuple[float, float]:
+        if not self.outline_bbox:
+            return (0.0, 0.0)
+        x0, y0, x1, y1 = self.outline_bbox
+        return (x1 - x0, y1 - y0)
+
+
+def _xy(node) -> tuple[float, float]:
+    return sx.num(node, 1), sx.num(node, 2)
+
+
+def load_board(pcb: str | Path) -> Board:
+    root = sx.load(pcb)
+    fps: list[Footprint] = []
+    for fp in sx.children(root, "footprint"):
+        at = sx.child(fp, "at")
+        ref = sx.prop(fp, "Reference") or ""
+        fields = {}
+        for p in sx.children(fp, "property"):
+            if len(p) > 2:
+                fields[str(p[1])] = str(p[2])
+        attr = sx.child(fp, "attr")
+        attrs = [str(a) for a in attr[1:]] if attr else []
+        if sx.child(fp, "dnp") is not None and sx.value(sx.child(fp, "dnp")) in ("yes", None):
+            attrs.append("dnp")
+        models = [str(m[1]) for m in sx.children(fp, "model") if len(m) > 1]
+        fps.append(
+            Footprint(
+                ref=ref,
+                value=sx.prop(fp, "Value") or "",
+                lib_id=str(sx.value(fp, 1, "")),
+                x=sx.num(at, 1),
+                y=sx.num(at, 2),
+                rot=sx.num(at, 3, 0.0),
+                layer=str(sx.value(sx.child(fp, "layer"), 1, "F.Cu")),
+                fields=fields,
+                models=models,
+                attrs=attrs,
+                pads=sum(1 for _ in sx.children(fp, "pad")),
+            )
+        )
+
+    layers = []
+    layers_node = sx.child(root, "layers")
+    if layers_node:
+        for item in layers_node[1:]:
+            if isinstance(item, list) and len(item) > 2 and str(item[1]).endswith(".Cu"):
+                layers.append(str(item[1]))
+
+    thickness = sx.num(sx.child(sx.child(root, "general") or [], "thickness"), 1, 1.6)
+
+    xs, ys = [], []
+    for kind in ("gr_line", "gr_rect", "gr_arc", "gr_circle", "gr_poly"):
+        for g in sx.children(root, kind):
+            if sx.value(sx.child(g, "layer"), 1) != "Edge.Cuts":
+                continue
+            for key in ("start", "end", "mid", "center"):
+                n = sx.child(g, key)
+                if n:
+                    x, y = _xy(n)
+                    xs.append(x)
+                    ys.append(y)
+            if kind == "gr_circle":
+                c, e = sx.child(g, "center"), sx.child(g, "end")
+                if c and e:
+                    cx, cy = _xy(c)
+                    r = ((cx - sx.num(e, 1)) ** 2 + (cy - sx.num(e, 2)) ** 2) ** 0.5
+                    xs += [cx - r, cx + r]
+                    ys += [cy - r, cy + r]
+            pts = sx.child(g, "pts")
+            if pts:
+                for xy in sx.children(pts, "xy"):
+                    x, y = _xy(xy)
+                    xs.append(x)
+                    ys.append(y)
+    bbox = (min(xs), min(ys), max(xs), max(ys)) if xs else None
+
+    vias = list(sx.children(root, "via"))
+    segs = list(sx.children(root, "segment")) + list(sx.children(root, "arc"))
+    zones = []
+    for z in sx.children(root, "zone"):
+        layer = sx.child(z, "layer")
+        layers_z = sx.child(z, "layers")
+        zl = [str(layer[1])] if layer else [str(x) for x in (layers_z[1:] if layers_z else [])]
+        zones.append({"net": str(sx.value(sx.child(z, "net_name"), 1, "")), "layers": zl})
+    return Board(
+        path=Path(pcb),
+        footprints=fps,
+        copper_layers=layers,
+        outline_bbox=bbox,
+        thickness=thickness,
+        tracks=len(segs),
+        vias=len(vias),
+        zones=zones,
+        via_sizes=[(sx.num(sx.child(v, "size")), sx.num(sx.child(v, "drill"))) for v in vias],
+        track_widths=[sx.num(sx.child(s, "width")) for s in segs],
+    )
+
+
+@dataclass
+class SchSymbol:
+    ref: str
+    value: str
+    lib_id: str
+    fields: dict[str, str]
+    in_bom: bool
+    dnp: bool
+
+
+def load_schematic_symbols(sch: str | Path) -> list[SchSymbol]:
+    """All placed symbols across the hierarchy (follows sheet files)."""
+    seen: set[Path] = set()
+    out: list[SchSymbol] = []
+
+    def visit(path: Path):
+        path = path.resolve()
+        if path in seen or not path.exists():
+            return
+        seen.add(path)
+        root = sx.load(path)
+        for sym in sx.children(root, "symbol"):
+            fields = {str(p[1]): str(p[2]) for p in sx.children(sym, "property") if len(p) > 2}
+            ref = fields.get("Reference", "")
+            if ref.startswith("#"):
+                continue
+            out.append(
+                SchSymbol(
+                    ref=ref,
+                    value=fields.get("Value", ""),
+                    lib_id=str(sx.value(sx.child(sym, "lib_id"), 1, "")),
+                    fields=fields,
+                    in_bom=str(sx.value(sx.child(sym, "in_bom"), 1, "yes")) == "yes",
+                    dnp=str(sx.value(sx.child(sym, "dnp"), 1, "no")) == "yes",
+                )
+            )
+        for sheet in sx.children(root, "sheet"):
+            fn = None
+            for p in sx.children(sheet, "property"):
+                if len(p) > 2 and p[1] in ("Sheetfile", "Sheet file"):
+                    fn = p[2]
+            if fn:
+                visit(path.parent / fn)
+
+    visit(Path(sch))
+    return out
+
+
+def project_rules(pro: str | Path) -> tuple[dict, dict]:
+    data = json.loads(Path(pro).read_text())
+    ds = data.get("board", {}).get("design_settings", {})
+    return ds.get("rules", {}), ds.get("rule_severities", {})
+
+
+def resolve_model_path(model: str, project_dir: Path) -> Path | None:
+    """Expand ${KICADn_3DMODEL_DIR}/${KIPRJMOD} style paths to a file on disk."""
+    env = dict(os.environ)
+    env.setdefault("KIPRJMOD", str(project_dir))
+    for d in ("/usr/share/kicad/3dmodels", "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels"):
+        if Path(d).exists():
+            for v in range(6, 12):
+                env.setdefault(f"KICAD{v}_3DMODEL_DIR", d)
+            break
+    expanded = re.sub(r"\$\{([^}]+)\}", lambda m: env.get(m.group(1), m.group(0)), model)
+    p = Path(expanded)
+    if not p.is_absolute():
+        p = project_dir / p
+    if p.exists():
+        return p
+    for alt in (p.with_suffix(".step"), p.with_suffix(".wrl"), p.with_suffix(".stp")):
+        if alt.exists():
+            return alt
+    return None

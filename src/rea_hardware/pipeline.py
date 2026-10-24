@@ -1,0 +1,384 @@
+"""The build pipeline: photos + prompt -> gated design repo + build video, with per-stage metrics.
+
+    scope (1 agent) -> [electrical || mechanical] (2 agents, contract = rea/spec.yaml)
+      -> integration (real KiCad PCBA vs enclosure) -> package (deterministic: fab, renders, video)
+      -> judge (independent agent vs the input photos) -> final gates + pytest + commit
+
+Every agent phase ends only when its deterministic gates pass (or its fix budget runs out).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from importlib import resources
+from pathlib import Path
+from string import Template
+
+import yaml
+
+from . import gates as G
+from .acp import AgentSession, TaskResult
+from .scaffold import create_kicad_project, init_workspace
+from .spec import load_spec, validate_file
+
+PROMPTS = resources.files("rea_hardware") / "prompts"
+PIPELINE_VERSION = "v1"
+
+
+@dataclass
+class BuildConfig:
+    workspace: Path
+    images: list[Path] = field(default_factory=list)
+    prompt: str = ""
+    agent: str = "copper-pilot"
+    mech_agent: str | None = None
+    judge_agent: str | None = None
+    fab: str = "jlcpcb"
+    effort: str = "auto"
+    parallel: bool = True
+    scope_rounds: int = 3
+    fix_rounds: int = 5
+    integrate_rounds: int = 3
+    judge: bool = True
+    video: bool = True
+    echo: bool = False
+    stop_after: str | None = None  # scope | parallel | integration | package
+    label: str = ""
+    brand_denylist: list[str] = field(default_factory=list)
+
+
+class Recorder:
+    def __init__(self, run_dir: Path, cfg: BuildConfig):
+        self.run_dir = run_dir
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self.t0 = time.time()
+        self.metrics: dict = {
+            "pipeline": PIPELINE_VERSION, "label": cfg.label, "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "config": {k: (str(v) if isinstance(v, Path) else v) for k, v in asdict(cfg).items() if k not in ("images",)},
+            "stages": {}, "status": "running",
+        }
+        self.metrics["config"]["images"] = [str(p) for p in cfg.images]
+        self.flush()
+
+    def event(self, stage: str, kind: str, **data) -> None:
+        rec = {"t": round(time.time() - self.t0, 1), "stage": stage, "kind": kind, **data}
+        with open(self.run_dir / "events.jsonl", "a") as f:
+            f.write(json.dumps(rec, default=str) + "\n")
+        print(f"[{rec['t']:>7.1f}s] {stage:12} {kind} {json.dumps(data, default=str)[:300]}", flush=True)
+
+    def stage(self, name: str) -> dict:
+        return self.metrics["stages"].setdefault(name, {"rounds": [], "agent_turns": 0, "tool_calls": 0, "tokens": 0})
+
+    def agent_result(self, stage: str, r: TaskResult) -> None:
+        s = self.stage(stage)
+        s["agent_turns"] += 1
+        s["tool_calls"] += r.tool_calls
+        s["tokens"] += r.tokens
+        s.setdefault("agent_seconds", 0.0)
+        s["agent_seconds"] = round(s["agent_seconds"] + r.seconds, 1)
+        s["effort"] = r.effort
+        if r.error:
+            s.setdefault("errors", []).append(r.error[:300])
+        self.event(stage, "agent_done", seconds=r.seconds, tools=r.tool_calls, stop=r.stop_reason, error=r.error)
+        self.flush()
+
+    def gate_round(self, stage: str, report: dict) -> None:
+        fails = [r["id"] for r in report["results"] if r["status"] in ("FAIL", "ERROR")]
+        n_err = sum(sum(1 for f in r["findings"] if f["severity"] == "error") for r in report["results"])
+        self.stage(stage)["rounds"].append({"t": round(time.time() - self.t0, 1), "verdict": report["verdict"],
+                                            "failing": fails, "errors": n_err})
+        self.event(stage, "gates", verdict=report["verdict"], failing=fails, errors=n_err)
+        self.flush()
+
+    def timed(self, stage: str):
+        rec = self
+
+        class _T:
+            def __enter__(self):
+                self.t = time.time()
+                rec.event(stage, "start")
+                rec.stage(stage)["start_s"] = round(self.t - rec.t0, 1)
+
+            def __exit__(self, *exc):
+                s = rec.stage(stage)
+                s["seconds"] = round(time.time() - self.t, 1)
+                rec.event(stage, "end", seconds=s["seconds"])
+                rec.flush()
+
+        return _T()
+
+    def flush(self, **extra) -> None:
+        self.metrics.update(extra)
+        self.metrics["elapsed_s"] = round(time.time() - self.t0, 1)
+        (self.run_dir / "metrics.json").write_text(json.dumps(self.metrics, indent=2, default=str))
+
+
+def _render(name: str, **kw) -> str:
+    common = Template((PROMPTS / "common.md").read_text()).safe_substitute(**kw)
+    body = Template((PROMPTS / f"{name}.md").read_text()).safe_substitute(**kw)
+    return body + "\n\n" + common
+
+
+def _git_commit(ws: Path, msg: str) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=ws, capture_output=True)
+    subprocess.run(["git", "-c", "user.name=rea-hardware", "-c", "user.email=rea-hardware@users.noreply.github.com",
+                    "commit", "-q", "-m", msg], cwd=ws, capture_output=True)
+
+
+def _short_report(report: dict, limit: int = 40) -> str:
+    text = G.format_report({**report, "results": [r for r in report["results"] if r["status"] not in ("PASS", "SKIP")]})
+    lines = text.splitlines()
+    return "\n".join(lines[:limit] + ([f"... ({len(lines) - limit} more lines in {report.get('report_path')})"] if len(lines) > limit else []))
+
+
+class Pipeline:
+    def __init__(self, cfg: BuildConfig):
+        self.cfg = cfg
+        self.ws = Path(cfg.workspace).resolve()
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.run_dir = self.ws / "rea" / "runs" / (stamp + (f"-{cfg.label}" if cfg.label else ""))
+        self.rec: Recorder | None = None
+        self.python = sys.executable
+        self.rhw = f"{sys.executable} -m rea_hardware"
+        self.stack = contextlib.AsyncExitStack()
+
+    # --------------------------------------------------------------------------- helpers
+    def kw(self, **extra) -> dict:
+        brands = ""
+        try:
+            brands = ", ".join(load_spec(self.ws).fidelity.brand_marks_excluded) or "(see spec)"
+        except Exception:  # noqa: BLE001
+            brands = "(list them in the spec)"
+        base = {"workspace": str(self.ws), "python": self.python, "rhw": self.rhw, "brands": brands,
+                "user_prompt": self.cfg.prompt.strip().replace("\n", "\n> ")}
+        try:
+            spec = load_spec(self.ws)
+            base.update(slug=spec.product.slug, fab=spec.fab.profile, layers=spec.fab.layers)
+        except Exception:  # noqa: BLE001
+            pass
+        base.update(extra)
+        return base
+
+    def inputs(self) -> list[Path]:
+        return sorted(p for p in (self.ws / "inputs").iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+
+    async def gates(self, stages: list[str] | None = None, only: list[str] | None = None) -> dict:
+        return await asyncio.to_thread(G.run_gates, self.ws, stages, only)
+
+    async def session(self, agent: str, name: str) -> AgentSession:
+        s = AgentSession(agent, self.ws, self.run_dir / f"{name}.jsonl", effort=self.cfg.effort, label=name,
+                         echo=self.cfg.echo)
+        return await self.stack.enter_async_context(s)
+
+    async def agent_loop(self, stage: str, sess: AgentSession, first_prompt: str, images: list[Path],
+                         stages: list[str] | None, only: list[str] | None, rounds: int) -> dict:
+        r = await sess.prompt(first_prompt, images=images)
+        self.rec.agent_result(stage, r)
+        report = await self.gates(stages, only)
+        self.rec.gate_round(stage, report)
+        gate_args = f"--stage {','.join(stages)}" if stages else f"--only {','.join(only or [])}"
+        for _ in range(rounds):
+            if report["verdict"] == "PASS" or (report["verdict"] == "INCOMPLETE" and not any(
+                    x["status"] in ("FAIL", "ERROR") for x in report["results"])):
+                break
+            if r.error and "usage" in (r.error or "").lower():
+                self.rec.event(stage, "usage_limit", error=r.error)
+                break
+            fix = _render("fix", **self.kw(report=_short_report(report), gate_args=gate_args))
+            r = await sess.prompt(fix)
+            self.rec.agent_result(stage, r)
+            report = await self.gates(stages, only)
+            self.rec.gate_round(stage, report)
+        self.rec.stage(stage)["verdict"] = report["verdict"]
+        return report
+
+    # --------------------------------------------------------------------------- stages
+    async def scope(self) -> None:
+        stage = "scope"
+        with self.rec.timed(stage):
+            spec, problems = validate_file(self.ws)
+            if spec is not None and not problems:
+                rep = await self.gates(["scope"])
+                if rep["verdict"] == "PASS":
+                    self.rec.event(stage, "reuse_existing_spec")
+                    self.rec.stage(stage)["verdict"] = "PASS"
+                    return
+            sess = await self.session(self.cfg.agent, "scope")
+            example = (PROMPTS / "spec_example.yaml").read_text()
+            text = _render("scope", **self.kw(spec_example=example))
+            rep = await self.agent_loop(stage, sess, text, self.inputs(), ["scope"], None, self.cfg.scope_rounds)
+            if rep["verdict"] == "FAIL":
+                raise RuntimeError("scope gates still failing; see " + rep.get("report_path", ""))
+        spec = load_spec(self.ws)
+        create_kicad_project(self.ws, spec)
+        _git_commit(self.ws, "rea: scope contract + generated KiCad project")
+
+    async def electrical(self) -> None:
+        stage = "electrical"
+        with self.rec.timed(stage):
+            sess = await self.session(self.cfg.agent, "electrical")
+            self.sessions["electrical"] = sess
+            await self.agent_loop(stage, sess, _render("electrical", **self.kw()), [], ["electrical", "sourcing"], None,
+                                  self.cfg.fix_rounds)
+
+    async def mechanical(self) -> None:
+        stage = "mechanical"
+        with self.rec.timed(stage):
+            sess = await self.session(self.cfg.mech_agent or self.cfg.agent, "mechanical")
+            self.sessions["mechanical"] = sess
+            await self.agent_loop(stage, sess, _render("mechanical", **self.kw()), self.inputs(), ["mechanical"], None,
+                                  self.cfg.fix_rounds)
+
+    async def integrate(self) -> None:
+        stage = "integration"
+        with self.rec.timed(stage):
+            only = ["mech.meshes", "mech.openings", "integration.assembly"]
+            rep = await self.gates(None, only)
+            self.rec.gate_round(stage, rep)
+            rounds = 0
+            while rep["verdict"] != "PASS" and rounds < self.cfg.integrate_rounds:
+                rounds += 1
+                sess = self.sessions.get("mechanical") or await self.session(self.cfg.mech_agent or self.cfg.agent, "integration")
+                r = await sess.prompt(_render("integrate", **self.kw(report=_short_report(rep))))
+                self.rec.agent_result(stage, r)
+                rep = await self.gates(None, only)
+                self.rec.gate_round(stage, rep)
+            self.rec.stage(stage)["verdict"] = rep["verdict"]
+        _git_commit(self.ws, "rea: electrical + mechanical integrated")
+
+    async def package(self) -> None:
+        from . import fab, readme
+
+        stage = "package"
+        with self.rec.timed(stage):
+            spec = load_spec(self.ws)
+            try:
+                log = await asyncio.to_thread(fab.build_package, self.ws, spec.fab.profile)
+                self.rec.event(stage, "fab", files=log.get("files"))
+            except Exception as exc:  # noqa: BLE001
+                self.rec.event(stage, "fab_error", error=str(exc)[:400])
+            try:
+                from . import render
+
+                await asyncio.to_thread(render.stills, self.ws)
+                if self.cfg.video:
+                    t = time.time()
+                    await asyncio.to_thread(render.build_video, self.ws)
+                    self.rec.event(stage, "video", seconds=round(time.time() - t, 1))
+            except Exception as exc:  # noqa: BLE001
+                self.rec.event(stage, "render_error", error=f"{type(exc).__name__}: {exc}"[:400])
+            await asyncio.to_thread(readme.generate, self.ws)
+
+    async def judge(self) -> None:
+        stage = "judge"
+        renders = [self.ws / "docs" / f"render-{n}.png" for n in ("front", "rear", "iso", "exploded")]
+        renders = [p for p in renders if p.exists()]
+        if not renders:
+            self.rec.event(stage, "skipped", reason="no renders")
+            return
+        with self.rec.timed(stage):
+            spec = load_spec(self.ws)
+            feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in spec.fidelity.must_match)
+            inputs = self.inputs()
+            sess = await self.session(self.cfg.judge_agent or self.cfg.agent, "judge")
+            r = await sess.prompt(_render("judge", **self.kw(n_inputs=len(inputs), features=feats)).split("## Ground rules")[0],
+                                  images=inputs + renders)
+            self.rec.agent_result(stage, r)
+            rep = await self.gates(None, ["fidelity.judge"])
+            self.rec.gate_round(stage, rep)
+            self.rec.stage(stage)["verdict"] = rep["verdict"]
+            try:
+                self.rec.stage(stage)["score"] = json.loads((self.ws / "rea" / "fidelity.json").read_text()).get("overall_score")
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def final(self) -> dict:
+        from . import readme
+
+        stage = "final"
+        with self.rec.timed(stage):
+            rep = await self.gates()
+            self.rec.gate_round(stage, rep)
+            await asyncio.to_thread(readme.generate, self.ws)
+            proc = await asyncio.to_thread(subprocess.run, [self.python, "-m", "pytest", "-q", "tests"], cwd=self.ws,
+                                           capture_output=True, text=True)
+            tail = proc.stdout.strip().splitlines()[-1:] if proc.stdout else []
+            self.rec.stage(stage).update(verdict=rep["verdict"], counts=rep["counts"], pytest=tail)
+        _git_commit(self.ws, f"rea: build complete ({rep['verdict']})")
+        return rep
+
+    # --------------------------------------------------------------------------- run
+    async def run(self) -> dict:
+        cfg = self.cfg
+        init_workspace(self.ws, cfg.images, cfg.prompt, fab=cfg.fab, force=True)
+        if cfg.brand_denylist:
+            (self.ws / "rea" / "brand_denylist.txt").write_text("\n".join(cfg.brand_denylist) + "\n")
+        if not cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
+            cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
+        self.rec = Recorder(self.run_dir, cfg)
+        self.sessions: dict[str, AgentSession] = {}
+        status = "ok"
+        try:
+            async with self.stack:
+                await self.scope()
+                if cfg.stop_after == "scope":
+                    return self._finish("stopped_after_scope")
+                if cfg.parallel:
+                    await asyncio.gather(self.electrical(), self.mechanical())
+                else:
+                    await self.electrical()
+                    await self.mechanical()
+                if cfg.stop_after == "parallel":
+                    return self._finish("stopped_after_parallel")
+                await self.integrate()
+                await self.package()
+                if cfg.judge:
+                    await self.judge()
+                rep = await self.final()
+                status = "pass" if rep["verdict"] == "PASS" else "fail"
+        except Exception as exc:  # noqa: BLE001
+            self.rec.event("pipeline", "error", error=f"{type(exc).__name__}: {exc}")
+            status = "error"
+            self.rec.metrics["error"] = f"{type(exc).__name__}: {exc}"
+        return self._finish(status)
+
+    def _finish(self, status: str) -> dict:
+        self.rec.flush(status=status, finished=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        latest = self.ws / "rea" / "runs" / "latest"
+        with contextlib.suppress(OSError):
+            if latest.is_symlink() or latest.exists():
+                latest.unlink()
+            latest.symlink_to(self.run_dir.name)
+        return self.rec.metrics
+
+
+def build(cfg: BuildConfig) -> dict:
+    return asyncio.run(Pipeline(cfg).run())
+
+
+def load_example(name_or_path: str) -> tuple[list[Path], str, dict]:
+    """examples/<name>/{inputs/*, prompt.md, example.yaml} -> (images, prompt, meta)."""
+    p = Path(name_or_path)
+    if not p.exists():
+        root = Path(__file__).resolve().parents[2] / "examples" / name_or_path
+        p = root
+    meta = yaml.safe_load((p / "example.yaml").read_text()) if (p / "example.yaml").exists() else {}
+    images_dir = Path(meta.get("images_dir", p / "inputs")).expanduser()
+    if not images_dir.is_absolute():
+        images_dir = p / images_dir
+    images = sorted(x for x in images_dir.iterdir() if x.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+    prompt = (p / "prompt.md").read_text()
+    return images, prompt, meta
+
+
+def copy_tree(src: Path, dst: Path) -> None:
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)

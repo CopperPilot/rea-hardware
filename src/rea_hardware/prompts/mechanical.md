@@ -1,0 +1,26 @@
+# Phase: MECHANICAL (enclosure, in parallel with the electrical agent)
+
+Design the enclosure for the product in `rea/spec.yaml` (read it first; it is the contract) so it
+looks like the attached photos. Do not touch `hardware/` (another agent owns it).
+
+Write `case/generate_case.py`: a parametric script that reads all numbers from `rea/spec.yaml` (use
+`rea_hardware.cad.board_frame()`), builds every part in `enclosure.parts` with `rea_hardware.cad`
+(manifold3d booleans: `rounded_box`, `slot`, `hole`, `edge_cut`, `button_cap`, `standoff`, `grooves`,
+`export`) and writes watertight STLs to the listed `case/out/*.stl` paths, in the world frame
+(X right, Y up, Z out of the board front; board at X 0..W, Y -H..0, Z 0..t). Read
+`$python -c "import rea_hardware.cad as c; help(c)"` for the API. Run it with `$python case/generate_case.py`.
+
+Requirements:
+- An opening for every must_match feature that is a display/button/port/switch/sensor/led, at its
+  position (front view maps to world via `envelope.front_origin_world_mm`). Buttons sit over their
+  switches from `board.placement` and travel freely in their bores.
+- Clear the PCB and its components (`board.max_component_height_mm` until the KiCad board exists;
+  after that, the real export at `build/rea/pcba-*.stl`), the purchased parts, and each other, by at
+  least `enclosure.clearance_floor_mm`; parts listed in `may_touch` may rest on each other.
+- The assembly order in `spec.assembly` must work: each part travels along its direction into place
+  without passing through anything installed before it.
+- Overall size within the envelope; surface details (grooves, chamfers) that make it look like the photo.
+
+Check: `$rhw gates . --stage mechanical` until it passes; `$rhw render .` writes `docs/render-*.png`
+and `docs/compare-*.png` - look at them next to the input photos and fix what does not match.
+Reply with a summary and the final gate output.

@@ -1,0 +1,146 @@
+<div align="center">
+
+# REA Hardware: Reverse Engineer Anything, for hardware
+
+**Show it a product photo. Get back a manufacturable design.**
+
+Photos + one sentence in -> KiCad schematic and PCB (JLCPCB/LCSC by default), a 3D-printable enclosure,
+fab files, a gated pytest suite and a 3D build video out.
+
+</div>
+
+[REA](https://github.com/morluto/rea) gives agents the tools to take software apart. rea-hardware
+does the same for physical products. It is an **MCP server** that any coding agent can use (Claude
+Code, Codex, Cursor, Gemini). Internally it drives **ACP sub-agents** in parallel: the
+[CopperPilot](https://copperpilot.ai) hardware agent by default, or Claude, Codex, Gemini or Cursor.
+It holds every one of them to **deterministic gates** they cannot talk their way past.
+
+```text
+photos + "build me one of these"
+        |
+   scope agent  ->  rea/spec.yaml  (the contract: features in mm, parts with live LCSC numbers,
+        |                           board placement, enclosure parts, assembly order)
+        +-- rea writes the KiCad project: fab rules, stackup, outline, mounting holes
+        |
+   electrical agent  ||  mechanical agent        (in parallel, both against the contract)
+   schematic + PCB       enclosure (manifold3d)
+        |
+   integration: real KiCad-exported PCBA vs enclosure, every pair, seated and along every insertion path
+        |
+   package (deterministic): Gerbers, drill, BOM + CPL in fab format, STEP, renders, build video, README
+        |
+   independent judge agent: renders vs the input photos
+        |
+   gates + pytest + git commit
+```
+
+## Quick start
+
+```bash
+pip install "rea-hardware[video]"      # needs KiCad 10 (kicad-cli) on PATH
+rea-hw doctor                          # KiCad, geometry kernel, ACP agents, copper-pilot login
+
+# Register the MCP server with your agent host(s)
+rea-hw setup claude codex cursor
+```
+
+Then ask your agent:
+
+```text
+Use rea-hardware to build the device in ~/photos/handheld/*.jpg: "a handheld retro console that
+plays simple 2D games and charges over USB-C". Put it in ~/builds/handheld.
+```
+
+Or run it from the terminal:
+
+```bash
+rea-hw build ~/builds/handheld --images ~/photos/handheld --prompt "A handheld retro console that plays simple 2D games"
+rea-hw build ~/builds/handheld --example retro-handheld            # bundled example
+rea-hw build ~/builds/band --images band/*.jpg --prompt "..." --mech-agent claude
+```
+
+`copper-pilot` runs in **Intelligence** effort when your account allows it and falls back to
+Balanced otherwise (`--effort` overrides). Log in once with `copper-pilot auth login`.
+
+## What you get
+
+```text
+<workspace>/
+  inputs/                 your photos (originals + agent-sized copies) and prompt
+  rea/spec.yaml           the scope contract (features, board, parts, enclosure, assembly order)
+  hardware/*.kicad_*      KiCad 10 project; every part has a live LCSC number
+  case/generate_case.py   parametric enclosure -> case/out/*.stl (watertight)
+  fab/                    gerbers zip, drill, BOM + CPL (JLCPCB columns), STEP, schematic PDF
+  docs/                   renders, input-vs-build comparisons, build-video.mp4
+  tests/test_design.py    one pytest case per gate (locked; the agents cannot edit it)
+  rea/runs/<run>/         metrics.json, events, full agent transcripts
+  README.md, Makefile     generated from the reports, never typed
+```
+
+## The gates
+
+Everything an agent claims is re-checked by code reading the real files:
+
+| Stage | Gate | Checks |
+|---|---|---|
+| scope | `spec.valid`, `inputs.present`, `brand.clean` | contract complete and consistent; no third-party brand marks anywhere |
+| sourcing | `sourcing.bom` | every placed part has an LCSC number that exists **and is in stock** (live JLCPCB catalog) |
+| electrical | `kicad.erc`, `kicad.drc` | ERC 0 errors; DRC **with schematic parity** and refilled zones: 0 / 0 / 0 |
+| | `kicad.rules` | project rules no looser than the fab profile, nothing silenced, real copper meets the minimums |
+| | `board.contract`, `kicad.models` | outline, holes and user-facing parts where the spec says; every footprint has a 3D model |
+| mechanical | `mech.meshes`, `mech.openings` | watertight parts, envelope size, a real opening for every display/button/port (ray test) |
+| | `mech.assembly` | every pair of parts collision-free when seated, and along every insertion path in assembly order; self-test proves the checker can fail |
+| integration | `integration.assembly` | the same, with the **KiCad-exported populated board** |
+| package | `fab.package`, `video.build` | gerbers/drill/BOM/CPL consistent with the PCB; video exists and actually moves |
+| release | `tests.integrity`, `fidelity.judge` | tests untouched; independent judge scores renders vs photos |
+
+Run them any time: `rea-hw gates <workspace>` or `make test` inside a generated repo.
+
+## MCP tools
+
+| Tool | What it does |
+|---|---|
+| `hw_build_start` / `hw_build_status` | full background build and progress (stage timings, gate rounds) |
+| `hw_gates` | run any gate subset and get the failing findings |
+| `hw_parts_search` / `hw_parts_check` | live JLCPCB/LCSC lookup (in-stock, basic first) |
+| `hw_spec_schema` / `hw_spec_validate` | the scope contract |
+| `hw_kicad_project` | generate the KiCad project from the spec |
+| `hw_package` | fab files, renders, build video, README |
+| `hw_delegate` | hand one focused task to an ACP sub-agent (copper-pilot by default) |
+| `hw_doctor`, `hw_workflow` | toolchain check; the workflow and guardrails |
+
+## ACP agents
+
+| Name | Command | Notes |
+|---|---|---|
+| `copper-pilot` (default) | `copper-pilot acp` | KiCad-native hosted agent; Intelligence if your plan allows |
+| `claude` | `npx -y @agentclientprotocol/claude-agent-acp` | |
+| `codex` | `npx -y @zed-industries/codex-acp` | |
+| `gemini` | `npx -y @google/gemini-cli --experimental-acp` | |
+| `cursor` | `cursor-agent acp` | override with `REA_HW_AGENT_CURSOR_CMD` |
+
+Any ACP agent works: `--agent "my-agent --acp"` or `REA_HW_AGENT_<NAME>_CMD`.
+
+## Examples
+
+- [`examples/retro-handheld`](examples/retro-handheld): 4 photos of a vertical handheld console.
+  The hand-steered build of the same photos is at
+  [copperpilot-retro-handheld](https://github.com/CopperPilot/copperpilot-retro-handheld).
+- [`examples/smart-band`](examples/smart-band): a screenless strap tracker (bring your own photos).
+
+## How it was built, and how it is being tuned
+
+- [`docs/case-study-retro-handheld.md`](docs/case-study-retro-handheld.md): the hand-steered build this
+  tool automates: what worked, and what a human had to catch.
+- [`WORKFLOW.md`](WORKFLOW.md) and [`GUARDRAILS.md`](GUARDRAILS.md): the playbook and the 33 rules the
+  gates enforce.
+- [`EXPERIMENTS.md`](EXPERIMENTS.md): the lab notebook. Every pipeline change is measured on both
+  examples (time to green, fix rounds, gates, fidelity).
+
+## Responsible use
+
+Use rea-hardware to learn how products work and to build your own designs. Generated designs exclude
+third-party logos and product names (`brand.clean` enforces this). You are responsible for respecting
+patents, trade dress and the terms of the photos you use. Not affiliated with any product maker.
+
+MIT licensed.

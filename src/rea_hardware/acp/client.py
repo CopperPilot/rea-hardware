@@ -1,0 +1,337 @@
+"""Drive one ACP agent session: spawn, initialize, configure, prompt (with images), log, auto-approve."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import mimetypes
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process
+from acp.helpers import image_block, text_block
+from acp.schema import (
+    AllowedOutcome,
+    ClientCapabilities,
+    DeniedOutcome,
+    FileSystemCapabilities,
+    Implementation,
+    ReadTextFileResponse,
+    RequestPermissionResponse,
+    WriteTextFileResponse,
+)
+
+from .agents import AgentSpec, resolve_agent
+
+STDIO_LIMIT = 64 * 1024 * 1024
+
+
+@dataclass
+class TaskResult:
+    agent: str
+    stop_reason: str = ""
+    text: str = ""
+    seconds: float = 0.0
+    tool_calls: int = 0
+    tokens: int = 0
+    effort: str | None = None
+    error: str | None = None
+    session_id: str | None = None
+    turns: int = 0
+    log: str = ""
+
+
+@dataclass
+class _Recorder:
+    """ACP Client implementation: auto-approves, serves files inside the workspace, logs everything."""
+
+    workspace: Path
+    log_path: Path
+    label: str = ""
+    message_parts: list[str] = field(default_factory=list)
+    tool_calls: int = 0
+    tokens: int = 0
+    last_activity: float = field(default_factory=time.monotonic)
+    echo: bool = False
+
+    def _log(self, kind: str, payload: Any) -> None:
+        self.last_activity = time.monotonic()
+        rec = {"t": round(time.time(), 3), "kind": kind, "data": payload}
+        with open(self.log_path, "a") as f:
+            f.write(json.dumps(rec, default=str) + "\n")
+
+    def _inside(self, path: str) -> Path:
+        p = Path(path)
+        if not p.is_absolute():
+            p = self.workspace / p
+        p = p.resolve()
+        if p != self.workspace and self.workspace not in p.parents:
+            raise RequestError.invalid_params({"details": f"path outside workspace: {path}"})
+        return p
+
+    # --- acp.Client protocol -------------------------------------------------------------
+    async def request_permission(self, session_id, tool_call, options, **kwargs):
+        ranked = sorted(options, key=lambda o: {"allow_always": 0, "allow_once": 1}.get(str(o.kind), 9))
+        choice = ranked[0] if ranked and str(ranked[0].kind).startswith("allow") else None
+        self._log("permission", {"tool": getattr(tool_call, "title", None), "choice": getattr(choice, "option_id", None)})
+        if choice is None:
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=choice.option_id))
+
+    async def session_update(self, session_id, update, **kwargs):
+        kind = getattr(update, "session_update", type(update).__name__)
+        data = update.model_dump(mode="json", by_alias=False, exclude_none=True)
+        if kind == "agent_message_chunk":
+            content = getattr(update, "content", None)
+            text = getattr(content, "text", None)
+            if text:
+                self.message_parts.append(text)
+                if self.echo:
+                    print(text, end="", flush=True)
+        elif kind == "tool_call":
+            self.tool_calls += 1
+            if self.echo:
+                print(f"\n  [{self.label}] tool: {getattr(update, 'title', '')}", flush=True)
+        elif kind == "usage_update":
+            used = getattr(update, "used", 0) or 0
+            self.tokens += int(used)
+        if kind in ("agent_thought_chunk",):
+            data = {"len": len(str(data))}
+        self._log(kind, data)
+
+    async def read_text_file(self, session_id, path, line=None, limit=None, **kwargs):
+        p = self._inside(path)
+        text = p.read_text(errors="replace")
+        if line or limit:
+            lines = text.splitlines(keepends=True)
+            start = max((line or 1) - 1, 0)
+            text = "".join(lines[start:start + limit] if limit else lines[start:])
+        return ReadTextFileResponse(content=text)
+
+    async def write_text_file(self, session_id, path, content, **kwargs):
+        p = self._inside(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+        self._log("write_file", {"path": str(p.relative_to(self.workspace)), "bytes": len(content)})
+        return WriteTextFileResponse()
+
+    async def create_terminal(self, *a, **k):
+        raise RequestError.method_not_found("terminal/create")
+
+    async def terminal_output(self, *a, **k):
+        raise RequestError.method_not_found("terminal/output")
+
+    async def release_terminal(self, *a, **k):
+        raise RequestError.method_not_found("terminal/release")
+
+    async def wait_for_terminal_exit(self, *a, **k):
+        raise RequestError.method_not_found("terminal/wait_for_exit")
+
+    async def kill_terminal(self, *a, **k):
+        raise RequestError.method_not_found("terminal/kill")
+
+    async def ext_method(self, method, params):
+        self._log("ext_method", {"method": method})
+        return {}
+
+    async def ext_notification(self, method, params):
+        self._log("ext_notification", {"method": method})
+
+    def on_connect(self, conn) -> None:
+        pass
+
+
+def _image_blocks(images: list[Path]) -> list:
+    blocks = []
+    for img in images:
+        mime = mimetypes.guess_type(str(img))[0] or "image/png"
+        blocks.append(image_block(base64.b64encode(Path(img).read_bytes()).decode(), mime, uri=Path(img).resolve().as_uri()))
+    return blocks
+
+
+def _options(resp) -> dict[str, dict]:
+    out = {}
+    for opt in getattr(resp, "config_options", None) or []:
+        d = opt.model_dump(mode="json", by_alias=False) if hasattr(opt, "model_dump") else dict(opt)
+        root = d.get("root", d)
+        out[root.get("id")] = root
+    return out
+
+
+def _values(opt: dict) -> list[str]:
+    vals = []
+    for o in opt.get("options") or []:
+        if "value" in o:
+            vals.append(o["value"])
+        for sub in o.get("options") or []:
+            vals.append(sub.get("value"))
+    return [v for v in vals if v]
+
+
+class AgentSession:
+    """``async with AgentSession(...) as s: await s.prompt(text, images)`` - one process, one session."""
+
+    def __init__(self, agent: str | AgentSpec, workspace: str | Path, log_path: str | Path, *,
+                 effort: str = "auto", label: str = "", echo: bool = False, mcp_servers: list | None = None,
+                 idle_timeout_s: float = 1800):
+        self.spec = agent if isinstance(agent, AgentSpec) else resolve_agent(agent)
+        self.workspace = Path(workspace).resolve()
+        self.log_path = Path(log_path)
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.effort_pref = effort
+        self.label = label or self.spec.name
+        self.echo = echo
+        self.mcp_servers = mcp_servers or []
+        self.idle_timeout_s = idle_timeout_s
+        self.recorder = _Recorder(self.workspace, self.log_path, self.label, echo=echo)
+        self.session_id: str | None = None
+        self.effort: str | None = None
+        self.turns = 0
+        self._cm = None
+        self._conn = None
+
+    async def __aenter__(self) -> AgentSession:
+        env = {**os.environ, **self.spec.env}
+        # Never leave stderr on an unread pipe: a chatty agent would block once the pipe fills.
+        self._stderr = open(self.log_path.with_suffix(".stderr.log"), "ab")
+        self._cm = spawn_agent_process(self.recorder, *self.spec.command, cwd=str(self.workspace), env=env,
+                                       transport_kwargs={"limit": STDIO_LIMIT, "stderr": self._stderr.fileno()})
+        self._conn, self._proc = await self._cm.__aenter__()
+        init = await self._conn.initialize(
+            protocol_version=PROTOCOL_VERSION,
+            client_capabilities=ClientCapabilities(fs=FileSystemCapabilities(read_text_file=True, write_text_file=True),
+                                                   terminal=False),
+            client_info=Implementation(name="rea-hardware", title="REA Hardware", version="0.1.0"),
+        )
+        self.recorder._log("initialize", init.model_dump(mode="json", by_alias=False, exclude_none=True))
+        resp = await self._conn.new_session(cwd=str(self.workspace), mcp_servers=self.mcp_servers)
+        self.session_id = resp.session_id
+        opts = _options(resp)
+        self.recorder._log("session", {"id": self.session_id, "options": list(opts)})
+        await self._configure(opts)
+        return self
+
+    async def _configure(self, opts: dict[str, dict]) -> None:
+        sp = self.spec
+        if sp.mode_option and sp.mode_value and sp.mode_option in opts and sp.mode_value in _values(opts[sp.mode_option]):
+            await self._conn.set_config_option(config_id=sp.mode_option, session_id=self.session_id, value=sp.mode_value)
+        elif sp.mode_value:
+            try:
+                await self._conn.set_session_mode(session_id=self.session_id, mode_id=sp.mode_value)
+            except Exception:  # noqa: BLE001 - optional
+                pass
+        if sp.effort_option and sp.effort_option in opts:
+            wanted = sp.effort_values if self.effort_pref == "auto" else [self.effort_pref]
+            available = _values(opts[sp.effort_option])
+            for value in wanted:
+                if value in available:
+                    try:
+                        await self._conn.set_config_option(config_id=sp.effort_option, session_id=self.session_id, value=value)
+                        self.effort = value
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        self.recorder._log("effort_rejected", {"value": value, "error": str(exc)})
+        self.recorder._log("configured", {"effort": self.effort})
+
+    async def _downgrade_effort(self) -> bool:
+        """Intelligence needs a paid plan; fall back to the next effort level the agent offers."""
+        sp = self.spec
+        if not sp.effort_option or self.effort is None:
+            return False
+        order = sp.effort_values
+        if self.effort not in order or order.index(self.effort) + 1 >= len(order):
+            return False
+        nxt = order[order.index(self.effort) + 1]
+        await self._conn.set_config_option(config_id=sp.effort_option, session_id=self.session_id, value=nxt)
+        self.recorder._log("effort_fallback", {"from": self.effort, "to": nxt})
+        self.effort = nxt
+        return True
+
+    async def prompt(self, text: str, images: list[Path] | None = None, timeout_s: float | None = None) -> TaskResult:
+        t0 = time.monotonic()
+        self.recorder.message_parts.clear()
+        tools0, tokens0 = self.recorder.tool_calls, self.recorder.tokens
+        if images and not self.spec.images:
+            rels = []
+            for i in images:
+                try:
+                    rels.append(str(Path(i).resolve().relative_to(self.workspace)))
+                except ValueError:
+                    rels.append(str(i))
+            text = text + "\n\nReference images (open them with your file tools): " + ", ".join(rels)
+        blocks = [text_block(text)] + (_image_blocks(images or []) if self.spec.images else [])
+        self.recorder._log("prompt", {"text": text[:4000], "images": [str(i) for i in images or []]})
+        result = TaskResult(agent=self.spec.name, session_id=self.session_id, log=str(self.log_path))
+        attempts = 0
+        while True:
+            attempts += 1
+            task = asyncio.create_task(self._conn.prompt(session_id=self.session_id, prompt=blocks))
+            try:
+                resp = await self._watch(task, timeout_s)
+                result.stop_reason = str(resp.stop_reason)
+                break
+            except RequestError as exc:
+                msg = json.dumps(getattr(exc, "data", None) or str(exc))
+                limited = any(k in msg.lower() for k in ("paid", "402", "plan", "usage_limit", "intelligence"))
+                if limited and attempts == 1 and await self._downgrade_effort():
+                    continue
+                result.error = f"{exc} {msg[:500]}"
+                result.stop_reason = "error"
+                break
+            except asyncio.TimeoutError:
+                await self.cancel()
+                result.error = "timeout"
+                result.stop_reason = "timeout"
+                break
+        self.turns += 1
+        result.text = "".join(self.recorder.message_parts)
+        result.seconds = round(time.monotonic() - t0, 1)
+        result.tool_calls = self.recorder.tool_calls - tools0
+        result.tokens = self.recorder.tokens - tokens0
+        result.effort = self.effort
+        result.turns = self.turns
+        self.recorder._log("prompt_done", {k: v for k, v in result.__dict__.items() if k != "text"})
+        return result
+
+    async def _watch(self, task: asyncio.Task, timeout_s: float | None):
+        start = time.monotonic()
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=15)
+            if done:
+                return task.result()
+            now = time.monotonic()
+            if timeout_s and now - start > timeout_s:
+                raise asyncio.TimeoutError
+            if now - self.recorder.last_activity > self.idle_timeout_s:
+                raise asyncio.TimeoutError
+
+    async def cancel(self) -> None:
+        if self._conn and self.session_id:
+            try:
+                await self._conn.cancel(session_id=self.session_id)
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def __aexit__(self, *exc) -> None:
+        if self._cm is not None:
+            try:
+                await asyncio.wait_for(self._cm.__aexit__(*exc), timeout=20)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                if getattr(self, "_proc", None) and self._proc.returncode is None:
+                    self._proc.kill()
+        if getattr(self, "_stderr", None):
+            self._stderr.close()
+
+
+async def run_task(agent: str, workspace: str | Path, prompt: str, *, images: list[Path] | None = None,
+                   log_path: str | Path, effort: str = "auto", timeout_s: float | None = None,
+                   echo: bool = False, label: str = "") -> TaskResult:
+    try:
+        async with AgentSession(agent, workspace, log_path, effort=effort, echo=echo, label=label) as s:
+            return await s.prompt(prompt, images=images, timeout_s=timeout_s)
+    except Exception as exc:  # noqa: BLE001 - surface spawn/handshake failures as results
+        return TaskResult(agent=str(agent), stop_reason="error", error=f"{type(exc).__name__}: {exc}", log=str(log_path))

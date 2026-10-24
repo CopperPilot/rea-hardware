@@ -1,0 +1,214 @@
+"""Electrical gates: ERC, DRC with schematic parity, rules vs fab profile, board contract, 3D models."""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+
+from .. import kicad
+from . import Context, GateResult, Skip, gate
+
+# DRC/ERC checks that may never be silenced (set to "ignore") without an approved exception.
+PROTECTED_SEVERITIES = {
+    "clearance", "copper_edge_clearance", "hole_clearance", "hole_to_hole", "annular_width",
+    "drill_out_of_range", "track_width", "via_diameter", "unconnected_items", "shorting_items",
+    "items_not_allowed", "courtyards_overlap", "missing_courtyard", "malformed_courtyard",
+    "invalid_outline", "copper_sliver", "solder_mask_bridge", "starved_thermal", "zones_intersect",
+    "silk_overlap", "text_height", "lib_footprint_issues", "footprint_type_mismatch",
+}
+
+
+def _approved_exceptions(ctx: Context) -> set[str]:
+    p = ctx.workspace / "rea" / "approved_exceptions.txt"
+    if not p.exists():
+        return set()
+    return {line.split("#")[0].strip() for line in p.read_text().splitlines() if line.split("#")[0].strip()}
+
+
+@gate("kicad.erc", "electrical", "Schematic ERC: 0 errors")
+def erc_gate(ctx: Context, res: GateResult) -> None:
+    proj = ctx.project()
+    if not proj.sch.exists():
+        raise Skip("no schematic")
+    out = ctx.build / "erc.json"
+    data = kicad.erc(proj, out)
+    res.evidence.append(str(out.relative_to(ctx.workspace)))
+    approved = _approved_exceptions(ctx)
+    errors, warnings = Counter(), Counter()
+    for sheet in data.get("sheets", []):
+        for v in sheet.get("violations", []):
+            kind = v.get("type", "?")
+            where = ", ".join(i.get("description", "") for i in v.get("items", [])[:2])
+            if f"erc:{kind}" in approved:
+                continue
+            if v.get("severity") == "error":
+                errors[kind] += 1
+                if errors[kind] <= 5:
+                    res.error(f"ERC {kind}: {v.get('description', '')}", where)
+            elif v.get("severity") == "warning":
+                warnings[kind] += 1
+                if warnings[kind] <= 3:
+                    res.warn(f"ERC warning {kind}: {v.get('description', '')}", where)
+    res.metrics.update(errors=sum(errors.values()), warnings=sum(warnings.values()),
+                       error_types=dict(errors), warning_types=dict(warnings))
+
+
+@gate("kicad.drc", "electrical", "PCB DRC with schematic parity + zone refill: 0/0/0")
+def drc_gate(ctx: Context, res: GateResult) -> None:
+    proj = ctx.project()
+    if not proj.pcb.exists():
+        raise Skip("no PCB")
+    out = ctx.build / "drc.json"
+    data = kicad.drc(proj, out, parity=True, refill=True)
+    ctx.cache["drc"] = data
+    res.evidence.append(str(out.relative_to(ctx.workspace)))
+    approved = _approved_exceptions(ctx)
+    viol = [v for v in data.get("violations", []) if f"drc:{v.get('type')}" not in approved]
+    errs = [v for v in viol if v.get("severity") == "error"]
+    warns = [v for v in viol if v.get("severity") == "warning"]
+    unconnected = data.get("unconnected_items", [])
+    parity = [p for p in data.get("schematic_parity", []) if f"parity:{p.get('type')}" not in approved]
+    res.metrics.update(
+        errors=len(errs), warnings=len(warns), unconnected=len(unconnected), parity=len(parity),
+        error_types=dict(Counter(v.get("type") for v in errs)),
+        parity_types=dict(Counter(p.get("type") for p in parity)),
+    )
+    for kind, n in Counter(v.get("type") for v in errs).most_common():
+        ex = next(v for v in errs if v.get("type") == kind)
+        where = "; ".join(i.get("description", "") for i in ex.get("items", [])[:2])
+        res.error(f"DRC {kind} x{n}: {ex.get('description', '')}", where)
+    if unconnected:
+        ex = unconnected[0]
+        res.error(f"{len(unconnected)} unconnected items", "; ".join(i.get("description", "") for i in ex.get("items", [])[:2]),
+                  "route every net; FreeRouting then refill zones")
+    for kind, n in Counter(p.get("type") for p in parity).most_common():
+        ex = next(p for p in parity if p.get("type") == kind)
+        where = "; ".join(i.get("description", "") for i in ex.get("items", [])[:2])
+        res.error(f"schematic parity {kind} x{n}: {ex.get('description', '')}", where,
+                  "update PCB from schematic (same footprints, same nets); never edit nets on the PCB only")
+    for kind, n in Counter(v.get("type") for v in warns).most_common(5):
+        res.warn(f"DRC warning {kind} x{n}")
+
+
+def _layer_class(layers: int) -> str:
+    return "two_layer" if layers <= 2 else "multilayer"
+
+
+def _fab_min(fab: dict, key: str, layers: int) -> float | None:
+    v = fab.get("pcb", {}).get(key)
+    if isinstance(v, dict):
+        return v.get(_layer_class(layers))
+    return v
+
+
+@gate("kicad.rules", "electrical", "Project rules are no looser than the fab profile; nothing silenced")
+def rules_gate(ctx: Context, res: GateResult) -> None:
+    proj = ctx.project()
+    rules, severities = kicad.project_rules(proj.pro)
+    fab = ctx.fab()
+    try:
+        layers = ctx.spec().fab.layers
+    except Skip:
+        layers = 2
+    res.metrics["fab"] = fab.get("id")
+    checks = [
+        ("min_clearance", "min_clearance_mm"),
+        ("min_track_width", "min_track_mm"),
+        ("min_via_annular_width", "min_annular_ring_mm"),
+        ("min_through_hole_diameter", "min_pth_drill_mm"),
+        ("min_via_diameter", "min_via_diameter_mm"),
+        ("min_copper_edge_clearance", "min_copper_to_edge_mm"),
+        ("min_hole_to_hole", "min_hole_to_hole_mm"),
+    ]
+    for rule_key, fab_key in checks:
+        fab_min = _fab_min(fab, fab_key, layers)
+        have = rules.get(rule_key)
+        if fab_min is None:
+            continue
+        if have is None:
+            res.warn(f"project rule {rule_key} not set (fab min {fab_min} mm)")
+        elif float(have) + 1e-6 < float(fab_min):
+            res.error(f"project rule {rule_key} = {have} mm is looser than {fab['id']} minimum {fab_min} mm",
+                      proj.pro.name, f"set {rule_key} >= {fab_min} and fix the layout instead")
+    approved = _approved_exceptions(ctx)
+    for key, sev in severities.items():
+        if sev == "ignore" and key in PROTECTED_SEVERITIES and f"severity:{key}" not in approved:
+            res.error(f"DRC check '{key}' is set to ignore", proj.pro.name,
+                      "restore severity to error; fix the design or get an approved exception")
+    # Actual geometry vs fab minimums (rules can be right while copper is not).
+    board = kicad.load_board(proj.pcb)
+    ctx.cache["board"] = board
+    min_track = _fab_min(fab, "min_track_mm", layers) or 0
+    thin = [w for w in board.track_widths if w + 1e-6 < min_track]
+    if thin:
+        res.error(f"{len(thin)} track segments narrower than {min_track} mm (min {min(thin)})")
+    min_drill = fab.get("pcb", {}).get("min_via_drill_mm", 0)
+    small = [d for _, d in board.via_sizes if d + 1e-6 < min_drill]
+    if small:
+        res.error(f"{len(small)} vias with drill below {min_drill} mm")
+    ring = _fab_min(fab, "min_annular_ring_mm", layers) or 0
+    bad_ring = [(s, d) for s, d in board.via_sizes if (s - d) / 2 + 1e-6 < ring]
+    if bad_ring:
+        res.error(f"{len(bad_ring)} vias with annular ring below {ring} mm")
+    res.metrics.update(copper_layers=len(board.copper_layers), tracks=board.tracks, vias=board.vias)
+    if len(board.copper_layers) != layers:
+        res.error(f"board has {len(board.copper_layers)} copper layers; spec says {layers}",
+                  fix="change the stackup or update the spec with a recorded decision")
+
+
+@gate("board.contract", "electrical", "Board outline, holes and user-facing parts match the spec")
+def board_contract(ctx: Context, res: GateResult) -> None:
+    spec = ctx.spec()
+    proj = ctx.project()
+    board = ctx.cache.get("board") or kicad.load_board(proj.pcb)
+    if not board.outline_bbox:
+        res.error("no Edge.Cuts outline")
+        return
+    x0, y0, x1, y1 = board.outline_bbox
+    w, h = x1 - x0, y1 - y0
+    res.metrics.update(width_mm=round(w, 3), height_mm=round(h, 3))
+    if abs(x0) > 0.01 or abs(y0) > 0.01:
+        res.error(f"outline top-left is at ({x0:.2f}, {y0:.2f}); the contract requires (0, 0)",
+                  fix="move the whole board so the outline's top-left corner is at the origin")
+    if abs(w - spec.board.width_mm) > 0.2 or abs(h - spec.board.height_mm) > 0.2:
+        res.error(f"outline {w:.2f}x{h:.2f} mm != spec {spec.board.width_mm}x{spec.board.height_mm} mm")
+    fps = board.by_ref()
+    for p in spec.board.placement:
+        fp = fps.get(p.ref)
+        if not fp:
+            res.error(f"placement {p.ref} ({p.role}) missing from PCB")
+            continue
+        d = math.hypot(fp.x - x0 - p.x_mm, fp.y - y0 - p.y_mm)
+        if d > p.tolerance_mm:
+            res.error(f"{p.ref} ({p.role}) is {d:.2f} mm from its spec position ({p.x_mm}, {p.y_mm}); "
+                      f"found ({fp.x - x0:.2f}, {fp.y - y0:.2f})", p.ref)
+        if fp.side != p.side:
+            res.error(f"{p.ref} ({p.role}) is on {fp.side}; spec says {p.side}", p.ref)
+        if p.rot_deg is not None and abs(((fp.rot - p.rot_deg) + 180) % 360 - 180) > 1:
+            res.warn(f"{p.ref} rotation {fp.rot} != spec {p.rot_deg}", p.ref)
+    holes = [f for f in board.footprints if "mountinghole" in f.lib_id.lower().replace("_", "")]
+    for hspec in spec.board.mounting_holes:
+        near = [f for f in holes if math.hypot(f.x - x0 - hspec.x_mm, f.y - y0 - hspec.y_mm) <= 0.3]
+        if not near:
+            res.error(f"no mounting hole at ({hspec.x_mm}, {hspec.y_mm})")
+
+
+@gate("kicad.models", "electrical", "Every placed footprint has a 3D model on disk")
+def models_gate(ctx: Context, res: GateResult) -> None:
+    proj = ctx.project()
+    board = ctx.cache.get("board") or kicad.load_board(proj.pcb)
+    missing, unresolved = [], []
+    for fp in board.footprints:
+        if fp.dnp or fp.pads == 0 or "board_only" in fp.attrs or "mountinghole" in fp.lib_id.lower().replace("_", ""):
+            continue
+        if not fp.models:
+            missing.append(fp.ref)
+            continue
+        if not any(kicad.resolve_model_path(m, proj.pcb.parent) for m in fp.models):
+            unresolved.append(f"{fp.ref}:{fp.models[0]}")
+    res.metrics.update(footprints=len(board.footprints), missing=len(missing), unresolved=len(unresolved))
+    if missing:
+        res.error(f"{len(missing)} footprints without a 3D model: {missing[:15]}",
+                  fix="assign stock KiCad models or add a project model")
+    if unresolved:
+        res.error(f"{len(unresolved)} 3D model paths do not resolve: {unresolved[:10]}")

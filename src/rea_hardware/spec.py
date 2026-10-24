@@ -1,0 +1,289 @@
+"""The scope contract: ``rea/spec.yaml``.
+
+The spec is written once, in the scope phase, from the input images and prompt. Every later
+phase (electrical, mechanical, sourcing) works against it in parallel, and every gate checks
+the design against it. Coordinates:
+
+* **Board coords** (KiCad PCB editor): origin at the board outline's top-left corner, x right,
+  y down, millimetres. ``board.placement`` uses these.
+* **World / mesh frame** (what ``kicad-cli pcb export stl`` produces): X = x, Y = -y, Z up from
+  the board's bottom face; the front (F.Cu) side faces +Z. Enclosure STLs, purchased-part poses and
+  assembly directions use this frame.
+* **Product front view** (``fidelity.must_match``): origin at the product's front-view top-left,
+  x right, y down, millimetres, as seen in the reference photo.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+SPEC_PATH = Path("rea/spec.yaml")
+
+
+class _M(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class Feature(_M):
+    id: str
+    name: str
+    view: Literal["front", "rear", "left", "right", "top", "bottom", "any"] = "front"
+    kind: str = "other"  # display | button | port | led | sensor | switch | texture | label | fastener | strap | other
+    center_mm: list[float] | None = None
+    size_mm: list[float] | None = None
+    implement: Literal["pcb", "case", "purchased", "pcb+case", "none"] = "case"
+    source: Literal["photo", "prompt", "default", "research"] = "photo"
+    confidence: Literal["high", "medium", "low"] = "medium"
+    notes: str = ""
+
+
+class Envelope(_M):
+    width_mm: float
+    height_mm: float
+    depth_mm: float
+    corner_radius_mm: float = 0.0
+    derivation: str = ""
+    # World-frame position of the product's front-view top-left corner on its front face:
+    # [x, y, z]. Maps fidelity.must_match coordinates onto the 3D assembly.
+    front_origin_world_mm: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+
+
+class Fidelity(_M):
+    must_match: list[Feature]
+    out_of_scope: list[str] = Field(default_factory=list)
+    brand_marks_excluded: list[str] = Field(default_factory=list)
+
+
+class Product(_M):
+    slug: str
+    name: str
+    summary: str
+    category: str = ""
+
+    @field_validator("slug")
+    @classmethod
+    def _slug(cls, v: str) -> str:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,48}", v):
+            raise ValueError("slug must be lowercase kebab-case")
+        return v
+
+
+class Fab(_M):
+    profile: str = "jlcpcb"
+    layers: int = 2
+    thickness_mm: float = 1.6
+    assembly_sides: list[Literal["top", "bottom"]] = Field(default_factory=lambda: ["top"])
+
+
+class Block(_M):
+    id: str
+    purpose: str
+    key_parts: list[str] = Field(default_factory=list)
+    reference: str | None = None
+
+
+class Electrical(_M):
+    mcu: str
+    power: str
+    blocks: list[Block]
+    nets_must_connect: list[list[str]] = Field(default_factory=list)  # [["U1.IO4", "SW1.1"], ...]
+
+
+class Hole(_M):
+    x_mm: float
+    y_mm: float
+    drill_mm: float
+    plated: bool = False
+
+
+class Placement(_M):
+    ref: str
+    role: str
+    side: Literal["top", "bottom"] = "top"
+    x_mm: float
+    y_mm: float
+    rot_deg: float | None = None
+    tolerance_mm: float = 0.5
+    feature: str | None = None
+
+
+class BoardSpec(_M):
+    width_mm: float
+    height_mm: float
+    corner_radius_mm: float = 0.0
+    mounting_holes: list[Hole] = Field(default_factory=list)
+    placement: list[Placement] = Field(default_factory=list)
+    max_component_height_mm: dict[str, float] = Field(default_factory=lambda: {"top": 6.0, "bottom": 6.0})
+    keepouts: list[dict] = Field(default_factory=list)
+
+
+class Part(_M):
+    refs: list[str]
+    role: str
+    mpn: str
+    lcsc: str | None = None
+    footprint: str = ""
+    description: str = ""
+
+
+class Purchased(_M):
+    id: str
+    description: str
+    mpn: str = ""
+    lcsc: str | None = None
+    url: str | None = None
+    datasheet: str | None = None
+    dims_mm: list[float]  # [x, y, z] box in world frame before pose
+    position_mm: list[float]  # world-frame minimum corner when seated
+    connects_to: str | None = None
+    dims_source: str = ""
+
+
+class EnclosurePart(_M):
+    id: str
+    file: str  # e.g. case/out/front_shell.stl
+    role: Literal["shell", "button", "door", "window", "strap", "other"] = "shell"
+    color: str = "#3b3f46"
+    description: str = ""
+
+
+class Enclosure(_M):
+    process: Literal["fdm", "sla", "mjf", "cnc", "injection"] = "fdm"
+    wall_mm: float = 1.6
+    parts: list[EnclosurePart]
+    clearance_floor_mm: float = 0.2
+    pair_floors_mm: dict[str, float] = Field(default_factory=dict)  # "a|b": mm
+
+
+class AssemblyStep(_M):
+    part: str  # "pcba" | enclosure part id | purchased id
+    direction: list[float] = Field(default_factory=lambda: [0.0, 0.0, 1.0])  # travel direction into seat
+    travel_mm: float = 30.0
+    may_touch: list[str] = Field(default_factory=list)  # parts it may rest against when seated
+    note: str = ""
+
+
+class Decision(_M):
+    question: str
+    choice: str
+    reason: str = ""
+
+
+class Spec(_M):
+    schema_version: Literal["rea-hardware/spec/v1"] = "rea-hardware/spec/v1"
+    product: Product
+    inputs: dict = Field(default_factory=dict)
+    envelope: Envelope
+    fidelity: Fidelity
+    fab: Fab = Field(default_factory=Fab)
+    electrical: Electrical
+    board: BoardSpec
+    bom: list[Part] = Field(default_factory=list)
+    purchased: list[Purchased] = Field(default_factory=list)
+    enclosure: Enclosure
+    assembly: list[AssemblyStep]
+    decisions: list[Decision] = Field(default_factory=list)
+
+    def part_ids(self) -> set[str]:
+        return {"pcba"} | {p.id for p in self.enclosure.parts} | {p.id for p in self.purchased}
+
+
+def load_spec(workspace: str | Path) -> Spec:
+    path = Path(workspace) / SPEC_PATH
+    data = yaml.safe_load(path.read_text())
+    return Spec.model_validate(data)
+
+
+def semantic_problems(spec: Spec) -> list[str]:
+    """Checks a schema can't express. Empty list means the spec is usable."""
+    problems: list[str] = []
+    env, b = spec.envelope, spec.board
+    if b.width_mm > env.width_mm or b.height_mm > env.height_mm:
+        problems.append(
+            f"board {b.width_mm}x{b.height_mm} mm does not fit the envelope {env.width_mm}x{env.height_mm} mm"
+        )
+    for p in b.placement:
+        if not (0 <= p.x_mm <= b.width_mm and 0 <= p.y_mm <= b.height_mm):
+            problems.append(f"placement {p.ref} ({p.x_mm},{p.y_mm}) is outside the board")
+    ids = spec.part_ids()
+    seen = set()
+    for step in spec.assembly:
+        if step.part not in ids:
+            problems.append(f"assembly step part '{step.part}' is not pcba/enclosure/purchased")
+        if step.part in seen:
+            problems.append(f"assembly step part '{step.part}' appears twice")
+        seen.add(step.part)
+        for t in step.may_touch:
+            if t not in ids:
+                problems.append(f"assembly step {step.part}: may_touch '{t}' unknown")
+        if abs(sum(c * c for c in step.direction)) < 1e-9:
+            problems.append(f"assembly step {step.part}: zero direction")
+    missing = ids - seen
+    if missing:
+        problems.append(f"parts never assembled: {sorted(missing)}")
+    feature_ids = {f.id for f in spec.fidelity.must_match}
+    for p in b.placement:
+        if p.feature and p.feature not in feature_ids:
+            problems.append(f"placement {p.ref} references unknown feature {p.feature}")
+    if spec.fab.layers not in (1, 2, 4, 6, 8):
+        problems.append(f"unsupported layer count {spec.fab.layers}")
+    for pp in spec.purchased:
+        if len(pp.dims_mm) != 3 or len(pp.position_mm) != 3:
+            problems.append(f"purchased {pp.id}: dims_mm and position_mm must be [x,y,z]")
+        if not pp.dims_source:
+            problems.append(f"purchased {pp.id}: dims_source (datasheet/url) is required")
+    slug_text = f"{spec.product.slug} {spec.product.name}".lower()
+    for mark in spec.fidelity.brand_marks_excluded:
+        if mark and mark.lower() in slug_text:
+            problems.append(f"product name/slug contains excluded brand mark '{mark}'")
+    return problems
+
+
+def validate_file(workspace: str | Path) -> tuple[Spec | None, list[str]]:
+    path = Path(workspace) / SPEC_PATH
+    if not path.exists():
+        return None, [f"{SPEC_PATH} not found"]
+    try:
+        spec = load_spec(workspace)
+    except yaml.YAMLError as exc:
+        return None, [f"YAML error: {exc}"]
+    except ValidationError as exc:
+        return None, [f"{'.'.join(str(x) for x in e['loc'])}: {e['msg']}" for e in exc.errors()]
+    return spec, semantic_problems(spec)
+
+
+def json_schema() -> dict:
+    return Spec.model_json_schema()
+
+
+def field_reference() -> str:
+    """Plain-text field list for prompts and CLI (no JSON-schema syntax)."""
+    import typing
+
+    lines: list[str] = []
+
+    def walk(model, prefix: str, depth: int = 0) -> None:
+        for name, f in model.model_fields.items():
+            ann = f.annotation
+            req = "required" if f.is_required() else "optional"
+            origin = typing.get_origin(ann)
+            args = [a for a in typing.get_args(ann) if a is not type(None)]
+            inner = args[0] if origin in (list, typing.Union) and args else ann
+            if origin is typing.Union and len(args) == 1:
+                inner = args[0]
+            tname = getattr(ann, "__name__", None) or str(ann).replace("typing.", "")
+            lines.append(f"{'  ' * depth}{prefix}{name}: {tname} ({req})")
+            sub = inner if isinstance(inner, type) else None
+            if typing.get_origin(inner) is list:
+                la = typing.get_args(inner)
+                sub = la[0] if la and isinstance(la[0], type) else None
+            if sub is not None and issubclass(sub, BaseModel) and depth < 3:
+                walk(sub, "", depth + 1)
+
+    walk(Spec, "")
+    return "\n".join(lines)

@@ -1,0 +1,38 @@
+# Lion Circuits (India) PCB + PCBA profile. Values from the retro-handheld build's DFM survey;
+# re-verify on https://www.lioncircuits.com before ordering.
+id: lioncircuits
+name: Lion Circuits (PCB + PCBA)
+parts_source: lcsc
+retrieved: 2026-10-23
+sources:
+  pcb: https://www.lioncircuits.com/pcb-capabilities
+  parts: https://www.lioncircuits.com/parts
+pcb:
+  layers_allowed: [1, 2, 4, 6]
+  thickness_mm_options: [0.8, 1.0, 1.2, 1.6, 2.0]
+  min_track_mm: {two_layer: 0.1524, multilayer: 0.1524}
+  min_clearance_mm: {two_layer: 0.1524, multilayer: 0.1524}
+  min_via_drill_mm: 0.30
+  min_via_diameter_mm: 0.60
+  min_pth_drill_mm: 0.30
+  min_npth_drill_mm: 0.50
+  min_annular_ring_mm: {two_layer: 0.152, multilayer: 0.152}
+  min_hole_to_hole_mm: 0.25
+  min_copper_to_edge_mm: 0.30
+  min_silk_line_mm: 0.152
+  min_silk_text_height_mm: 0.8
+  min_solder_mask_bridge_mm: 0.10
+  min_board_mm: [10, 10]
+  max_board_mm: [400, 500]
+assembly:
+  min_board_mm: [50, 100]
+  sides: [top, bottom]
+  bom_columns: ["Designator", "Quantity", "Value", "Footprint", "MPN", "Manufacturer", "LCSC Part #"]
+  cpl_columns: ["Designator", "Mid X", "Mid Y", "Layer", "Rotation"]
+  part_library: [stock, consigned]
+recommended:
+  track_mm: 0.20
+  clearance_mm: 0.20
+  via_drill_mm: 0.30
+  via_diameter_mm: 0.60
+  copper_to_edge_mm: 0.40

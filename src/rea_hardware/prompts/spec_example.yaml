@@ -1,0 +1,58 @@
+# Worked example (a different product on purpose): a desk countdown timer seen in one photo.
+schema_version: rea-hardware/spec/v1
+product: {slug: desk-timer, name: Desk countdown timer, summary: "4-digit LED timer, 2 buttons, buzzer, USB-C powered", category: desk gadget}
+inputs: {images: [inputs/front.jpg], prompt: inputs/prompt.md}
+envelope:
+  width_mm: 80
+  height_mm: 50
+  depth_mm: 22
+  corner_radius_mm: 6
+  derivation: "USB-C port (8.9 mm) spans 0.111 of the width in front.jpg -> 80 mm"
+  front_origin_world_mm: [-5.0, 5.0, 14.0]   # world XYZ of the front-view top-left corner, on the front face
+fidelity:
+  brand_marks_excluded: [acmetime]
+  out_of_scope: [rubber feet texture, printed logo]
+  must_match:
+    - {id: F1, name: 4-digit display window, kind: display, view: front, center_mm: [40, 20], size_mm: [50, 19], implement: pcb+case, source: photo, confidence: high}
+    - {id: F2, name: start button, kind: button, view: front, center_mm: [28, 40], size_mm: [9, 9], implement: pcb+case}
+    - {id: F3, name: reset button, kind: button, view: front, center_mm: [52, 40], size_mm: [9, 9], implement: pcb+case}
+    - {id: F4, name: USB-C port, kind: port, view: bottom, center_mm: [40, 8], size_mm: [9.5, 3.8], implement: pcb+case}
+fab: {profile: jlcpcb, layers: 2, thickness_mm: 1.6, assembly_sides: [top]}
+electrical:
+  mcu: "CH32V003F4U6 (LCSC C5299908)"
+  power: "USB-C 5 V, 5.1k CC pull-downs, AMS1117-3.3 LDO"
+  blocks:
+    - {id: power, purpose: "USB-C input, ESD, 3.3 V LDO", key_parts: [USB-C 16P, AMS1117-3.3], reference: "https://github.com/... (license, rev)"}
+    - {id: mcu, purpose: "MCU, SWD header, reset"}
+    - {id: ui, purpose: "4-digit 7-seg via TM1637, 2 tactile switches, buzzer"}
+  nets_must_connect: [["U2.CLK", "U1.PD4"], ["U2.DIO", "U1.PD5"]]
+board:
+  width_mm: 70
+  height_mm: 40
+  corner_radius_mm: 3
+  mounting_holes: [{x_mm: 3.5, y_mm: 3.5, drill_mm: 2.2}, {x_mm: 66.5, y_mm: 36.5, drill_mm: 2.2}]
+  placement:   # board coords: origin = outline top-left, y down
+    - {ref: DS1, role: display, side: top, x_mm: 35, y_mm: 15, rot_deg: 0, feature: F1, tolerance_mm: 0.5}
+    - {ref: SW1, role: start, side: top, x_mm: 23, y_mm: 35, feature: F2}
+    - {ref: SW2, role: reset, side: top, x_mm: 47, y_mm: 35, feature: F3}
+    - {ref: J1, role: usb_c, side: top, x_mm: 35, y_mm: 38.6, rot_deg: 0, feature: F4}
+  max_component_height_mm: {top: 8.0, bottom: 2.0}
+bom:
+  - {refs: [U1], role: mcu, mpn: CH32V003F4U6, lcsc: C5299908, footprint: "Package_DFN_QFN:QFN-20-1EP_3x3mm_P0.4mm_EP1.65x1.65mm"}
+  - {refs: [J1], role: usb_c, mpn: TYPE-C-31-M-12, lcsc: C165948, footprint: "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12"}
+purchased: []
+enclosure:
+  process: fdm
+  wall_mm: 2.0
+  clearance_floor_mm: 0.2
+  parts:
+    - {id: buttons, file: case/out/buttons.stl, role: button, color: "#d94f2b"}
+    - {id: top_shell, file: case/out/top_shell.stl, role: shell, color: "#e8e4dc"}
+    - {id: bottom_shell, file: case/out/bottom_shell.stl, role: shell, color: "#e8e4dc"}
+assembly:   # order + insertion direction (world frame, the way the part travels into its seat)
+  - {part: bottom_shell, travel_mm: 0}
+  - {part: pcba, direction: [0, 0, -1], travel_mm: 30, may_touch: [bottom_shell]}
+  - {part: buttons, direction: [0, 0, -1], travel_mm: 30, may_touch: [pcba]}
+  - {part: top_shell, direction: [0, 0, -1], travel_mm: 35, may_touch: [bottom_shell, pcba, buttons]}
+decisions:
+  - {question: "Display tech?", choice: "TM1637 4-digit LED module footprint on PCB", reason: "photo shows red 7-segment digits; single-chip driver keeps BOM basic"}

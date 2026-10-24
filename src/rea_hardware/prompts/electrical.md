@@ -1,0 +1,17 @@
+# Phase: ELECTRICAL (schematic + PCB, in parallel with the enclosure agent)
+
+Build the electronics for the product in `rea/spec.yaml` (read it first; it is the contract).
+rea already created the KiCad 10 project `hardware/$slug.kicad_pro/.kicad_sch/.kicad_pcb` with the
+$fab fab rules, the $layers-layer stackup, the board outline at the origin and the mounting holes.
+Do not change rules, stackup, outline or holes. Do not touch `case/` (another agent owns it).
+
+Deliver, in this order:
+1. Schematic: every block in `electrical.blocks`, copied from proven reference circuits. Every placed
+   symbol gets a footprint and an `LCSC` field verified with `$rhw parts check` (in stock). Keep
+   `nets_must_connect`. Check: `$rhw gates . --only kicad.erc,sourcing.bom`.
+2. PCB: update from schematic (same nets/footprints; parity must be clean). Place every
+   `board.placement` part at its exact coordinates/side/rotation first, then the rest, respecting
+   `board.max_component_height_mm`. Route everything (FreeRouting is fine), pour/refill zones.
+   Check: `$rhw gates . --stage electrical` until every gate passes (ERC 0 errors, DRC with schematic
+   parity 0/0/0, rules, board contract, 3D models, sourcing).
+3. Reply with a summary and the final gate output.
