@@ -86,7 +86,7 @@ class Stage:
         parts, self.notes = mech.load_scene(workspace, spec, build, require_pcba=False)
         try:
             pcba = pcba_color_meshes(workspace, build)
-        except kicad.KiCadError:
+        except (kicad.KiCadError, OSError):
             pcba = [(parts["pcba"].mesh, (0.12, 0.43, 0.26))]
         self.actors["pcba"] = [self._add(m, c) for m, c in pcba]
         for pid, p in parts.items():
@@ -224,14 +224,15 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
             d = np.asarray(step.direction, float)
             d = d / (np.linalg.norm(d) or 1)
             travel = max(step.travel_mm, 25.0) if i else 0.0
-            title(f"{i + 1}/{len(steps)}  {step.part.replace('_', ' ')}" + (f" - {step.note}" if step.note else ""))
+            note = (step.note[:70] + "...") if len(step.note) > 73 else step.note
+            title(f"{i + 1}/{len(steps)}  {step.part.replace('_', ' ')}" + (f" - {note}" if note else ""))
             below = d[2] > 0.5  # parts that come in from the back: show from behind
             az = 150.0 if below else az0
             n = int(move_s * fps) if travel else int(0.8 * fps)
             for k in range(n + 1):
                 t = _ease(k / max(n, 1))
                 st.place(step.part, tuple(-d * travel * (1 - t)), True)
-                st.camera(az, 22 if not below else -18, 1.6)
+                st.camera(az, 22 if not below else -18, 1.3)
                 writer.append_data(st.snap())
             installed.append(step.part)
             for _ in range(int(hold_s * fps)):
@@ -239,7 +240,7 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
         title("assembled - collision-checked seated and along every insertion path")
         n = int(orbit_s * fps)
         for k in range(n):
-            st.camera(az0 + 360.0 * k / n, 18 + 8 * math.sin(2 * math.pi * k / n), 1.1)
+            st.camera(az0 + 360.0 * k / n, 18 + 8 * math.sin(2 * math.pi * k / n), 0.95)
             writer.append_data(st.snap())
     finally:
         writer.close()

@@ -4,6 +4,8 @@
   is the only acceptable evidence. Never report something as done or verified without a passing gate.
 - Part lookup (live JLCPCB/LCSC catalog, sorted by stock): `$rhw parts search "<value> <package>"` and
   `$rhw parts check C12345`. Never type an LCSC number from memory.
+- Footprint facts in one call (courtyard, pads, real 3D height above/below board):
+  `$rhw footprint <Lib:Name> [<Lib:Name> ...]`. Do not build throwaway boards to measure parts.
 - Never loosen design rules, silence DRC/ERC checks, edit `tests/`, `rea/tests.lock.json`, `fab/*.yaml`,
   or shrink a purchased part's dimensions to make a check pass. Fix the design. If the spec itself is
   impossible, write the problem to `rea/blockers.md` and stop.
@@ -12,3 +14,22 @@
 - No third-party brand names or logos anywhere (names, silkscreen, case, docs): $brands
 - Be fast: work directly, prefer proven reference circuits and stock KiCad libraries, avoid exploring
   unrelated files. Finish with a short summary of what changed and the final gate output.
+
+## What the gates check (you do not need to read rea_hardware's source; this is the full contract)
+- `spec.valid`: schema + board fits envelope, placements inside the board and tied to feature ids, every
+  part appears exactly once in `assembly`, purchased parts have `dims_source`, >=3 must_match features,
+  every pcb/pcb+case feature has a placement row. `brand.clean`: no excluded brand word in any tracked
+  file outside inputs/ and rea/.
+- `sourcing.bom`: every schematic symbol in the BOM (not H/MH/TP/FID/logos) has an `LCSC` field that exists
+  in the live catalog with stock >= 5x its quantity (min 10).
+- `kicad.erc`: 0 errors. `kicad.drc`: DRC with `--schematic-parity --refill-zones`: 0 errors, 0 unconnected,
+  0 parity issues. `kicad.rules`: project rules >= fab minimums, protected checks not set to ignore, real
+  tracks/vias meet the minimums, copper layer count = spec. `board.contract`: outline WxH at origin, every
+  placement ref within its tolerance and on its side, mounting holes at spec positions. `kicad.models`:
+  every footprint with pads has a 3D model file that resolves.
+- `mech.meshes`: every enclosure part loads, each body watertight, assembled size within max(1 mm, 4%) of
+  the envelope. `mech.openings`: a ray at each display/button/port/switch/sensor/led feature centre reaches
+  2.5 mm inside the product without hitting a shell/door part. `mech.assembly` / `integration.assembly`:
+  every pair of parts either >= clearance floor apart or (if in `may_touch`) overlapping <= 0.10 mm;
+  bodies inside one STL >= floor apart; each part swept along its direction in 0.5 mm steps never hits an
+  already-installed part (except `may_touch` parts in the last 0.3 mm).

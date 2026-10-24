@@ -115,7 +115,7 @@ Run them any time: `rea-hw gates <workspace>` or `make test` inside a generated 
 |---|---|---|
 | `copper-pilot` (default) | `copper-pilot acp` | KiCad-native hosted agent; Intelligence if your plan allows |
 | `claude` | `npx -y @agentclientprotocol/claude-agent-acp` | |
-| `codex` | `npx -y @zed-industries/codex-acp` | |
+| `codex` | `npx -y @agentclientprotocol/codex-acp` | needs `codex login` or `OPENAI_API_KEY` |
 | `gemini` | `npx -y @google/gemini-cli --experimental-acp` | |
 | `cursor` | `cursor-agent acp` | override with `REA_HW_AGENT_CURSOR_CMD` |
 

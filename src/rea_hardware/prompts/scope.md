@@ -10,11 +10,18 @@ will hold them to it, so every number you write becomes a requirement. Do not de
 PCB or case yourself.
 
 ## What to do (aim for ~15 minutes)
-1. Identify the product type and find its real dimensions if you can (web search, or a known-size anchor
-   in the photo: USB-C receptacle 8.9 mm wide, 6 mm tactile switch, a hand). Write the derivation.
+1. Identify the product type and look up its **published dimensions** (web search for the product class or
+   the specific model; spec sheets list W x H x D). Only if none exist, scale from a known-size anchor in the
+   photo (USB-C receptacle 8.9 mm wide, 6 mm tactile switch, a hand). Write the derivation and the source.
+   Then measure each straight-on photo in one step: `$rhw measure inputs/<photo> --width-mm <W>` prints
+   the product outline and every contrasting region (screen, buttons, ports) with centre/size in mm in the
+   front-view frame, and writes an annotated image to `build/rea/` that you can open to map region numbers
+   to features. Use those numbers rather than writing your own image-processing scripts.
 2. **Narrow the scope.** Implement only what reproduces what is visible plus what the request asks.
    Prefer one MCU module, stock KiCad footprints, LCSC basic/in-stock parts, 2 layers unless density
-   truly needs 4. Put everything else in `fidelity.out_of_scope`. List every visible logo/model name in
+   truly needs 4. Put everything else in `fidelity.out_of_scope`. Never put anything that defines the
+   product's silhouette out of scope (a strap, stand, bezel, curved back): model it as an enclosure part
+   (role `strap`/`other`) or a purchased part so the build still looks like the photo. List every visible logo/model name in
    `fidelity.brand_marks_excluded`.
 3. **Measure the photo into `fidelity.must_match`**: one entry per visible opening/control/window/port
    (one per button, not one per cluster), with `center_mm`/`size_mm` in the product front-view frame
@@ -34,7 +41,8 @@ PCB or case yourself.
    The order must be physically possible: things that sit under a shell go in before the shell.
 8. Record defaults you chose for anything ambiguous in `decisions` (nobody will answer questions).
 
-Then run `$rhw gates . --stage scope` and fix until it passes.
+Then run `$rhw gates . --stage scope` and fix until it passes. Do not read rea_hardware's source code;
+everything the gates check is listed below.
 
 ## Format
 Follow this worked example of a *different* product exactly in structure (field list: `$rhw spec-schema`):

@@ -130,3 +130,22 @@ def test_mech_opening_blocked_fails(tmp_path):
     spec["fidelity"]["must_match"][0]["center_mm"] = [8, 8]  # no hole there
     (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
     assert _gate(ws, "mech.openings")["status"] == "FAIL"
+
+
+def test_measure_finds_features_in_mm(tmp_path):
+    from PIL import Image, ImageDraw
+
+    from rea_hardware.measure import measure
+
+    img = Image.new("RGB", (800, 1000), (235, 235, 235))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([100, 100, 700, 900], radius=30, fill=(120, 120, 125))  # 600 px wide body = 60 mm
+    d.rectangle([150, 150, 650, 500], fill=(10, 10, 10))  # screen
+    d.ellipse([500, 650, 580, 730], fill=(20, 20, 20))  # button centre (540, 690) px -> (44, 59) mm
+    path = tmp_path / "front.png"
+    img.save(path)
+    r = measure(path, {"width_mm": 60}, tmp_path)
+    assert abs(r["product_size"][0] - 60) < 0.5 and abs(r["product_size"][1] - 80) < 1.0
+    btn = [g for g in r["regions"] if g["shape"] == "round"]
+    assert btn and abs(btn[0]["center"][0] - 44) < 0.6 and abs(btn[0]["center"][1] - 59) < 0.6
+    assert any(g["shape"] == "rect" and g["size"][0] > 45 for g in r["regions"])

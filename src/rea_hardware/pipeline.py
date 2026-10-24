@@ -47,6 +47,7 @@ class BuildConfig:
     fix_rounds: int = 5
     integrate_rounds: int = 3
     judge: bool = True
+    fidelity_rounds: int = 2
     video: bool = True
     echo: bool = False
     stop_after: str | None = None  # scope | parallel | integration | package
@@ -276,28 +277,57 @@ class Pipeline:
                 self.rec.event(stage, "render_error", error=f"{type(exc).__name__}: {exc}"[:400])
             await asyncio.to_thread(readme.generate, self.ws)
 
-    async def judge(self) -> None:
+    async def _judge_once(self, round_no: int) -> dict:
         stage = "judge"
         renders = [self.ws / "docs" / f"render-{n}.png" for n in ("front", "rear", "iso", "exploded")]
         renders = [p for p in renders if p.exists()]
-        if not renders:
+        spec = load_spec(self.ws)
+        feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in spec.fidelity.must_match)
+        inputs = self.inputs()
+        # A fresh session each round: the judge never sees its own earlier verdicts.
+        async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws, self.run_dir / f"judge-{round_no}.jsonl",
+                                effort=self.cfg.effort, label="judge") as sess:
+            text = _render("judge", **self.kw(n_inputs=len(inputs), features=feats)).split("## Ground rules")[0]
+            r = await sess.prompt(text, images=inputs + renders)
+        self.rec.agent_result(stage, r)
+        rep = await self.gates(None, ["fidelity.judge"])
+        self.rec.gate_round(stage, rep)
+        try:
+            data = json.loads((self.ws / "rea" / "fidelity.json").read_text())
+        except Exception:  # noqa: BLE001
+            data = {}
+        self.rec.stage(stage).setdefault("scores", []).append(data.get("overall_score"))
+        self.rec.stage(stage)["score"] = data.get("overall_score")
+        return {"report": rep, "data": data}
+
+    async def judge(self) -> None:
+        from . import render
+
+        stage = "judge"
+        if not (self.ws / "docs" / "render-front.png").exists():
             self.rec.event(stage, "skipped", reason="no renders")
             return
         with self.rec.timed(stage):
-            spec = load_spec(self.ws)
-            feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in spec.fidelity.must_match)
-            inputs = self.inputs()
-            sess = await self.session(self.cfg.judge_agent or self.cfg.agent, "judge")
-            r = await sess.prompt(_render("judge", **self.kw(n_inputs=len(inputs), features=feats)).split("## Ground rules")[0],
-                                  images=inputs + renders)
-            self.rec.agent_result(stage, r)
-            rep = await self.gates(None, ["fidelity.judge"])
-            self.rec.gate_round(stage, rep)
-            self.rec.stage(stage)["verdict"] = rep["verdict"]
-            try:
-                self.rec.stage(stage)["score"] = json.loads((self.ws / "rea" / "fidelity.json").read_text()).get("overall_score")
-            except Exception:  # noqa: BLE001
-                pass
+            res = await self._judge_once(1)
+            for k in range(self.cfg.fidelity_rounds):
+                if res["report"]["verdict"] == "PASS" or not self.sessions.get("mechanical"):
+                    break
+                diffs = "\n".join(f"- {d}" for d in res["data"].get("top_differences", []))
+                bad = "\n".join(f"- {f.get('id')}: {f.get('verdict')} - {f.get('note', '')}"
+                                 for f in res["data"].get("features", []) if f.get("verdict") in ("wrong", "missing", "approximate"))
+                msg = (f"An independent reviewer compared renders of your enclosure with the input photos and scored it "
+                       f"{res['data'].get('overall_score')}/10 (form {res['data'].get('form_score')}). Improve the enclosure so it "
+                       f"looks like the photos. Keep every gate passing (`{self.rhw} gates . --stage mechanical` and "
+                       f"`--only integration.assembly`). Most important differences:\n{diffs}\n\nFeature notes:\n{bad}")
+                r = await self.sessions["mechanical"].prompt(msg)
+                self.rec.agent_result(stage, r)
+                rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly"])
+                self.rec.gate_round(stage, rep)
+                await asyncio.to_thread(render.stills, self.ws)
+                if self.cfg.video:
+                    await asyncio.to_thread(render.build_video, self.ws)
+                res = await self._judge_once(k + 2)
+            self.rec.stage(stage)["verdict"] = res["report"]["verdict"]
 
     async def final(self) -> dict:
         from . import readme
@@ -365,10 +395,14 @@ def build(cfg: BuildConfig) -> dict:
 
 def load_example(name_or_path: str) -> tuple[list[Path], str, dict]:
     """examples/<name>/{inputs/*, prompt.md, example.yaml} -> (images, prompt, meta)."""
-    p = Path(name_or_path)
+    p = Path(name_or_path).expanduser()
     if not p.exists():
-        root = Path(__file__).resolve().parents[2] / "examples" / name_or_path
-        p = root
+        for root in (Path.cwd() / "examples", Path(__file__).resolve().parents[2] / "examples"):
+            if (root / name_or_path).exists():
+                p = root / name_or_path
+                break
+        else:
+            raise FileNotFoundError(f"example '{name_or_path}' not found (pass a path to an examples/<name> dir)")
     meta = yaml.safe_load((p / "example.yaml").read_text()) if (p / "example.yaml").exists() else {}
     images_dir = Path(meta.get("images_dir", p / "inputs")).expanduser()
     if not images_dir.is_absolute():

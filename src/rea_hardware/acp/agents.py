@@ -45,7 +45,7 @@ AGENTS: dict[str, AgentSpec] = {
     ),
     "codex": AgentSpec(
         name="codex",
-        command=["npx", "-y", "@zed-industries/codex-acp"],
+        command=["npx", "-y", "@agentclientprotocol/codex-acp"],
         description="OpenAI Codex over ACP (needs Node and a Codex login).",
     ),
     "gemini": AgentSpec(

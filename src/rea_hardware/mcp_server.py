@@ -144,6 +144,25 @@ def hw_parts_check(codes: list[str]) -> list[dict]:
 
 
 @mcp.tool()
+def hw_measure(image: str, width_mm: float = 0.0, height_mm: float = 0.0, out_dir: str = "") -> dict:
+    """Measure a straight-on product photo: outline plus every contrasting region (screen, buttons, ports) with
+    centre/size in the front-view frame, in mm when one real dimension is given. Writes an annotated image."""
+    from .measure import measure
+
+    known = {"width_mm": width_mm} if width_mm else ({"height_mm": height_mm} if height_mm else None)
+    return measure(Path(image).expanduser(), known, Path(out_dir).expanduser() if out_dir else Path(image).expanduser().parent)
+
+
+@mcp.tool()
+def hw_footprint_info(lib_ids: list[str]) -> list[dict]:
+    """Courtyard size, pad count and real 3D height above/below the board for stock KiCad footprints
+    (e.g. 'Button_Switch_SMD:SW_SPST_PTS645Sx43SMTR92'), from one kicad-cli export."""
+    from .footprints import info
+
+    return info(lib_ids)
+
+
+@mcp.tool()
 def hw_spec_schema() -> dict:
     """JSON schema of rea/spec.yaml, the scope contract every phase builds against."""
     from .spec import json_schema

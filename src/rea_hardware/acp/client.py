@@ -208,7 +208,25 @@ class AgentSession:
             client_info=Implementation(name="rea-hardware", title="REA Hardware", version="0.1.0"),
         )
         self.recorder._log("initialize", init.model_dump(mode="json", by_alias=False, exclude_none=True))
-        resp = await self._conn.new_session(cwd=str(self.workspace), mcp_servers=self.mcp_servers)
+        try:
+            resp = await self._conn.new_session(cwd=str(self.workspace), mcp_servers=self.mcp_servers)
+        except RequestError as exc:
+            if "auth" not in str(exc).lower():
+                raise
+            # Try each advertised non-interactive auth method (API keys from the environment, cached logins).
+            methods = [m for m in (getattr(init, "auth_methods", None) or [])
+                       if "terminal" not in str(getattr(m, "type", "") or "").lower()]
+            for m in methods:
+                try:
+                    await self._conn.authenticate(method_id=m.id)
+                    break
+                except RequestError:
+                    continue
+            else:
+                raise RequestError.invalid_request({"details": (
+                    f"{self.spec.name} needs a login: run its CLI login once (e.g. `{self.spec.command[-1]}` docs) "
+                    f"or set its API key env var. Advertised methods: {[getattr(m, 'id', '?') for m in getattr(init, 'auth_methods', None) or []]}")}) from exc
+            resp = await self._conn.new_session(cwd=str(self.workspace), mcp_servers=self.mcp_servers)
         self.session_id = resp.session_id
         opts = _options(resp)
         self.recorder._log("session", {"id": self.session_id, "options": list(opts)})

@@ -76,7 +76,7 @@ def load_scene(workspace: Path, spec: Spec, build: Path, require_pcba: bool = Fa
         mesh = _as_mesh(trimesh.load(path, force="mesh"))
         parts["pcba"] = ScenePart("pcba", "pcba", mesh, "pcba", "#1f6f43")
         notes.append(f"PCBA from KiCad export {path.name}{' (fresh)' if fresh else ' (cached)'}")
-    except kicad.KiCadError as exc:
+    except (kicad.KiCadError, OSError) as exc:
         if require_pcba:
             raise
         parts["pcba"] = ScenePart("pcba", "pcba", _proxy_board(spec), "pcba", "#1f6f43", proxy=True)

@@ -206,6 +206,21 @@ def cmd_measure(a) -> int:
     return 0
 
 
+def cmd_footprint(a) -> int:
+    from .footprints import info
+
+    for r in info(a.lib_ids, heights=not a.no_height):
+        if a.json:
+            print(json.dumps(r))
+        elif not r.get("found"):
+            print(f"{r['footprint']}: NOT FOUND in the stock KiCad libraries")
+        else:
+            print(f"{r['footprint']}: pads={r['pads']} courtyard={r['courtyard_mm']} mm "
+                  f"height={r.get('height_above_board_mm', '?')} mm below={r.get('below_board_mm', '?')} mm "
+                  f"model_xy={r.get('model_bbox_xy_mm')} {'SMD' if r['smd'] else 'THT/other'}")
+    return 0
+
+
 def cmd_agents(a) -> int:
     from .acp import AGENTS
 
@@ -310,6 +325,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--out", help="directory for annotated images (default build/rea)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_measure)
+
+    s = sub.add_parser("footprint", help="courtyard, pads and real 3D height of stock KiCad footprints")
+    s.add_argument("lib_ids", nargs="+", help="e.g. Button_Switch_SMD:SW_SPST_PTS645Sx43SMTR92")
+    s.add_argument("--no-height", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_footprint)
 
     s = sub.add_parser("agents", help="list ACP agents")
     s.set_defaults(fn=cmd_agents)

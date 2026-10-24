@@ -199,6 +199,16 @@ def load_spec(workspace: str | Path) -> Spec:
     return Spec.model_validate(data)
 
 
+# Ordinary words that make poor brand filters (they appear in normal engineering text). Use the distinctive
+# form instead ("acme pixel", not "pixel").
+COMMON_WORDS = {
+    "pixel", "pro", "max", "mini", "plus", "air", "one", "go", "band", "watch", "pad", "phone", "pocket", "boy",
+    "game", "play", "station", "switch", "touch", "smart", "fit", "pulse", "beat", "core", "edge", "note", "ultra",
+    "lite", "neo", "x", "s", "classic", "retro", "micro", "nano", "deck", "box", "pen", "ring", "strap", "clip",
+    "sense", "active", "sport", "charge", "flex", "spark", "wave", "zero", "prime", "studio", "home", "light",
+}
+
+
 def semantic_problems(spec: Spec) -> list[str]:
     """Checks a schema can't express. Empty list means the spec is usable."""
     problems: list[str] = []
@@ -237,6 +247,10 @@ def semantic_problems(spec: Spec) -> list[str]:
             problems.append(f"purchased {pp.id}: dims_mm and position_mm must be [x,y,z]")
         if not pp.dims_source:
             problems.append(f"purchased {pp.id}: dims_source (datasheet/url) is required")
+    for mark in spec.fidelity.brand_marks_excluded:
+        if mark.strip().lower() in COMMON_WORDS:
+            problems.append(f"brand_marks_excluded entry '{mark}' is an ordinary word; list the distinctive form "
+                            "(e.g. the full product or company name) so normal text does not trip brand.clean")
     slug_text = f"{spec.product.slug} {spec.product.name}".lower()
     for mark in spec.fidelity.brand_marks_excluded:
         if mark and mark.lower() in slug_text:

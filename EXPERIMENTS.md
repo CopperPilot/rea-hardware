@@ -52,3 +52,54 @@ These came from probing copper-pilot over ACP (about 30 s per probe) before spen
    - every part missing an LCSC number;
    - Start/Select bores 1.5–2 mm off their switches;
    - a battery door never placed in its seat.
+
+## Iteration 1: baseline (pipeline v1, tag `pipeline-v1`)
+
+copper-pilot (Intelligence) for every role. Both products were built in parallel from a frozen install
+(`runs/.venv-v1`), with no human input.
+
+| | retro-handheld | smart-band |
+|---|---|---|
+| Verdict | **15 pass, 1 warn, 1 fail** (`brand.clean` false positive) | **17/17 PASS**, pytest 17/17 |
+| Total wall clock | 61.3 min | 56.3 min |
+| Scope | 31.0 min, PASS on first turn (55 tool calls) | 29.6 min, PASS first turn (49 tool calls) |
+| Electrical (parallel) | 27.9 min, PASS first turn: ERC 0, DRC+parity 0/0/0, 2 layers, 370 tracks, 15 in-stock LCSC parts | 24.5 min, PASS first turn: 286 tracks, 18 in-stock parts |
+| Mechanical (parallel) | 8.5 min, PASS first turn | 13.2 min, PASS first turn |
+| Integration (real KiCad PCBA) | PASS, no fix round (7 s) | PASS, no fix round (3 s) |
+| Package (fab, renders, 17 s video) | 17 s | 15 s |
+| Judge | 8/10 | 8/10 |
+| Agent turns / tool calls | 4 / 175 | 4 / 179 |
+
+For comparison, the hand-steered build of the same handheld photos took about 1.5 days of sessions and
+three rounds of human pushback, and shipped 41 parity conflicts.
+
+**What the data says**
+- The parallel split works. Mechanical finished well inside the electrical window, and integration
+  needed no fix round on either product. The scope contract (placement + `max_component_height_mm`) was
+  enough to build the enclosure before the board existed.
+- **Scope is the long pole: ~30 min, half of the wall clock.** The transcripts show why:
+  - ad-hoc numpy/scipy measurement of the photos (about 10 scripts);
+  - reading rea_hardware's source to learn the gates;
+  - building throwaway KiCad boards to learn footprint heights.
+- The handheld fail was a gate design flaw: the scope agent banned the ordinary word "pixel", and the
+  README quoted the derivation "1:1 pixel aspect ratio".
+- The judge is too lenient. It gave the band 8/10 although the band is a blocky 34x44x13.5 mm box with
+  no strap; the real product class is about 35x24x11 mm. The judge mainly graded the features the scope
+  agent chose for itself. Same-agent self-grading bias.
+- The handheld front matches the photo closely: every button centre within ~0.5 mm of the hand-placed
+  reference board. Measurement wasn't the problem, only its cost.
+- I checked the clean integration with cross-sections (`/tmp/hh_section.png` method): buttons sit 0.25 mm
+  above their switch actuators, the LCD 0.3 mm above the tallest part under it, and the battery has
+  1.5 mm to the board. The gate result is physically credible.
+
+## Iteration 2: changes (pipeline v2)
+
+| Change | Targets | Hypothesis |
+|---|---|---|
+| `rea-hw measure`: outline + feature blobs in mm from one known size, annotated image | scope time | replaces ~10 ad-hoc scripts; tested to <0.6 mm on the handheld photo |
+| `rea-hw footprint`: courtyard + real 3D height of any stock footprint in one call | scope/mech time | replaces throwaway-board exports |
+| Gate contract summarised in the prompt; "do not read rea_hardware source" | scope time | removes source spelunking |
+| Scope must look up published dimensions; silhouette-defining parts (straps) stay in scope | fidelity (band) | fixes the 34x44 box |
+| `spec.valid` rejects ordinary words as brand marks | handheld T1 | removes the false positive |
+| Judge scores form (silhouette/proportions) separately, overall = min; fresh session each round; failing verdicts go back to the mechanical agent (up to 2 rounds) | T3 honesty and fidelity | stricter scores, then real fixes |
+| Video framing tighter; long step notes truncated | presentation | - |
