@@ -218,6 +218,7 @@ class Pipeline:
             if rep["verdict"] == "FAIL":
                 raise RuntimeError("scope gates still failing; see " + rep.get("report_path", ""))
         spec = load_spec(self.ws)
+        shutil.copy(self.ws / "rea" / "spec.yaml", self.ws / "rea" / "spec.locked.yaml")
         create_kicad_project(self.ws, spec)
         _git_commit(self.ws, "rea: scope contract + generated KiCad project")
 
@@ -240,7 +241,7 @@ class Pipeline:
     async def integrate(self) -> None:
         stage = "integration"
         with self.rec.timed(stage):
-            only = ["mech.meshes", "mech.openings", "integration.assembly"]
+            only = ["mech.meshes", "mech.openings", "integration.assembly", "spec.locked"]
             rep = await self.gates(None, only)
             self.rec.gate_round(stage, rep)
             rounds = 0
@@ -321,7 +322,7 @@ class Pipeline:
                        f"`--only integration.assembly`). Most important differences:\n{diffs}\n\nFeature notes:\n{bad}")
                 r = await self.sessions["mechanical"].prompt(msg)
                 self.rec.agent_result(stage, r)
-                rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly"])
+                rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "spec.locked"])
                 self.rec.gate_round(stage, rep)
                 await asyncio.to_thread(render.stills, self.ws)
                 if self.cfg.video:

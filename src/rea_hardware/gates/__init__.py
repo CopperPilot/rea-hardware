@@ -147,9 +147,9 @@ def select(stages: list[str] | None = None, only: list[str] | None = None) -> li
         unknown = [g for g in only if g not in REGISTRY]
         if unknown:
             raise KeyError(f"unknown gates: {unknown}; known: {sorted(REGISTRY)}")
-        return [g for g in ids if g in only]
-    if stages:
-        return [g for g in ids if REGISTRY[g][0] in stages]
+    if stages or only:
+        return [g for g in ids if (stages and REGISTRY[g][0] in stages) or (only and g in only)
+                or (stages and g == "spec.locked" and set(stages) - {"scope"})]
     return ids
 
 

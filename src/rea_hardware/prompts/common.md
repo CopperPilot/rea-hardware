@@ -7,7 +7,9 @@
 - Footprint facts in one call (courtyard, pads, real 3D height above/below board):
   `$rhw footprint <Lib:Name> [<Lib:Name> ...]`. Do not build throwaway boards to measure parts.
 - Never loosen design rules, silence DRC/ERC checks, edit `tests/`, `rea/tests.lock.json`, `fab/*.yaml`,
-  or shrink a purchased part's dimensions to make a check pass. Fix the design. If the spec itself is
+  or shrink a purchased part's dimensions to make a check pass. `rea/spec.yaml` is locked after scope
+  (`spec.locked` gate): product, features, fab, electrical, board, bom and purchased never change;
+  envelope/enclosure/assembly may change only with a one-line reason per field in `rea/spec_changes.yaml`. Fix the design. If the spec itself is
   impossible, write the problem to `rea/blockers.md` and stop.
 - Edit KiCad files with KiCad-aware tools (your KiCad tools, kicad-cli, the pcbnew Python API, or a real
   s-expression library). No regex surgery on .kicad_* files.

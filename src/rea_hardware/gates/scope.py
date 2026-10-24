@@ -92,3 +92,47 @@ def brand_clean(ctx: Context, res: GateResult) -> None:
                 hits += 1
                 res.error(f"brand mark '{mark}' appears in {rel}", str(rel), "replace with a generic description")
     res.metrics["hits"] = hits
+
+
+# Paths of the spec that no later phase may change: they are what the photos and the electrical design
+# were measured/built against. Everything else may change only with a reason in rea/spec_changes.yaml.
+PROTECTED = ("product", "fidelity.must_match", "fab", "electrical", "board", "bom", "purchased")
+
+
+def _flatten(d, prefix=""):
+    out = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            out.update(_flatten(v, f"{prefix}.{k}" if prefix else str(k)))
+    elif isinstance(d, list):
+        for i, v in enumerate(d):
+            key = v.get("id") or v.get("ref") or v.get("part") or str(i) if isinstance(v, dict) else str(i)
+            out.update(_flatten(v, f"{prefix}[{key}]"))
+    else:
+        out[prefix] = d
+    return out
+
+
+@gate("spec.locked", "scope", "Scope contract unchanged since scope (or changes justified)")
+def spec_locked(ctx: Context, res: GateResult) -> None:
+    import yaml
+
+    locked = ctx.workspace / "rea" / "spec.locked.yaml"
+    if not locked.exists():
+        raise Skip("spec not locked yet (locked when the scope phase passes)")
+    before = _flatten(yaml.safe_load(locked.read_text()))
+    after = _flatten(yaml.safe_load((ctx.workspace / "rea" / "spec.yaml").read_text()))
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k)
+                     and not k.endswith(("description", "derivation", "notes", "note", "color")))
+    reasons_p = ctx.workspace / "rea" / "spec_changes.yaml"
+    reasons = yaml.safe_load(reasons_p.read_text()) if reasons_p.exists() else {}
+    reasons = reasons or {}
+    res.metrics["changed_keys"] = len(changed)
+    for k in changed:
+        top = k.split("[")[0]
+        if any(top == p or top.startswith(p + ".") or k.startswith(p) for p in PROTECTED):
+            res.error(f"protected spec field changed after scope: {k}: {before.get(k)!r} -> {after.get(k)!r}", k,
+                      "restore it; the photos/PCB were built against it. If it is truly impossible, write rea/blockers.md")
+        elif not any(k.startswith(str(r)) for r in reasons):
+            res.error(f"spec field changed without a reason: {k}", k,
+                      "add `<field>: <why>` to rea/spec_changes.yaml, or restore the value")
