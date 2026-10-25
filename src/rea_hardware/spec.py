@@ -156,7 +156,7 @@ class Part(_M):
 class PartConnector(_M):
     """A connector on a bought part (a keyboard module's FPC tail, a display's eDP socket, a battery lead's plug)."""
     id: str  # e.g. "fpc_tail", "edp", "lead"
-    at_mm: list[float]  # world frame (closed pose): where the mating cable or connector meets it
+    at_mm: list[float]  # where the mating cable/connector meets it: world point, or offset from the part's position_mm
     pins: int
     pitch_mm: float = 0.0  # 0 for wire leads
     kind: str = ""  # e.g. "FPC tail, 0.5 mm, contacts down", "JST-SH 3-pin plug on 50 mm lead", "eDP 40-pin socket"
@@ -409,6 +409,14 @@ def semantic_problems(spec: Spec) -> list[str]:
                                 f"(declare it in purchased[].connectors)")
         if c.pins < 1 or (c.length_mm <= 0 and c.kind != "direct"):
             problems.append(f"cable {c.id}: pins and length_mm must be positive")
+    from . import mech as _mech
+
+    for pp in spec.purchased:
+        for k in pp.connectors:
+            if len(k.at_mm) == 3 and len(pp.position_mm) == 3 and len(pp.dims_mm) == 3:
+                if _mech.connector_world(pp, k)[0] is None:
+                    problems.append(f"{pp.id}.{k.id} at_mm {k.at_mm} is not on the part (world point, or offset from "
+                                    f"position_mm {pp.position_mm}, within its {pp.dims_mm} box)")
     up, front = spec.view.up, spec.view.front
     dot = sum(a * b for a, b in zip(up, front, strict=False))
     if len(up) != 3 or len(front) != 3 or not any(up) or not any(front) or abs(dot) > 1e-6:

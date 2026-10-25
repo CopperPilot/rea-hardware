@@ -324,7 +324,29 @@ class Connectors:
         k = next((c for c in pp.connectors if c.id == end.connector), None)
         if k is None:
             raise LookupError(f"{end.part} has no connector {end.connector}")
-        return np.asarray(k.at_mm, float), {"pins": k.pins, "pitch_mm": k.pitch_mm, "kind": k.kind}
+        pt, frame = connector_world(pp, k)
+        if pt is None:
+            raise LookupError(f"{end.part}.{end.connector} at {k.at_mm} is not on the part (neither as a world point nor "
+                              f"as an offset from position_mm {pp.position_mm}, box {pp.dims_mm})")
+        return pt, {"pins": k.pins, "pitch_mm": k.pitch_mm, "kind": k.kind, "frame": frame}
+
+
+def connector_world(pp, k, slack: float = 3.0):
+    """A bought part's connector point in the world frame. ``at_mm`` is accepted as a world point or as an offset
+    from the part's ``position_mm`` (both readings are natural); whichever lies on the part's box wins.
+    Returns (point or None, "world" | "local")."""
+    lo = np.asarray(pp.position_mm, float)
+    hi = lo + np.asarray(pp.dims_mm, float)
+    w = np.asarray(k.at_mm, float)
+
+    def on_box(p):
+        return bool(np.all(p >= lo - slack) and np.all(p <= hi + slack))
+
+    if on_box(w):
+        return w, "world"
+    if on_box(lo + w):
+        return lo + w, "local"
+    return None, ""
 
 
 def cable_points(conns: Connectors, spec: Spec, cable, fraction: float = 0.0) -> np.ndarray:

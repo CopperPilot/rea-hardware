@@ -254,10 +254,12 @@ def test_cable_across_hinge_needs_length_open():
     """A connector on the lid moves with it: the route is longer open than closed."""
     spec = SimpleNamespace(
         articulations=[SimpleNamespace(id="lid", parts=["panel"], pivot_mm=[0, 0, 0], axis=[-1, 0, 0], open_deg=110)],
-        purchased=[SimpleNamespace(id="panel", connectors=[SimpleNamespace(id="edp", at_mm=[0, -20, 2], pins=40,
-                                                                           pitch_mm=0.5, kind="")]),
-                   SimpleNamespace(id="board", connectors=[SimpleNamespace(id="j", at_mm=[0, -20, -2], pins=40,
-                                                                           pitch_mm=0.5, kind="")])])
+        purchased=[SimpleNamespace(id="panel", position_mm=[-5, -25, 1], dims_mm=[10, 10, 2],
+                                   connectors=[SimpleNamespace(id="edp", at_mm=[0, -20, 2], pins=40, pitch_mm=0.5,
+                                                               kind="")]),
+                   SimpleNamespace(id="board", position_mm=[-5, -25, -3], dims_mm=[10, 10, 2],
+                                   connectors=[SimpleNamespace(id="j", at_mm=[0, -20, -2], pins=40, pitch_mm=0.5,
+                                                               kind="")])])
     cable = SimpleNamespace(a=SimpleNamespace(part="board", connector="j"),
                             b=SimpleNamespace(part="panel", connector="edp"), route=[])
     conns = mech.Connectors(Path("."), spec)
@@ -486,3 +488,13 @@ def test_rotating_control_must_be_free_to_turn():
             element_axis=[1, 0, 0], travel_mm=0.3, range_mm=0)
     r = mech.check_actuator(Path("."), spec, parts, act, Path("."), target_mesh=shaft)
     assert any("cannot turn" in p for p in r.problems), r.problems
+
+
+def test_bought_connector_point_accepts_world_or_part_local():
+    from types import SimpleNamespace as N
+
+    pp = N(position_mm=[100, -50, 0], dims_mm=[20, 10, 3])
+    assert mech.connector_world(pp, N(at_mm=[110, -45, 3]))[1] == "world"
+    pt, frame = mech.connector_world(pp, N(at_mm=[10, 5, 3]))
+    assert frame == "local" and np.allclose(pt, [110, -45, 3])
+    assert mech.connector_world(pp, N(at_mm=[500, 500, 0]))[0] is None
