@@ -337,10 +337,12 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
             st.place(pid, visible=False)
         for c in spec.cables:
             st.cable(c.id, 1.0)
-        st.camera(25, 55, 1.0)
-        p = out_dir / "render-inside.png"
-        st.snap(p)
-        paths.append(p)
+        # From above and from below: boards often sit under a big bought part (a laptop keyboard module).
+        for name, el in (("inside", 55), ("inside-under", -55)):
+            st.camera(25, el, 1.0)
+            p = out_dir / f"render-{name}.png"
+            st.snap(p)
+            paths.append(p)
         for pid in shells:
             st.place(pid, visible=True)
         for cid in list(st.cable_actors):

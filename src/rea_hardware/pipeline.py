@@ -417,7 +417,7 @@ class Pipeline:
     async def _judge_once(self, round_no: int) -> dict:
         stage = "judge"
         renders = [self.ws / "docs" / f"render-{n}.png"
-                   for n in ("front", "rear", "iso", "exploded", "left", "right", "inside", "actuators")]
+                   for n in ("front", "rear", "iso", "exploded", "left", "right", "inside", "inside-under", "actuators")]
         renders = [r for r in renders if r.exists()]
         spec = load_spec(self.ws)
         feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in spec.fidelity.must_match)
@@ -646,7 +646,7 @@ class Pipeline:
     async def _system_judge(self, sys_) -> None:
         stage = "judge"
         renders = [self.ws / "docs" / f"render-{n}.png"
-                   for n in ("front", "rear", "iso", "exploded", "left", "right", "inside", "actuators")]
+                   for n in ("front", "rear", "iso", "exploded", "left", "right", "inside", "inside-under", "actuators")]
         renders = [r for r in renders if r.exists()]
         with self.rec.timed(stage):
             inputs = self.inputs()
