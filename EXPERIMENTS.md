@@ -9,7 +9,7 @@ the pipeline does not overfit one of them.
 
 | Product | Runs | Best run so far | Gates | Fidelity (strict judge) | Wall clock | Open issues |
 |---|---|---|---|---|---|---|
-| retro-handheld | i1–i6 | i6 (v7) | all pass | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
+| retro-handheld | i1–i6 | i6 (v7) | all pass at the time; **fails v20 `integration.rf`** (external-antenna ESP32 with no antenna) | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
 | rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; **i4 (v15) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
@@ -686,3 +686,26 @@ The final verdict is FAIL: 24 pass, 1 warn, 2 fail.
 
 The judge's 8/10 rates look and features; the review and gates rate whether it works. The record must carry
 both. Laptop i4 (v19) gets 2 review rounds per board and per-board P0 routing through the judge revision.
+
+## 2026-10-25 - radios (queued for v20)
+
+The watch i7 review found that its ESP32 antenna sits inside a CNC aluminium case. Generalizing that into
+`integration.rf` found a worse, systematic fault in earlier "passing" builds:
+- **retro-handheld i6** (ESP32-WROOM-32UE), **smart-band i6** and **watch i4** (ESP32-C3-WROOM-02U) all use
+  *external-antenna* modules with **no antenna anywhere** (no u.FL lead, no bought antenna, no chip antenna).
+  Their radios would barely work. Neither the judge nor any gate noticed.
+
+| Change | Why |
+|---|---|
+| `integration.rf` reads the **real KiCad footprints** (value, lib id, MPN/LCSC fields) and the bought modules, not the locked spec BOM; watch i7's agent had changed the module on the board without changing the spec | the spec can lag the board |
+| An on-part antenna (WROOM/MINI/nRF/NINA/BGM modules, a CM5/CM4) must not be sealed in metal: rays from the antenna in all 6 axis directions must not all hit a metal part first (material, or the CNC/sheet-metal default) | RF window |
+| An external-antenna module (`U`/`UE`/IPEX) needs an antenna (an `ANT` part, a u.FL/IPEX connector, or a bought antenna) | "it will barely work" |
+| Scope rule 7c | |
+
+Results: handheld i6, band i6 and watch i4 now fail `integration.rf`. Laptop i3 passes (the CM5 sits under the
+plastic keyboard module, so there is an RF path up).
+
+Also queued:
+- the judge revises while review P0s are open, even after a judge PASS (electrical only);
+- the review-fix prompt guards against regressions;
+- film close-ups cover ports only, plus switches when there are no more than 6.
