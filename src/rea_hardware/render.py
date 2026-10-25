@@ -158,11 +158,18 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     st = Stage(workspace, spec, build, size=(1200, 1200))
     paths = []
+    straps = [pid for pid, p in st.parts.items() if p.role == "strap"]
     for name, az, el in (("front", 0, 0), ("rear", 180, 0), ("iso", 35, 25)):
+        # The rear view shows the product's back face (sensor windows, screws): a wrist strap loop would sit in
+        # front of it from a distant camera although on a wrist the back faces the wrist inside the loop.
+        for pid in straps:
+            st.place(pid, visible=(name != "rear"))
         st.camera(az, el, 1.0)
         p = out_dir / f"render-{name}.png"
         st.snap(p)
         paths.append(p)
+    for pid in straps:
+        st.place(pid, visible=True)
     # Exploded view along each part's insertion direction.
     for i, step in enumerate(spec.assembly):
         d = np.asarray(step.direction, float)

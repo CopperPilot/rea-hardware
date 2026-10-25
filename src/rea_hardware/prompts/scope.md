@@ -33,7 +33,8 @@ PCB or case yourself.
    `in_envelope: false`. List every visible logo/model name in
    `fidelity.brand_marks_excluded`.
 4. **Measure the photo into `fidelity.must_match`**: one entry per visible opening/control/window/port
-   (one per button, not one per cluster), with `center_mm`/`size_mm` in the product front-view frame
+   (one per button, not one per cluster), plus every port/control the user needs even if the photos do not
+   show it (e.g. a USB-C charging port on an edge), with `center_mm`/`size_mm` in the product front-view frame
    (origin top-left of that view, x right, y down) and `view`.
 5. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
    Size it for the workload implied by the request, with numbers: e.g. a 320x240 16-bit display needs a
