@@ -148,8 +148,11 @@ def fix_prompt(summary: dict, rhw: str, board_flag: str) -> str:
              f"{(f.get('suggested_action') or '')[:400]}" for f in items[:14]]
     return ("An independent datasheet-level design review of your board (CopperPilot validate, "
             f"{summary.get('checks')}) found these blocking problems. Fix every one in the schematic and PCB "
-            "(different parts or connectors where needed; do not edit `rea/spec.yaml`, it is locked - the board "
-            "placement in it stays as it is), keep the deterministic gates passing "
+            "(different parts, values or connectors where needed). If a fix needs a part, value or net different from "
+            "what `rea/spec.yaml` lists (`bom`, `electrical.nets_must_connect`), change the spec too and record why "
+            "in `rea/spec_changes.yaml` (`<field path>: <reason>`): the board and the spec must never disagree, and "
+            "the review checks the board against the spec. Keep board placement as the spec has it. Keep the "
+            "deterministic gates passing "
             f"(`{rhw} gates . --stage electrical,sourcing{board_flag}`), and reply with what you changed. Before you "
             "finish, re-read each part you touched against its datasheet: a fix that adds a new fault (a regulator "
             "without headroom, a pin left floating, a rail shorted) is worse than none.\n\n"
