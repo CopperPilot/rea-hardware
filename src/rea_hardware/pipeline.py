@@ -321,8 +321,8 @@ class Pipeline:
                            p1=summary.get("p1"), seconds=round(time.time() - t0, 1))
             self.rec.stage(stage).setdefault("reviews", []).append(
                 {k2: summary.get(k2) for k2 in ("verdict", "p0", "p1", "p2")})
-            if k == self.cfg.review_rounds or summary.get("verdict") == "ERROR" or not (
-                    (summary.get("p0") or 0) + (summary.get("p1") or 0)):
+            open_items = sum(summary.get(x) or 0 for x in ("p0", "p1", "ungrounded_p0", "ungrounded_p1"))
+            if k == self.cfg.review_rounds or summary.get("verdict") == "ERROR" or not open_items:
                 return
             r = await sess.prompt(fix_prompt(summary, self.rhw, f" --board {bid}" if multi else ""))
             self.rec.agent_result(stage, r)

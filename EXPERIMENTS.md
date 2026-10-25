@@ -462,3 +462,31 @@ Check on the i1 copy with cables, hinges and legends added by hand:
 - Renders show legible keys, both USB-C ports on the left, the jack on the right, and every cable inside.
 
 Six new tests (29 total).
+
+### 2026-10-25 - v13.1 hot-patch: design-review findings were silently dropped
+
+Desktop i3 `desktop` module: `copper-pilot validate` found **6 P0 + 4 P1**, all real:
+- an unpowered CH224K;
+- three-way 3.3 V regulator contention;
+- DF40 pins over their current rating;
+- an eMMC/microSD boot conflict;
+- unconnected HDMI legs;
+- and more.
+
+rea recorded `p0=0` and moved on. Root cause, two bugs:
+- **copper-pilot:** `validate` marks a finding UNGROUNDED when its cited nets are not in its design index. KiCad 10
+  names nets `/RAIL_IO_3`, while the reviewer cites `RAIL_IO_3`, so every finding on a hierarchical-net board is
+  "ungrounded" and can never FAIL. Reported as bug 5 to the copper-pilot fix thread.
+- **rea:** `review.py` dropped ungrounded findings outright.
+
+Fix:
+- rea re-grounds each finding itself against the board's refdes and net names (with and without the path prefix).
+- A grounded P0 makes the review FAIL whatever copper-pilot's verdict was.
+- Still-unverified P0/P1 findings go to the board agent marked "check against the board first", and are WARN in
+  `review.design`.
+- New test: `test_review_findings_regrounded_against_kicad10_net_names`. On the desktop report, all 10 findings
+  re-ground.
+
+The frozen v11 and v13 venvs were hot-patched (`review.py`, `gates/electrical.py`). Both are imported lazily, so
+the running desktop i3 (keyboard module review still to come) and laptop i3 pick the fix up. The desktop
+module's own review had already been dropped; its 6 P0s are open and will be fed back after the run.

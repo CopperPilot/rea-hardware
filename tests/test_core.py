@@ -276,3 +276,18 @@ def test_purchased_model_must_fill_its_datasheet_box(tmp_path):
     (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
     msgs = [f["message"] for f in _gate(ws, "mech.meshes")["findings"] if f["severity"] == "error"]
     assert any("mod_b: model is smaller" in m for m in msgs) and not any("mod_a" in m for m in msgs), msgs
+
+
+def test_review_findings_regrounded_against_kicad10_net_names(tmp_path):
+    """copper-pilot flags findings citing RAIL_3V3 as ungrounded when KiCad 10 names the net /RAIL_3V3; rea must
+    re-check them against the board instead of dropping real P0s."""
+    from rea_hardware.review import _design_names, reground
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (net 0 "") (net 1 "/RAIL_3V3") (net "/sheet1/USB_DP") '
+                   '(footprint "x" (property "Reference" "U1")))')
+    proj = SimpleNamespace(pcb=pcb, sch=tmp_path / "missing.kicad_sch")
+    refs, nets = _design_names(proj)
+    assert reground({"locator": {"refs": ["U1"], "nets": ["RAIL_3V3", "USB_DP"]}}, refs, nets)
+    assert not reground({"locator": {"refs": ["U9"], "nets": ["RAIL_3V3"]}}, refs, nets)
+    assert not reground({"locator": {"refs": ["U1"], "nets": ["NOPE"]}}, refs, nets)

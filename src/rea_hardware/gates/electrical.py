@@ -293,6 +293,10 @@ def review_gate(ctx: Context, res: GateResult) -> None:
             res.warn(f"[{bid}] review could not run: {d.get('error', '')[:200]}")
             continue
         for x in d.get("findings", []):
+            if x.get("grounded") is False:
+                if x["severity"] in ("P0", "P1"):
+                    res.warn(f"[{bid}] unverified {x['severity']}: {x['title'][:200]}")
+                continue
             if x["severity"] == "P0":
                 res.error(f"[{bid}] {x['title']}", (x.get("locator") or {}).get("refs", "") and ",".join(x["locator"]["refs"]) or "",
                           (x.get("suggested_action") or "")[:300])

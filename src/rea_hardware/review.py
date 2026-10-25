@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -33,6 +34,31 @@ def _copy_board(project, dest: Path) -> Path:
         if not (dest / sch.name).exists():
             shutil.copy(sch, dest / sch.name)  # hierarchical sheets
     return dest
+
+
+def _design_names(project) -> tuple[set[str], set[str]]:
+    """(refdes, net names) on the board, upper-case, nets with and without KiCad's hierarchical path prefix."""
+    refs: set[str] = set()
+    nets: set[str] = set()
+    for f in (project.pcb, project.sch):
+        if f.exists():
+            text = f.read_text(errors="replace")
+            for name in re.findall(r'\(net\s+(?:\d+\s+)?"([^"]*)"', text):
+                nets.add(name.upper())
+                nets.add(name.rsplit("/", 1)[-1].upper())
+            for name in re.findall(r'\(label\s+"([^"]*)"', text) + re.findall(r'\(global_label\s+"([^"]*)"', text):
+                nets.add(name.upper())
+            refs.update(r.upper() for r in re.findall(r'\(property\s+"Reference"\s+"([^"]+)"', text))
+    return refs, nets
+
+
+def reground(finding: dict, refs: set[str], nets: set[str]) -> bool:
+    """copper-pilot marks a finding ungrounded when its refs/nets are not in its design index; KiCad 10 names nets
+    "/RAIL" while reviewers cite "RAIL", so re-check against the board ourselves before discarding anything."""
+    loc = finding.get("locator") or {}
+    want_refs = [r.upper() for r in loc.get("refs") or []]
+    want_nets = [n.upper().lstrip("/") for n in loc.get("nets") or []]
+    return all(r in refs for r in want_refs) and all(n in nets for n in want_nets)
 
 
 async def run_review(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
@@ -63,15 +89,25 @@ async def run_review(workspace: Path, project, board_id: str, checks: str = DEFA
         summary.update(verdict="ERROR", error="validate produced no report")
     else:
         report = json.loads(runs[-1].read_text())
+        refs, nets = _design_names(project)
         findings = []
         for r in report.get("results", []):
             for f in r.get("findings", []) or []:
-                if f.get("grounded") is False:
-                    continue
-                findings.append({k: f.get(k) for k in ("severity", "title", "detail", "suggested_action", "locator",
-                                                         "evidence", "confidence")} | {"check": r.get("check_id")})
-        sev = [f["severity"] for f in findings]
-        summary.update(verdict=report.get("verdict"), p0=sev.count("P0"), p1=sev.count("P1"), p2=sev.count("P2"),
+                row = {k: f.get(k) for k in ("severity", "title", "detail", "suggested_action", "locator",
+                                             "evidence", "confidence")} | {"check": r.get("check_id")}
+                row["grounded"] = f.get("grounded") is not False or reground(f, refs, nets)
+                if row["grounded"] and f.get("grounded") is False:
+                    row["regrounded"] = True  # copper-pilot's index missed KiCad 10 "/NET" names
+                    row["title"] = re.sub(r"^\[UNGROUNDED:[^\]]*\]\s*", "", row["title"] or "")
+                findings.append(row)
+        sev = [f["severity"] for f in findings if f["grounded"]]
+        loose = [f["severity"] for f in findings if not f["grounded"]]
+        verdict = report.get("verdict")
+        if sev.count("P0") and verdict != "FAIL":
+            verdict = "FAIL"  # blocking findings, whatever copper-pilot's grounding concluded
+        summary.update(verdict=verdict, p0=sev.count("P0"), p1=sev.count("P1"), p2=sev.count("P2"),
+                       ungrounded_p0=loose.count("P0"), ungrounded_p1=loose.count("P1"),
+                       regrounded=sum(1 for f in findings if f.get("regrounded")),
                        findings=findings, report=str(runs[-1].with_name("REPORT.md").relative_to(workspace)))
     (build / f"review-{board_id}.json").write_text(json.dumps(summary, indent=1, default=str))
     return summary
@@ -79,8 +115,10 @@ async def run_review(workspace: Path, project, board_id: str, checks: str = DEFA
 
 def fix_prompt(summary: dict, rhw: str, board_flag: str) -> str:
     items = [f for f in summary.get("findings", []) if f["severity"] in ("P0", "P1")]
-    lines = [f"- [{f['severity']}] {f['title']}\n  why: {(f.get('detail') or '')[:600]}\n  action: "
-             f"{(f.get('suggested_action') or '')[:400]}" for f in items[:12]]
+    items.sort(key=lambda f: (not f.get("grounded", True), f["severity"]))
+    lines = [f"- [{f['severity']}{'' if f.get('grounded', True) else ', unverified: check it against the board first'}] "
+             f"{f['title']}\n  why: {(f.get('detail') or '')[:600]}\n  action: "
+             f"{(f.get('suggested_action') or '')[:400]}" for f in items[:14]]
     return ("An independent datasheet-level design review of your board (CopperPilot validate, "
             f"{summary.get('checks')}) found these blocking problems. Fix every one in the schematic and PCB "
             "(different parts or connectors where needed; do not edit `rea/spec.yaml`, it is locked - the board "
