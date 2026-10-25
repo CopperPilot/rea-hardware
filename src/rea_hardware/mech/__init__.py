@@ -229,7 +229,9 @@ def opening_blocked(parts: dict[str, ScenePart], spec: Spec, feature) -> bool | 
     ox, oy, oz = (spec.envelope.front_origin_world_mm + [0, 0, 0])[:3]
     W, H, D = spec.envelope.width_mm, spec.envelope.height_mm, spec.envelope.depth_mm
     u, v = feature.center_mm[:2]
-    far = 200.0
+    # Rays start just outside the body face: things far away (the far side of a wrist strap) do not count,
+    # but anything sitting on the face (a strap lug over a port) does.
+    far = 5.0
     if feature.view == "front":
         origin, direction = [ox + u, oy - v, oz + far], [0, 0, -1]
     elif feature.view == "rear":
@@ -242,12 +244,22 @@ def opening_blocked(parts: dict[str, ScenePart], spec: Spec, feature) -> bool | 
         origin, direction = [ox - far, oy - u, oz - v], [1, 0, 0]
     else:
         origin, direction = [ox + W + far, oy - u, oz - v], [-1, 0, 0]
-    o = np.asarray([origin], float)
+    # Five rays: the centre and four points at +/-30% of the feature size. A pinhole that lets one ray
+    # through is not an opening.
+    origin = np.asarray(origin, float)
     dvec = np.asarray([direction], float)
-    # The ray must reach the product's interior without crossing shell material.
+    sw, sh = ((feature.size_mm or [0, 0]) + [0, 0])[:2]
+    du, dv = 0.3 * sw, 0.3 * sh
+    # Offsets in the view plane: u maps to the first in-plane world axis, v to the second.
+    axes = {"front": ([1, 0, 0], [0, -1, 0]), "rear": ([-1, 0, 0], [0, -1, 0]), "top": ([1, 0, 0], [0, 0, -1]),
+            "bottom": ([1, 0, 0], [0, 0, -1]), "left": ([0, -1, 0], [0, 0, -1]), "right": ([0, -1, 0], [0, 0, -1])}
+    ua, va = (np.asarray(a, float) for a in axes[feature.view])
+    origins = [origin + ua * a + va * b for a, b in ((0, 0), (du, 0), (-du, 0), (0, dv), (0, -dv))]
     depth_limit = far + (2.5 if feature.kind in ("button", "switch", "port", "display", "sensor", "led") else 1.0)
-    for m in shells:
-        locs, _, _ = m.ray.intersects_location(o, dvec)
-        if len(locs) and np.min(np.linalg.norm(locs - o, axis=1)) < depth_limit:
-            return True
+    for o in origins:
+        o = o.reshape(1, 3)
+        for m in shells:
+            locs, _, _ = m.ray.intersects_location(o, dvec)
+            if len(locs) and np.min(np.linalg.norm(locs - o, axis=1)) < depth_limit:
+                return True
     return False

@@ -194,6 +194,15 @@ class Pipeline:
                 self.rec.event(stage, "usage_limit", error=r.error)
                 break
             fix = _render("fix", **self.kw(report=_short_report(report), gate_args=gate_args))
+            if r.error and "usage" not in r.error.lower():
+                # The hosted turn died (often context pressure on long sessions). Continue in a fresh session
+                # with the original brief; the work so far is on disk.
+                self.rec.event(stage, "fresh_session", reason=r.error[:120])
+                sess = await self.session(sess.spec.name, f"{stage}-r{sess.turns}")
+                if stage in self.sessions:
+                    self.sessions[stage] = sess
+                fix = (f"You are continuing an interrupted {stage} phase; the files on disk hold the work so far. "
+                       f"The original brief follows, then the current gate failures.\n\n{first_prompt}\n\n---\n\n{fix}")
             r = await sess.prompt(fix)
             self.rec.agent_result(stage, r)
             report = await self.gates(stages, only)
@@ -337,6 +346,15 @@ class Pipeline:
                        f"`--only integration.assembly`). Most important differences:\n{diffs}\n\nFeature notes:\n{bad}")
                 r = await self.sessions["mechanical"].prompt(msg)
                 self.rec.agent_result(stage, r)
+                if r.error and "usage" not in r.error.lower():
+                    # Long mechanical sessions sometimes die on the hosted side; retry once in a fresh one.
+                    self.rec.event(stage, "fresh_session", reason=r.error[:120])
+                    fresh = await self.session(self.cfg.mech_agent or self.cfg.agent, f"mechanical-fidelity-{k + 1}")
+                    self.sessions["mechanical"] = fresh
+                    r = await fresh.prompt(_render("mechanical", **self.kw()) + "\n\n---\n\nThe enclosure already exists "
+                                           "on disk (case/generate_case.py); improve it rather than starting over.\n\n" + msg,
+                                           images=self.inputs())
+                    self.rec.agent_result(stage, r)
                 rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "spec.locked"])
                 self.rec.gate_round(stage, rep)
                 await asyncio.to_thread(render.stills, self.ws)

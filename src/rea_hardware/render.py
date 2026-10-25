@@ -93,7 +93,8 @@ class Stage:
             if pid == "pcba":
                 continue
             color = _hex(p.color) if p.color.startswith("#") else (0.3, 0.3, 0.32)
-            opacity = 0.55 if p.role == "window" else 1.0
+            # Straps are drawn translucent so the body (and a wearable's sensor face) stays visible.
+            opacity = 0.55 if p.role == "window" else (0.35 if p.role == "strap" else 1.0)
             self.actors[pid] = [self._add(p.mesh, color, opacity)]
         self.parts = parts
         lo = np.min([p.mesh.bounds[0] for p in parts.values()], axis=0)

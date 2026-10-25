@@ -149,3 +149,12 @@ def test_measure_finds_features_in_mm(tmp_path):
     btn = [g for g in r["regions"] if g["shape"] == "round"]
     assert btn and abs(btn[0]["center"][0] - 44) < 0.6 and abs(btn[0]["center"][1] - 59) < 0.6
     assert any(g["shape"] == "rect" and g["size"][0] > 45 for g in r["regions"])
+
+
+def test_mech_pinhole_is_not_an_opening(tmp_path):
+    """A 0.6 mm pinhole at the feature centre must not satisfy an 8 mm button opening (multi-ray test)."""
+    ws = _mech_workspace(tmp_path)
+    shell = cad.rounded_box(45, 35, 9, r=3, at=(-2.5, -32.5, -2)) - cad.rounded_box(43, 33, 9, r=1.5, at=(-1.5, -31.5, -3.3))
+    shell = shell - cad.hole(20, -15, 0.6)
+    cad.export(shell, ws / "case/out/front_shell.stl")
+    assert _gate(ws, "mech.openings")["status"] == "FAIL"
