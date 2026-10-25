@@ -102,6 +102,9 @@ reaches. A laptop or a handheld is ONE product (with
    against the KiCad 3D model of the part: axis alignment, gap at rest no bigger than the travel, contact when
    pressed, crown coaxial with and seated on the shaft, sensors within range on axis. The film runs a press test.
    A keyboard has one actuator per key (keycap -> its switch); generate them in a loop rather than by hand.
+   Sensors that work through the case are actuators too: a lid Hall sensor and the magnet in the lid (kind
+   magnetic, checked in the CLOSED pose, so put the sensor where the magnet lands when the lid shuts - the front
+   edge for a laptop), a heart-rate or light sensor and its window (kind optical).
 7c. **Radios need an antenna that can radiate.** A module with an on-module antenna (ESP32-*-WROOM/MINI, nRF
    modules, a CM5) needs an RF-transparent path: no metal all around it (a ceramic/sapphire/plastic back, a
    plastic antenna window or slot). An external-antenna module (`...U`, `...UE`) needs its antenna in the BOM

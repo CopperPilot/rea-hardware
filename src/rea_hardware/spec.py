@@ -427,6 +427,9 @@ def semantic_problems(spec: Spec) -> list[str]:
         if f.kind in ("button", "switch") and f.implement not in ("none", "case") and f.id not in acts:
             problems.append(f"feature {f.id} ({f.name}) is a {f.kind} but no `actuators` entry says how the case part "
                             "works its switch/encoder")
+        if f.kind == "sensor" and f.implement == "pcb+case" and f.id not in acts:
+            problems.append(f"feature {f.id} ({f.name}) is a sensor that works through the case (a window, a magnet, a "
+                            "light pipe) but no `actuators` entry (kind optical/magnetic) says where its counterpart is")
     from .actuation import axis_problem, classify
 
     mpn_of: dict[tuple[str, str], str] = {}
