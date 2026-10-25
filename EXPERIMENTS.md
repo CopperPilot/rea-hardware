@@ -12,8 +12,8 @@ the pipeline does not overfit one of them.
 | retro-handheld | i1–i6 | i6 (v7) | all pass | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | i5 (v6) | all pass | 7/10 | 106 min (best 56, i1 at 8 under the lenient judge) | wrist curvature; continuous strap through the pod |
 | rugged-smartwatch | i1–i3 | i1 (v6); i3 (v8) running | all pass | 7/10 | 59 min | crown encoder coupling; captive band channel; display now 1.92" in i3 |
-| compact-desktop | i1 (v8), i2 (v9) running | - | - | - | - | first multi-device product (computer + keyboard + mouse) |
-| thin-laptop | i1 (v9) running | - | - | - | - | CM5 carrier + ribbon daughter boards; CNC chassis |
+| compact-desktop | i1 (v8), i2 (v9/v10) stopped; **i3 (v11 system build) running** | - | - | i2 judge 5/10 | - | i1/i2: CM5 on wrong connector, keyboard/mouse electronics wrong, no power path (fixed structurally in v11) |
+| thin-laptop | i1 (v9 -> resumed on v10) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis |
 
 **Targets:**
 
@@ -37,6 +37,8 @@ the pipeline does not overfit one of them.
 | v7 | explicit user requirements in the spec, judged; never downgrade an ask; `cad.bend` |
 | v8 | judge findings routed to their owner (re-scope + re-lock, electrical, mechanical) |
 | v9 | multi-board products (`sub_boards`, per-board projects, gates, fab, parallel electrical agents) |
+| v10 | serialized ACP handshakes (copper-pilot local-state race); per-part process + `mech.dfm`; `fab/mech` (STL/STEP/manifest) |
+| v11 | recursive system builds; chaptered PCB build-up film with per-step zoom; keycap legends; power-path and part-class rules; CopperPilot validate design review per board |
 
 **Next:** per-part manufacturing process (3D print / CNC / sheet metal) with a mechanical fab package
 (STL + STEP + manifest); showcase docs for the best run of each product; desktop and laptop iterations.
@@ -346,3 +348,49 @@ exception killed the `gather`.
 
 Desktop i2 was resumed on v10 (`--resume`): scope reused, and four sessions started cleanly
 (main/keyboard/mouse electrical agents in parallel, plus mechanical).
+
+
+## User review of the desktop build film, and pipeline v11
+
+**Feedback:**
+- The film just dropped a finished green board into each case. It should build every PCB (the parts
+  themselves) and zoom in on the module being assembled.
+- The keyboard needs every key, and the keys need legends.
+- The mouse sensor should be visible.
+- The desktop had no power path (no inlet, no conversion).
+
+**Principle:** decompose the product into modules and treat each one as a detailed build of its own,
+orchestrated recursively from the top.
+
+**Decisions agreed:**
+- Mains power comes from an external certified USB-C PD brick. I pushed back on designing our own AC-DC
+  converter because of mains safety and certification.
+- Full recursive sub-builds per module.
+- Keyboards use real switches plus a purchased legend keycap set.
+- One chaptered film.
+
+**Evidence the old structure was the problem.** Desktop i1 (v8) and i2 (v9/v10) both passed every
+deterministic gate. The i2 judge (5/10) found:
+- the CM5 on 2x10 1.27 mm headers;
+- 12 switches under a 61-key grid;
+- a 1-axis rotary sensor in the mouse;
+- no HDMI link.
+
+`copper-pilot validate --only arch.review` (14 min) independently found **5 P0s** with datasheet citations:
+the CM5 connector; downstream USB-C ports without CC pull-ups that back-feed VBUS; the 5 V budget (~4–7 A)
+on passive USB-C over 0.15 mm traces; no HDMI; and regulator contention.
+
+Finding 3 also exposed **a rea bug**: the scaffold's net-class patterns (`+*`) never matched KiCad 10's
+hierarchical net names (`/+5V`), so power nets on every board so far defaulted to 0.15 mm.
+
+| v11 change | Why |
+|---|---|
+| **Systems of modules.** Scope may write `rea/system.yaml` (modules with detailed briefs, envelopes, placement, interfaces, power tree, assembly). Each `build` module runs the **complete pipeline in its own workspace in parallel** (`modules/<id>/`). The system level adds `system.valid` (power tree complete, mains only via an external adapter), `system.modules` (every module passes), `system.assembly` (inter-module collisions seated and on insertion paths), a system render, a system judge and a system README | recursive decomposition |
+| **Chaptered film.** For every board: bare PCB, then ICs/modules, connectors/switches, passives populating (staged `kicad-cli` GLB exports), camera on that board. Then each assembly step **framed on the moving part**. Then an orbit. Systems concatenate module films plus a system-assembly segment | "show each PCB being built, zoom on the module" |
+| `cad.text`, `cad.keycap(width_u, legend)` (watertight embossed legends) and scope/mechanical rules: one real switch per key, a purchased legend keycap set, the full layout modelled | keyboards with every key, labelled |
+| **Power-path rule** for every product: source, protection, conversion, every load, with a current budget; mains via a certified USB-C PD adapter | missing power entry |
+| **Part-class rule**: use what real products of this category use (2D optical mouse sensor, rotary encoder for dials) | 1-axis rotary sensor in a mouse |
+| **Design review per board**: after a board passes its gates, `copper-pilot validate --only arch.review` with the spec as context; P0/P1 go back to that board's agent; `review.design` gate | the "valid but won't work" class |
+| Net-class patterns match `/+5V`-style names | rea bug found by the review |
+
+Desktop i1/i2 were stopped (superseded). **Desktop i3 runs on v11 as a system build.**
