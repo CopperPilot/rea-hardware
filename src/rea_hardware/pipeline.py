@@ -449,6 +449,16 @@ class Pipeline:
         for x in items:
             by_owner.get(x.get("owner", "mechanical"), by_owner["mechanical"]).append(
                 f"- {x.get('id')}: {x.get('verdict')} - {x.get('note', '')}")
+        # Datasheet-review P0s still open after the per-board review rounds ride along with the judge's electrical
+        # items, so they are fixed in this revision instead of only failing `review.design` at the end.
+        per_board: dict[str, list[str]] = {}
+        for f in sorted((self.ws / "build" / "rea").glob("review-*.json")):
+            rv = json.loads(f.read_text())
+            bid = rv.get("board", f.stem.removeprefix("review-"))
+            for x in rv.get("findings", []):
+                if x.get("severity") == "P0" and x.get("grounded", True):
+                    per_board.setdefault(bid, []).append(f"- [design review] {x.get('title')}: "
+                                                         f"{(x.get('suggested_action') or '')[:300]}")
         diffs = "\n".join(f"- {d}" for d in data.get("top_differences", []))
         head = (f"An independent reviewer compared renders of the design with the input photos and the user's request "
                 f"and scored it {data.get('overall_score')}/10 (form {data.get('form_score')}, requirements "
@@ -474,11 +484,24 @@ class Pipeline:
                 by_owner["mechanical"].append("- the spec was amended (see `git diff HEAD~1 rea/spec.yaml`); "
                                               "bring the enclosure in line with it")
         jobs = []
-        if by_owner["electrical"] and self.sessions.get("electrical"):
-            msg = head + "Electrical items:\n" + "\n".join(by_owner["electrical"]) + (
-                f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing` passing.")
-            jobs.append(self.agent_loop("electrical", self.sessions["electrical"], msg, [], ["electrical", "sourcing"],
-                                        None, self.cfg.fix_rounds))
+        # Electrical work goes to the agent that owns each board: judge items (no board named) to the main board,
+        # open design-review P0s to the board they were found on.
+        spec = load_spec(self.ws)
+        multi = bool(spec.sub_boards)
+        per_board.setdefault("main", [])[:0] = by_owner["electrical"]
+        for bid, lines in per_board.items():
+            if not lines:
+                continue
+            sess = self.sessions.get(f"electrical:{bid}") or (self.sessions.get("electrical") if bid == "main" else None)
+            if sess is None:
+                sess = await self.session(self.cfg.agent, f"electrical-{bid}-rev{k + 1}")
+                lines = [_render("electrical", **self.kw(**self._board_kw(spec, bid))), "", "---", ""] + lines
+            flag = f" --board {bid}" if multi else ""
+            msg = head + f"Electrical items for {'board ' + bid if multi else 'the board'}:\n" + "\n".join(lines) + (
+                f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing{flag}` passing.")
+            jobs.append(self.agent_loop(f"electrical:{bid}" if multi else "electrical", sess, msg, [],
+                                        ["electrical", "sourcing"], None, self.cfg.fix_rounds,
+                                        board=bid if multi else None))
         mech_items = by_owner["mechanical"] or ["- improve overall form towards the photos"]
         msg = head + "Enclosure items:\n" + "\n".join(mech_items) + (
             f"\n\nFix them in case/generate_case.py and keep `{self.rhw} gates . --stage mechanical` passing.")
