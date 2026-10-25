@@ -11,7 +11,7 @@ the pipeline does not overfit one of them.
 |---|---|---|---|---|---|---|
 | retro-handheld | i1–i6 | i6 (v7) | all pass at the time; **fails v20 `integration.rf`** (external-antenna ESP32 with no antenna) | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) and under v20 `integration.rf` (external-antenna ESP32, no antenna) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
-| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
+| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18): judge 8/10 (best watch), every actuator passes (crown coaxial 0.01 mm, buttons contact when pressed), final FAIL on 5 review P0s (electrical regressed 1 -> 5)**; **i8 (v21) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; i4 (v15) done: judge 8/10 (system and every module), FAIL under v20 (ports, actuators, reviews); **i5 (v20) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
 | thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10** (form/features/requirements 8), final FAIL on 4 open review P0s (daughter boards); **i4 (v19) running** | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
@@ -739,3 +739,29 @@ more than 6.
 - keyboard actuators generated per key.
 
 **Desktop i5 starts on v20.**
+
+## 2026-10-25 - watch i7 (v18) result, and v21
+
+**Watch i7** (v18): judge **8/10** (form/features/requirements 8; i3 and i4 were 6).
+- **Every actuator passes** against the KiCad 3D models: the crown is on a side encoder's shaft (coaxial 0.01 mm,
+  gap 0.05 mm); both buttons sit on B3U-3100P side-actuated switches (aligned, contact when pressed); the heart-rate
+  window is 4.9 mm on the MAX30102 axis.
+- The film shows the crown turning on its shaft and each button pressing its switch.
+- Final FAIL: 5 review P0s. The electrical side **regressed 1 -> 5**: the radio went back to an external-antenna
+  module with a chip antenna wired to a resistor; the charge current went back to 500 mA "in spec.yaml"; a P0 for
+  "board diverges from spec contracts".
+
+**Root cause:** the review checks the board against the locked spec, while the fix prompt said "do not edit
+spec.yaml", so part changes oscillated. Laptop i4 shows the same: usb_left 2 -> 5 P0s, and the audio board made
+a turn that changed nothing (validate returned its cached result in 1.8 s). Desktop i5's computer stayed at 6 -> 6.
+
+| v21 change | Why |
+|---|---|
+| Review-fix prompt: a fix that needs a part, value or net different from `rea/spec.yaml` changes the spec too, with a reason in `rea/spec_changes.yaml` (the spec lock accepts reasoned changes) | the board-vs-spec oscillation |
+| After an interrupted fix turn, the fresh session gets the review findings again (it used to get only the gate template) | the audio board's turn after the 1012 restart did nothing |
+| A design digest (schematic + PCB) before and after each review-fix turn; unchanged -> "your last turn changed nothing" plus one more turn | do-nothing turns |
+| ACP: hosted outages (503, WebSocket refused, close codes 1012/1001) wait and resend with backoff (30 s .. 8 min) instead of failing the turn | a service restart failed every running session today |
+| Actuator close-ups: windows and magnets viewed from the case side, the actuator's own part never hidden; bands hidden during port close-ups | the watch heart-rate tile showed the wrong side |
+| Watch prompt: display about 1.9 in near edge to edge; mechanical: a bought band modelled as the real product | i7 shrank the display to 1.69 in; the band was a closed ring |
+
+**Watch i8 starts on v21.**

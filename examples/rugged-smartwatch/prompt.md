@@ -9,3 +9,4 @@ Decisions already made:
 - Crown: a small side-mounted rotary encoder whose shaft points out through a sealed bore in the case wall; the
   crown is a cap pressed onto that shaft. The side button and the action button press side-actuated switches at
   the board edge through plungers.
+- Display: the same size as the reference, about 1.9 inch diagonal, nearly edge to edge with a thin bezel.
