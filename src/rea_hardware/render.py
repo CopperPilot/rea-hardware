@@ -37,9 +37,10 @@ def _hex(c: str) -> tuple[float, float, float]:
     return tuple(int(c[i:i + 2], 16) / 255 for i in (0, 2, 4))
 
 
-def pcba_color_meshes(workspace: Path, build: Path) -> list[tuple[trimesh.Trimesh, tuple]]:
+def pcba_color_meshes(workspace: Path, build: Path, project=None, tag: str = "main",
+                      world: np.ndarray | None = None) -> list[tuple[trimesh.Trimesh, tuple]]:
     """KiCad GLB -> world frame, merged by colour (few draw calls, real colours)."""
-    path, _ = mech.pcba_mesh(workspace, build, fmt="glb")
+    path, _ = mech.pcba_mesh(workspace, build, fmt="glb", project=project, tag=tag)
     scene = trimesh.load(path)
     groups: dict[tuple, list[trimesh.Trimesh]] = {}
     for node in scene.graph.nodes_geometry:
@@ -68,6 +69,8 @@ def pcba_color_meshes(workspace: Path, build: Path) -> list[tuple[trimesh.Trimes
     for color, meshes in groups.items():
         merged = trimesh.util.concatenate(meshes)
         merged.apply_transform(to_world)
+        if world is not None:
+            merged.apply_transform(world)
         out.append((merged, color))
     return out
 
@@ -89,8 +92,19 @@ class Stage:
         except (kicad.KiCadError, OSError):
             pcba = [(parts["pcba"].mesh, (0.12, 0.43, 0.26))]
         self.actors["pcba"] = [self._add(m, c) for m, c in pcba]
+        if spec.sub_boards:
+            projects = kicad.find_projects(workspace, spec.product.slug, [b.id for b in spec.sub_boards])
+            for sb in spec.sub_boards:
+                pid = f"pcba:{sb.id}"
+                try:
+                    if sb.id not in projects:
+                        raise kicad.KiCadError("no project")
+                    meshes = pcba_color_meshes(workspace, build, projects[sb.id], sb.id, mech.board_transform(sb))
+                except (kicad.KiCadError, OSError):
+                    meshes = [(parts[pid].mesh, (0.12, 0.43, 0.26))] if pid in parts else []
+                self.actors[pid] = [self._add(m, c) for m, c in meshes]
         for pid, p in parts.items():
-            if pid == "pcba":
+            if pid == "pcba" or pid.startswith("pcba:"):
                 continue
             color = _hex(p.color) if p.color.startswith("#") else (0.3, 0.3, 0.32)
             # Straps are drawn translucent so the body (and a wearable's sensor face) stays visible.

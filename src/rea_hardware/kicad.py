@@ -52,13 +52,34 @@ class Project:
 def find_project(workspace: str | Path) -> Project:
     ws = Path(workspace)
     candidates = sorted(
-        p for p in ws.rglob("*.kicad_pro")
+        p for p in (ws / "hardware" if (ws / "hardware").exists() else ws).rglob("*.kicad_pro")
         if not any(part.startswith(".") or part in {"build", "runs", "node_modules"} for part in p.relative_to(ws).parts)
     )
     if not candidates:
         raise KiCadError(f"no .kicad_pro under {ws}")
     pro = min(candidates, key=lambda p: len(p.parts))
     return Project(ws, pro, pro.with_suffix(".kicad_sch"), pro.with_suffix(".kicad_pcb"))
+
+
+def find_projects(workspace: str | Path, slug: str | None = None, sub_ids: list[str] | None = None) -> dict[str, Project]:
+    """Main board project (shallowest .kicad_pro, or hardware/<slug>.kicad_pro) plus sub-board projects in
+    hardware/<id>/."""
+    ws = Path(workspace)
+    out: dict[str, Project] = {}
+    main = ws / "hardware" / f"{slug}.kicad_pro" if slug else None
+    if main and main.exists():
+        out["main"] = Project(ws, main, main.with_suffix(".kicad_sch"), main.with_suffix(".kicad_pcb"))
+    else:
+        try:
+            out["main"] = find_project(ws)
+        except KiCadError:
+            pass
+    for sid in sub_ids or []:
+        d = ws / "hardware" / sid
+        pros = sorted(d.glob("*.kicad_pro")) if d.exists() else []
+        if pros:
+            out[sid] = Project(ws, pros[0], pros[0].with_suffix(".kicad_sch"), pros[0].with_suffix(".kicad_pcb"))
+    return out
 
 
 def erc(project: Project, out: Path) -> dict:

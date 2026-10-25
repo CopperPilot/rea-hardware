@@ -29,7 +29,7 @@ from .scaffold import create_kicad_project, init_workspace
 from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
-PIPELINE_VERSION = "v8"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v9"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -171,8 +171,9 @@ class Pipeline:
     def inputs(self) -> list[Path]:
         return sorted(p for p in (self.ws / "inputs").iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
 
-    async def gates(self, stages: list[str] | None = None, only: list[str] | None = None) -> dict:
-        return await asyncio.to_thread(G.run_gates, self.ws, stages, only)
+    async def gates(self, stages: list[str] | None = None, only: list[str] | None = None,
+                    board: str | None = None) -> dict:
+        return await asyncio.to_thread(G.run_gates, self.ws, stages, only, False, True, board)
 
     async def session(self, agent: str, name: str) -> AgentSession:
         s = AgentSession(agent, self.ws, self.run_dir / f"{name}.jsonl", effort=self.cfg.effort, label=name,
@@ -180,12 +181,15 @@ class Pipeline:
         return await self.stack.enter_async_context(s)
 
     async def agent_loop(self, stage: str, sess: AgentSession, first_prompt: str, images: list[Path],
-                         stages: list[str] | None, only: list[str] | None, rounds: int) -> dict:
+                         stages: list[str] | None, only: list[str] | None, rounds: int,
+                         board: str | None = None) -> dict:
         r = await sess.prompt(first_prompt, images=images)
         self.rec.agent_result(stage, r)
-        report = await self.gates(stages, only)
+        report = await self.gates(stages, only, board)
         self.rec.gate_round(stage, report)
         gate_args = f"--stage {','.join(stages)}" if stages else f"--only {','.join(only or [])}"
+        if board:
+            gate_args += f" --board {board}"
         for _ in range(rounds):
             if report["verdict"] == "PASS" or (report["verdict"] == "INCOMPLETE" and not any(
                     x["status"] in ("FAIL", "ERROR") for x in report["results"])):
@@ -205,7 +209,7 @@ class Pipeline:
                        f"The original brief follows, then the current gate failures.\n\n{first_prompt}\n\n---\n\n{fix}")
             r = await sess.prompt(fix)
             self.rec.agent_result(stage, r)
-            report = await self.gates(stages, only)
+            report = await self.gates(stages, only, board)
             self.rec.gate_round(stage, report)
         self.rec.stage(stage)["verdict"] = report["verdict"]
         return report
@@ -246,11 +250,45 @@ class Pipeline:
         stage = "electrical"
         if await self._already_done(stage, ["electrical", "sourcing"]):
             return
+        spec = load_spec(self.ws)
         with self.rec.timed(stage):
-            sess = await self.session(self.cfg.agent, "electrical")
-            self.sessions["electrical"] = sess
-            await self.agent_loop(stage, sess, _render("electrical", **self.kw()), [], ["electrical", "sourcing"], None,
-                                  self.cfg.fix_rounds)
+            if not spec.sub_boards:
+                sess = await self.session(self.cfg.agent, "electrical")
+                self.sessions["electrical"] = sess
+                await self.agent_loop(stage, sess, _render("electrical", **self.kw(**self._board_kw(spec, "main"))), [],
+                                      ["electrical", "sourcing"], None, self.cfg.fix_rounds)
+                return
+            # One agent per PCB, in parallel; each one is held to its own board's gates.
+            async def one(bid: str) -> None:
+                sess = await self.session(self.cfg.agent, f"electrical-{bid}")
+                self.sessions[f"electrical:{bid}"] = sess
+                if bid == "main":
+                    self.sessions["electrical"] = sess
+                await self.agent_loop(f"electrical:{bid}", sess, _render("electrical", **self.kw(**self._board_kw(spec, bid))),
+                                      [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid)
+
+            await asyncio.gather(*(one(bid) for bid, _, _ in spec.boards()))
+            rep = await self.gates(["electrical", "sourcing"])
+            self.rec.gate_round(stage, rep)
+            self.rec.stage(stage)["verdict"] = rep["verdict"]
+
+    def _board_kw(self, spec, bid: str) -> dict:
+        if bid == "main":
+            path = f"hardware/{spec.product.slug}"
+            bs, layers, what = spec.board, spec.fab.layers, "the main board"
+        else:
+            sb = next(b for b in spec.sub_boards if b.id == bid)
+            path = f"hardware/{bid}/{spec.product.slug}-{bid}"
+            bs, layers, what = sb, sb.layers or spec.fab.layers, f"the `{bid}` board ({sb.name or bid})"
+        others = [b for b, _, _ in spec.boards() if b != bid]
+        scope_note = ""
+        if others:
+            scope_note = (f"This product has several PCBs; you own only {what} (`board.placement` for it is under "
+                          f"{'`board`' if bid == 'main' else f'`sub_boards[id={bid}]`'}). Other agents build "
+                          f"{', '.join(others)} in parallel: do not touch their folders. Inter-board connections "
+                          "(cables, connectors) are in the spec; put your side's connector where the spec places it.")
+        return {"project": path, "board_id": bid, "layers": layers, "board_note": scope_note,
+                "board_flag": f" --board {bid}" if others else ""}
 
     async def mechanical(self) -> None:
         stage = "mechanical"

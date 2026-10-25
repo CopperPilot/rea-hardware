@@ -35,10 +35,18 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
     fab = ctx.fab()
     if fab.get("parts_source") != "lcsc":
         raise Skip(f"fab {fab.get('id')} does not source from LCSC")
-    proj = ctx.project()
-    if not proj.sch.exists():
-        raise Skip("no schematic")
-    symbols = [s for s in kicad.load_schematic_symbols(proj.sch) if s.in_bom and not s.dnp and _needs_part(s.ref, s.lib_id)]
+    symbols = []
+    multi = len(ctx.boards(apply_filter=False)) > 1
+    for bid, proj, _, _ in ctx.boards():
+        if not proj.sch.exists():
+            continue
+        for s in kicad.load_schematic_symbols(proj.sch):
+            if s.in_bom and not s.dnp and _needs_part(s.ref, s.lib_id):
+                if multi:
+                    s.ref = f"{bid}:{s.ref}"
+                symbols.append(s)
+    if not symbols:
+        raise Skip("no schematic symbols")
     by_code: dict[str, list[str]] = {}
     for s in symbols:
         code = lcsc_of(s.fields)

@@ -44,6 +44,11 @@ PCB or case yourself.
 6. Board: size, corner radius, mounting holes and **placement of every user-facing part** in board
    coords (origin = outline top-left, x right, y down), each tied to its feature id. These positions must
    line up with the must_match features through `envelope.front_origin_world_mm`.
+6b. Products made of several devices or PCBs (a computer with a keyboard and mouse, a base and a remote):
+   the main PCB is `board`; every other PCB is a `sub_boards` entry (id, size, holes, placement in its own
+   coords, `world_position_mm`/`world_rotation_deg` placing it in the scene, `layers`). Each gets its own
+   electrical agent in parallel, so split along natural boundaries and keep each board simple. Its 3D part id
+   in `assembly` is `pcba:<id>`. Large bought modules (a compute module, a display) are `purchased` parts.
 7. Purchased off-board parts (display module, battery, strap...): real MPN/URL, `dims_mm` and
    `position_mm` (world frame minimum corner when seated) **from a datasheet or listing**; cite it in
    `dims_source`.

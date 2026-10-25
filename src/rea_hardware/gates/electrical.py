@@ -18,6 +18,52 @@ PROTECTED_SEVERITIES = {
 }
 
 
+class _Scoped:
+    """GateResult view for one board: prefixes findings with [board] and nests metrics when there are several."""
+
+    def __init__(self, res: GateResult, bid: str, multi: bool):
+        self.res, self.bid, self.multi = res, bid, multi
+
+    def _p(self, msg: str) -> str:
+        return f"[{self.bid}] {msg}" if self.multi else msg
+
+    def error(self, msg, where="", fix=""):
+        self.res.error(self._p(msg), where, fix)
+
+    def warn(self, msg, where="", fix=""):
+        self.res.warn(self._p(msg), where, fix)
+
+    def info(self, msg, where=""):
+        self.res.info(self._p(msg), where)
+
+    @property
+    def metrics(self) -> dict:
+        return self.res.metrics.setdefault(self.bid, {}) if self.multi else self.res.metrics
+
+    @property
+    def evidence(self) -> list:
+        return self.res.evidence
+
+
+def per_board(ctx: Context, res: GateResult, fn) -> None:
+    boards = ctx.boards()
+    multi = len(ctx.boards(apply_filter=False)) > 1
+    ran = 0
+    for bid, proj, bs, layers in boards:
+        scoped = _Scoped(res, bid, multi)
+        try:
+            fn(scoped, bid, proj, bs, layers)
+            ran += 1
+        except Skip as exc:
+            scoped.info(f"skipped: {exc}")
+    if ran == 0:
+        raise Skip("no board could be checked")
+
+
+def _out(ctx: Context, name: str, bid: str) -> "Path":  # noqa: F821
+    return ctx.build / (f"{name}.json" if bid == "main" else f"{name}-{bid}.json")
+
+
 def _approved_exceptions(ctx: Context) -> set[str]:
     p = ctx.workspace / "rea" / "approved_exceptions.txt"
     if not p.exists():
@@ -27,10 +73,13 @@ def _approved_exceptions(ctx: Context) -> set[str]:
 
 @gate("kicad.erc", "electrical", "Schematic ERC: 0 errors")
 def erc_gate(ctx: Context, res: GateResult) -> None:
-    proj = ctx.project()
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _erc(ctx, r, bid, proj))
+
+
+def _erc(ctx: Context, res, bid: str, proj) -> None:
     if not proj.sch.exists():
         raise Skip("no schematic")
-    out = ctx.build / "erc.json"
+    out = _out(ctx, "erc", bid)
     data = kicad.erc(proj, out)
     res.evidence.append(str(out.relative_to(ctx.workspace)))
     approved = _approved_exceptions(ctx)
@@ -55,12 +104,14 @@ def erc_gate(ctx: Context, res: GateResult) -> None:
 
 @gate("kicad.drc", "electrical", "PCB DRC with schematic parity + zone refill: 0/0/0")
 def drc_gate(ctx: Context, res: GateResult) -> None:
-    proj = ctx.project()
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _drc(ctx, r, bid, proj))
+
+
+def _drc(ctx: Context, res, bid: str, proj) -> None:
     if not proj.pcb.exists():
         raise Skip("no PCB")
-    out = ctx.build / "drc.json"
+    out = _out(ctx, "drc", bid)
     data = kicad.drc(proj, out, parity=True, refill=True)
-    ctx.cache["drc"] = data
     res.evidence.append(str(out.relative_to(ctx.workspace)))
     approved = _approved_exceptions(ctx)
     viol = [v for v in data.get("violations", []) if f"drc:{v.get('type')}" not in approved]
@@ -103,13 +154,12 @@ def _fab_min(fab: dict, key: str, layers: int) -> float | None:
 
 @gate("kicad.rules", "electrical", "Project rules are no looser than the fab profile; nothing silenced")
 def rules_gate(ctx: Context, res: GateResult) -> None:
-    proj = ctx.project()
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _rules(ctx, r, bid, proj, layers))
+
+
+def _rules(ctx: Context, res, bid: str, proj, layers: int) -> None:
     rules, severities = kicad.project_rules(proj.pro)
     fab = ctx.fab()
-    try:
-        layers = ctx.spec().fab.layers
-    except Skip:
-        layers = 2
     res.metrics["fab"] = fab.get("id")
     checks = [
         ("min_clearance", "min_clearance_mm"),
@@ -137,7 +187,7 @@ def rules_gate(ctx: Context, res: GateResult) -> None:
                       "restore severity to error; fix the design or get an approved exception")
     # Actual geometry vs fab minimums (rules can be right while copper is not).
     board = kicad.load_board(proj.pcb)
-    ctx.cache["board"] = board
+    ctx.cache[f"board:{bid}"] = board
     min_track = _fab_min(fab, "min_track_mm", layers) or 0
     thin = [w for w in board.track_widths if w + 1e-6 < min_track]
     if thin:
@@ -158,9 +208,18 @@ def rules_gate(ctx: Context, res: GateResult) -> None:
 
 @gate("board.contract", "electrical", "Board outline, holes and user-facing parts match the spec")
 def board_contract(ctx: Context, res: GateResult) -> None:
-    spec = ctx.spec()
-    proj = ctx.project()
-    board = ctx.cache.get("board") or kicad.load_board(proj.pcb)
+    ctx.spec()
+    for bid in ctx.missing_boards():
+        if not ctx.board_filter or ctx.board_filter == bid:
+            res.error(f"[{bid}] board is in the spec but has no KiCad project (hardware/{bid}/)",
+                      fix="rea-hw kicad-project . creates the skeleton")
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _contract(ctx, r, bid, proj, bs))
+
+
+def _contract(ctx: Context, res, bid: str, proj, bs) -> None:
+    if bs is None:
+        raise Skip("board not described in the spec")
+    board = ctx.cache.get(f"board:{bid}") or kicad.load_board(proj.pcb)
     if not board.outline_bbox:
         res.error("no Edge.Cuts outline")
         return
@@ -170,10 +229,10 @@ def board_contract(ctx: Context, res: GateResult) -> None:
     if abs(x0) > 0.01 or abs(y0) > 0.01:
         res.error(f"outline top-left is at ({x0:.2f}, {y0:.2f}); the contract requires (0, 0)",
                   fix="move the whole board so the outline's top-left corner is at the origin")
-    if abs(w - spec.board.width_mm) > 0.2 or abs(h - spec.board.height_mm) > 0.2:
-        res.error(f"outline {w:.2f}x{h:.2f} mm != spec {spec.board.width_mm}x{spec.board.height_mm} mm")
+    if abs(w - bs.width_mm) > 0.2 or abs(h - bs.height_mm) > 0.2:
+        res.error(f"outline {w:.2f}x{h:.2f} mm != spec {bs.width_mm}x{bs.height_mm} mm")
     fps = board.by_ref()
-    for p in spec.board.placement:
+    for p in bs.placement:
         fp = fps.get(p.ref)
         if not fp:
             res.error(f"placement {p.ref} ({p.role}) missing from PCB")
@@ -187,7 +246,7 @@ def board_contract(ctx: Context, res: GateResult) -> None:
         if p.rot_deg is not None and abs(((fp.rot - p.rot_deg) + 180) % 360 - 180) > 1:
             res.warn(f"{p.ref} rotation {fp.rot} != spec {p.rot_deg}", p.ref)
     holes = [f for f in board.footprints if "mountinghole" in f.lib_id.lower().replace("_", "")]
-    for hspec in spec.board.mounting_holes:
+    for hspec in bs.mounting_holes:
         near = [f for f in holes if math.hypot(f.x - x0 - hspec.x_mm, f.y - y0 - hspec.y_mm) <= 0.3]
         if not near:
             res.error(f"no mounting hole at ({hspec.x_mm}, {hspec.y_mm})")
@@ -195,8 +254,11 @@ def board_contract(ctx: Context, res: GateResult) -> None:
 
 @gate("kicad.models", "electrical", "Every placed footprint has a 3D model on disk")
 def models_gate(ctx: Context, res: GateResult) -> None:
-    proj = ctx.project()
-    board = ctx.cache.get("board") or kicad.load_board(proj.pcb)
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _models(ctx, r, bid, proj))
+
+
+def _models(ctx: Context, res, bid: str, proj) -> None:
+    board = ctx.cache.get(f"board:{bid}") or kicad.load_board(proj.pcb)
     missing, unresolved = [], []
     for fp in board.footprints:
         if fp.dnp or fp.pads == 0 or "board_only" in fp.attrs or "mountinghole" in fp.lib_id.lower().replace("_", ""):

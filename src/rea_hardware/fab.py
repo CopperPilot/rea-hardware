@@ -23,9 +23,25 @@ def _rows_for_bom(board: kicad.Board) -> list[kicad.Footprint]:
 
 
 def build_package(workspace: Path, profile: str = "jlcpcb") -> dict:
+    """Fab package for every board: fab/ for the main board, fab/<id>/ for each sub-board."""
+    from .spec import load_spec
+
+    try:
+        spec = load_spec(workspace)
+        projects = kicad.find_projects(workspace, spec.product.slug, [b.id for b in spec.sub_boards])
+    except Exception:  # noqa: BLE001
+        projects = {"main": kicad.find_project(workspace)}
+    logs = {}
+    for bid, proj in projects.items():
+        logs[bid] = _board_package(workspace, proj, profile, workspace / "fab" / ("" if bid == "main" else bid))
+    main = logs.get("main", {})
+    if len(logs) > 1:
+        main = {**main, "boards": {k: v.get("files") for k, v in logs.items()}}
+    return main
+
+
+def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path) -> dict:
     fab = load_fab_profile(profile, workspace)
-    proj = kicad.find_project(workspace)
-    out = workspace / "fab"
     gerb = out / "gerbers"
     if gerb.exists():
         shutil.rmtree(gerb)

@@ -36,17 +36,27 @@ def _file_digest(path: Path) -> str:
     return h.hexdigest()[:16]
 
 
-def pcba_mesh(workspace: Path, build: Path, fmt: str = "stl") -> tuple[Path, bool]:
-    """Export the populated board from KiCad (cached on the PCB's content hash)."""
-    proj = kicad.find_project(workspace)
+def pcba_mesh(workspace: Path, build: Path, fmt: str = "stl", project: kicad.Project | None = None,
+              tag: str = "main") -> tuple[Path, bool]:
+    """Export a populated board from KiCad (cached on the PCB's content hash)."""
+    proj = project or kicad.find_project(workspace)
     digest = _file_digest(proj.pcb)
-    out = build / f"pcba-{digest}.{fmt}"
+    prefix = "pcba" if tag == "main" else f"pcba_{tag}"
+    out = build / f"{prefix}-{digest}.{fmt}"
     if out.exists():
         return out, False
-    for old in build.glob(f"pcba-*.{fmt}"):
+    for old in build.glob(f"{prefix}-*.{fmt}"):
         old.unlink(missing_ok=True)
     kicad.export_3d(proj, out, fmt)
     return out, True
+
+
+def board_transform(sub) -> np.ndarray:
+    """4x4 world transform for a sub-board (rotate XYZ Euler degrees, then translate)."""
+    rx, ry, rz = (np.radians(a) for a in (list(sub.world_rotation_deg) + [0, 0, 0])[:3])
+    m = trimesh.transformations.euler_matrix(rx, ry, rz, "sxyz")
+    m[:3, 3] = np.asarray((list(sub.world_position_mm) + [0, 0, 0])[:3], float)
+    return m
 
 
 def _as_mesh(obj) -> trimesh.Trimesh:
@@ -81,6 +91,26 @@ def load_scene(workspace: Path, spec: Spec, build: Path, require_pcba: bool = Fa
             raise
         parts["pcba"] = ScenePart("pcba", "pcba", _proxy_board(spec), "pcba", "#1f6f43", proxy=True)
         notes.append(f"PCBA proxy (bare board slab): {exc}")
+    if spec.sub_boards:
+        projects = kicad.find_projects(workspace, spec.product.slug, [b.id for b in spec.sub_boards])
+        for sb in spec.sub_boards:
+            pid = f"pcba:{sb.id}"
+            try:
+                if sb.id not in projects:
+                    raise kicad.KiCadError(f"no KiCad project for {sb.id}")
+                path, _ = pcba_mesh(workspace, build, project=projects[sb.id], tag=sb.id)
+                mesh = _as_mesh(trimesh.load(path, force="mesh"))
+                proxy = False
+            except (kicad.KiCadError, OSError) as exc:
+                if require_pcba:
+                    raise
+                t = spec.fab.thickness_mm
+                mesh = trimesh.creation.box(extents=[sb.width_mm, sb.height_mm, t])
+                mesh.apply_translation([sb.width_mm / 2, -sb.height_mm / 2, t / 2])
+                proxy = True
+                notes.append(f"{pid} proxy (bare board slab): {exc}")
+            mesh.apply_transform(board_transform(sb))
+            parts[pid] = ScenePart(pid, "pcba", mesh, "pcba", "#1f6f43", proxy=proxy)
     for ep in spec.enclosure.parts:
         f = workspace / ep.file
         if not f.exists():

@@ -64,6 +64,7 @@ class Skip(Exception):
 class Context:
     workspace: Path
     offline: bool = False
+    board_filter: str | None = None
     _spec: Spec | None = None
     _spec_problems: list[str] | None = None
     cache: dict = field(default_factory=dict)
@@ -91,14 +92,45 @@ class Context:
         return self.cache["fab"]
 
     def project(self):
-        from ..kicad import KiCadError, find_project
+        """The main board's KiCad project."""
+        boards = {b[0]: b for b in self.boards(apply_filter=False)}
+        if "main" not in boards:
+            raise Skip("no main-board KiCad project")
+        return boards["main"][1]
 
-        if "project" not in self.cache:
+    def boards(self, apply_filter: bool = True) -> list[tuple]:
+        """[(board_id, Project, BoardSpec | None, layers)] for every board that has a KiCad project."""
+        from ..kicad import find_projects
+
+        key = "boards"
+        if key not in self.cache:
             try:
-                self.cache["project"] = find_project(self.workspace)
-            except KiCadError as exc:
-                raise Skip(str(exc)) from exc
-        return self.cache["project"]
+                spec = self.spec()
+                specs = spec.boards()
+                projects = find_projects(self.workspace, spec.product.slug, [b.id for b in spec.sub_boards])
+            except Skip:
+                specs = []
+                projects = find_projects(self.workspace)
+            by_id = {bid: (bs, layers) for bid, bs, layers in specs}
+            out = []
+            for bid, proj in projects.items():
+                bs, layers = by_id.get(bid, (None, 2))
+                out.append((bid, proj, bs, layers))
+            missing = [bid for bid in by_id if bid not in projects]
+            self.cache[key] = (out, missing)
+        out, missing = self.cache[key]
+        if apply_filter and self.board_filter:
+            out = [b for b in out if b[0] == self.board_filter]
+        if not out:
+            raise Skip("no KiCad project" + (f" for board {self.board_filter}" if self.board_filter else ""))
+        return out
+
+    def missing_boards(self) -> list[str]:
+        try:
+            self.boards(apply_filter=False)
+        except Skip:
+            pass
+        return self.cache.get("boards", ([], []))[1]
 
 
 def load_fab_profile(name: str, workspace: Path | None = None) -> dict:
@@ -154,8 +186,8 @@ def select(stages: list[str] | None = None, only: list[str] | None = None) -> li
 
 
 def run_gates(workspace: str | Path, stages: list[str] | None = None, only: list[str] | None = None,
-              offline: bool = False, write: bool = True) -> dict:
-    ctx = Context(Path(workspace).resolve(), offline=offline)
+              offline: bool = False, write: bool = True, board: str | None = None) -> dict:
+    ctx = Context(Path(workspace).resolve(), offline=offline, board_filter=board)
     results = [run_gate(ctx, gid) for gid in select(stages, only)]
     verdict = "PASS"
     if any(r.status in ("FAIL", "ERROR") for r in results):
@@ -172,8 +204,9 @@ def run_gates(workspace: str | Path, stages: list[str] | None = None, only: list
     }
     if write:
         out = ctx.build / "gates.json"
-        if stages or only:
-            out = ctx.build / f"gates-{'-'.join(only or stages)}.json"[:200]
+        if stages or only or board:
+            name = "-".join((only or []) + (stages or [])) + (f"-{board}" if board else "")
+            out = ctx.build / f"gates-{name}.json"[:200]
         out.write_text(json.dumps(report, indent=2))
         report["report_path"] = str(out)
     return report

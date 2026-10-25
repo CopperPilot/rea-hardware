@@ -53,7 +53,7 @@ def cmd_doctor(a) -> int:
 def cmd_gates(a) -> int:
     from . import gates
 
-    report = gates.run_gates(a.workspace, stages=_csv(a.stage), only=_csv(a.only), offline=a.offline)
+    report = gates.run_gates(a.workspace, stages=_csv(a.stage), only=_csv(a.only), offline=a.offline, board=a.board)
     if a.json:
         print(json.dumps(report, indent=2))
     else:
@@ -312,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--stage", help="comma list: scope,sourcing,electrical,mechanical,integration,package,release")
     s.add_argument("--only", help="comma list of gate ids")
     s.add_argument("--offline", action="store_true")
+    s.add_argument("--board", help="only this board (main or a sub_boards id) for per-board gates")
     s.add_argument("--json", action="store_true")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_gates)

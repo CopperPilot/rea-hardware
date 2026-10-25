@@ -196,14 +196,21 @@ def kicad_rules(fab: dict, layers: int) -> tuple[dict, list[dict]]:
 
 
 def create_kicad_project(workspace: Path, spec: Spec, overwrite: bool = False) -> Path:
-    hw = workspace / "hardware"
+    """Main board at hardware/<slug>.*; each sub-board at hardware/<id>/<slug>-<id>.*"""
+    main = _create_board_project(workspace / "hardware", spec.product.slug, spec, spec.board, spec.fab.layers, overwrite)
+    for sb in spec.sub_boards:
+        _create_board_project(workspace / "hardware" / sb.id, f"{spec.product.slug}-{sb.id}", spec, sb,
+                              sb.layers or spec.fab.layers, overwrite)
+    return main
+
+
+def _create_board_project(hw: Path, slug: str, spec: Spec, b, layers: int, overwrite: bool) -> Path:
+    workspace = hw.parent if hw.name == "hardware" else hw.parent.parent
     hw.mkdir(parents=True, exist_ok=True)
-    slug = spec.product.slug
     pro, sch, pcb = (hw / f"{slug}.{ext}" for ext in ("kicad_pro", "kicad_sch", "kicad_pcb"))
     if pcb.exists() and not overwrite:
         return pro
     fab = load_fab_profile(spec.fab.profile, workspace)
-    layers = spec.fab.layers
     rules, classes = kicad_rules(fab, layers)
     severities = {"missing_courtyard": "error", "courtyards_overlap": "error", "silk_overlap": "warning",
                   "lib_footprint_mismatch": "warning", "lib_footprint_issues": "warning"}
@@ -219,7 +226,6 @@ def create_kicad_project(workspace: Path, spec: Spec, overwrite: bool = False) -
         "rea_hardware": {"generated_from": "rea/spec.yaml", "fab": fab["id"]},
     }, indent=2))
     copper = {2: _LAYERS_2, 4: _LAYERS_4, 6: _LAYERS_6}.get(layers, _LAYERS_2)
-    b = spec.board
     body = [
         "(kicad_pcb", "(version 20260206)", '(generator "rea-hardware")', '(generator_version "10.0")',
         f"(general (thickness {spec.fab.thickness_mm}) (legacy_teardrops no))", '(paper "A4")',

@@ -122,3 +122,36 @@ def test_mcp_server_lists_tools():
 
     names = asyncio.run(go())
     assert {"hw_build_start", "hw_build_status", "hw_gates", "hw_parts_search", "hw_delegate"} <= names
+
+
+@kicad
+def test_multi_board_product(tmp_path):
+    """A product with a second PCB: both projects scaffolded, gated per board, placed in the scene, fabbed."""
+    from importlib import resources
+
+    from rea_hardware import fab, mech
+    from rea_hardware.scaffold import create_kicad_project
+    from rea_hardware.spec import Spec
+
+    data = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    data["sub_boards"] = [{"id": "keypad", "width_mm": 30, "height_mm": 20, "layers": 2,
+                           "mounting_holes": [{"x_mm": 3, "y_mm": 3, "drill_mm": 2.2}],
+                           "world_position_mm": [100, 0, 0], "world_rotation_deg": [0, 0, 90]}]
+    data["assembly"].append({"part": "pcba:keypad", "direction": [0, 0, -1], "travel_mm": 10})
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(data))
+    spec = Spec.model_validate(data)
+    create_kicad_project(tmp_path, spec)
+    assert (tmp_path / "hardware" / "keypad" / "desk-timer-keypad.kicad_pcb").exists()
+    rep = run_gates(tmp_path, only=["kicad.drc", "board.contract"], offline=True)
+    drc = next(r for r in rep["results"] if r["id"] == "kicad.drc")
+    assert set(drc["metrics"]) >= {"main", "keypad"}, drc["metrics"]
+    assert drc["metrics"]["keypad"]["errors"] == 0 and drc["metrics"]["keypad"]["parity"] == 0
+    only_keypad = run_gates(tmp_path, only=["kicad.drc"], offline=True, board="keypad")["results"][0]
+    assert set(only_keypad["metrics"]) == {"keypad"}
+    parts, _ = mech.load_scene(tmp_path, spec, tmp_path / "build" / "rea", require_pcba=True)
+    lo, hi = parts["pcba:keypad"].mesh.bounds
+    # STL frame X 0..30, Y -20..0; +90 deg about Z gives X 0..20, Y 0..30; then +100 mm in X.
+    assert abs(lo[0] - 100) < 0.5 and abs(hi[0] - 120) < 0.5 and abs(lo[1]) < 0.5 and abs(hi[1] - 30) < 0.5
+    fab.build_package(tmp_path, "jlcpcb")
+    assert list((tmp_path / "fab" / "keypad").glob("*-gerbers.zip"))

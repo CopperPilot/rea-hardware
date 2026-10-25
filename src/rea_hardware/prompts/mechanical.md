@@ -14,6 +14,8 @@ Requirements:
 - An opening for every must_match feature that is a display/button/port/switch/sensor/led, at its
   position (front view maps to world via `envelope.front_origin_world_mm`). Buttons sit over their
   switches from `board.placement` and travel freely in their bores.
+- If the spec has `sub_boards`, their populated boards are separate parts (`pcba:<id>`) placed by their
+  world transforms; enclose each one as the photos show (e.g. a keyboard case, a mouse shell).
 - Clear the PCB and its components (`board.max_component_height_mm` until the KiCad board exists;
   after that, the real export at `build/rea/pcba-*.stl`), the purchased parts, and each other, by at
   least `enclosure.clearance_floor_mm`; parts listed in `may_touch` may rest on each other.

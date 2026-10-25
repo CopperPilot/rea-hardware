@@ -12,3 +12,5 @@ examples/smart-band/inputs/*
 
 examples/rugged-smartwatch/inputs/*
 !examples/rugged-smartwatch/inputs/README.md
+examples/compact-desktop/inputs/*
+!examples/compact-desktop/inputs/README.md

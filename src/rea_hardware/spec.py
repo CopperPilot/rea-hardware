@@ -122,6 +122,25 @@ class BoardSpec(_M):
     keepouts: list[dict] = Field(default_factory=list)
 
 
+class SubBoard(BoardSpec):
+    """An additional PCB (a keyboard, a remote, a daughterboard). Its KiCad project lives at
+    hardware/<id>/<slug>-<id>.kicad_pro and uses its own board coords (outline top-left at the origin). In the
+    world frame its exported 3D model is rotated by ``world_rotation_deg`` (XYZ Euler, degrees) and then
+    translated by ``world_position_mm``."""
+    id: str
+    name: str = ""
+    layers: int | None = None
+    world_position_mm: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+    world_rotation_deg: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+
+    @field_validator("id")
+    @classmethod
+    def _id(cls, v: str) -> str:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,30}", v) or v == "main":
+            raise ValueError("sub-board id must be short lowercase (not 'main')")
+        return v
+
+
 class Part(_M):
     refs: list[str]
     role: str
@@ -194,6 +213,7 @@ class Spec(_M):
     fab: Fab = Field(default_factory=Fab)
     electrical: Electrical
     board: BoardSpec
+    sub_boards: list[SubBoard] = Field(default_factory=list)
     bom: list[Part] = Field(default_factory=list)
     purchased: list[Purchased] = Field(default_factory=list)
     enclosure: Enclosure
@@ -202,7 +222,14 @@ class Spec(_M):
     decisions: list[Decision] = Field(default_factory=list)
 
     def part_ids(self) -> set[str]:
-        return {"pcba"} | {p.id for p in self.enclosure.parts} | {p.id for p in self.purchased}
+        return ({"pcba"} | {f"pcba:{b.id}" for b in self.sub_boards} | {p.id for p in self.enclosure.parts}
+                | {p.id for p in self.purchased})
+
+    def boards(self) -> list[tuple[str, BoardSpec, int]]:
+        """(board id, spec, copper layers) for the main board and every sub-board."""
+        out: list[tuple[str, BoardSpec, int]] = [("main", self.board, self.fab.layers)]
+        out += [(b.id, b, b.layers or self.fab.layers) for b in self.sub_boards]
+        return out
 
 
 def load_spec(workspace: str | Path) -> Spec:
@@ -229,9 +256,13 @@ def semantic_problems(spec: Spec) -> list[str]:
         problems.append(
             f"board {b.width_mm}x{b.height_mm} mm does not fit the envelope {env.width_mm}x{env.height_mm} mm"
         )
-    for p in b.placement:
-        if not (0 <= p.x_mm <= b.width_mm and 0 <= p.y_mm <= b.height_mm):
-            problems.append(f"placement {p.ref} ({p.x_mm},{p.y_mm}) is outside the board")
+    for bid, bs, _ in spec.boards():
+        for p in bs.placement:
+            if not (0 <= p.x_mm <= bs.width_mm and 0 <= p.y_mm <= bs.height_mm):
+                problems.append(f"[{bid}] placement {p.ref} ({p.x_mm},{p.y_mm}) is outside the board")
+    ids_seen = [b.id for b in spec.sub_boards]
+    if len(ids_seen) != len(set(ids_seen)):
+        problems.append("sub_boards ids must be unique")
     ids = spec.part_ids()
     seen = set()
     for step in spec.assembly:
@@ -249,9 +280,10 @@ def semantic_problems(spec: Spec) -> list[str]:
     if missing:
         problems.append(f"parts never assembled: {sorted(missing)}")
     feature_ids = {f.id for f in spec.fidelity.must_match}
-    for p in b.placement:
-        if p.feature and p.feature not in feature_ids:
-            problems.append(f"placement {p.ref} references unknown feature {p.feature}")
+    for bid, bs, _ in spec.boards():
+        for p in bs.placement:
+            if p.feature and p.feature not in feature_ids:
+                problems.append(f"[{bid}] placement {p.ref} references unknown feature {p.feature}")
     if spec.fab.layers not in (1, 2, 4, 6, 8):
         problems.append(f"unsupported layer count {spec.fab.layers}")
     for pp in spec.purchased:

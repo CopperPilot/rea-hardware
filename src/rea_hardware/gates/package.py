@@ -18,10 +18,17 @@ def _read_csv(path: Path) -> list[dict]:
 
 @gate("fab.package", "package", "Gerbers, drill, BOM and CPL exist and agree with the PCB")
 def fab_gate(ctx: Context, res: GateResult) -> None:
-    proj = ctx.project()
-    fab_dir = ctx.workspace / "fab"
-    if not fab_dir.exists():
+    from .electrical import per_board
+
+    if not (ctx.workspace / "fab").exists():
         raise Skip("fab/ not generated yet (rea-hw fab)")
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _fab_board(ctx, r, proj,
+                                                                    ctx.workspace / "fab" / ("" if bid == "main" else bid)))
+
+
+def _fab_board(ctx: Context, res, proj, fab_dir: Path) -> None:
+    if not fab_dir.exists():
+        raise Skip(f"{fab_dir.relative_to(ctx.workspace)} not generated")
     name = proj.name
     zips = list(fab_dir.glob("*-gerbers.zip"))
     bom_p, cpl_p = fab_dir / f"{name}-bom.csv", fab_dir / f"{name}-cpl.csv"
@@ -37,7 +44,7 @@ def fab_gate(ctx: Context, res: GateResult) -> None:
         res.error(f"only {len(gerbers)} gerber/drill files; expected at least {need}")
     if not any(g.suffix.lower() in (".drl", ".xln") for g in gerbers):
         res.error("no drill file")
-    if res.status == "FAIL":
+    if not (bom_p.exists() and cpl_p.exists() and zips):
         return
     bom, cpl = _read_csv(bom_p), _read_csv(cpl_p)
     bom_refs = {r.strip() for row in bom for r in row.get("Designator", "").split(",") if r.strip()}
