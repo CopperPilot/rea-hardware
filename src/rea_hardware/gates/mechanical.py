@@ -164,6 +164,32 @@ def _assembly(ctx: Context, res: GateResult, require_pcba: bool) -> None:
                 res.error(f"strap {step.part} is installed along {np.round(d, 2).tolist()}, through the front/back; "
                           "a band slides sideways into its lug channels", step.part,
                           "make the assembly direction the channel axis (e.g. [1, 0, 0]) and open the channel ends")
+    # 3c. ... and the channel holds it: nudged 1 mm across the slide axis (either way), the band must hit the case.
+    shells = [p.mesh for pid, p in parts.items() if p.kind == "enclosure" and roles.get(pid) in ("shell", "other")]
+    if shells:
+        case_mgr = trimesh.collision.CollisionManager()
+        for i, m in enumerate(shells):
+            case_mgr.add_object(f"s{i}", m)
+        for step in spec.assembly:
+            if roles.get(step.part) != "strap" or step.part not in parts:
+                continue
+            d = np.asarray(step.direction, float)
+            d = d / (np.linalg.norm(d) or 1)
+            band = parts[step.part].mesh
+            base = case_mgr.in_collision_single(band)
+            free = []
+            for axis in np.eye(3):
+                if abs(float(axis @ d)) > 0.7:
+                    continue  # the slide axis itself is meant to be free
+                for sgn in (1, -1):
+                    tf = np.eye(4)
+                    tf[:3, 3] = sgn * axis * 1.0
+                    if not case_mgr.in_collision_single(band, transform=tf) and not base:
+                        free.append((sgn * axis).tolist())
+            if free:
+                res.error(f"strap {step.part} is not held: it can move 1 mm along {free} without touching the case "
+                          "(no lug channel around its connector bars)", step.part,
+                          "cut a channel in each lug that captures the bar, open only along the slide axis")
     # 4. Hinged groups swing from closed to their use pose without running into anything.
     report["swings"] = []
     for h in mech.sweep_articulations(parts, spec):

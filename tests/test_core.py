@@ -498,3 +498,15 @@ def test_bought_connector_point_accepts_world_or_part_local():
     pt, frame = mech.connector_world(pp, N(at_mm=[10, 5, 3]))
     assert frame == "local" and np.allclose(pt, [110, -45, 3])
     assert mech.connector_world(pp, N(at_mm=[500, 500, 0]))[0] is None
+
+
+def test_band_must_be_held_by_a_lug_channel(tmp_path):
+    """A band that slides in along X but sits in open air (no channel walls above/below) is not held."""
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    cad.export(cad.box(10, 4, 2, at=(50, -20, 0)), ws / "case/out/band.stl")  # floating beside the case
+    spec["enclosure"]["parts"].append({"id": "band", "file": "case/out/band.stl", "role": "strap", "in_envelope": False})
+    spec["assembly"].append({"part": "band", "direction": [1, 0, 0], "travel_mm": 10})
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    r = _gate(ws, "mech.assembly")
+    assert any("is not held" in f["message"] for f in r["findings"]), r["findings"]

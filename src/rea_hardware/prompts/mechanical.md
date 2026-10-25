@@ -53,7 +53,9 @@ Requirements:
   gate samples it every 2 mm against every wall and part), add waypoints around obstacles, and check
   `$rhw gates . --only integration.cables` once the boards exist.
 - A bought band (`role: strap`, `process: purchased`) is modelled as the real product from its listing: two straps
-  with their connector bars, buckle and keeper loop - not a closed ring.
+  with their connector bars, buckle and keeper loop - not a closed ring. Each lug has a channel that captures the
+  band's connector bar (a slot with an undercut, open only along the slide axis): `mech.assembly` nudges the band
+  1 mm across the slide axis and it must hit the case every way, or it is not held.
 - Orientation sanity: the front of the product faces +Z. A wrist strap wraps *behind* the body (towards -Z)
   around the wrist, joining the body's two ends along its long axis; it must not cover any port or opening.
 
