@@ -170,3 +170,22 @@ def board_frame(spec_path: str | Path = "rea/spec.yaml") -> dict:
             "corner_r": e.get("corner_radius_mm", 0.0), "front_origin": e.get("front_origin_world_mm", [0, 0, 0]),
             "placement": {p["ref"]: p for p in b.get("placement", [])}, "holes": b.get("mounting_holes", []),
             "purchased": {p["id"]: p for p in s.get("purchased", [])}, "spec": s}
+
+
+def loop(center, inner_a: float, inner_b: float, thickness: float, width: float, axis: str = "y",
+         segments: int = 96) -> Manifold:
+    """Elliptical ring (wrist strap, lanyard, handle). The ring lies in the plane perpendicular to ``axis``
+    and is ``width`` deep along ``axis``. ``inner_a``/``inner_b`` are the inner half-widths along the
+    plane's first/second axes: axis='y' -> plane X-Z (a along X, b along Z).
+
+    A wrist band whose pod faces +Z with the strap running along X: ``loop((cx, cy, z_wrist_centre),
+    inner_a=32, inner_b=26, thickness=2.5, width=strap_w, axis='y')`` - the ring passes through both ends of
+    the pod and closes underneath (-Z) around the wrist."""
+    outer = CrossSection.circle(1.0, segments).scale((inner_a + thickness, inner_b + thickness))
+    inner = CrossSection.circle(1.0, segments).scale((inner_a, inner_b))
+    ring = Manifold.extrude(outer - inner, width).translate((0, 0, -width / 2))
+    if axis == "y":
+        ring = ring.rotate((90, 0, 0))   # plane X-Z, depth along Y
+    elif axis == "x":
+        ring = ring.rotate((0, 90, 0))   # plane Y-Z (a along -Z... b along Y), depth along X
+    return ring.translate(tuple(center))

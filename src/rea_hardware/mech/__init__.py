@@ -222,7 +222,8 @@ def opening_blocked(parts: dict[str, ScenePart], spec: Spec, feature) -> bool | 
     """Ray test: is the feature's center covered by a shell part? None if not testable."""
     if feature.center_mm is None or feature.view not in ("front", "rear", "top", "bottom", "left", "right"):
         return None
-    shells = [p.mesh for p in parts.values() if p.kind == "enclosure" and p.role in ("shell", "door")]
+    # Anything solid that is not the feature itself can block it (a strap lug over a port counts).
+    shells = [p.mesh for p in parts.values() if p.kind == "enclosure" and p.role in ("shell", "door", "strap", "other")]
     if not shells:
         return None
     ox, oy, oz = (spec.envelope.front_origin_world_mm + [0, 0, 0])[:3]

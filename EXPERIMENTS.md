@@ -136,3 +136,15 @@ three rounds of human pushback, and shipped 41 parity conflicts.
 ## Iterations 3/4 (pipeline v3 = v2 + strap envelope + workload sizing; v4 = v3 + spec lock)
 
 Handheld i3 runs on v3 and band i3 on v4.
+
+### retro-handheld i3 (v3)
+
+**17/17 PASS** in **47.7 min** with no human input: scope 23.1, electrical 21.5, mechanical 10.6,
+judge 7/10 (form 7). Every agent phase passed on its first turn.
+
+Workload sizing did its job. The decision log now says "a 320x240 RGB565 frame buffer takes 153.6 KB…
+520 KB SRAM provides >200 KB headroom". The MCU went back to a capable ESP32 (i2 had picked an 8 KB-RAM
+part). The remaining fidelity gap is part selection: a standard 2.4" panel's 49 mm active area against the
+photo's near edge-to-edge 57 mm screen, plus the missing shoulder buttons.
+
+Handheld trend: **61.3 (fail) -> 51.9 -> 47.7 min**, all later runs PASS.

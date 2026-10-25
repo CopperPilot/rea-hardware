@@ -11,6 +11,8 @@
   (`spec.locked` gate): product, features, fab, electrical, board, bom and purchased never change;
   envelope/enclosure/assembly may change only with a one-line reason per field in `rea/spec_changes.yaml`. Fix the design. If the spec itself is
   impossible, write the problem to `rea/blockers.md` and stop.
+- Never kill processes you did not start (no `pkill`/`killall`/`kill` by name): the build orchestrator runs
+  on this machine. If one of your own commands hangs, run it with `timeout <seconds>` instead.
 - Edit KiCad files with KiCad-aware tools (your KiCad tools, kicad-cli, the pcbnew Python API, or a real
   s-expression library). No regex surgery on .kicad_* files.
 - No third-party brand names or logos anywhere (names, silkscreen, case, docs): $brands

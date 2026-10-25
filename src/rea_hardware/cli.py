@@ -113,8 +113,15 @@ def cmd_build(a) -> int:
     cfg = BuildConfig(workspace=Path(a.workspace), images=images, prompt=prompt, agent=a.agent,
                       mech_agent=a.mech_agent, judge_agent=a.judge_agent, fab=a.fab, effort=a.effort,
                       parallel=not a.sequential, judge=not a.no_judge, video=not a.no_video, echo=a.echo,
-                      stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds,
+                      stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds, resume=a.resume,
                       brand_denylist=denylist)
+    try:
+        # Agents sometimes `pkill -f <package>` to clear their own stuck commands; don't be a match.
+        import setproctitle
+
+        setproctitle.setproctitle(f"rea-hw-orchestrator {Path(a.workspace).name}")
+    except ImportError:
+        pass
     metrics = build(cfg)
     print(json.dumps({k: metrics.get(k) for k in ("status", "elapsed_s")}, indent=2))
     print(f"run dir: {Path(a.workspace).resolve() / 'rea' / 'runs' / 'latest'}")
@@ -279,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-video", action="store_true")
     s.add_argument("--stop-after", choices=["scope", "parallel"])
     s.add_argument("--fix-rounds", type=int, default=5)
+    s.add_argument("--resume", action="store_true", help="skip agent phases whose gates already pass")
     s.add_argument("--label")
     s.add_argument("--echo", action="store_true", help="stream agent text to the terminal")
     s.set_defaults(fn=cmd_build)

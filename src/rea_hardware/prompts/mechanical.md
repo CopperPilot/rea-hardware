@@ -6,7 +6,7 @@ looks like the attached photos. Do not touch `hardware/` (another agent owns it)
 Write `case/generate_case.py`: a parametric script that reads all numbers from `rea/spec.yaml` (use
 `rea_hardware.cad.board_frame()`), builds every part in `enclosure.parts` with `rea_hardware.cad`
 (manifold3d booleans: `rounded_box`, `slot`, `hole`, `edge_cut`, `button_cap`, `standoff`, `grooves`,
-`export`) and writes watertight STLs to the listed `case/out/*.stl` paths, in the world frame
+`loop` for straps/lanyards/handles, `export`) and writes watertight STLs to the listed `case/out/*.stl` paths, in the world frame
 (X right, Y up, Z out of the board front; board at X 0..W, Y -H..0, Z 0..t). Read
 `$python -c "import rea_hardware.cad as c; help(c)"` for the API. Run it with `$python case/generate_case.py`.
 
@@ -19,7 +19,10 @@ Requirements:
   least `enclosure.clearance_floor_mm`; parts listed in `may_touch` may rest on each other.
 - The assembly order in `spec.assembly` must work: each part travels along its direction into place
   without passing through anything installed before it.
-- Overall size within the envelope; surface details (grooves, chamfers) that make it look like the photo.
+- Overall size within the envelope (parts with `in_envelope: false`, like straps, may extend beyond it);
+  surface details (grooves, chamfers) that make it look like the photo.
+- Orientation sanity: the front of the product faces +Z. A wrist strap wraps *behind* the body (towards -Z)
+  around the wrist, joining the body's two ends along its long axis; it must not cover any port or opening.
 
 Check: `$rhw gates . --stage mechanical` until it passes; `$rhw render .` writes `docs/render-*.png`
 and `docs/compare-*.png` - look at them next to the input photos and fix what does not match.

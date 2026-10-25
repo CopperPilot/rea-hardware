@@ -53,6 +53,7 @@ class BuildConfig:
     stop_after: str | None = None  # scope | parallel | integration | package
     label: str = ""
     brand_denylist: list[str] = field(default_factory=list)
+    resume: bool = False
 
 
 class Recorder:
@@ -222,8 +223,20 @@ class Pipeline:
         create_kicad_project(self.ws, spec)
         _git_commit(self.ws, "rea: scope contract + generated KiCad project")
 
+    async def _already_done(self, stage: str, stages: list[str]) -> bool:
+        if not self.cfg.resume:
+            return False
+        rep = await self.gates(stages)
+        done = rep["verdict"] == "PASS"
+        if done:
+            self.rec.event(stage, "resume_skip")
+            self.rec.stage(stage)["verdict"] = "PASS (resumed)"
+        return done
+
     async def electrical(self) -> None:
         stage = "electrical"
+        if await self._already_done(stage, ["electrical", "sourcing"]):
+            return
         with self.rec.timed(stage):
             sess = await self.session(self.cfg.agent, "electrical")
             self.sessions["electrical"] = sess
@@ -232,6 +245,8 @@ class Pipeline:
 
     async def mechanical(self) -> None:
         stage = "mechanical"
+        if await self._already_done(stage, ["mechanical"]):
+            return
         with self.rec.timed(stage):
             sess = await self.session(self.cfg.mech_agent or self.cfg.agent, "mechanical")
             self.sessions["mechanical"] = sess
@@ -348,7 +363,8 @@ class Pipeline:
     # --------------------------------------------------------------------------- run
     async def run(self) -> dict:
         cfg = self.cfg
-        init_workspace(self.ws, cfg.images, cfg.prompt, fab=cfg.fab, force=True)
+        if not (cfg.resume and (self.ws / "rea" / "spec.yaml").exists()):
+            init_workspace(self.ws, cfg.images, cfg.prompt, fab=cfg.fab, force=True)
         if cfg.brand_denylist:
             (self.ws / "rea" / "brand_denylist.txt").write_text("\n".join(cfg.brand_denylist) + "\n")
         if not cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
