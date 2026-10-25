@@ -242,6 +242,7 @@ def test_cables_good_route_passes(tmp_path):
 @pytest.mark.parametrize("kw,needle", [
     ({"length": 10.0}, "shorter than its route"),
     ({"waypoint": [20, -23, 6.4]}, "passes through front_shell"),
+    ({"waypoint": [20, -23, 14.0], "length": 40.0}, "outside the case"),
     ({"spare": True}, "mod_a.spare"),
 ])
 def test_cables_must_fail(tmp_path, kw, needle):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import trimesh
 
 from .. import mech
 from . import Context, GateResult, gate
@@ -236,6 +237,9 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
     used: set[tuple[str, str]] = set()
     solids = [(pid, p.mesh) for pid, p in parts.items()
               if p.kind in ("enclosure", "purchased") and p.role not in ("strap", "window") and p.mesh.is_watertight]
+    shells = [p.mesh for p in parts.values() if (p.kind == "enclosure" and p.role in ("shell", "door", "window", "other"))
+              or p.kind == "purchased"]
+    shell = trimesh.util.concatenate(shells) if shells else None
     report = []
     for c in spec.cables:
         row = {"id": c.id}
@@ -303,6 +307,24 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
                 res.error(f"cable {c.id}: route passes through {pid} near {np.round(q, 1).tolist()}", c.id,
                           "add waypoints that go around it")
                 break
+        # ... and stay inside the product: from inside, a ray in every axis direction hits the case. A cable that
+        # runs along the outside of a bezel or deck has at least one open side.
+        if shell is not None and far.any():
+            inner = pts[far]
+            # Inside = blocked both ways along at least two of the three axes (one axis may escape through a port
+            # opening or a keyboard well).
+            closed_axes = np.zeros(len(inner), int)
+            for k in range(3):
+                both = np.ones(len(inner), bool)
+                for sgn in (1, -1):
+                    dvec = np.zeros(3)
+                    dvec[k] = sgn
+                    both &= shell.ray.intersects_any(inner, np.repeat(dvec[None], len(inner), axis=0))
+                closed_axes += both.astype(int)
+            out = inner[closed_axes < 2]
+            if len(out) > max(2, 0.1 * len(inner)):
+                res.error(f"cable {c.id}: {len(out)} of {len(inner)} route points are outside the case (e.g. near "
+                          f"{np.round(out[0], 1).tolist()}); route it inside the enclosure", c.id)
         report.append(row)
     # Everything that needs a cable has one.
     for pp in spec.purchased:
