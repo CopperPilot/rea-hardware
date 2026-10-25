@@ -49,7 +49,8 @@ def make(workspace: str | Path, dest: str | Path, title: str | None = None) -> P
         im.thumbnail((640, 640))
         im.save(dest / "inputs" / (p.stem + ".jpg"), quality=85)
     for name in ("compare-front.png", "compare-iso.png", "compare-rear.png", "render-front.png", "render-rear.png",
-                 "render-iso.png", "render-exploded.png"):
+                 "render-iso.png", "render-exploded.png", "render-left.png", "render-right.png", "render-inside.png",
+                 "render-inside-under.png", "render-actuators.png"):
         src = ws / "docs" / name
         if src.exists():
             im = Image.open(src).convert("RGB")
@@ -86,6 +87,16 @@ def make(workspace: str | Path, dest: str | Path, title: str | None = None) -> P
     if (dest / "render-exploded.jpg").exists():
         lines += ["| Front | Rear | Exploded |", "|---|---|---|",
                   "| ![](render-front.jpg) | ![](render-rear.jpg) | ![](render-exploded.jpg) |", ""]
+    extra = [(n, t) for n, t in (("render-left.jpg", "Left side"), ("render-right.jpg", "Right side"),
+                                 ("render-inside.jpg", "Inside (shells hidden, every cable)"),
+                                 ("render-inside-under.jpg", "Inside from below"))
+             if (dest / n).exists()]
+    if extra:
+        lines += ["| " + " | ".join(t for _, t in extra) + " |", "|" + "---|" * len(extra),
+                "| " + " | ".join(f"![]({n})" for n, _ in extra) + " |", ""]
+    if (dest / "render-actuators.jpg").exists():
+        lines += ["**Actuators** (each button / crown / window next to the part it works, checked against the KiCad 3D "
+                "model of that part):", "", "![](render-actuators.jpg)", ""]
     lines += ["## Run", "",
               f"- Pipeline {metrics.get('pipeline', '?')}, label `{metrics.get('label', '')}`, agent "
               f"`{metrics.get('config', {}).get('agent', '?')}`, status **{metrics.get('status', '?')}**, "
