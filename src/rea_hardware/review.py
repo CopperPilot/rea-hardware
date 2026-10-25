@@ -140,14 +140,23 @@ def summarize(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHE
     return summary
 
 
-def fix_prompt(summary: dict, rhw: str, board_flag: str) -> str:
+def open_items(summary: dict) -> list[dict]:
     items = [f for f in summary.get("findings", []) if f["severity"] in ("P0", "P1")]
     items.sort(key=lambda f: (not f.get("grounded", True), f["severity"]))
+    return items
+
+
+def fix_prompt(summary: dict, rhw: str, board_flag: str, items: list[dict] | None = None,
+               part: tuple[int, int] | None = None) -> str:
+    """The review-fix brief. ``items``/``part``: one batch of the findings (short turns survive hosted failures)."""
+    items = open_items(summary) if items is None else items
     lines = [f"- [{f['severity']}{'' if f.get('grounded', True) else ', unverified: check it against the board first'}] "
              f"{f['title']}\n  why: {(f.get('detail') or '')[:600]}\n  action: "
              f"{(f.get('suggested_action') or '')[:400]}" for f in items[:14]]
+    batch = (f" This is batch {part[0]} of {part[1]}: fix only these now; the rest follow in the next turn."
+             if part and part[1] > 1 else "")
     return ("An independent datasheet-level design review of your board (CopperPilot validate, "
-            f"{summary.get('checks')}) found these blocking problems. Fix every one in the schematic and PCB "
+            f"{summary.get('checks')}) found these blocking problems.{batch} Fix every one in the schematic and PCB "
             "(different parts, values or connectors where needed). If a fix needs a part, value or net different from "
             "what `rea/spec.yaml` lists (`bom`, `electrical.nets_must_connect`), change the spec too and record why "
             "in `rea/spec_changes.yaml` (`<field path>: <reason>`): the board and the spec must never disagree, and "

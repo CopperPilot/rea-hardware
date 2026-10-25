@@ -316,7 +316,7 @@ class Pipeline:
         import shutil as _sh
 
         from . import kicad
-        from .review import fix_prompt, run_review
+        from .review import fix_prompt, open_items, run_review
 
         if not self.cfg.review or rep.get("verdict") == "FAIL" or not _sh.which("copper-pilot"):
             return
@@ -331,30 +331,35 @@ class Pipeline:
                            p1=summary.get("p1"), seconds=round(time.time() - t0, 1))
             self.rec.stage(stage).setdefault("reviews", []).append(
                 {k2: summary.get(k2) for k2 in ("verdict", "p0", "p1", "p2")})
-            open_items = sum(summary.get(x) or 0 for x in ("p0", "p1", "ungrounded_p0", "ungrounded_p1"))
-            if k == self.cfg.review_rounds or summary.get("verdict") == "ERROR" or not open_items:
+            n_open = sum(summary.get(x) or 0 for x in ("p0", "p1", "ungrounded_p0", "ungrounded_p1"))
+            if k == self.cfg.review_rounds or summary.get("verdict") == "ERROR" or not n_open:
                 return
-            ask = fix_prompt(summary, self.rhw, f" --board {bid}" if multi else "")
-            before = _design_digest(projects[bid])
-            r = await sess.prompt(ask)
-            self.rec.agent_result(stage, r)
-            if r.error:
-                # A timed-out or failed hosted turn can keep running server-side ("A turn is already running"):
-                # never reuse that session - and the new one needs the findings again, not just the gate report.
-                self.rec.event(stage, "fresh_session", reason=r.error[:120])
-                sess = await self.session(sess.spec.name, f"{stage}-review{k}")
-                r = await sess.prompt("You are continuing an interrupted design-review fix; the files on disk hold the "
-                                      "work so far.\n\n" + ask)
+            # Findings go out in batches of 3: a 2-hour, 200-tool-call turn dies to hosted errors and restarts; short
+            # turns save progress (and re-check the gates) between batches.
+            items = open_items(summary)
+            batches = [items[i:i + 3] for i in range(0, len(items), 3)][:5]
+            for bi, batch in enumerate(batches):
+                ask = fix_prompt(summary, self.rhw, f" --board {bid}" if multi else "", batch, (bi + 1, len(batches)))
+                before = _design_digest(projects[bid])
+                r = await sess.prompt(ask)
                 self.rec.agent_result(stage, r)
-            if _design_digest(projects[bid]) == before:
-                # The turn did not touch the design: say so plainly and give it one more go.
-                self.rec.event(stage, "design_unchanged", round=k)
-                r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding below "
-                                      "still stands. Make the changes now.\n\n" + ask)
-                self.rec.agent_result(stage, r)
-            await self.agent_loop(stage, sess, _render("fix", **self.kw(
-                report="Re-check after the design-review fixes.", gate_args="--stage electrical,sourcing")),
-                [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid if multi else None)
+                if r.error:
+                    # A timed-out or failed hosted turn can keep running server-side ("A turn is already running"):
+                    # never reuse that session - and the new one needs the findings again, not just the gate report.
+                    self.rec.event(stage, "fresh_session", reason=r.error[:120])
+                    sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}")
+                    r = await sess.prompt("You are continuing an interrupted design-review fix; the files on disk hold "
+                                          "the work so far.\n\n" + ask)
+                    self.rec.agent_result(stage, r)
+                if _design_digest(projects[bid]) == before:
+                    # The turn did not touch the design: say so plainly and give it one more go.
+                    self.rec.event(stage, "design_unchanged", round=k, batch=bi)
+                    r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding "
+                                          "below still stands. Make the changes now.\n\n" + ask)
+                    self.rec.agent_result(stage, r)
+                await self.agent_loop(stage, sess, _render("fix", **self.kw(
+                    report="Re-check after the design-review fixes.", gate_args="--stage electrical,sourcing")),
+                    [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid if multi else None)
 
     def _board_kw(self, spec, bid: str) -> dict:
         if bid == "main":
