@@ -6,12 +6,12 @@ import numpy as np
 import trimesh
 
 from .. import system as S
-from . import Context, GateResult, Skip, gate
+from . import Context, GateResult, NotApplicable, Skip, gate
 
 
 def _sys(ctx: Context):
     if not (ctx.workspace / S.SYSTEM_PATH).exists():
-        raise Skip("not a multi-module system (no rea/system.yaml)")
+        raise NotApplicable("not a multi-module system (no rea/system.yaml)")
     if "system" not in ctx.cache:
         ctx.cache["system"] = S.validate_system(ctx.workspace)
     return ctx.cache["system"]

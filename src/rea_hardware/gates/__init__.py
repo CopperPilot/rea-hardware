@@ -59,6 +59,10 @@ class GateResult:
 class Skip(Exception):
     pass
 
+class NotApplicable(Exception):
+    """The gate does not apply to this product (e.g. system gates on a single device): PASS with a note."""
+
+
 
 @dataclass
 class Context:
@@ -162,6 +166,9 @@ def run_gate(ctx: Context, gate_id: str) -> GateResult:
     t0 = time.monotonic()
     try:
         fn(ctx, res)
+    except NotApplicable as exc:
+        res.status = "PASS"
+        res.findings.append(Finding("info", f"not applicable: {exc}"))
     except Skip as exc:
         res.status = "SKIP"
         res.findings.append(Finding("info", str(exc)))

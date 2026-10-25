@@ -291,3 +291,12 @@ def test_review_findings_regrounded_against_kicad10_net_names(tmp_path):
     assert reground({"locator": {"refs": ["U1"], "nets": ["RAIL_3V3", "USB_DP"]}}, refs, nets)
     assert not reground({"locator": {"refs": ["U9"], "nets": ["RAIL_3V3"]}}, refs, nets)
     assert not reground({"locator": {"refs": ["U1"], "nets": ["NOPE"]}}, refs, nets)
+
+
+def test_system_gates_do_not_apply_to_a_single_device(tmp_path):
+    """A single product (or one module of a system) must not end INCOMPLETE because system gates have nothing to
+    check; system.modules requires each module's verdict to be PASS."""
+    ws = _mech_workspace(tmp_path)
+    rep = run_gates(ws, only=["system.valid", "system.modules", "system.assembly"], offline=True)
+    assert rep["verdict"] == "PASS", rep["results"]
+    assert all("not applicable" in r["findings"][0]["message"] for r in rep["results"])
