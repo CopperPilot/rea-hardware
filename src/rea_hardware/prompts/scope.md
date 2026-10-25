@@ -54,7 +54,9 @@ reaches. A laptop or a handheld is ONE product (with
 4. **Measure the photo into `fidelity.must_match`**: one entry per visible opening/control/window/port
    (one per button, not one per cluster), plus every port/control the user needs even if the photos do not
    show it (placed as rule 3 says), with `center_mm`/`size_mm` in the product front-view frame (origin top-left
-   of that view, x right, y down) and `view`. `size_mm` is [width, height] *as seen in that view*: a USB-C
+   of that view, x right, y down) and `view`. A **rear** view is seen from behind, so its x runs the other way:
+   world X = front_origin.x + width - u (the scope gate checks that each placed part lines up with its front/rear
+   feature). `size_mm` is [width, height] *as seen in that view*: a USB-C
    receptacle on an edge is about 9 mm along the edge and 3.5 mm through the thickness, because its mouth lies
    parallel to the PCB it is soldered to (the `mech.openings` gate checks this). Every port's connector must sit
    right behind its opening (`integration.ports`: within 4 mm): put the board at that wall, or the port on a
