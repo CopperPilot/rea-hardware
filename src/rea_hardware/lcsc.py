@@ -58,10 +58,19 @@ def _load_cache() -> dict:
 
 
 def _save_cache(cache: dict) -> None:
+    """Atomic write with a temp file unique to this writer: parallel gate runs share the cache (a fixed "lcsc.tmp"
+    raced: one process's replace moved the other's temp away). The cache is best-effort, so never fail on it."""
+    import os
+    import tempfile
+
     p = _cache_path()
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cache))
-    tmp.replace(p)
+    try:
+        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".lcsc-", suffix=".tmp")
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(cache))
+        os.replace(tmp, p)
+    except OSError:
+        pass
 
 
 def _post(url: str, payload: dict, timeout: float = 20) -> dict:

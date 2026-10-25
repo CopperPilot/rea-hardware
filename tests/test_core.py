@@ -415,3 +415,24 @@ def test_rf_metal_classification():
     assert _is_metal(N(material=None, process=None), "cnc")  # default CNC material is aluminium
     assert not _is_metal(N(material=None, process=None), "fdm")
     assert any(k in "ESP32-C3-WROOM-02U-N4" for k in _EXTERNAL_ANT)
+
+
+def test_lcsc_cache_writes_do_not_race(tmp_path, monkeypatch):
+    import threading
+
+    from rea_hardware import lcsc
+
+    monkeypatch.setattr(lcsc, "_cache_path", lambda: tmp_path / "lcsc.json")
+    errors = []
+
+    def writer(i):
+        try:
+            for k in range(30):
+                lcsc._save_cache({f"{i}-{k}": k})
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not errors and isinstance(lcsc._load_cache(), dict)
