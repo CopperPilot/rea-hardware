@@ -366,8 +366,10 @@ def cable_route(a, na, b, nb, desk_z: float = 3.0, obstacles: list | None = None
     a1, b1 = a + na * 18, b + nb * 18
     a2, b2 = np.array([a1[0], a1[1], desk_z]), np.array([b1[0], b1[1], desk_z])
     mid: list[np.ndarray] = []
-    for lo, hi in obstacles or []:
-        lo, hi = np.asarray(lo, float) - margin, np.asarray(hi, float) + margin
+    for ob in obstacles or []:
+        lo, hi = ob[0], ob[1]
+        m_ = ob[2] if len(ob) > 2 else margin  # modules the cable plugs into get no margin (its plug is right there)
+        lo, hi = np.asarray(lo, float) - m_, np.asarray(hi, float) + m_
         inside = [lo[0] <= pt[0] <= hi[0] and lo[1] <= pt[1] <= hi[1] for pt in (a2, b2)]
         if any(inside) or not _seg_hits_box(a2[:2], b2[:2], lo, hi):
             continue
@@ -454,6 +456,6 @@ def route_for(workspace: Path, sys_: SystemSpec, cable: SystemCable, cache: dict
     b, nb = cable_end(workspace, sys_, cable.b, cache)
     fp = footprints(workspace, sys_, cache)
     obstacles = [v for k, v in fp.items() if k not in (cable.a.module, cable.b.module)]
-    # The cable's own end modules are obstacles too, except right at their plugs (the route starts outside them).
-    obstacles += [v for k, v in fp.items() if k in (cable.a.module, cable.b.module)]
+    # The cable's own end modules are obstacles too, with no margin: the plug's desk point sits just outside them.
+    obstacles += [(v[0], v[1], 0.0) for k, v in fp.items() if k in (cable.a.module, cable.b.module)]
     return cable_route(a, na, b, nb, obstacles=obstacles)

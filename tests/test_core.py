@@ -456,3 +456,13 @@ def test_rear_port_placement_must_line_up_with_its_feature():
     oy = env["front_origin_world_mm"][1]
     d["board"]["placement"][-1]["y_mm"] = -(oy - 20)
     assert not any("J9" in p for p in _placement_alignment(Spec.model_validate(d)))
+
+
+def test_system_cable_routes_around_its_own_end_module():
+    """A cable from the keyboard (in front) to a port on the computer's rear must go around the computer, even
+    though its plug's desk point is right behind it."""
+    from rea_hardware.system import _seg_hits_box, cable_route
+
+    computer = (np.array([-100.0, -100.0]), np.array([100.0, 100.0]))
+    r = cable_route([0, -150, 10], [0, -1, 0], [0, 101, 30], [0, 1, 0], obstacles=[(computer[0], computer[1], 0.0)])
+    assert not any(_seg_hits_box(p[:2], q[:2], computer[0] + 1, computer[1] - 1) for p, q in zip(r[2:-2], r[3:-1], strict=True))
