@@ -638,6 +638,25 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
         if gap_rest > 0.3:
             probs.append(f"the {feat.name} stops {gap_rest:.2f} mm short of the {act.target.ref or act.target.part} shaft "
                          "(the crown must sit on the shaft)")
+        # It must actually turn: spin it a full turn about its axis against the rest of the case.
+        others = [(pid, p.mesh) for pid, p in parts.items() if pid != act.case_part and p.kind == "enclosure"
+                  and p.role not in ("strap",)]
+        if others:
+            mgr = trimesh.collision.CollisionManager()
+            for pid, mesh in others:
+                mgr.add_object(pid, mesh)
+            base_hit, base_d = mgr.in_collision_single(body, return_data=True)
+            base = {next(iter(c.names - {"__external"}), ""): float(c.depth) for c in base_d} if base_hit else {}
+            for deg in range(30, 360, 30):
+                tf = trimesh.transformations.rotation_matrix(math.radians(deg), inward, body.centroid)
+                hit, data = mgr.in_collision_single(body, transform=tf, return_data=True)
+                bad = [(next(iter(c.names - {"__external"}), ""), float(c.depth)) for c in data
+                       if float(c.depth) > base.get(next(iter(c.names - {"__external"}), ""), 0.0) + 0.1] if hit else []
+                if bad:
+                    probs.append(f"the {feat.name} cannot turn: at {deg} deg it hits {bad[0][0]} "
+                                 f"({bad[0][1]:.2f} mm); give it a round bore / clearance all the way round")
+                    m["blocked_at_deg"] = deg
+                    break
     else:  # magnetic / optical
         d = body.centroid - target_mesh.centroid
         dist = float(np.linalg.norm(d))

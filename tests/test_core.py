@@ -466,3 +466,23 @@ def test_system_cable_routes_around_its_own_end_module():
     computer = (np.array([-100.0, -100.0]), np.array([100.0, 100.0]))
     r = cable_route([0, -150, 10], [0, -1, 0], [0, 101, 30], [0, 1, 0], obstacles=[(computer[0], computer[1], 0.0)])
     assert not any(_seg_hits_box(p[:2], q[:2], computer[0] + 1, computer[1] - 1) for p, q in zip(r[2:-2], r[3:-1], strict=True))
+
+
+def test_rotating_control_must_be_free_to_turn():
+    """A knob that is coaxial and seated but boxed in by a square slot passes alignment and fails the spin test."""
+    from types import SimpleNamespace as N
+
+    knob = trimesh.creation.box(extents=[4, 8, 8])  # square 'thumbwheel', axis +X
+    knob.apply_translation([2, 0, 0])
+    slot = (trimesh.creation.box(extents=[4, 20, 20]).difference(trimesh.creation.box(extents=[6, 8.2, 8.2])))
+    slot.apply_translation([2, 0, 0])
+    shaft = trimesh.creation.cylinder(radius=1.5, height=6, sections=24)
+    shaft.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
+    shaft.apply_translation([-3.05, 0, 0])
+    parts = {"knob": mech.ScenePart("knob", "enclosure", knob, "button"),
+             "bezel": mech.ScenePart("bezel", "enclosure", slot, "shell")}
+    spec = N(fidelity=N(must_match=[N(id="F1", name="wheel", view="any", center_mm=None)]))
+    act = N(id="A1", feature="F1", case_part="knob", target=N(part="enc", ref=""), kind="rotate",
+            element_axis=[1, 0, 0], travel_mm=0.3, range_mm=0)
+    r = mech.check_actuator(Path("."), spec, parts, act, Path("."), target_mesh=shaft)
+    assert any("cannot turn" in p for p in r.problems), r.problems
