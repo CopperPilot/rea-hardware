@@ -300,3 +300,49 @@ how the single-board pipeline copes, and v9 (multi-board) run in parallel (i2).
 | 3D scene, collisions and renders include every board's KiCad export (`pcba:<id>`) at its transform | integration and the video cover the whole product |
 | **One electrical agent per board, in parallel**, each with a board-scoped prompt and gate set | more parallelism for multi-board products |
 | `tests/test_integration.py::test_multi_board_product` | scaffold, per-board gates and filter, scene transform, per-board fab |
+
+## Fifth product: thin laptop (added at the user's request)
+
+Inputs: six photos (two teardown spreads, the logic board, an open product shot, keyboard close-up). The
+prompt asks for:
+- an aluminium chassis with similar dimensions;
+- a CM5 brain on a small carrier board;
+- keyboard, trackpad, USB-C charge/data, speakers, mic, headphone jack, lid sensor and webcam;
+- 2x USB-C on the left and a jack on the right;
+- battery life from standard LiPo packs;
+- ribbon-connected daughter boards;
+- every part real and assemblable by JLCPCB.
+
+It's run on v9 multi-board from the start (i1).
+
+## compact-desktop i2 (v9): multi-board spec works, then a CLI race
+
+The v9 scope produced exactly the intended structure in 16 min:
+- **Boards:** a 200x140 mm CM5 carrier (`board`), plus a 260x90 mm keyboard board and a 46x80 mm mouse
+  board (`sub_boards`).
+- **Purchased modules:** the CM5 and an 8" 4:3 HDMI display.
+- **Enclosure:** 9 parts across the three devices.
+- **Envelope:** the published 244x345x277 mm (cited).
+
+**One second into the parallel stage the pipeline died.** Root cause: copper-pilot writes
+`~/.copper-pilot/.state/recent-projects.json` through a *shared* tmp file and renames it. Four sessions
+starting at once (3 electrical + 1 mechanical) raced, two crashed with `FileNotFoundError`, and the
+exception killed the `gather`.
+
+## Pipeline v10
+
+| Change | Why |
+|---|---|
+| ACP handshakes serialized: an in-process asyncio lock **and** a cross-process `flock` (5 builds run in parallel), 1 s settle, 3 retries with backoff | copper-pilot local-state race (to report upstream) |
+| Per-board electrical agents and the electrical/mechanical pair run with `return_exceptions`; a failed agent is logged and retried once instead of killing the build | the i2 crash |
+| Enclosure parts carry `process` (fdm/sla/mjf/cnc/sheet_metal/injection), `material`, `finish`, `qty` | "manufacturable" covers 3D printing and metal CNC, not only the PCB |
+| `mech.dfm` gate: ray-sampled wall thickness (2nd percentile) vs the process minimum, plus build/stock size; flexible material for printed straps | catches parts that look right but cannot be made |
+| `fab/mech/`: every part's STL; **STEP** (sewn solid, via the `cad` extra) for CNC/sheet-metal/injection parts; `manifest.csv` with process, material, finish, qty, bbox, volume, mass, suggested service (JLC3DP / JLCCNC) | an order-ready mechanical package next to the PCB package |
+
+`mech.dfm` replayed on earlier runs finds real defects:
+- handheld i6 button flanges `flange_t = 0.65` mm, under the 0.8 mm FDM minimum;
+- band i5 woven texture as 0.1–0.2 mm ribs, unprintable;
+- watch i1 a 0.46 mm sliver, and an un-flexible printed strap.
+
+Desktop i2 was resumed on v10 (`--resume`): scope reused, and four sessions started cleanly
+(main/keyboard/mouse electrical agents in parallel, plus mechanical).
