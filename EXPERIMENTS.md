@@ -10,8 +10,8 @@ the pipeline does not overfit one of them.
 | Product | Runs | Best run so far | Gates | Fidelity (strict judge) | Wall clock | Open issues |
 |---|---|---|---|---|---|---|
 | retro-handheld | i1–i6 | i6 (v7) | all pass | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
-| smart-band | i1–i6 | i5 (v6) | all pass | 7/10 | 106 min (best 56, i1 at 8 under the lenient judge) | wrist curvature; continuous strap through the pod |
-| rugged-smartwatch | i1–i3 | i1 (v6); i3 (v8) running | all pass | 7/10 | 59 min | crown encoder coupling; captive band channel; display now 1.92" in i3 |
+| smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
+| rugged-smartwatch | i1–i4 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); **i4 (v14) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; **i3 (v11 system build) running** | - | - | i2 judge 5/10 | - | i1/i2: CM5 on wrong connector, keyboard/mouse electronics wrong, no power path (fixed structurally in v11) |
 | thin-laptop | i1 (v9 -> v10) stopped at judge 3/10; i2 (v12) stopped in scope; i3 (v13) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
@@ -503,3 +503,20 @@ module's own review had already been dropped; its 6 P0s are open and will be fed
 
 Desktop i3 module results: `desktop` 8/10 (form 8, requirements 8), with its 6 review P0s still open because the
 review ran before the re-grounding fix; `mouse` 8/10 (requirements 9), review P0s fixed in its round.
+
+## 2026-10-25 - v14 frozen
+
+**Results:**
+- **Band i6 (v7) PASS at 8/10.** Form 8, features 8, requirements 9; the best band run.
+- **Watch i3 (v8) FAIL at 6/10.** It improved over three revision rounds (4, then 5, then 6). The judge found two real design faults: the crown's shaft runs along X, but the MT6701 encoder reads a magnet about Z, so the angle cannot be sensed; and the USB-C port is sealed inside the case. Form keeps losing to the box primitives.
+
+**v14 = v13 plus everything queued since:**
+- the review re-grounding;
+- matched FFC sockets at both ends;
+- two review rounds, with open P0s routed to each board's own agent through the judge revision;
+- a fresh session after a failed review-fix turn;
+- `NotApplicable` system gates;
+- contrasting keycap legends (`keycap_legend`) and the desk view for desk products;
+- **`cad.loft` / `cad.wedge` / `cad.hull`**, and a mechanical rule to match the photo's form.
+
+**Watch i4 starts on v14.** It is the product most limited by form tools. Desktop i3 (v11) and laptop i3 (v13) finish on their versions; their final gates get re-run with the `NotApplicable` fix afterwards.
