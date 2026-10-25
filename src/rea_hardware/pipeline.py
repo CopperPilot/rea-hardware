@@ -55,7 +55,7 @@ class BuildConfig:
     brand_denylist: list[str] = field(default_factory=list)
     resume: bool = False
     review: bool = True  # CopperPilot validate design review per board after its gates pass
-    review_rounds: int = 1
+    review_rounds: int = 2
 
 
 class Recorder:

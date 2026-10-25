@@ -248,6 +248,20 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
                               f"({info['pitch_mm']} mm)", c.id)
         if not ok:
             continue
+        # A flat cable has the same conductor count at both ends: the two sockets must match each other, not just
+        # each hold "at least" the cable (board footprints add 1-2 mounting pads).
+        if c.kind in ("ffc", "fpc"):
+            counts = []
+            for end in (c.a, c.b):
+                _, info = conns.resolve(end)
+                n = info["pins"]
+                counts.append((end, n, end.part.startswith("pcba")))
+            sig = [n - (2 if board and n > c.pins else 0) for _, n, board in counts]
+            for (end, n, board), s_ in zip(counts, sig, strict=True):
+                if board and s_ != c.pins:
+                    res.error(f"cable {c.id}: {end.part} {end.connector} has {n} {'pads' if board else 'pins'}; a "
+                              f"{c.pins}-conductor {c.kind.upper()} needs a {c.pins}-position connector at both ends",
+                              c.id, "use the same pin count (and pitch) on both ends")
         if c.kind == "direct":  # board-to-board / mezzanine: the two connectors mate, in every pose
             gaps = {f: mech.polyline_length(mech.cable_points(conns, spec, c, f)[[0, -1]]) for f in (0.0, 1.0)}
             if max(gaps.values()) > 3.0:
