@@ -673,3 +673,16 @@ rea retries once and records ERROR, not a clean FAIL.
 **Watch i7 (v18) scope:** B3U-3100P side-actuated switches (passes the known-part table), an ED089050
 horizontal encoder with the crown on its shaft, rear charging contacts (`source: prompt`), and a bought band
 sliding along X.
+
+### Laptop i3 honest record (main review re-run with fixed code, every v19 gate re-applied)
+
+The final verdict is FAIL: 24 pass, 1 warn, 2 fail.
+- **`review.design`**: 9 P0s. On the carrier board: the CM5 +5 V rail is on the wrong DF40 pins (shorted to
+  GND, CM5 unpowered); the BQ25883 trips its 6.5 V OVP on 9/12 V PD; the SN65DSI86 1.8 V I/O is fed 3.3 V and
+  has a passive crystal it cannot drive; the USB-C FFC back-feeds VBUS at about 6x its current. Daughter
+  boards: no Rd on the USB-C ports, a 24-pin vs 12-pin FFC socket, P-MOSFETs not enhanced at 5 V, the jack
+  detect miswired. A further 2 P0s could not be grounded.
+- **`integration.cables`**: the webcam FPC runs outside the lid; the FFC sockets are mismatched.
+
+The judge's 8/10 rates look and features; the review and gates rate whether it works. The record must carry
+both. Laptop i4 (v19) gets 2 review rounds per board and per-board P0 routing through the judge revision.
