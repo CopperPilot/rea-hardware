@@ -56,7 +56,9 @@ reaches. A laptop or a handheld is ONE product (with
    show it (placed as rule 3 says), with `center_mm`/`size_mm` in the product front-view frame (origin top-left
    of that view, x right, y down) and `view`. `size_mm` is [width, height] *as seen in that view*: a USB-C
    receptacle on an edge is about 9 mm along the edge and 3.5 mm through the thickness, because its mouth lies
-   parallel to the PCB it is soldered to (the `mech.openings` gate checks this).
+   parallel to the PCB it is soldered to (the `mech.openings` gate checks this). Every port's connector must sit
+   right behind its opening (`integration.ports`: within 4 mm): put the board at that wall, or the port on a
+   daughter board there (with a cable to the main board).
 5. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
    **Trace the power path** from the source (battery, USB-C, wall) through protection and conversion to
    every load, with a current budget in `decisions`. Mains-powered products use an external certified USB-C

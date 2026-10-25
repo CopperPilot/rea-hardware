@@ -360,3 +360,37 @@ def actuators_gate(ctx: Context, res: GateResult) -> None:
             res.error(f"actuator {a.id} ({a.kind}): {p}", a.id)
     (ctx.build / "actuators.json").write_text(json.dumps(report, indent=1, default=float))
     res.evidence.append(str((ctx.build / "actuators.json").relative_to(ctx.workspace)))
+
+
+PORT_REACH_MM = 4.0  # a plug reaches ~wall + recess; USB-C plugs tolerate about 1-2 mm of recess plus the wall
+
+
+@gate("integration.ports", "integration", "Every port opening has its connector right behind it (a plug can mate)")
+def ports_gate(ctx: Context, res: GateResult) -> None:
+    spec = ctx.spec()
+    tested = 0
+    boards = [("pcba", spec.board)] + [(f"pcba:{sb.id}", sb) for sb in spec.sub_boards]
+    for f in spec.fidelity.must_match:
+        if f.kind != "port" or f.view not in mech.VIEW_AXES or f.center_mm is None or f.implement == "none":
+            continue
+        refs = [(pid, pl.ref) for pid, bs in boards for pl in bs.placement if getattr(pl, "feature", None) == f.id]
+        if not refs:
+            if "pcb" in f.implement:
+                res.error(f"port {f.id} ({f.name}) has no connector in any board.placement (feature: {f.id})", f.id)
+            continue
+        origin, _ = mech.feature_ray(spec, f, 0.0)
+        probe = trimesh.creation.icosphere(subdivisions=1, radius=0.1)
+        probe.apply_translation(origin)
+        for pid, ref in refs:
+            mesh = mech.component_mesh(ctx.workspace, spec, pid, ref, ctx.build)
+            if mesh is None:
+                res.warn(f"port {f.id}: no 3D model for {ref}; reach not checked")
+                continue
+            tested += 1
+            d = float(mech._manager("c", mesh).min_distance_single(probe))
+            res.metrics[f.id] = {"ref": ref, "reach_mm": round(d, 1)}
+            if d > PORT_REACH_MM:
+                res.error(f"port {f.id} ({f.name}): connector {ref} is {d:.1f} mm behind the opening; a plug cannot "
+                          f"reach it (max {PORT_REACH_MM} mm)", f.id,
+                          "put the connector at the wall (move the board, or put the port on a daughter board there)")
+    res.metrics["ports_tested"] = tested
