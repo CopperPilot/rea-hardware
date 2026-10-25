@@ -203,7 +203,7 @@ mechanical skipped because its gates passed, and electrical continued in a fresh
 ## Iteration 5: confirmation runs on v6, plus a third product
 
 ### retro-handheld i5 (v6)
-**17/17 PASS, 58 min, fidelity 7.** The mechanical turn hit a hosted crash; v6 opened a fresh session
+**All 18 gates pass (16 PASS, 2 WARN), 58 min, fidelity 7.** The mechanical turn hit a hosted crash; v6 opened a fresh session
 with the brief and gate report, and that session passed. That's the first time the fresh-session
 recovery fired in a real run, and it worked. Electrical took 14.4 min, the fastest yet.
 
@@ -212,7 +212,7 @@ Inputs: three photos (front, angled front, rear) of a large rugged smartwatch wi
 Prompt: "fit the same standard watch bands, have the same buttons, crown and display size, and track
 heart rate."
 
-- **17/17 PASS in 59 min**, every agent phase on its first turn, fidelity 7/10.
+- **All 18 gates pass (17 PASS, 1 WARN) in 59 min**, every agent phase on its first turn, fidelity 7/10.
 - Scope found the published 44 x 49 x 14.4 mm case; the enclosure has the crown with an orange ring, the
   side-button guard, the action button, and a ribbed strap loop.
 - **But the build quietly broke three explicit asks**, and nothing caught it:
