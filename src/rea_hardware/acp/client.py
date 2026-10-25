@@ -201,6 +201,11 @@ def _values(opt: dict) -> list[str]:
     return [v for v in vals if v]
 
 
+# Errors that mean "the hosted service is unreachable right now", not "the task failed".
+TRANSIENT = ("503", "502", "504", "websocket", "connection refused", "connection reset", "temporarily unavailable")
+TRANSIENT_BACKOFF_S = (30, 60, 120, 240, 480)
+
+
 class AgentSession:
     """``async with AgentSession(...) as s: await s.prompt(text, images)`` - one process, one session."""
 
@@ -344,6 +349,16 @@ class AgentSession:
                 msg = json.dumps(getattr(exc, "data", None) or str(exc))
                 limited = any(k in msg.lower() for k in ("paid", "402", "plan", "usage_limit", "intelligence"))
                 if limited and attempts == 1 and await self._downgrade_effort():
+                    continue
+                transient = any(k in msg.lower() for k in TRANSIENT)
+                if transient and attempts <= len(TRANSIENT_BACKOFF_S):
+                    # The hosted service is unreachable (503, refused WebSocket): wait and resend instead of failing
+                    # the turn and spending a fix round on an outage. Work done so far is on disk.
+                    wait = TRANSIENT_BACKOFF_S[attempts - 1]
+                    self.recorder._log("transient_retry", {"attempt": attempts, "wait_s": wait, "error": msg[:300]})
+                    await asyncio.sleep(wait)
+                    blocks = [text_block("The connection to the service dropped; continue the task below from where "
+                                         "the files on disk leave it.\n\n" + text)] + blocks[1:]
                     continue
                 result.error = f"{exc} {msg[:500]}"
                 result.stop_reason = "error"

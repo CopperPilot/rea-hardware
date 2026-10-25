@@ -155,3 +155,46 @@ def test_multi_board_product(tmp_path):
     assert abs(lo[0] - 100) < 0.5 and abs(hi[0] - 120) < 0.5 and abs(lo[1]) < 0.5 and abs(hi[1] - 30) < 0.5
     fab.build_package(tmp_path, "jlcpcb")
     assert list((tmp_path / "fab" / "keypad").glob("*-gerbers.zip"))
+
+
+FLAKY_AGENT = textwrap.dedent('''
+    import asyncio
+    from acp import PROTOCOL_VERSION, RequestError, run_agent
+    from acp.helpers import text_block, update_agent_message
+    from acp.schema import InitializeResponse, NewSessionResponse, PromptResponse
+
+    class Flaky:
+        calls = 0
+        def on_connect(self, conn):
+            self.conn = conn
+        async def initialize(self, protocol_version, client_capabilities=None, client_info=None, **kw):
+            return InitializeResponse(protocol_version=PROTOCOL_VERSION)
+        async def new_session(self, cwd, mcp_servers=None, **kw):
+            return NewSessionResponse(session_id="s1")
+        async def prompt(self, session_id, prompt, **kw):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                raise RequestError(-32000, "server rejected WebSocket connection: HTTP 503", {"details": "HTTP 503"})
+            await self.conn.session_update(session_id=session_id, update=update_agent_message(text_block("ok")))
+            return PromptResponse(stop_reason="end_turn")
+
+    asyncio.run(run_agent(Flaky()))
+''')
+
+
+def test_acp_transient_outage_is_retried_not_failed(tmp_path, monkeypatch):
+    """A 503 from the hosted service is an outage: wait and resend, do not fail the turn (and burn a fix round)."""
+    from rea_hardware.acp import AgentSession, client
+    from rea_hardware.acp.agents import AgentSpec
+
+    monkeypatch.setattr(client, "TRANSIENT_BACKOFF_S", (0.1, 0.1))
+    script = tmp_path / "flaky_agent.py"
+    script.write_text(FLAKY_AGENT)
+    spec = AgentSpec(name="flaky", command=[sys.executable, str(script)], description="test")
+
+    async def go():
+        async with AgentSession(spec, tmp_path, tmp_path / "log.jsonl") as s:
+            return await s.prompt("hi", timeout_s=60)
+
+    r = asyncio.run(go())
+    assert r.error is None and r.text == "ok", r.error
