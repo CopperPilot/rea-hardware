@@ -360,3 +360,31 @@ def test_strap_must_slide_into_its_lugs(tmp_path):
     (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
     r = _gate(ws, "mech.assembly")
     assert any("slides sideways" in f["message"] for f in r["findings"]), r["findings"]
+
+
+def _actuator_ws(tmp_path, axis=(0, 0, -1), travel=0.5, switch_top=3.1):
+    """Fixture button (bottom at z=3.5) over a bought 'switch' block; actuated along -Z (into the board)."""
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    spec["purchased"] = [{"id": "sw", "description": "tact switch", "url": "https://example.com", "dims_mm": [6, 6, switch_top - 1.6],
+                          "position_mm": [17, -18, 1.6]}]
+    spec["fidelity"]["must_match"][0]["implement"] = "pcb+case"
+    spec["actuators"] = [{"id": "A1", "feature": "F1", "case_part": "buttons", "target": {"part": "sw"}, "kind": "push",
+                          "element_axis": list(axis), "travel_mm": travel}]
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    return ws
+
+
+def test_actuator_button_reaches_its_switch(tmp_path):
+    r = _gate(_actuator_ws(tmp_path), "integration.actuators")
+    assert r["status"] == "PASS", r["findings"]
+    assert r["metrics"]["A1"]["contact_when_pressed"] is True
+
+
+@pytest.mark.parametrize("kw,needle", [
+    ({"axis": (1, 0, 0)}, "is actuated along"),          # side-actuated switch under a top button
+    ({"switch_top": 2.0}, "never reaches it"),            # 1.5 mm gap, 0.5 mm travel
+])
+def test_actuator_must_fail(tmp_path, kw, needle):
+    r = _gate(_actuator_ws(tmp_path, **kw), "integration.actuators")
+    assert r["status"] == "FAIL" and any(needle in f["message"] for f in r["findings"]), r["findings"]

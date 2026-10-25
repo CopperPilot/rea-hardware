@@ -357,8 +357,79 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
     st.snap(p)
     paths.append(p)
     st.close()
+    act = actuator_stills(workspace, spec, out_dir)
+    if act:
+        paths.append(act)
     paths += comparisons(workspace, spec, out_dir)
     return paths
+
+
+def _actuator_views(st, workspace: Path, spec: Spec):
+    """[(actuator, case part id, moving body mesh, target mesh, inward direction)] for the close-ups."""
+    out = []
+    build = workspace / "build" / "rea"
+    for a in spec.actuators:
+        case = st.parts.get(a.case_part)
+        feat = next((f for f in spec.fidelity.must_match if f.id == a.feature), None)
+        if case is None or feat is None:
+            continue
+        tgt = (mech.component_mesh(workspace, spec, a.target.part, a.target.ref, build)
+               if a.target.part.startswith("pcba") else (st.parts[a.target.part].mesh if a.target.part in st.parts else None))
+        if tgt is None:
+            continue
+        body = mech._nearest_body(case, tgt.centroid)
+        inward = (np.asarray(mech.feature_ray(spec, feat, 0.0)[1], float) if feat.view in mech.VIEW_AXES
+                  else np.asarray(a.element_axis, float))
+        out.append((a, body, tgt, inward))
+    return out
+
+
+def _actuator_camera(st, body, tgt, inward) -> None:
+    """Close-up from the component side of the board (where the switch is soldered), across the motion."""
+    lo = np.minimum(body.bounds[0], tgt.bounds[0]) - 2
+    hi = np.maximum(body.bounds[1], tgt.bounds[1]) + 2
+    c = (lo + hi) / 2
+    board_n = np.array([0.0, 0, 1]) if tgt.centroid[2] >= 0.8 else np.array([0.0, 0, -1])
+    side = np.cross(inward, board_n)
+    d = -0.7 * inward + 1.0 * board_n + 0.45 * (side / (np.linalg.norm(side) or 1))
+    d /= np.linalg.norm(d)
+    dist = max(float(np.linalg.norm(hi - lo)) / 2, 5.0) / math.tan(math.radians(15)) * 1.05
+    up = st.up if abs(float(d @ st.up)) < 0.9 else -st.front
+    st.plotter.camera_position = [tuple(c + d * dist), tuple(c), tuple(up)]
+    st.plotter.camera.view_angle = 30
+
+
+def actuator_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
+    """One cutaway close-up per actuator (shells hidden): the case part and the switch/encoder it works."""
+    from PIL import Image, ImageDraw
+
+    if not spec.actuators:
+        return None
+    st = Stage(workspace, spec, workspace / "build" / "rea", size=(700, 700))
+    tiles = []
+    try:
+        views = _actuator_views(st, workspace, spec)
+        for a, body, tgt, inward in views:
+            for pid, p in st.parts.items():
+                hide = (p.kind == "enclosure" and p.role in ("shell", "strap", "window", "other", "door")) or (
+                    p.kind == "purchased" and pid != a.target.part)
+                st.place(pid, visible=not hide)
+            _actuator_camera(st, body, tgt, inward)
+            img = Image.fromarray(st.snap())
+            ImageDraw.Draw(img).text((10, 10), f"{a.id}: {a.kind} -> {a.target.ref or a.target.part}", fill="black")
+            tiles.append(img)
+    finally:
+        st.close()
+    if not tiles:
+        return None
+    cols = min(3, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    canvas = Image.new("RGB", (700 * cols, 700 * rows), "white")
+    for i, t in enumerate(tiles):
+        canvas.paste(t, ((i % cols) * 700, (i // cols) * 700))
+    path = out_dir / "render-actuators.png"
+    canvas.save(path)
+    return path
 
 
 def comparisons(workspace: Path, spec: Spec, out_dir: Path) -> list[Path]:
@@ -527,6 +598,34 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
 
         # ---- 3. finished product (hinged products open into their use pose first)
         title("assembled - every part collision-checked seated and along its insertion path")
+        # Press test: every button pushes its real travel onto its switch, every crown turns on its shaft.
+        for a, body, tgt, inward in _actuator_views(st, workspace, spec):
+            acts = st.actors.get(a.case_part, [])
+            st.xray(True, keep=(a.case_part,))
+            n = int(1.6 * fps)
+            if a.kind in ("push", "slide"):
+                title(f"press test {a.id}: {a.case_part.replace('_', ' ')} -> {a.target.ref or a.target.part} "
+                      f"({a.travel_mm} mm travel)")
+                for k in range(n + 1):
+                    t = math.sin(math.pi * k / n)  # in and back out
+                    for ac in acts:
+                        ac.SetPosition(*(inward * a.travel_mm * t))
+                    _actuator_camera(st, body, tgt, inward)
+                    writer.append_data(st.snap())
+                for ac in acts:
+                    ac.SetPosition(0, 0, 0)
+            elif a.kind == "rotate":
+                title(f"turn test {a.id}: {a.case_part.replace('_', ' ')} on the {a.target.ref or a.target.part} shaft")
+                c = body.centroid
+                for k in range(n + 1):
+                    rot = trimesh.transformations.rotation_matrix(2 * math.pi * k / n, inward, c)
+                    for ac in acts:
+                        ac.user_matrix = rot
+                    _actuator_camera(st, body, tgt, inward)
+                    writer.append_data(st.snap())
+                for ac in acts:
+                    ac.user_matrix = np.eye(4)
+            st.xray(False)
         # Every edge port and side control, close up, so you can see it is reachable.
         for f in spec.fidelity.must_match:
             if f.kind not in ("port", "switch") or f.center_mm is None or f.view == "any" or f.pose == "open":

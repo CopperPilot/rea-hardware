@@ -86,6 +86,17 @@ reaches. A laptop or a handheld is ONE product (with
    **assembly order** with each part's insertion direction (world frame: X right, Y up, Z out of the
    board's front face; board occupies X 0..W, Y -H..0, Z 0..t), `travel_mm`, and `may_touch`.
    The order must be physically possible: things that sit under a shell go in before the shell.
+7b. **Actuators: every control physically works its part.** For each button, switch, crown, dial, slider, or
+   sensor behind a window/light pipe, add an `actuators` entry: the feature, the case part that moves (or the
+   window/magnet), the target (`pcba`/`pcba:<id>` + refdes, or a purchased part), `kind` (push | rotate | slide |
+   magnetic | optical), `element_axis` (from the part's datasheet, world frame: the direction the element is
+   pressed, its shaft axis, or the axis the sensor looks along), `travel_mm`/`range_mm`, and the datasheet in
+   `source`. Pick parts whose axis matches the motion: a side button needs a **side-actuated** (right-angle)
+   switch at the board edge behind it; a top button a top-actuated one under it; a crown or knob an
+   **encoder whose shaft points out through the wall** (the crown is a cap on that shaft), never a top-adjusted
+   code switch; a magnet must turn about the axis its angle sensor reads. `integration.actuators` checks each one
+   against the KiCad 3D model of the part: axis alignment, gap at rest no bigger than the travel, contact when
+   pressed, crown coaxial with and seated on the shaft, sensors within range on axis. The film runs a press test.
 8a. **Wearables with standard bands**: "fits the same bands" means a bought standard band. Model it from the
    listing's drawing as an enclosure part (`role: strap`, `process: purchased`, the band's name and URL in
    `description`, `in_envelope: false`), with its connector bars, and size the lug channels to those bars. Bands

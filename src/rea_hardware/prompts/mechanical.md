@@ -43,6 +43,10 @@ Requirements:
   `dims_source` (outline, tabs, holes, connector tail; seated at `position_mm`, filling `dims_mm`) and write it
   to that path; `decor` files (key legends with `cad.text`, one per key at its real position) sit on top of the
   model. These make the collision checks real: a keyboard module's tabs and tail must clear the deck and board.
+- Actuators (`spec.actuators`): each button cap has a stem/plunger that rests within its switch's travel of the
+  switch actuator and touches it when pressed, sliding in a bore along the switch's axis; a crown is a cap on the
+  encoder's shaft (a bore that fits the shaft), coaxial with it; windows and light pipes sit on their sensor's axis
+  within range. Check `$rhw gates . --only integration.actuators` once the boards exist.
 - Cables: you own `cables[].route` and `length_mm` (not the ends). Route each one through free space (the
   gate samples it every 2 mm against every wall and part), add waypoints around obstacles, and check
   `$rhw gates . --only integration.cables` once the boards exist.

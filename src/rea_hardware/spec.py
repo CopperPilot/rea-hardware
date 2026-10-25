@@ -271,6 +271,27 @@ class View(_M):
     front: list[float] = Field(default_factory=lambda: [0.0, 0.0, 1.0])  # camera side for the front view
 
 
+class ActuatorTarget(_M):
+    part: str  # "pcba" / "pcba:<board id>" (with ref) or a purchased part id
+    ref: str = ""  # refdes of the switch / encoder / sensor on that board
+
+
+class Actuator(_M):
+    """How a case part works an electrical part: a button cap pressing a switch, a crown turning an encoder shaft, a
+    magnet passing a Hall sensor, a light pipe over an LED or a window over an optical sensor."""
+    id: str
+    feature: str  # the fidelity.must_match feature it implements
+    case_part: str  # enclosure part (or purchased part) that moves / carries the magnet / is the window
+    target: ActuatorTarget
+    kind: Literal["push", "rotate", "slide", "magnetic", "optical"]
+    # From the target part's datasheet, in the world frame (closed pose): push/slide - the direction the element is
+    # pressed/moved; rotate - its shaft axis; magnetic/optical - the axis the sensor looks along.
+    element_axis: list[float]
+    travel_mm: float = 0.3  # push/slide travel of the element (datasheet)
+    range_mm: float = 0.0  # magnetic/optical: the largest working distance (datasheet)
+    source: str = ""  # datasheet / drawing the axis and travel come from
+
+
 class Requirement(_M):
     """An explicit ask from the user's prompt. These outrank part availability and convenience."""
     id: str
@@ -302,6 +323,7 @@ class Spec(_M):
     requirements: list[Requirement] = Field(default_factory=list)
     articulations: list[Articulation] = Field(default_factory=list)
     cables: list[Cable] = Field(default_factory=list)
+    actuators: list[Actuator] = Field(default_factory=list)
     view: View = Field(default_factory=View)
     decisions: list[Decision] = Field(default_factory=list)
 
@@ -391,6 +413,25 @@ def semantic_problems(spec: Spec) -> list[str]:
     dot = sum(a * b for a, b in zip(up, front, strict=False))
     if len(up) != 3 or len(front) != 3 or not any(up) or not any(front) or abs(dot) > 1e-6:
         problems.append("view.up and view.front must be non-zero, perpendicular 3-vectors")
+    acts = {a.feature for a in spec.actuators}
+    feats = {f.id for f in spec.fidelity.must_match}
+    for f in spec.fidelity.must_match:
+        if f.kind in ("button", "switch") and f.implement not in ("none", "case") and f.id not in acts:
+            problems.append(f"feature {f.id} ({f.name}) is a {f.kind} but no `actuators` entry says how the case part "
+                            "works its switch/encoder")
+    for a in spec.actuators:
+        if a.feature not in feats:
+            problems.append(f"actuator {a.id}: unknown feature '{a.feature}'")
+        if a.case_part not in ids:
+            problems.append(f"actuator {a.id}: case_part '{a.case_part}' is not an enclosure/purchased part")
+        if a.target.part not in ids:
+            problems.append(f"actuator {a.id}: target part '{a.target.part}' unknown")
+        if a.target.part.startswith("pcba") and not a.target.ref:
+            problems.append(f"actuator {a.id}: a board target needs its refdes")
+        if len(a.element_axis) != 3 or not any(a.element_axis):
+            problems.append(f"actuator {a.id}: element_axis must be a non-zero 3-vector")
+        if a.kind in ("magnetic", "optical") and a.range_mm <= 0:
+            problems.append(f"actuator {a.id}: {a.kind} needs range_mm from the sensor datasheet")
     for f in spec.fidelity.must_match:
         if (f.source == "default" and f.kind in ("port", "button", "switch", "led") and f.implement != "none"
                 and f.view not in ("rear", "bottom", "any")):

@@ -533,3 +533,119 @@ def opening_blocked(parts: dict[str, ScenePart], spec: Spec, feature) -> bool | 
             if len(locs) and np.min(np.linalg.norm(locs - o, axis=1)) < depth_limit:
                 return True
     return False
+
+
+# ----------------------------------------------------------------------------- actuators
+
+
+def component_mesh(workspace: Path, spec: Spec, part: str, ref: str, build: Path) -> trimesh.Trimesh | None:
+    """One placed component's 3D model (from KiCad, --component-filter) in the world frame, or None."""
+    bid = "main" if part == "pcba" else part.split(":", 1)[1]
+    projects = kicad.find_projects(workspace, spec.product.slug, [b.id for b in spec.sub_boards])
+    if bid not in projects:
+        return None
+    pcb = projects[bid].pcb
+    out = build / f"comp-{bid}-{ref}-{_file_digest(pcb)}.stl"
+    if not out.exists():
+        for old in build.glob(f"comp-{bid}-{ref}-*.stl"):
+            old.unlink(missing_ok=True)
+        try:
+            kicad.run_cli("pcb", "export", "stl", "-f", "-o", str(out), "--no-board-body", "--subst-models",
+                          "--component-filter", ref, str(pcb))
+        except kicad.KiCadError:
+            return None
+    if not out.exists() or out.stat().st_size < 200:
+        return None
+    mesh = _as_mesh(trimesh.load(out, force="mesh"))
+    if bid != "main":
+        mesh.apply_transform(board_transform(next(b for b in spec.sub_boards if b.id == bid)))
+    return mesh if len(mesh.faces) else None
+
+
+def _nearest_body(part: ScenePart, point: np.ndarray) -> trimesh.Trimesh:
+    bodies = [b for b in (part.bodies or [part.mesh]) if len(b.faces) >= 4]
+    return min(bodies, key=lambda b: float(np.linalg.norm(b.centroid - point))) if bodies else part.mesh
+
+
+@dataclass
+class ActuatorResult:
+    id: str
+    ok: bool
+    problems: list[str]
+    metrics: dict
+
+
+def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act, build: Path,
+                   target_mesh: trimesh.Trimesh | None = None) -> ActuatorResult:
+    """Does the case part physically work its electrical part? Push/slide: aligned with the element's axis, a gap
+    at rest no bigger than the travel, contact after the travel. Rotate: coaxial with the shaft and reaching it.
+    Magnetic/optical: within range, along the sensor's axis."""
+    probs: list[str] = []
+    m: dict = {}
+    feat = next((f for f in spec.fidelity.must_match if f.id == act.feature), None)
+    case = parts.get(act.case_part)
+    if feat is None or case is None:
+        return ActuatorResult(act.id, False, ["feature or case part missing"], m)
+    if target_mesh is None:
+        if act.target.part.startswith("pcba"):
+            target_mesh = component_mesh(workspace, spec, act.target.part, act.target.ref, build)
+        elif act.target.part in parts:
+            target_mesh = parts[act.target.part].mesh
+    if target_mesh is None:
+        return ActuatorResult(act.id, False, [f"no 3D model for {act.target.part} {act.target.ref}: cannot check it"], m)
+    # The moving body is the case part's body nearest the target (one STL may hold several buttons); it moves
+    # inward through the face the feature is on. Feature coordinates are not trusted for position.
+    body = _nearest_body(case, target_mesh.centroid)
+    origin = body.centroid
+    if feat.view in VIEW_AXES:
+        _, inward = feature_ray(spec, feat, 0.0)
+        inward = np.asarray(inward, float)
+    else:
+        inward = np.asarray(act.element_axis, float)
+    axis = np.asarray(act.element_axis, float)
+    axis = axis / (np.linalg.norm(axis) or 1)
+    tgt = _manager("target", target_mesh)
+    gap_rest = 0.0 if tgt.in_collision_single(body) else float(tgt.min_distance_single(body))
+    m["gap_rest_mm"] = round(gap_rest, 3)
+    if act.kind in ("push", "slide"):
+        cos = abs(float(axis @ inward))
+        m["alignment"] = round(cos, 3)
+        if cos < 0.94:
+            probs.append(f"the {feat.name} moves along {np.round(inward, 2).tolist()} but {act.target.ref or act.target.part} "
+                         f"is actuated along {np.round(axis, 2).tolist()} (use a part actuated in the button's direction, "
+                         "e.g. a side-actuated switch for a side button)")
+        travel = max(act.travel_mm, 0.05)
+        if gap_rest > travel + 0.05:
+            probs.append(f"the {feat.name} sits {gap_rest:.2f} mm from {act.target.ref or act.target.part}; pressed by its "
+                         f"{travel} mm travel it never reaches it (add a plunger/stem, or move the switch to the wall)")
+        tf = np.eye(4)
+        tf[:3, 3] = inward * (travel + 0.05)
+        pressed = tgt.in_collision_single(body, transform=tf)
+        m["contact_when_pressed"] = bool(pressed)
+        if not pressed and gap_rest <= travel + 0.05:
+            probs.append(f"pressed by {travel} mm the {feat.name} still does not touch {act.target.ref or act.target.part}")
+    elif act.kind == "rotate":
+        cos = abs(float(axis @ inward))
+        m["alignment"] = round(cos, 3)
+        if cos < 0.96:
+            probs.append(f"the {feat.name} turns about {np.round(inward, 2).tolist()} but the {act.target.ref or act.target.part} "
+                         f"shaft axis is {np.round(axis, 2).tolist()}")
+        c = target_mesh.centroid - origin
+        off = float(np.linalg.norm(c - (c @ inward) * inward))
+        m["coaxial_offset_mm"] = round(off, 2)
+        if off > 1.0:
+            probs.append(f"the {feat.name} is {off:.1f} mm off the {act.target.ref or act.target.part} shaft axis")
+        if gap_rest > 0.3:
+            probs.append(f"the {feat.name} stops {gap_rest:.2f} mm short of the {act.target.ref or act.target.part} shaft "
+                         "(the crown must sit on the shaft)")
+    else:  # magnetic / optical
+        d = body.centroid - target_mesh.centroid
+        dist = float(np.linalg.norm(d))
+        m["distance_mm"] = round(dist, 2)
+        if dist > act.range_mm:
+            probs.append(f"the {feat.name} is {dist:.1f} mm from {act.target.ref or act.target.part}, beyond its "
+                         f"{act.range_mm} mm range")
+        if dist > 1e-6 and abs(float(axis @ (d / dist))) < 0.9:
+            probs.append(f"{act.target.ref or act.target.part} looks along {np.round(axis, 2).tolist()} but the "
+                         f"{feat.name} is off that axis")
+    return ActuatorResult(act.id, not probs, probs, m)

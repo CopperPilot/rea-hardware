@@ -54,6 +54,11 @@ assembly:   # order + insertion direction (world frame, the way the part travels
   - {part: pcba, direction: [0, 0, -1], travel_mm: 30, may_touch: [bottom_shell]}
   - {part: buttons, direction: [0, 0, -1], travel_mm: 30, may_touch: [pcba]}
   - {part: top_shell, direction: [0, 0, -1], travel_mm: 35, may_touch: [bottom_shell, pcba, buttons]}
+actuators:   # how each case part works an electrical part (checked against the KiCad 3D models)
+  - {id: A1, feature: F2, case_part: buttons, target: {part: pcba, ref: SW1}, kind: push, element_axis: [0, 0, -1],
+     travel_mm: 0.25, source: "C&K PTS526 datasheet: top-actuated, 0.25 mm travel"}
+  - {id: A2, feature: F3, case_part: buttons, target: {part: pcba, ref: SW2}, kind: push, element_axis: [0, 0, -1],
+     travel_mm: 0.25, source: "C&K PTS526 datasheet: top-actuated, 0.25 mm travel"}
 requirements:   # every explicit ask in the user's prompt, with how the design meets it
   - {id: R1, text: "counts down like the one in the photo", how_met: "4-digit 0.56in red 7-segment via TM1637, MM:SS format", quantity: "4 digits, 0.56 in"}
   - {id: R2, text: "loud alarm", how_met: "12 mm magnetic buzzer driven by MOSFET from 5 V", quantity: ">= 85 dB at 10 cm"}

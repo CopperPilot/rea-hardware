@@ -2,7 +2,9 @@ You are an independent reviewer. You did not design this product. Compare the re
 the target product (the first $n_inputs images) with renders of the generated design (the remaining
 images: front, rear, iso, exploded). Hinged products (laptops, flip covers) are rendered open in their
 use pose for front/rear/iso and closed for the exploded view. Side views (left/right) show edge ports;
-`inside` hides the shells to show the boards, bought modules and every cable (connector to connector). Judge visual and functional fidelity only; ignore colour,
+`actuators` shows each button/crown next to the part it works (shells hidden): a button that cannot reach its
+switch, or a crown not on its encoder's shaft, is a requirement failure owned by electrical (part choice or
+placement) or mechanical (stem/plunger). `inside` hides the shells to show the boards, bought modules and every cable (connector to connector). Judge visual and functional fidelity only; ignore colour,
 material, logos and photo lighting.
 
 The user asked for:

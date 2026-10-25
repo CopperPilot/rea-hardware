@@ -11,7 +11,7 @@ the pipeline does not overfit one of them.
 |---|---|---|---|---|---|---|
 | retro-handheld | i1–i6 | i6 (v7) | all pass | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
-| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in); **i5 (v16) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
+| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; **i6 (v17) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; **i4 (v15) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
 | thin-laptop | i1 (v9 -> v10) stopped at judge 3/10; i2 (v12) stopped in scope; i3 (v13) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
@@ -584,3 +584,36 @@ for a bought magnetic charging cable, no side port.
 
 On watch i4 all three gates fire: the invented USB-C, the slot on its end, and the strap through the back. The
 handheld passes. Tests: 36.
+
+## 2026-10-25 - v17: actuators (owner review: buttons and crown do not work anything)
+
+**Owner review of the watch i4 video:**
+- the buttons have no physical way to actuate a switch;
+- the crown does not visibly turn anything on the PCB;
+- generalize: every case part that works a sensor, button or rotating element must be checked against the 3D
+  model of its PCB part.
+
+**Study.** Cutaway close-ups (shells hidden, camera from the component side) and coordinates:
+- **Crown:** a cap floating about 2.5 mm beside SW1, an SH-7010 *rotary code switch* (a 10-position BCD dial set
+  with a screwdriver from the top). Its axis is +Z; the crown's is -X. It is the wrong part class on the wrong
+  axis, with no shaft.
+- **Side button and action button:** 3.0 and 3.4 mm from B3U-3000P switches, which are *top-actuated* (+Z),
+  while the buttons move along X. They have no stem, and the switches would not actuate even if touched.
+- Every gate passed: nothing checked how a case part relates to a board part. The judge only half-saw it.
+
+**Owner decisions:** the crown is a cap on a side-mounted encoder's shaft through a sealed bore. The actuator
+test is required for every actuator in every product.
+
+| v17 change | Why |
+|---|---|
+| `spec.actuators`: feature, case part, target (board refdes or bought part), kind (push/rotate/slide/magnetic/optical), datasheet `element_axis`, travel/range, source. `spec.valid` requires one for every button/switch feature | make the coupling explicit and checkable |
+| **`integration.actuators`** uses each target's real 3D model, exported per refdes from KiCad (`--component-filter`). Push/slide: axis aligned within 20 deg of the motion; gap at rest <= travel; contact after travel. Rotate: shaft axis parallel, coaxial within 1 mm, crown seated (gap <= 0.3 mm). Magnetic/optical: within the datasheet range, on the sensor's axis | "must have a test case to check it can actually connect and mesh" |
+| `render-actuators.png`: one cutaway per actuator, shells and other bought parts hidden, from the component side. The judge receives it | see it, not just measure it |
+| Film **press test**: each button moves its real travel onto its switch and each crown turns on its shaft, with the case see-through | "show it working" |
+| Scope rule 7b: the part's axis must match the motion (side-actuated switch for a side button; encoder shaft out through the wall for a crown; never a code switch; a magnet turns about the axis its sensor reads). Electrical: place targets exactly at their actuator. Mechanical: stems, plungers and shaft bores. Integration: actuator fixes. Judge: actuator failures are requirement failures | root cause is part choice plus geometry |
+| Watch prompt: crown on a side encoder's shaft; side-actuated switches with plungers | owner decision |
+
+On watch i4 (actuators added by hand to describe its build) the gate fails all three, for the right reasons:
+crown axis [-1, 0, 0] vs shaft [0, 0, 1] and 2.45 mm short; both buttons misaligned with their switches and about
+3 mm away. Tests: 39, including a passing fixture and must-fail cases for a sideways switch and an unreachable
+switch.

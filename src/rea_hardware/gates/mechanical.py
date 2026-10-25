@@ -317,3 +317,24 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
     res.metrics.update(cables=len(spec.cables))
     res.evidence.append(str(ctx.build.relative_to(ctx.workspace) / "cables.json"))
     (ctx.build / "cables.json").write_text(json.dumps(report, indent=1))
+
+
+@gate("integration.actuators", "integration", "Every button, crown, dial or sensor window physically works its part")
+def actuators_gate(ctx: Context, res: GateResult) -> None:
+    spec = ctx.spec()
+    if not spec.actuators:
+        if any(f.kind in ("button", "switch") and f.implement not in ("none", "case") for f in spec.fidelity.must_match):
+            res.error("buttons/switches in the spec but no `actuators` entries")
+        else:
+            res.info("no actuators in this product")
+        return
+    parts = _scene(ctx, res, require_pcba=False)
+    report = []
+    for a in spec.actuators:
+        r = mech.check_actuator(ctx.workspace, spec, parts, a, ctx.build)
+        report.append(r.__dict__)
+        res.metrics[a.id] = r.metrics
+        for p in r.problems:
+            res.error(f"actuator {a.id} ({a.kind}): {p}", a.id)
+    (ctx.build / "actuators.json").write_text(json.dumps(report, indent=1, default=float))
+    res.evidence.append(str((ctx.build / "actuators.json").relative_to(ctx.workspace)))
