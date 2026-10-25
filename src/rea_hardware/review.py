@@ -150,5 +150,7 @@ def fix_prompt(summary: dict, rhw: str, board_flag: str) -> str:
             f"{summary.get('checks')}) found these blocking problems. Fix every one in the schematic and PCB "
             "(different parts or connectors where needed; do not edit `rea/spec.yaml`, it is locked - the board "
             "placement in it stays as it is), keep the deterministic gates passing "
-            f"(`{rhw} gates . --stage electrical,sourcing{board_flag}`), and reply with what you changed.\n\n"
+            f"(`{rhw} gates . --stage electrical,sourcing{board_flag}`), and reply with what you changed. Before you "
+            "finish, re-read each part you touched against its datasheet: a fix that adds a new fault (a regulator "
+            "without headroom, a pin left floating, a rail shorted) is worse than none.\n\n"
             + "\n".join(lines))

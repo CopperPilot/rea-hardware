@@ -439,7 +439,14 @@ class Pipeline:
         self.rec.stage(stage)["score"] = data.get("overall_score")
         return {"report": rep, "data": data}
 
-    async def _revise_from_judge(self, data: dict, k: int) -> None:
+    def _open_review_p0(self) -> bool:
+        for f in (self.ws / "build" / "rea").glob("review-*.json"):
+            rv = json.loads(f.read_text())
+            if any(x.get("severity") == "P0" and x.get("grounded", True) for x in rv.get("findings", [])):
+                return True
+        return False
+
+    async def _revise_from_judge(self, data: dict, k: int, electrical_only: bool = False) -> None:
         """Route each failing verdict to its owner. Wrong/too-small parts go back to scope (spec amended and
         re-locked), then electrical and mechanical fix in parallel, then integration."""
         stage = "judge"
@@ -502,11 +509,12 @@ class Pipeline:
             jobs.append(self.agent_loop(f"electrical:{bid}" if multi else "electrical", sess, msg, [],
                                         ["electrical", "sourcing"], None, self.cfg.fix_rounds,
                                         board=bid if multi else None))
-        mech_items = by_owner["mechanical"] or ["- improve overall form towards the photos"]
-        msg = head + "Enclosure items:\n" + "\n".join(mech_items) + (
-            f"\n\nFix them in case/generate_case.py and keep `{self.rhw} gates . --stage mechanical` passing.")
-        jobs.append(self.agent_loop("mechanical", self.sessions["mechanical"], msg, self.inputs(), ["mechanical"], None,
-                                    self.cfg.fix_rounds))
+        if not electrical_only:
+            mech_items = by_owner["mechanical"] or ["- improve overall form towards the photos"]
+            msg = head + "Enclosure items:\n" + "\n".join(mech_items) + (
+                f"\n\nFix them in case/generate_case.py and keep `{self.rhw} gates . --stage mechanical` passing.")
+            jobs.append(self.agent_loop("mechanical", self.sessions["mechanical"], msg, self.inputs(), ["mechanical"],
+                                        None, self.cfg.fix_rounds))
         await asyncio.gather(*jobs)
         rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "spec.locked"])
         self.rec.gate_round(stage, rep)
@@ -528,9 +536,11 @@ class Pipeline:
         with self.rec.timed(stage):
             res = await self._judge_once(1)
             for k in range(self.cfg.fidelity_rounds):
-                if res["report"]["verdict"] == "PASS" or not self.sessions.get("mechanical"):
+                judged_ok = res["report"]["verdict"] == "PASS"
+                # A design the judge likes can still have open datasheet-review P0s: keep revising (electrical only).
+                if (judged_ok and not self._open_review_p0()) or not self.sessions.get("mechanical"):
                     break
-                await self._revise_from_judge(res["data"], k)
+                await self._revise_from_judge(res["data"], k, electrical_only=judged_ok)
                 await asyncio.to_thread(render.stills, self.ws)
                 if self.cfg.video:
                     await asyncio.to_thread(render.build_video, self.ws)
