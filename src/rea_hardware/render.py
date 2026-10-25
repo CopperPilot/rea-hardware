@@ -646,6 +646,9 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
         closeups = [f for f in spec.fidelity.must_match
                     if (f.kind == "port" or (f.kind == "switch" and len(switches) <= 6))
                     and f.center_mm is not None and f.view != "any" and f.pose != "open"]
+        straps = [pid for pid, p in st.parts.items() if p.role == "strap"]
+        for pid in straps:  # a band crosses the back and the lug edges: it would hide the port it passes over
+            st.place(pid, visible=False)
         for f in closeups:
             origin, direction = mech.feature_ray(spec, f, 0.0)
             title(f"{f.view} edge: {f.name}")
@@ -653,6 +656,8 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
             for _ in range(int(1.2 * fps)):
                 st.look_at(origin, -np.asarray(direction, float), size * 6)
                 writer.append_data(st.snap())
+        for pid in straps:
+            st.place(pid, visible=True)
         if spec.articulations:
             st.pose(1.0)
             open_center, open_radius = st.center, st.radius
