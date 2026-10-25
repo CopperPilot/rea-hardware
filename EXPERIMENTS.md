@@ -263,3 +263,23 @@ from changing parts, so two of these could never be fixed. The run was stopped d
 | Every judge verdict names its owner: `mechanical`, `electrical` or `scope` | the v7 loop sent part-level problems to the enclosure agent |
 | Scope-owned findings go to a re-scope agent that amends `rea/spec.yaml` (parts, purchased modules, placement); the orchestrator re-locks the spec and commits it; electrical and mechanical then fix **in parallel** against the amended spec, followed by integration, fab, re-render, re-judge | closes the loop from "the reviewer says the part is wrong" to a new part on the board |
 | JSON schema is always flattened (no `$defs`/`$ref`); prompts forbid printing it | band i6 hit the hosted crash by printing the schema through Python |
+
+## Fourth product: compact all-in-one desktop (added at the user's request)
+
+Inputs: three photos of a 1980s compact all-in-one computer (built-in ~9" screen, front slot, separate
+keyboard and one-button mouse). Prompt: "...with its keyboard and mouse. It should boot a full desktop
+OS, so use a Raspberry Pi Compute Module 5 as the brain."
+
+This is three devices, and rea-hardware assumed **one PCB per product**. So: a v8 baseline (i1) to see
+how the single-board pipeline copes, and v9 (multi-board) run in parallel (i2).
+
+## Pipeline v9: multi-board products
+
+| Change | Why |
+|---|---|
+| `sub_boards` in the spec: id, outline, holes, placement in its own coords, layers, world transform | keyboards, mice, remotes, daughterboards |
+| One KiCad project per board (`hardware/<id>/`), scaffolded with fab rules, outline, holes | same guarantees as the main board |
+| `kicad.erc/drc/rules/models`, `board.contract`, `sourcing.bom`, `fab.package` loop over boards, findings tagged `[id]`; `rea-hw gates --board <id>` | each board held to the same gates |
+| 3D scene, collisions and renders include every board's KiCad export (`pcba:<id>`) at its transform | integration and the video cover the whole product |
+| **One electrical agent per board, in parallel**, each with a board-scoped prompt and gate set | more parallelism for multi-board products |
+| `tests/test_integration.py::test_multi_board_product` | scaffold, per-board gates and filter, scene transform, per-board fab |
