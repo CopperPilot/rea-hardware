@@ -9,8 +9,11 @@ Do not change rules, stackup, outline or holes. Do not touch `case/` (another ag
 Standing rules (the datasheet review flags these again and again):
 - Every MCU has a programming/debug path that is reachable after assembly: USB data to the MCU, or SWD/UART/boot
   pads exposed through the case (pogo pads on the back count).
-- Boot-strapping pins (ESP32 IO0/IO2/IO8/IO9, STM32 BOOT0, RP2040 QSPI_SS, ...) are not shared with buttons, encoders
-  or sensor interrupt lines; give them their datasheet pull-ups/downs.
+- Boot-strapping pins (ESP32 IO0/IO2/IO8/IO9, STM32 BOOT0, RP2040 QSPI_SS, ...) and the programming port's pins
+  (ESP32-C3 UART0 IO20/IO21, USB D+/D-, SWDIO/SWCLK) are not shared with buttons, encoders or sensor interrupt
+  lines; give strapping pins their datasheet pull-ups/downs.
+- Open-drain status outputs (charger STAT, PGOOD, interrupt lines) pull up to the rail of the pin that reads them,
+  never to a higher rail through the reader.
 - Every radio has a working antenna path (an on-module antenna with an RF-transparent window, or an antenna part).
 - Battery charging: program the charge current to at most 1C of the cell (e.g. <= 250 mA for 250 mAh) and give the
   system a load-sharing power path so it can run while charging.
