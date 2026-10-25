@@ -580,9 +580,12 @@ def module_colored_meshes(mws: Path) -> list[tuple[trimesh.Trimesh, tuple]]:
         except Exception:  # noqa: BLE001
             pass
     parts, _ = mech.load_scene(mws, spec, build, require_pcba=False)
+    parts = mech.posed(parts, spec, 1.0) if spec.articulations else parts
     for p in parts.values():
         if p.kind in ("enclosure", "purchased"):
             out.append((p.mesh, _hex(p.color) if p.color.startswith("#") else (0.3, 0.3, 0.32)))
+            if p.decor is not None:
+                out.append((p.decor, _hex(p.decor_color)))
     return out
 
 
@@ -596,11 +599,17 @@ class SystemStage(Stage):
         self.plotter.set_background(BG)
         self.plotter.enable_anti_aliasing("ssaa")
         self.actors: dict[str, list] = {}
-        self.up, self.front, self.right = np.array([0.0, 1, 0]), np.array([0.0, 0, 1]), np.array([1.0, 0, 0])
+        if sys_.frame == "desk":  # Z up, user at -Y
+            self.up, self.front, self.right = np.array([0.0, 0, 1]), np.array([0.0, -1, 0]), np.array([1.0, 0, 0])
+        else:
+            self.up, self.front, self.right = np.array([0.0, 1, 0]), np.array([0.0, 0, 1]), np.array([1.0, 0, 0])
         self.bounds: dict[str, tuple] = {}
         self.parts = {}
+        self.sys_ = sys_
+        self.workspace = workspace
+        self._place_cache: dict = {}
         for m in sys_.modules:
-            tf = S.module_transform(m)
+            tf = S.placement(workspace, sys_, m, self._place_cache)
             if m.kind == "purchased":
                 box = trimesh.creation.box(extents=m.envelope_mm)
                 box.apply_translation(np.asarray(m.envelope_mm, float) / 2)
@@ -628,6 +637,16 @@ class SystemStage(Stage):
         self.plotter.add_light(pv.Light(position=(1, 1, 2), light_type="camera light", intensity=0.35))
 
 
+def _system_cable(st, c, drawn: float = 1.0):
+    from . import system as S
+
+    pts = mech.resample(S.route_for(st.workspace, st.sys_, c, st._place_cache), 2.0)
+    if drawn < 1.0:
+        pts = pts[: max(2, int(len(pts) * drawn))]
+    mesh = mech.cable_mesh(pts, 4.0, flat=False)
+    return pts, (st._add(mesh, _hex("#e8e6df")) if mesh is not None else None)
+
+
 def system_render(workspace: Path, sys_, fps: int = 30, size=(W, H)) -> dict:
     """System stills (+ comparisons) and the system-assembly video segment."""
     import imageio.v2 as imageio
@@ -636,6 +655,11 @@ def system_render(workspace: Path, sys_, fps: int = 30, size=(W, H)) -> dict:
     docs = workspace / "docs"
     docs.mkdir(parents=True, exist_ok=True)
     st = SystemStage(workspace, sys_, size=(1200, 1200))
+    for c in getattr(sys_, "cables", []):
+        try:
+            _system_cable(st, c)
+        except LookupError:
+            pass
     for name, az, el in (("front", 0, 10), ("rear", 180, 10), ("iso", 35, 25)):
         st.camera(az, el, 1.0)
         st.snap(docs / f"render-{name}.png")
@@ -679,6 +703,31 @@ def system_render(workspace: Path, sys_, fps: int = 30, size=(W, H)) -> dict:
                 t = _ease(k / max(n, 1))
                 st.place(step.module, tuple(-d * travel * (1 - t)), True)
                 st.frame(np.minimum(lo, lo - d * travel), np.maximum(hi, hi - d * travel), 30, 22, margin=1.6)
+                writer.append_data(st.snap())
+            for _ in range(int(0.4 * fps)):
+                writer.append_data(st.snap())
+        names_ = {m.id: m.name for m in sys_.modules}
+        for c in getattr(sys_, "cables", []):
+            title(f"{c.kind}: {names_.get(c.a.module, c.a.module)} -> {names_.get(c.b.module, c.b.module)} "
+                  f"({c.length_mm / 1000:.1f} m)")
+            actor = None
+            n = int(1.4 * fps)
+            try:
+                full, _a = _system_cable(st, c)
+                st.plotter.remove_actor(_a)
+            except LookupError:
+                continue
+            lo_c, hi_c = full.min(axis=0) - 30, full.max(axis=0) + 30
+            # Look from the side the ports face (rear ports are filmed from behind).
+            from . import system as S
+
+            nrm = sum(S.cable_end(st.workspace, sys_, e, st._place_cache)[1] for e in (c.a, c.b))
+            az = math.degrees(math.atan2(float(nrm @ st.right), float(nrm @ st.front))) if np.linalg.norm(nrm) > 0.2 else 25
+            for k in range(n + 1):
+                if actor is not None:
+                    st.plotter.remove_actor(actor)
+                _, actor = _system_cable(st, c, drawn=_ease(k / n))
+                st.frame(lo_c, hi_c, az + 20, 40, margin=1.4)
                 writer.append_data(st.snap())
             for _ in range(int(0.4 * fps)):
                 writer.append_data(st.snap())

@@ -1,5 +1,9 @@
 # Worked example of rea/system.yaml (a *different* product on purpose): a desk lamp with a separate remote.
 schema_version: rea-hardware/system/v1
+# Desk frame: Z up, the desk is z=0, the user sits at -Y. world_position_mm = where the module's footprint centre
+# sits on the desk (x, y; z lifts it). Each module is oriented by its own spec.view, so build desk devices
+# (keyboard, mouse, remote) with view {up: [0,0,1], front: [0,-1,0]}.
+frame: desk
 product: {slug: desk-lamp, name: Desk lamp with remote, summary: "LED desk lamp with a USB-C powered base and a separate battery remote"}
 inputs: {images: [inputs/lamp.jpg, inputs/remote.jpg], prompt: inputs/prompt.md}
 fidelity:
@@ -14,7 +18,7 @@ requirements:
 power:
   source: "external certified 30 W USB-C PD adapter (purchased) into the base; remote runs on a CR2032"
   rails:
-    - {name: VBUS_PD, voltage_v: 15, max_current_a: 2, from_module: external, to_modules: [base]}
+    - {name: VBUS_PD, voltage_v: 15, max_current_a: 2, from_module: psu, to_modules: [base]}
     - {name: 3V3, voltage_v: 3.3, max_current_a: 0.3, from_module: base, to_modules: [base]}
     - {name: LED_DRIVE, voltage_v: 12, max_current_a: 1.5, from_module: base, to_modules: [arm_head]}
 modules:
@@ -28,10 +32,10 @@ modules:
     images: [inputs/lamp.jpg]
     envelope_mm: [160, 160, 40]
     world_position_mm: [0, 0, 0]
-    power_from: external
+    power_from: psu
     interfaces:
-      - {name: PD power in, to: external, connector: "USB-C receptacle on the rear of the base", carries: "15 V PD"}
-      - {name: LED head cable, to: arm_head, connector: "JST-PH 2-pin at the arm socket", carries: "LED current"}
+      - {name: PD power in, to: psu, connector: "USB-C receptacle on the rear of the base", carries: "15 V PD", port: P_PWR}
+      - {name: LED head cable, to: arm_head, connector: "JST-PH 2-pin at the arm socket", carries: "LED current", port: P_ARM}
   - id: arm_head
     name: Arm and LED head
     kind: build
@@ -41,27 +45,31 @@ modules:
     envelope_mm: [200, 450, 40]
     world_position_mm: [-20, 0, 40]
     power_from: base
-    interfaces: [{name: LED head cable, to: base, connector: "JST-PH 2-pin", carries: "LED current"}]
+    interfaces: [{name: LED head cable, to: base, connector: "JST-PH 2-pin", carries: "LED current", port: P_BASE}]
   - id: remote
     name: Remote
     kind: build
     brief: "45 mm puck remote: rotary encoder dial, nRF52-class BLE SoC, CR2032 holder, FDM shell + rubber foot."
     images: [inputs/remote.jpg]
     envelope_mm: [45, 45, 18]
-    world_position_mm: [200, 0, 0]
+    world_position_mm: [200, -120, 0]
     power_from: self
+    interfaces: [{name: BLE link, to: base, connector: "wireless (BLE)", carries: "dimmer commands"}]
   - id: psu
     name: 30 W USB-C PD adapter
     kind: purchased
     brief: "certified wall adapter with USB-C cable"
     envelope_mm: [45, 45, 28]
-    world_position_mm: [-120, 0, 0]
+    world_position_mm: [-160, 140, 0]
     mpn: "UGREEN 30W Nexode"
     url: "https://www.ugreen.com/"
+cables:  # every wired link between modules, plug to plug (a bought module gives at_mm in its own box frame)
+  - {id: power, kind: "USB-C PD cable", a: {module: psu, at_mm: [45, 22.5, 14]}, b: {module: base, feature: P_PWR}, length_mm: 1500}
+  - {id: head, kind: "2-wire harness inside the arm", a: {module: base, feature: P_ARM}, b: {module: arm_head, feature: P_BASE}, length_mm: 600}
 assembly:
   - {module: base, travel_mm: 0}
   - {module: arm_head, direction: [0, 0, -1], travel_mm: 80}
-  - {module: remote, direction: [-1, 0, 0], travel_mm: 60}
-  - {module: psu, direction: [1, 0, 0], travel_mm: 60}
+  - {module: remote, direction: [0, 0, -1], travel_mm: 60}
+  - {module: psu, direction: [0, 0, -1], travel_mm: 60}
 decisions:
   - {question: "Mains power?", choice: "certified external USB-C PD adapter", reason: "rea never designs mains circuitry"}

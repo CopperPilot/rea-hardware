@@ -51,7 +51,7 @@ def system_assembly(ctx: Context, res: GateResult) -> None:
         raise Skip("system spec invalid")
     meshes = {}
     for m in sys_.modules:
-        mesh = S.module_mesh(ctx.workspace, m)
+        mesh = S.module_mesh(ctx.workspace, m, sys_)
         if mesh is None:
             res.warn(f"module {m.id}: no geometry yet")
             continue
@@ -87,3 +87,40 @@ def system_assembly(ctx: Context, res: GateResult) -> None:
         installed.add_object(step.module, mesh)
         have = True
     res.metrics["modules_with_geometry"] = len(meshes)
+
+
+@gate("system.cables", "system", "Every inter-module cable plugs into a real port on each module and is long enough")
+def system_cables(ctx: Context, res: GateResult) -> None:
+    sys_, _ = _sys(ctx)
+    if sys_ is None:
+        raise Skip("system spec invalid")
+    if sys_.frame != "desk":
+        raise NotApplicable("legacy system frame (no desk placement, no cable geometry)")
+    cache: dict = {}
+    for c in sys_.cables:
+        try:
+            a, na = S.cable_end(ctx.workspace, sys_, c.a, cache)
+            b, nb = S.cable_end(ctx.workspace, sys_, c.b, cache)
+        except LookupError as exc:
+            res.error(f"cable {c.id}: {exc}", c.id, "use the id of a port feature in that module's spec")
+            continue
+        route = S.route_for(ctx.workspace, sys_, c, cache)
+        need = float(np.sum(np.linalg.norm(np.diff(route, axis=0), axis=1)))
+        # Nothing on the desk path may pass through a module (the first/last 25 mm are at the plugs).
+        from .. import mech
+
+        pts = mech.resample(route, 3.0)
+        dist = np.minimum(np.linalg.norm(pts - a, axis=1), np.linalg.norm(pts - b, axis=1))
+        pts = pts[dist > 25]
+        for m in sys_.modules:
+            mesh = S.module_mesh(ctx.workspace, m, sys_)
+            if mesh is None or not len(pts):
+                continue
+            if mesh.is_watertight and mesh.contains(pts).any():
+                res.error(f"cable {c.id}: its desk route passes through module {m.id}", c.id,
+                          "move the modules, or the ports, so a cable can run around them")
+                break
+        res.metrics[c.id] = {"route_mm": round(need), "length_mm": c.length_mm}
+        if c.length_mm < need:
+            res.error(f"cable {c.id} ({c.kind}): {c.length_mm:.0f} mm is shorter than the desk route ({need:.0f} mm)",
+                      c.id, "use a longer cable or move the modules closer")

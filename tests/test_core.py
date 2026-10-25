@@ -310,3 +310,29 @@ def test_cad_form_primitives_are_watertight():
     w = cad.to_trimesh(cad.wedge(100, 50, 10, 30))
     top = {y: w.section(plane_origin=[50, y, 0], plane_normal=[0, 1, 0]).bounds[1][2] for y in (1, 49)}
     assert abs(top[1] - 10.4) < 0.6 and abs(top[49] - 29.6) < 0.6  # the top rises from the front to the back
+
+
+def test_system_cable_routes_around_a_module():
+    from rea_hardware.system import _seg_hits_box, cable_route
+
+    box = (np.array([-50.0, -50.0]), np.array([50.0, 50.0]))
+    straight = cable_route([0, -120, 10], [0, -1, 0], [0, 120, 10], [0, 1, 0])
+    assert _seg_hits_box(straight[2][:2], straight[3][:2], *box)  # straight across the desk: through the module
+    r = cable_route([0, -120, 10], [0, -1, 0], [0, 120, 10], [0, 1, 0], obstacles=[box])
+    assert len(r) > len(straight)
+    shrunk = (box[0] - 14, box[1] + 14)  # the detour clears the module by its margin
+    assert not any(_seg_hits_box(p[:2], q[:2], *shrunk) for p, q in zip(r[2:-2], r[3:-1], strict=True))
+
+
+def test_system_example_desk_frame_needs_every_wired_link_cabled():
+    from rea_hardware import system as S
+
+    d = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "system_example.yaml").read_text())
+    assert S.SystemSpec.model_validate(d).frame == "desk"
+    assert S.system_problems(S.SystemSpec.model_validate(d)) == []
+    d["cables"] = [c for c in d["cables"] if c["id"] != "power"]
+    probs = " ".join(S.system_problems(S.SystemSpec.model_validate(d)))
+    assert "PD power in" in probs and "VBUS_PD" in probs
+    d["cables"].append({"id": "x", "a": {"module": "base", "feature": "NOPE"},
+                        "b": {"module": "arm_head", "feature": "P_BASE"}, "length_mm": 100})
+    assert "port 'NOPE'" in " ".join(S.system_problems(S.SystemSpec.model_validate(d)))

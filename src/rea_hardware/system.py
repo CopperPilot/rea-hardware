@@ -32,6 +32,9 @@ class Interface(_M):
     to: str  # other module id, or "external"
     connector: str  # e.g. "USB-C receptacle on the computer rear panel <-> USB-C plug cable"
     carries: str = ""  # signals / power
+    # Feature id the module's own spec must give this port (fidelity.must_match, kind port); system cables plug
+    # into it, e.g. "P_KBD". Chosen here, before the module scopes run.
+    port: str = ""
 
 
 class Rail(_M):
@@ -63,6 +66,23 @@ class Module(_M):
     color: str = "#2b2d31"
 
 
+class CableEnd(_M):
+    module: str
+    feature: str = ""  # id of the port feature in that module's spec (fidelity.must_match), for built modules
+    at_mm: list[float] | None = None  # bought modules: plug point in the module's own box frame
+
+
+class SystemCable(_M):
+    """A cable between modules (USB-C to the keyboard, the PSU brick's lead). Routed along the desk."""
+    id: str
+    a: CableEnd
+    b: CableEnd
+    kind: str = "USB-C cable"
+    length_mm: float
+    mpn: str = ""
+    url: str = ""
+
+
 class SystemStep(_M):
     module: str
     direction: list[float] = Field(default_factory=lambda: [0.0, 0.0, -1.0])
@@ -80,6 +100,11 @@ class SystemSpec(_M):
     modules: list[Module]
     assembly: list[SystemStep] = Field(default_factory=list)
     decisions: list[Decision] = Field(default_factory=list)
+    # "desk": Z up, the desk is z=0, the user sits at -Y. Each module is oriented by its own spec.view (up -> +Z,
+    # front -> -Y), turned by world_rotation_deg[2] about Z, and set down on the desk with its footprint centred at
+    # world_position_mm[0:2] (world_position_mm[2] lifts it). "legacy": raw world_position/rotation (old runs).
+    frame: Literal["legacy", "desk"] = "legacy"
+    cables: list[SystemCable] = Field(default_factory=list)
 
     def by_id(self) -> dict[str, Module]:
         return {m.id: m for m in self.modules}
@@ -124,6 +149,28 @@ def system_problems(sys_: SystemSpec) -> list[str]:
     mains = any(w in sys_.power.source.lower() for w in ("mains", "230 v", "120 v", "110 v", "ac-dc", "flyback"))
     if mains and "adapter" not in sys_.power.source.lower() and "brick" not in sys_.power.source.lower():
         p.append("mains conversion must be an external certified adapter (no mains circuitry is designed by rea)")
+    for c in sys_.cables:
+        for end in (c.a, c.b):
+            if end.module not in ids:
+                p.append(f"cable {c.id}: unknown module '{end.module}'")
+            elif sys_.by_id()[end.module].kind == "build" and not end.feature:
+                p.append(f"cable {c.id}: end on built module {end.module} needs the port's feature id")
+            elif sys_.by_id()[end.module].kind == "build" and end.feature not in {
+                    i.port for i in sys_.by_id()[end.module].interfaces}:
+                p.append(f"cable {c.id}: port '{end.feature}' is not an interfaces[].port of module {end.module}")
+            elif sys_.by_id()[end.module].kind == "purchased" and end.at_mm is None:
+                p.append(f"cable {c.id}: end on bought module {end.module} needs at_mm")
+    cabled = {frozenset((c.a.module, c.b.module)) for c in sys_.cables}
+    for m in sys_.modules:
+        for itf in m.interfaces:
+            wireless = any(w in (itf.connector + itf.carries).lower() for w in ("wireless", "bluetooth", "ble", "2.4 ghz"))
+            if itf.to in ids and not wireless and frozenset((m.id, itf.to)) not in cabled and sys_.frame == "desk":
+                p.append(f"interface '{itf.name}' ({m.id} -> {itf.to}) has no cable in `cables`")
+    if sys_.frame == "desk":
+        for r in sys_.power.rails:
+            for t in r.to_modules:
+                if r.from_module in ids and t != r.from_module and frozenset((r.from_module, t)) not in cabled:
+                    p.append(f"power rail {r.name} ({r.from_module} -> {t}) has no cable in `cables`")
     steps = [s.module for s in sys_.assembly]
     for m in sys_.modules:
         if m.id not in steps:
@@ -147,6 +194,8 @@ def validate_system(workspace: str | Path) -> tuple[SystemSpec | None, list[str]
 def module_prompt(sys_: SystemSpec, m: Module, user_prompt: str) -> str:
     others = ", ".join(f"{o.name} ({o.id})" for o in sys_.modules if o.id != m.id)
     itf = "\n".join(f"- {i.name}: to {i.to} via {i.connector}" + (f" ({i.carries})" if i.carries else "")
+                    + (f"; declare it in fidelity.must_match as a port feature with id `{i.port}` (the system cable "
+                       "plugs into it)" if i.port else "")
                     for i in m.interfaces) or "- (none)"
     rails = "\n".join(f"- {r.name}: {r.voltage_v} V up to {r.max_current_a} A from {r.from_module}"
                       for r in sys_.power.rails if m.id in r.to_modules or r.from_module == m.id) or "- (none)"
@@ -155,7 +204,10 @@ def module_prompt(sys_: SystemSpec, m: Module, user_prompt: str) -> str:
             f"Module envelope: {m.envelope_mm[0]} x {m.envelope_mm[1]} x {m.envelope_mm[2]} mm.\n"
             f"Power: {m.power_from or 'see rails'}; rails:\n{rails}\n"
             f"Interfaces this module must provide (connector positions on the outside of this module):\n{itf}\n\n"
-            f"The user's original request for the whole product: \"{user_prompt.strip()}\"")
+            + ("This module sits on a desk with the others: set `view` in your spec to how it rests (a desk device "
+               "lying face-up uses up [0,0,1], front [0,-1,0]; an upright one keeps the default).\n\n"
+               if sys_.frame == "desk" else "")
+            + f"The user's original request for the whole product: \"{user_prompt.strip()}\"")
 
 
 def init_modules(workspace: Path, sys_: SystemSpec, user_prompt: str) -> list[tuple[Module, Path]]:
@@ -186,12 +238,11 @@ def module_transform(m: Module) -> np.ndarray:
     return t
 
 
-def module_mesh(workspace: Path, m: Module) -> trimesh.Trimesh | None:
-    """The module's assembled solid geometry in system coordinates (for inter-module collision checks)."""
+def module_local_mesh(workspace: Path, m: Module) -> trimesh.Trimesh | None:
+    """The module's assembled solid geometry in its own frame."""
     if m.kind == "purchased":
         box = trimesh.creation.box(extents=m.envelope_mm)
         box.apply_translation(np.asarray(m.envelope_mm, float) / 2)
-        box.apply_transform(module_transform(m))
         return box
     from . import mech
     from .spec import load_spec
@@ -205,9 +256,139 @@ def module_mesh(workspace: Path, m: Module) -> trimesh.Trimesh | None:
     meshes = [p.mesh for p in parts.values() if p.kind == "enclosure" or p.kind == "purchased"]
     if not meshes:
         meshes = [p.mesh for p in parts.values()]
-    mesh = trimesh.util.concatenate(meshes)
-    mesh.apply_transform(module_transform(m))
+    return trimesh.util.concatenate(meshes) if meshes else None
+
+
+def _view_rotation(up, front) -> np.ndarray:
+    """Rotation taking a module's view (up, front) to the desk frame (up -> +Z, front -> -Y)."""
+    u = np.asarray(up, float)
+    u /= np.linalg.norm(u)
+    f = np.asarray(front, float)
+    f /= np.linalg.norm(f)
+    src = np.column_stack([np.cross(u, f), u, f])  # right, up, front in module coords
+    dst = np.column_stack([np.cross([0.0, 0, 1], [0.0, -1, 0]), [0.0, 0, 1], [0.0, -1, 0]])
+    r = np.eye(4)
+    r[:3, :3] = dst @ src.T
+    return r
+
+
+def placement(workspace: Path, sys_: SystemSpec, m: Module, _cache: dict | None = None) -> np.ndarray:
+    """4x4 transform from a module's own frame to the system frame."""
+    if sys_.frame != "desk":
+        return module_transform(m)
+    key = (str(workspace), m.id)
+    if _cache is not None and key in _cache:
+        return _cache[key]
+    rot = np.eye(4)
+    if m.kind == "build":
+        from .spec import load_spec
+
+        try:
+            v = load_spec(workspace / "modules" / m.id).view
+            rot = _view_rotation(v.up, v.front)
+        except Exception:  # noqa: BLE001
+            pass
+    yaw = trimesh.transformations.rotation_matrix(np.radians((list(m.world_rotation_deg) + [0, 0, 0])[2]), [0, 0, 1])
+    tf = yaw @ rot
+    mesh = module_local_mesh(workspace, m)
+    if mesh is None:
+        lo, hi = np.zeros(3), np.asarray(m.envelope_mm, float)
+        corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    else:
+        corners = mesh.vertices
+    pts = trimesh.transform_points(np.asarray(corners, float), tf)
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    x, y, z = (list(m.world_position_mm) + [0, 0, 0])[:3]
+    t = np.eye(4)
+    t[:3, 3] = [x - (lo[0] + hi[0]) / 2, y - (lo[1] + hi[1]) / 2, z - lo[2]]
+    out = t @ tf
+    if _cache is not None:
+        _cache[key] = out
+    return out
+
+
+def module_mesh(workspace: Path, m: Module, sys_: SystemSpec | None = None) -> trimesh.Trimesh | None:
+    """The module's assembled solid geometry in system coordinates (for inter-module collision checks)."""
+    mesh = module_local_mesh(workspace, m)
+    if mesh is None:
+        return None
+    mesh = mesh.copy()
+    mesh.apply_transform(placement(workspace, sys_, m) if sys_ is not None else module_transform(m))
     return mesh
+
+
+def cable_end(workspace: Path, sys_: SystemSpec, end: CableEnd, cache: dict | None = None):
+    """(point, outward normal) of a cable end in the system frame, or raises LookupError."""
+    m = sys_.by_id().get(end.module)
+    if m is None:
+        raise LookupError(f"unknown module {end.module}")
+    tf = placement(workspace, sys_, m, cache)
+    if m.kind == "purchased":
+        if end.at_mm is None:
+            raise LookupError(f"{end.module}: at_mm missing")
+        local = np.asarray(end.at_mm, float)
+        normal = local - np.asarray(m.envelope_mm, float) / 2
+    else:
+        from . import mech
+        from .spec import load_spec
+
+        spec = load_spec(workspace / "modules" / m.id)
+        f = next((f for f in spec.fidelity.must_match if f.id == end.feature), None)
+        if f is None or f.center_mm is None:
+            raise LookupError(f"{end.module}: no port feature '{end.feature}' with center_mm in its spec")
+        origin, direction = mech.feature_ray(spec, f, 0.0)
+        local, normal = np.asarray(origin, float), -np.asarray(direction, float)
+    pt = trimesh.transform_points([local], tf)[0]
+    n = tf[:3, :3] @ normal
+    return pt, n / (np.linalg.norm(n) or 1)
+
+
+def _seg_hits_box(p, q, lo, hi) -> bool:
+    """Does the 2D segment p-q cross the axis-aligned rectangle lo-hi (slab test)?"""
+    t0, t1 = 0.0, 1.0
+    d = q - p
+    for i in range(2):
+        if abs(d[i]) < 1e-9:
+            if p[i] < lo[i] or p[i] > hi[i]:
+                return False
+            continue
+        a, b = (lo[i] - p[i]) / d[i], (hi[i] - p[i]) / d[i]
+        t0, t1 = max(t0, min(a, b)), min(t1, max(a, b))
+        if t0 > t1:
+            return False
+    return True
+
+
+def cable_route(a, na, b, nb, desk_z: float = 3.0, obstacles: list | None = None, margin: float = 15.0) -> np.ndarray:
+    """Out of each plug along its port's normal, down to the desk, and across it - around the footprint of any
+    module in the way (``obstacles``: [(lo_xy, hi_xy)], each the footprint of a module)."""
+    a, b, na, nb = (np.asarray(v, float) for v in (a, b, na, nb))
+    a1, b1 = a + na * 18, b + nb * 18
+    a2, b2 = np.array([a1[0], a1[1], desk_z]), np.array([b1[0], b1[1], desk_z])
+    mid: list[np.ndarray] = []
+    for lo, hi in obstacles or []:
+        lo, hi = np.asarray(lo, float) - margin, np.asarray(hi, float) + margin
+        inside = [lo[0] <= pt[0] <= hi[0] and lo[1] <= pt[1] <= hi[1] for pt in (a2, b2)]
+        if any(inside) or not _seg_hits_box(a2[:2], b2[:2], lo, hi):
+            continue
+        corners = [np.array([x, y]) for x in (lo[0], hi[0]) for y in (lo[1], hi[1])]
+        best = None
+        for c1 in corners:  # one corner, or two adjacent corners, whichever clears the box and is shortest
+            for c2 in [None] + corners:
+                if c2 is not None and (c2 == c1).all():
+                    continue
+                path = [a2[:2], c1] + ([c2] if c2 is not None else []) + [b2[:2]]
+                segs = list(zip(path[:-1], path[1:], strict=True))
+                shrink_lo, shrink_hi = lo + 1, hi - 1
+                if any(_seg_hits_box(p, q, shrink_lo, shrink_hi) for p, q in segs):
+                    continue
+                L = sum(np.linalg.norm(q - p) for p, q in segs)
+                if best is None or L < best[0]:
+                    best = (L, path[1:-1])
+        if best:
+            mid = [np.array([x, y, desk_z]) for x, y in best[1]]
+            break
+    return np.array([a, a1, a2, *mid, b2, b1, b])
 
 
 def module_results(workspace: Path, sys_: SystemSpec) -> dict[str, dict]:
@@ -254,3 +435,25 @@ def concat_videos(paths: list[Path], out: Path) -> Path | None:
     finally:
         writer.close()
     return out
+
+
+def footprints(workspace: Path, sys_: SystemSpec, cache: dict | None = None) -> dict[str, tuple]:
+    """Desk footprint (lo_xy, hi_xy) of every module in the system frame."""
+    out = {}
+    for m in sys_.modules:
+        mesh = module_local_mesh(workspace, m)
+        if mesh is None:
+            continue
+        pts = trimesh.transform_points(mesh.vertices, placement(workspace, sys_, m, cache))
+        out[m.id] = (pts.min(axis=0)[:2], pts.max(axis=0)[:2])
+    return out
+
+
+def route_for(workspace: Path, sys_: SystemSpec, cable: SystemCable, cache: dict | None = None) -> np.ndarray:
+    a, na = cable_end(workspace, sys_, cable.a, cache)
+    b, nb = cable_end(workspace, sys_, cable.b, cache)
+    fp = footprints(workspace, sys_, cache)
+    obstacles = [v for k, v in fp.items() if k not in (cable.a.module, cable.b.module)]
+    # The cable's own end modules are obstacles too, except right at their plugs (the route starts outside them).
+    obstacles += [v for k, v in fp.items() if k in (cable.a.module, cable.b.module)]
+    return cable_route(a, na, b, nb, obstacles=obstacles)

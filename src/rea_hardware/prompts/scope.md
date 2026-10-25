@@ -17,7 +17,12 @@ keyboard and mouse; a lamp with a remote; a power adapter)? For several units wr
 instead (format: the system example at the end; check with `$rhw gates . --only system.valid`) and stop:
 each `build` module then gets its own complete build. Give each module a detailed `brief` (function, key parts,
 look, which photo shows it), its envelope, placement, power source and interfaces (connector + what it
-carries). Every module must be fed by the power tree. A laptop or a handheld is ONE product (with
+carries). Every module must be fed by the power tree. Use `frame: desk` (Z up, user at -Y, positions are
+footprint centres on the desk; a desk device's brief says to build it with `view: {up: [0,0,1], front:
+[0,-1,0]}`) and list every wired link in `cables`, plug to plug: give each wired interface a `port` id (the
+module's scope will create that port feature) and point the cable ends at those ids; a bought module's end gives
+`at_mm` in its own box. `system.cables` routes each cable along the desk around the other modules and checks it
+reaches. A laptop or a handheld is ONE product (with
 `sub_boards`), not a system.
 
 ## What to do (aim for ~15 minutes)
