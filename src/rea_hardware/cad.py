@@ -189,3 +189,25 @@ def loop(center, inner_a: float, inner_b: float, thickness: float, width: float,
     elif axis == "x":
         ring = ring.rotate((0, 90, 0))   # plane Y-Z (a along -Z... b along Y), depth along X
     return ring.translate(tuple(center))
+
+
+def bend(solid: Manifold, radius: float, axis: str = "x", center: float = 0.0, z0: float = 0.0,
+         max_edge: float = 1.0) -> Manifold:
+    """Curve a solid around a cylinder so it hugs a wrist/arm (or any curved surface).
+
+    The solid's coordinate along ``axis`` ('x' or 'y'), measured from ``center``, becomes arc length on a
+    circle of ``radius`` whose axis is parallel to the other in-plane axis and lies ``radius`` below the
+    plane z = ``z0`` (i.e. the part curves down on both sides, like a band module on a wrist). The mesh is
+    refined first so the curve is smooth."""
+    s = solid.refine_to_length(max_edge)
+
+    def warp(p):
+        x, y, z = p
+        u = (x if axis == "x" else y) - center
+        r = radius + (z - z0)
+        theta = u / radius
+        nu = center + r * math.sin(theta)
+        nz = z0 - radius + r * math.cos(theta)
+        return (nu, y, nz) if axis == "x" else (x, nu, nz)
+
+    return s.warp(warp)

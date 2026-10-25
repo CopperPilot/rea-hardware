@@ -22,7 +22,9 @@ PCB or case yourself.
    e.g. a rotary crown needs a rotary encoder), compatibility ("fits standard bands" means the real
    interface geometry, looked up), sensing, connectivity, charging. If no LCSC part meets an ask, use a
    purchased module with a vendor URL. Never quietly downgrade an ask to what is in stock.
-3. **Narrow the scope.** Implement only what reproduces what is visible plus what the request asks.
+3. **Do not invent visible features.** A control, LED or opening that the photos do not show must be
+   hidden (edge, under a strap, IMU tap, internal) rather than added to a visible face.
+3b. **Narrow the scope.** Implement only what reproduces what is visible plus what the request asks.
    Prefer one MCU module, stock KiCad footprints, LCSC basic/in-stock parts, 2 layers unless density
    truly needs 4. Put everything else in `fidelity.out_of_scope`. Never put anything that defines the
    product's silhouette out of scope (a strap, stand, bezel, curved back): model it as an enclosure part
