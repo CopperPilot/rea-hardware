@@ -326,6 +326,11 @@ class Pipeline:
                 return
             r = await sess.prompt(fix_prompt(summary, self.rhw, f" --board {bid}" if multi else ""))
             self.rec.agent_result(stage, r)
+            if r.error:
+                # A timed-out or failed hosted turn can keep running server-side ("A turn is already running"):
+                # never reuse that session.
+                self.rec.event(stage, "fresh_session", reason=r.error[:120])
+                sess = await self.session(sess.spec.name, f"{stage}-review{k}")
             await self.agent_loop(stage, sess, _render("fix", **self.kw(
                 report="Re-check after the design-review fixes.", gate_args="--stage electrical,sourcing")),
                 [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid if multi else None)
