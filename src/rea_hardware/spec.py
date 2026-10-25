@@ -391,6 +391,11 @@ def semantic_problems(spec: Spec) -> list[str]:
     dot = sum(a * b for a, b in zip(up, front, strict=False))
     if len(up) != 3 or len(front) != 3 or not any(up) or not any(front) or abs(dot) > 1e-6:
         problems.append("view.up and view.front must be non-zero, perpendicular 3-vectors")
+    for f in spec.fidelity.must_match:
+        if (f.source == "default" and f.kind in ("port", "button", "switch", "led") and f.implement != "none"
+                and f.view not in ("rear", "bottom", "any")):
+            problems.append(f"feature {f.id} ({f.name}) is not in the photos or the request (source: default) but sits "
+                            f"on the {f.view} face; copy how the reference does it, or put it on the rear/bottom")
     missing = ids - seen
     if missing:
         problems.append(f"parts never assembled: {sorted(missing)}")

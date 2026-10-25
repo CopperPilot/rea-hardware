@@ -38,8 +38,11 @@ reaches. A laptop or a handheld is ONE product (with
    e.g. a rotary crown needs a rotary encoder), compatibility ("fits standard bands" means the real
    interface geometry, looked up), sensing, connectivity, charging. If no LCSC part meets an ask, use a
    purchased module with a vendor URL. Never quietly downgrade an ask to what is in stock.
-3. **Do not invent visible features.** A control, LED or opening that the photos do not show must be
-   hidden (edge, under a strap, IMU tap, internal) rather than added to a visible face.
+3. **Do not invent visible features.** A control, LED or opening that the photos do not show must not appear on
+   a face the photos show. Find out how the reference does it first (a watch that charges magnetically on its
+   back gets rear charging contacts, not a side port) and copy that; otherwise put it on the back or bottom, or
+   make it internal (IMU tap). Anything you add that is not in the photos or the request has `source: default`
+   and the `scope` gate rejects it on any face but `rear`/`bottom`.
 3b. **Narrow the scope.** Implement only what reproduces what is visible plus what the request asks.
    Prefer one MCU module, stock KiCad footprints, LCSC basic/in-stock parts, 2 layers unless density
    truly needs 4. Put everything else in `fidelity.out_of_scope`. Never put anything that defines the
@@ -50,8 +53,10 @@ reaches. A laptop or a handheld is ONE product (with
    `fidelity.brand_marks_excluded`.
 4. **Measure the photo into `fidelity.must_match`**: one entry per visible opening/control/window/port
    (one per button, not one per cluster), plus every port/control the user needs even if the photos do not
-   show it (e.g. a USB-C charging port on an edge), with `center_mm`/`size_mm` in the product front-view frame
-   (origin top-left of that view, x right, y down) and `view`.
+   show it (placed as rule 3 says), with `center_mm`/`size_mm` in the product front-view frame (origin top-left
+   of that view, x right, y down) and `view`. `size_mm` is [width, height] *as seen in that view*: a USB-C
+   receptacle on an edge is about 9 mm along the edge and 3.5 mm through the thickness, because its mouth lies
+   parallel to the PCB it is soldered to (the `mech.openings` gate checks this).
 5. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
    **Trace the power path** from the source (battery, USB-C, wall) through protection and conversion to
    every load, with a current budget in `decisions`. Mains-powered products use an external certified USB-C
@@ -81,6 +86,12 @@ reaches. A laptop or a handheld is ONE product (with
    **assembly order** with each part's insertion direction (world frame: X right, Y up, Z out of the
    board's front face; board occupies X 0..W, Y -H..0, Z 0..t), `travel_mm`, and `may_touch`.
    The order must be physically possible: things that sit under a shell go in before the shell.
+8a. **Wearables with standard bands**: "fits the same bands" means a bought standard band. Model it from the
+   listing's drawing as an enclosure part (`role: strap`, `process: purchased`, the band's name and URL in
+   `description`, `in_envelope: false`), with its connector bars, and size the lug channels to those bars. Bands
+   slide sideways into their lug channels, so the strap's assembly step moves along the channel axis (e.g.
+   `direction: [1, 0, 0]` for lugs on the top and bottom edges), never in through the front or back; the
+   `mech.assembly` gate rejects a strap that does.
 8b. **Hinged products** (laptop lid, flip cover, folding stand, clamshell): model every part CLOSED (the
    envelope, collision and opening gates check that pose) and declare each moving group in `articulations`
    (`parts` that move together, `pivot_mm` on the hinge axis and `axis` in the world frame, `open_deg` of the

@@ -89,6 +89,9 @@ def openings_gate(ctx: Context, res: GateResult) -> None:
     for f in spec.fidelity.must_match:
         if f.implement == "none" or f.kind not in ("display", "button", "port", "switch", "sensor", "led", "window"):
             continue
+        bad = mech.port_against_board(spec, f)
+        if bad:
+            res.error(f"feature {f.id} ({f.name}): {bad}", f.id)
         blocked = mech.opening_blocked(parts, spec, f)
         if blocked is None:
             continue
@@ -150,6 +153,16 @@ def _assembly(ctx: Context, res: GateResult, require_pcba: bool) -> None:
         report["sweeps"].append(h.__dict__)
         res.error(f"path: {h.part} hits already-installed {h.obstacle} {h.offset_mm} mm before seating",
                   h.part, "change the assembly order, the insertion direction, or the geometry")
+    # 3b. Bands slide into their lug channels; they do not push in through the face or the back.
+    roles = {ep.id: ep.role for ep in spec.enclosure.parts}
+    for step in spec.assembly:
+        if roles.get(step.part) == "strap" and step.travel_mm > 0:
+            d = np.asarray(step.direction, float)
+            d = d / (np.linalg.norm(d) or 1)
+            if abs(float(d[2])) > 0.3:
+                res.error(f"strap {step.part} is installed along {np.round(d, 2).tolist()}, through the front/back; "
+                          "a band slides sideways into its lug channels", step.part,
+                          "make the assembly direction the channel axis (e.g. [1, 0, 0]) and open the channel ends")
     # 4. Hinged groups swing from closed to their use pose without running into anything.
     report["swings"] = []
     for h in mech.sweep_articulations(parts, spec):

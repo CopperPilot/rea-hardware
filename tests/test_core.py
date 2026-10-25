@@ -336,3 +336,27 @@ def test_system_example_desk_frame_needs_every_wired_link_cabled():
     d["cables"].append({"id": "x", "a": {"module": "base", "feature": "NOPE"},
                         "b": {"module": "arm_head", "feature": "P_BASE"}, "length_mm": 100})
     assert "port 'NOPE'" in " ".join(S.system_problems(S.SystemSpec.model_validate(d)))
+
+
+def test_invented_visible_features_and_sideways_ports_are_rejected(tmp_path):
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    usb = {"id": "F9", "name": "usb-c", "kind": "port", "view": "left", "center_mm": [4, 4], "size_mm": [3.5, 9],
+           "implement": "pcb+case", "source": "default"}
+    spec["fidelity"]["must_match"].append(usb)
+    spec["board"]["placement"] = [{"ref": "J1", "role": "usb", "x_mm": 1, "y_mm": 15, "feature": "F9"}]
+    probs = " ".join(semantic_problems(Spec.model_validate(spec)))
+    assert "F9" in probs and "source: default" in probs
+    assert "runs through the PCB's plane" in mech.port_against_board(Spec.model_validate(spec), Spec.model_validate(spec).fidelity.must_match[-1])
+    usb.update(view="rear", size_mm=[9, 3.5])
+    s2 = Spec.model_validate(spec)
+    assert "F9" not in " ".join(semantic_problems(s2)) and mech.port_against_board(s2, s2.fidelity.must_match[-1]) is None
+
+
+def test_strap_must_slide_into_its_lugs(tmp_path):
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    spec["enclosure"]["parts"][1]["role"] = "strap"  # reuse the button part as a 'strap' pushed in from the front
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    r = _gate(ws, "mech.assembly")
+    assert any("slides sideways" in f["message"] for f in r["findings"]), r["findings"]

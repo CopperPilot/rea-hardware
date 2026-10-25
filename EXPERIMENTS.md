@@ -10,8 +10,8 @@ the pipeline does not overfit one of them.
 | Product | Runs | Best run so far | Gates | Fidelity (strict judge) | Wall clock | Open issues |
 |---|---|---|---|---|---|---|
 | retro-handheld | i1–i6 | i6 (v7) | all pass | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
-| smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
-| rugged-smartwatch | i1–i4 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); **i4 (v14) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
+| smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
+| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in); **i5 (v16) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; **i4 (v15) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
 | thin-laptop | i1 (v9 -> v10) stopped at judge 3/10; i2 (v12) stopped in scope; i3 (v13) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
@@ -553,3 +553,34 @@ Gaps the owner would object to:
 Check: the desk3sys copy, with i3's modules placed on a desk frame and three cables added, routes power 361 mm,
 keyboard 625 mm and mouse 547 mm around the computer into the rear ports; the renders show all three plugged in.
 Tests: 34.
+
+## 2026-10-25 - v16: owner review of watch i4 (invented USB-C, strap pushed in)
+
+**Owner review of the watch i4 video:**
+- "the USB-C is facing the wrong direction";
+- "earlier runs slid the band in from the side like the real product; here it just clicks into position";
+- and, clarifying: if the reference has no port, an agent that adds one anyway is wrong.
+
+**Study (frames + spec):**
+- **USB-C**: F6 is `source: default`, so it is not in the photos or the request. Its `size_mm` is [3.6, 9.2] in
+  the left view, so the long side runs through the case thickness. J1 is rotated 90 deg to match, so the slot
+  stands on end.
+- **Root cause of the invention is rea's own scope prompt.** Rule 3 said "do not invent visible features", but
+  rule 4 said "plus every port the user needs ... (e.g. a USB-C charging port on an edge)", and the agent
+  followed the example.
+- **Strap**: assembly `direction [0, 0, 1]`: the whole loop is pushed in from behind. Earlier runs slid it, but
+  nothing enforced that.
+
+**Owner decision:** a bought standard 49 mm band. **Charging (my call, to match the reference):** rear contacts
+for a bought magnetic charging cable, no side port.
+
+| v16 change | Why |
+|---|---|
+| Scope rule 3 rewritten: copy how the reference does it (rear magnetic charging); otherwise put it on the rear or bottom. Rule 4's USB-C example removed | the prompt contradicted itself |
+| `spec.valid`: a `source: default` port, button, switch or LED on any face but rear/bottom is an error | invented visible features. It also catches **band i6's invented "left side pairing button"**, which the judge passed at 8/10 |
+| `mech.openings`: for a port feature tied to a board placement, the opening's long side must be parallel to that PCB (unless notes say vertical mount) | a USB-C slot standing on its end |
+| `mech.assembly`: a `strap` step moving through the front or back (\|d_z\| > 0.3) is an error; scope rule 8a: a bought standard band modelled from its drawing, lug channels sized to its connector bars, sliding along the channel axis | the band clicked in |
+| Watch prompt: owner decisions (bought band, rear charging) | |
+
+On watch i4 all three gates fire: the invented USB-C, the slot on its end, and the strap through the back. The
+handheld passes. Tests: 36.

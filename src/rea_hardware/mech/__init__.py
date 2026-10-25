@@ -458,6 +458,33 @@ def self_test(mesh: trimesh.Trimesh) -> str | None:
     return None
 
 
+# Offsets in a view plane: the view's u (x right) and v (y down) as world directions.
+VIEW_AXES = {"front": ([1, 0, 0], [0, -1, 0]), "rear": ([-1, 0, 0], [0, -1, 0]), "top": ([1, 0, 0], [0, 0, -1]),
+             "bottom": ([1, 0, 0], [0, 0, -1]), "left": ([0, -1, 0], [0, 0, -1]), "right": ([0, -1, 0], [0, 0, -1])}
+
+
+def port_against_board(spec: Spec, feature) -> str | None:
+    """A PCB-mounted receptacle's mouth lies parallel to its board: the opening's long side must too.
+    Returns a problem description, or None (fine / not checkable)."""
+    if feature.kind != "port" or not feature.size_mm or feature.view not in VIEW_AXES or "vertical" in (
+            feature.notes or "").lower():
+        return None
+    boards = [(spec.board, np.array([0.0, 0, 1]))]
+    boards += [(sb, board_transform(sb)[:3, :3] @ np.array([0.0, 0, 1])) for sb in spec.sub_boards]
+    for bs, normal in boards:
+        if any(getattr(pl, "feature", None) == feature.id for pl in bs.placement):
+            w, h = (list(feature.size_mm) + [0, 0])[:2]
+            if abs(w - h) < 0.25 * max(w, h):
+                return None  # round-ish (audio jack): no long side
+            u, v = (np.asarray(a, float) for a in VIEW_AXES[feature.view])
+            long_axis = u if w >= h else v
+            if abs(float(long_axis @ normal)) > 0.7:
+                return (f"the opening's long side ({max(w, h)} mm) runs through the PCB's plane, but a receptacle "
+                        "soldered to that board has its mouth parallel to it (swap size_mm, or mark notes 'vertical "
+                        "mount' if it really is one)")
+    return None
+
+
 def feature_ray(spec: Spec, feature, far: float = 5.0) -> tuple[list[float], list[float]]:
     """A point ``far`` mm outside the feature's face and the inward direction (world frame, closed pose)."""
     ox, oy, oz = (spec.envelope.front_origin_world_mm + [0, 0, 0])[:3]
@@ -496,10 +523,7 @@ def opening_blocked(parts: dict[str, ScenePart], spec: Spec, feature) -> bool | 
     dvec = np.asarray([direction], float)
     sw, sh = ((feature.size_mm or [0, 0]) + [0, 0])[:2]
     du, dv = 0.3 * sw, 0.3 * sh
-    # Offsets in the view plane: u maps to the first in-plane world axis, v to the second.
-    axes = {"front": ([1, 0, 0], [0, -1, 0]), "rear": ([-1, 0, 0], [0, -1, 0]), "top": ([1, 0, 0], [0, 0, -1]),
-            "bottom": ([1, 0, 0], [0, 0, -1]), "left": ([0, -1, 0], [0, 0, -1]), "right": ([0, -1, 0], [0, 0, -1])}
-    ua, va = (np.asarray(a, float) for a in axes[feature.view])
+    ua, va = (np.asarray(a, float) for a in VIEW_AXES[feature.view])
     origins = [origin + ua * a + va * b for a, b in ((0, 0), (du, 0), (-du, 0), (0, dv), (0, -dv))]
     depth_limit = far + (2.5 if feature.kind in ("button", "switch", "port", "display", "sensor", "led") else 1.0)
     for o in origins:
