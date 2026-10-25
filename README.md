@@ -34,6 +34,26 @@ photos + "build me one of these"
    gates + pytest + git commit
 ```
 
+## Results so far
+
+Unattended builds from the bundled examples (copper-pilot, Intelligence effort, KiCad 10, JLCPCB).
+Every run below had zero human messages, and every gate reads the real files. Full log, including the
+failures: [`EXPERIMENTS.md`](EXPERIMENTS.md).
+
+| Run | Product | Wall clock | Gates | Fidelity (strict judge) |
+|---|---|---|---|---|
+| i1 (v1) | retro-handheld | 61 min | 16/17 (brand-filter false positive) | 8* |
+| i2 (v2) | retro-handheld | 52 min | 17/17 | 8 |
+| i3 (v3) | retro-handheld | 48 min | 17/17 | 7 |
+| i1 (v1) | smart-band | 56 min | 17/17 | 8* |
+| i2 (v2) | smart-band | 75 min | 17/17, but the agent edited the spec (led to `spec.locked`) | 4 -> 7 |
+
+\* lenient v1 judge; from v2 the judge scores silhouette/proportions separately.
+
+The same photos were hand-steered to a design in about 1.5 days of sessions and three rounds of human
+pushback, and the result still shipped 41 schematic-parity conflicts. The known-answer test in
+`tests/` finds those automatically.
+
 ## Quick start
 
 ```bash
