@@ -12,7 +12,7 @@ the pipeline does not overfit one of them.
 | retro-handheld | i1–i6 | i6 (v7) | all pass at the time; **fails v20 `integration.rf`** (external-antenna ESP32 with no antenna) | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) and under v20 `integration.rf` (external-antenna ESP32, no antenna) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
 | rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
-| compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; **i4 (v15) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
+| compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; i4 (v15) done: judge 8/10 (system and every module), FAIL under v20 (ports, actuators, reviews); **i5 (v20) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
 | thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10** (form/features/requirements 8), final FAIL on 4 open review P0s (daughter boards); **i4 (v19) running** | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
 **Targets:**
@@ -709,3 +709,33 @@ Also queued:
 - the judge revises while review P0s are open, even after a judge PASS (electrical only);
 - the review-fix prompt guards against regressions;
 - film close-ups cover ports only, plus switches when there are no more than 6.
+
+## 2026-10-25 - desktop i4 (v15) result, and v20
+
+**Desktop i4** used the v15 desk frame. Every module was judged 8/10, and the system was too.
+- The modules sit on the desk; three cables run plug to plug around the computer into its rear ports.
+- Keycap legends are crisp; the mouse button cap has a stem onto its switch.
+
+Re-gated with v20 code (the computer review was re-run with retry, and errored twice: the 4th hosted
+`arch.review` crash today, consistent on this CM5 carrier):
+- **computer**: `integration.ports` fails on all 4 ports (connectors 136-167 mm behind the openings); the eject
+  button has no actuator entry.
+- **keyboard**: no actuators for its 60 keys. Review P0s: the **rear USB-C receptacle is rotated 180 deg** (mouth
+  into the board), and the polyfuse/boot parts are missing from the spec BOM. `integration.ports` fails:
+  6.6 mm to the opening.
+- **mouse**: no actuator entry; review P0 open.
+- A rea bug: the `sourcing.bom` LCSC cache raced on a fixed `lcsc.tmp` (the same class as copper-pilot bug 1).
+  Fixed with a unique temp file per write, plus a test.
+
+The film was 161 s, mostly close-ups of individual keys. Now limited to ports, plus switches when there are no
+more than 6.
+
+**v20** = v19 plus:
+- `integration.rf` (antennas not sealed in metal; external-antenna modules need an antenna);
+- the judge revises (electrical only) while review P0s are open even after a judge PASS;
+- the regression guard in the review-fix prompt;
+- the close-up limit;
+- the LCSC cache fix;
+- keyboard actuators generated per key.
+
+**Desktop i5 starts on v20.**
