@@ -308,5 +308,5 @@ def test_cad_form_primitives_are_watertight():
         t = cad.to_trimesh(m)
         assert t.is_watertight and np.allclose(t.extents, ext, atol=0.05)
     w = cad.to_trimesh(cad.wedge(100, 50, 10, 30))
-    front = w.slice_plane([0, 1, 0], [0, 1, 0]).bounds[1][2]
-    assert abs(front - 10) < 0.6  # the top rises from the front to the back
+    top = {y: w.section(plane_origin=[50, y, 0], plane_normal=[0, 1, 0]).bounds[1][2] for y in (1, 49)}
+    assert abs(top[1] - 10.4) < 0.6 and abs(top[49] - 29.6) < 0.6  # the top rises from the front to the back
