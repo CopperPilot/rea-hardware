@@ -29,7 +29,7 @@ from .scaffold import create_kicad_project, init_workspace
 from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
-PIPELINE_VERSION = "v7"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v8"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -326,6 +326,62 @@ class Pipeline:
         self.rec.stage(stage)["score"] = data.get("overall_score")
         return {"report": rep, "data": data}
 
+    async def _revise_from_judge(self, data: dict, k: int) -> None:
+        """Route each failing verdict to its owner. Wrong/too-small parts go back to scope (spec amended and
+        re-locked), then electrical and mechanical fix in parallel, then integration."""
+        stage = "judge"
+        items = [x for x in data.get("requirements", []) if x.get("verdict") in ("not_met", "partial")]
+        items += [x for x in data.get("features", []) if x.get("verdict") in ("wrong", "missing", "approximate")]
+        by_owner: dict[str, list[str]] = {"mechanical": [], "electrical": [], "scope": []}
+        for x in items:
+            by_owner.get(x.get("owner", "mechanical"), by_owner["mechanical"]).append(
+                f"- {x.get('id')}: {x.get('verdict')} - {x.get('note', '')}")
+        diffs = "\n".join(f"- {d}" for d in data.get("top_differences", []))
+        head = (f"An independent reviewer compared renders of the design with the input photos and the user's request "
+                f"and scored it {data.get('overall_score')}/10 (form {data.get('form_score')}, requirements "
+                f"{data.get('requirements_score')}). Most important differences:\n{diffs}\n\n")
+        self.rec.event(stage, "revise", owners={o: len(v) for o, v in by_owner.items()})
+        if by_owner["scope"]:
+            sess = await self.session(self.cfg.agent, f"rescope-{k + 1}")
+            msg = (head + "These need a different part or architecture in `rea/spec.yaml` (you own the spec in this step):\n"
+                   + "\n".join(by_owner["scope"]) + "\n\nAmend the spec: change the parts/purchased modules/board/"
+                   "placement/requirements needed, keep everything else, record each change in `decisions`, check parts "
+                   f"with `{self.rhw} parts search`, and make `{self.rhw} gates . --stage scope` pass. Do not touch "
+                   "hardware/ or case/.")
+            r = await sess.prompt(msg)
+            self.rec.agent_result(stage, r)
+            rep = await self.gates(["scope"])
+            self.rec.gate_round(stage, rep)
+            if rep["verdict"] != "FAIL":
+                shutil.copy(self.ws / "rea" / "spec.yaml", self.ws / "rea" / "spec.locked.yaml")
+                self.rec.event(stage, "spec_relocked")
+                _git_commit(self.ws, f"rea: spec amended after review round {k + 1}")
+                by_owner["electrical"].append("- the spec was amended (see `decisions` and `git diff HEAD~1 rea/spec.yaml`); "
+                                              "bring the schematic and PCB in line with it")
+                by_owner["mechanical"].append("- the spec was amended (see `git diff HEAD~1 rea/spec.yaml`); "
+                                              "bring the enclosure in line with it")
+        jobs = []
+        if by_owner["electrical"] and self.sessions.get("electrical"):
+            msg = head + "Electrical items:\n" + "\n".join(by_owner["electrical"]) + (
+                f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing` passing.")
+            jobs.append(self.agent_loop("electrical", self.sessions["electrical"], msg, [], ["electrical", "sourcing"],
+                                        None, self.cfg.fix_rounds))
+        mech_items = by_owner["mechanical"] or ["- improve overall form towards the photos"]
+        msg = head + "Enclosure items:\n" + "\n".join(mech_items) + (
+            f"\n\nFix them in case/generate_case.py and keep `{self.rhw} gates . --stage mechanical` passing.")
+        jobs.append(self.agent_loop("mechanical", self.sessions["mechanical"], msg, self.inputs(), ["mechanical"], None,
+                                    self.cfg.fix_rounds))
+        await asyncio.gather(*jobs)
+        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "spec.locked"])
+        self.rec.gate_round(stage, rep)
+        if rep["verdict"] == "FAIL" and self.sessions.get("mechanical"):
+            r = await self.sessions["mechanical"].prompt(_render("integrate", **self.kw(report=_short_report(rep))))
+            self.rec.agent_result(stage, r)
+        from . import fab
+
+        spec = load_spec(self.ws)
+        await asyncio.to_thread(fab.build_package, self.ws, spec.fab.profile)
+
     async def judge(self) -> None:
         from . import render
 
@@ -338,26 +394,7 @@ class Pipeline:
             for k in range(self.cfg.fidelity_rounds):
                 if res["report"]["verdict"] == "PASS" or not self.sessions.get("mechanical"):
                     break
-                diffs = "\n".join(f"- {d}" for d in res["data"].get("top_differences", []))
-                bad = "\n".join(f"- {f.get('id')}: {f.get('verdict')} - {f.get('note', '')}"
-                                 for f in res["data"].get("features", []) if f.get("verdict") in ("wrong", "missing", "approximate"))
-                msg = (f"An independent reviewer compared renders of your enclosure with the input photos and scored it "
-                       f"{res['data'].get('overall_score')}/10 (form {res['data'].get('form_score')}). Improve the enclosure so it "
-                       f"looks like the photos. Keep every gate passing (`{self.rhw} gates . --stage mechanical` and "
-                       f"`--only integration.assembly`). Most important differences:\n{diffs}\n\nFeature notes:\n{bad}")
-                r = await self.sessions["mechanical"].prompt(msg)
-                self.rec.agent_result(stage, r)
-                if r.error and "usage" not in r.error.lower():
-                    # Long mechanical sessions sometimes die on the hosted side; retry once in a fresh one.
-                    self.rec.event(stage, "fresh_session", reason=r.error[:120])
-                    fresh = await self.session(self.cfg.mech_agent or self.cfg.agent, f"mechanical-fidelity-{k + 1}")
-                    self.sessions["mechanical"] = fresh
-                    r = await fresh.prompt(_render("mechanical", **self.kw()) + "\n\n---\n\nThe enclosure already exists "
-                                           "on disk (case/generate_case.py); improve it rather than starting over.\n\n" + msg,
-                                           images=self.inputs())
-                    self.rec.agent_result(stage, r)
-                rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "spec.locked"])
-                self.rec.gate_round(stage, rep)
+                await self._revise_from_judge(res["data"], k)
                 await asyncio.to_thread(render.stills, self.ws)
                 if self.cfg.video:
                     await asyncio.to_thread(render.build_video, self.ws)

@@ -25,12 +25,17 @@ Score three things separately:
 Features:
 $features
 
-`overall_score` = the lowest of the form, feature and requirements scores. Be strict: 7 means "a
+`overall_score` = the lowest of the form, feature and requirements scores.
+
+For every verdict that is not ok/met, set `owner` to who must fix it: `mechanical` (enclosure shape,
+openings, strap/lug geometry), `electrical` (board layout, a footprint, routing) or `scope` (the chosen
+part or architecture is wrong or too small - e.g. a display that is too small, a switch that cannot do the
+job - which needs a different part in the spec). Be strict: 7 means "a
 person would accept it as the same product layout"; a correct feature set on the wrong body shape is
 at most 5.
 
 Write ONLY this JSON to `rea/fidelity.json` (and nothing else to any file):
 {"overall_score": <0-10>, "form_score": <0-10>, "feature_score": <0-10>, "requirements_score": <0-10>, "threshold": 7,
- "requirements": [{"id": "R1", "verdict": "met|partial|not_met", "note": "..."}],
- "features": [{"id": "F1", "verdict": "ok", "note": "..."}],
+ "requirements": [{"id": "R1", "verdict": "met|partial|not_met", "owner": "mechanical|electrical|scope", "note": "..."}],
+ "features": [{"id": "F1", "verdict": "ok", "owner": "mechanical|electrical|scope", "note": "..."}],
  "top_differences": ["most important first", "..."]}
