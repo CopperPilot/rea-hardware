@@ -84,6 +84,16 @@ async def run_review(workspace: Path, project, board_id: str, checks: str = DEFA
             summary.update(verdict="ERROR", error=f"{type(exc).__name__}: {exc}")
             (build / f"review-{board_id}.json").write_text(json.dumps(summary, indent=1))
             return summary
+    summary = summarize(workspace, project, board_id, checks, summary)
+    (build / f"review-{board_id}.json").write_text(json.dumps(summary, indent=1, default=str))
+    return summary
+
+
+def summarize(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS, summary: dict | None = None) -> dict:
+    """Read the latest `copper-pilot validate` report for a board into rea's review summary (re-grounded)."""
+    workspace = Path(workspace)
+    out_dir = workspace / "build" / "rea" / f"validate-{board_id}"
+    summary = summary if summary is not None else {"board": board_id, "checks": checks}
     runs = sorted((out_dir / "runs").glob("*/report.json")) if (out_dir / "runs").exists() else []
     if not runs:
         summary.update(verdict="ERROR", error="validate produced no report")
@@ -109,7 +119,6 @@ async def run_review(workspace: Path, project, board_id: str, checks: str = DEFA
                        ungrounded_p0=loose.count("P0"), ungrounded_p1=loose.count("P1"),
                        regrounded=sum(1 for f in findings if f.get("regrounded")),
                        findings=findings, report=str(runs[-1].with_name("REPORT.md").relative_to(workspace)))
-    (build / f"review-{board_id}.json").write_text(json.dumps(summary, indent=1, default=str))
     return summary
 
 
