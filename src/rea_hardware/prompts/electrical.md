@@ -12,6 +12,12 @@ Standing rules (the datasheet review flags these again and again):
 - Boot-strapping pins (ESP32 IO0/IO2/IO8/IO9, STM32 BOOT0, RP2040 QSPI_SS, ...) are not shared with buttons, encoders
   or sensor interrupt lines; give them their datasheet pull-ups/downs.
 - Every radio has a working antenna path (an on-module antenna with an RF-transparent window, or an antenna part).
+- Battery charging: program the charge current to at most 1C of the cell (e.g. <= 250 mA for 250 mAh) and give the
+  system a load-sharing power path so it can run while charging.
+- Exposed power contacts (pogo/magnetic charging pads, bare test pads on the outside) get reverse-polarity, ESD and
+  over-voltage protection, because anything can touch them.
+- Outputs that must stay off at reset (backlights, motors, power switches) are not on strapping pins (ESP32 IO2/IO8/
+  IO9 are strapping pins too, not just IO0).
 
 Deliver, in this order:
 1. Schematic: every block in `electrical.blocks`, copied from proven reference circuits. Every placed
