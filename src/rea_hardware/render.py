@@ -567,6 +567,14 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                 lo, hi = part.mesh.bounds
             else:
                 lo, hi = st.center - st.radius, st.center + st.radius
+            if part is not None and part.role == "strap":
+                # A band slides into its lugs: frame where band and body meet (the lug), not the whole band loop.
+                body = [p.mesh.bounds for p in st.parts.values() if p.kind == "enclosure" and p.role == "shell"]
+                if body:
+                    blo, bhi = np.min([b[0] for b in body], axis=0), np.max([b[1] for b in body], axis=0)
+                    ilo, ihi = np.maximum(lo, blo), np.minimum(hi, bhi)
+                    if np.all(ihi > ilo):
+                        lo, hi = ilo - 3, ihi + 3
             start_lo, start_hi = lo - d * travel, hi - d * travel
             flo, fhi = np.minimum(lo, start_lo), np.maximum(hi, start_hi)
             below = float(d @ st.up) > 0.5  # travelling up into its seat: show it from below
