@@ -12,7 +12,9 @@ Deliver, in this order:
    `nets_must_connect`. Check: `$rhw gates . --only kicad.erc,sourcing.bom$board_flag`.
 2. PCB: update from schematic (same nets/footprints; parity must be clean). Place every
    `board.placement` part at its exact coordinates/side/rotation first, then the rest, respecting
-   `board.max_component_height_mm`. Route everything (FreeRouting is fine), pour/refill zones.
+   `board.max_component_height_mm`. Every board connector named in `cables` (`a`/`b` with this board's part
+   id) uses that refdes, has at least the cable's pin count at its pitch (FFC/FPC: a ZIF/LIF socket of the
+   same pitch; harness: a rated wire-to-board header), and faces the way the cable leaves. Route everything (FreeRouting is fine), pour/refill zones.
    Check: `$rhw gates . --stage electrical,sourcing$board_flag` until every gate passes (ERC 0 errors, DRC with schematic
    parity 0/0/0, rules, board contract, 3D models, sourcing).
 3. Reply with a summary and the final gate output.

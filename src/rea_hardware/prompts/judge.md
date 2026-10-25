@@ -1,7 +1,8 @@
 You are an independent reviewer. You did not design this product. Compare the reference photos of
 the target product (the first $n_inputs images) with renders of the generated design (the remaining
 images: front, rear, iso, exploded). Hinged products (laptops, flip covers) are rendered open in their
-use pose for front/rear/iso and closed for the exploded view. Judge visual and functional fidelity only; ignore colour,
+use pose for front/rear/iso and closed for the exploded view. Side views (left/right) show edge ports;
+`inside` hides the shells to show the boards, bought modules and every cable (connector to connector). Judge visual and functional fidelity only; ignore colour,
 material, logos and photo lighting.
 
 The user asked for:

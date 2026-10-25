@@ -49,6 +49,24 @@ def meshes_gate(ctx: Context, res: GateResult) -> None:
             hi.append(m.bounds[1])
         res.metrics[ep.id] = {"faces": int(len(m.faces)), "bodies": len(bodies),
                               "extents": [round(float(x), 2) for x in m.extents]}
+    # Bought parts with a detailed model: closed, seated inside their datasheet box, and not shrunk.
+    for pp in spec.purchased:
+        p = parts.get(pp.id)
+        if not pp.model or p is None or p.proxy:
+            continue
+        box_lo = np.asarray(pp.position_mm, float)
+        box_hi = box_lo + np.asarray(pp.dims_mm, float)
+        mlo, mhi = p.mesh.bounds
+        if not p.mesh.is_watertight:
+            res.error(f"{pp.id}: model {pp.model} is not watertight", pp.model)
+        if np.any(mlo < box_lo - 0.5) or np.any(mhi > box_hi + 0.5):
+            res.error(f"{pp.id}: model {pp.model} spans {np.round(mlo, 1).tolist()}..{np.round(mhi, 1).tolist()}, "
+                      f"outside its datasheet box {np.round(box_lo, 1).tolist()}..{np.round(box_hi, 1).tolist()}",
+                      pp.model, "build the model from the drawing, seated at position_mm, within dims_mm")
+        short = [i for i in range(3) if (mhi - mlo)[i] < 0.9 * pp.dims_mm[i] - 0.5]
+        if short:
+            res.error(f"{pp.id}: model is smaller than its datasheet dims on axes {short} "
+                      f"({np.round(mhi - mlo, 1).tolist()} vs {pp.dims_mm})", pp.model)
     if not lo:
         res.error("no enclosure meshes loaded (or every part is excluded from the envelope)")
         return
@@ -139,6 +157,10 @@ def _assembly(ctx: Context, res: GateResult, require_pcba: bool) -> None:
         res.error(f"hinge: {h.part} ({h.articulation}) hits {h.obstacle} at {h.angle_deg} deg "
                   f"(depth {h.depth_mm} mm)", h.part,
                   "check the hinge pivot/axis sign, add clearance at the hinge, or reduce open_deg")
+    for art_id, h, dist in mech.hinge_offsets(parts, spec):
+        if dist > 3.0:
+            res.error(f"hinge: {h} is {dist:.1f} mm from the {art_id} hinge axis; the axis must run through the "
+                      "hinge hardware", h, "fix pivot_mm/axis or move the hinge")
     if spec.articulations:
         res.metrics["articulations"] = len(spec.articulations)
     out = ctx.build / f"assembly-{'final' if require_pcba else 'draft'}.json"
@@ -188,3 +210,83 @@ def dfm_gate(ctx: Context, res: GateResult) -> None:
         if p2 + 1e-6 < prof["min_wall_mm"] * 0.9:
             res.error(f"{ep.id}: thinnest walls ~{p2:.2f} mm (2nd percentile) are below the {proc} minimum "
                       f"{prof['min_wall_mm']} mm", ep.file, f"thicken walls/ribs (source: {prof['source']})")
+
+
+@gate("integration.cables", "integration", "Every cable joins two real connectors and fits its route in every pose")
+def cables_gate(ctx: Context, res: GateResult) -> None:
+    spec = ctx.spec()
+    if not spec.cables and not spec.sub_boards and not any(pp.connectors for pp in spec.purchased):
+        res.info("single board, no cabled parts")
+        return
+    parts = _scene(ctx, res, require_pcba=False)
+    conns = mech.Connectors(ctx.workspace, spec)
+    used: set[tuple[str, str]] = set()
+    solids = [(pid, p.mesh) for pid, p in parts.items()
+              if p.kind in ("enclosure", "purchased") and p.role not in ("strap", "window") and p.mesh.is_watertight]
+    report = []
+    for c in spec.cables:
+        row = {"id": c.id}
+        ok = True
+        for end in (c.a, c.b):
+            used.add((end.part, end.connector))
+            try:
+                _, info = conns.resolve(end)
+            except LookupError as exc:
+                res.error(f"cable {c.id}: {exc}", c.id, "place that connector on the board, or fix the cable end")
+                ok = False
+                continue
+            if end.part.startswith("pcba"):
+                if info["pins"] and info["pins"] < c.pins:
+                    res.error(f"cable {c.id}: {end.part} {end.connector} has {info['pins']} pads, the cable has "
+                              f"{c.pins} conductors", c.id)
+            else:
+                if info["pins"] != c.pins:
+                    res.error(f"cable {c.id}: {end.part}.{end.connector} has {info['pins']} pins, the cable "
+                              f"{c.pins}", c.id)
+                if c.kind in ("ffc", "fpc") and info["pitch_mm"] and abs(info["pitch_mm"] - c.pitch_mm) > 1e-3:
+                    res.error(f"cable {c.id}: pitch {c.pitch_mm} mm does not match {end.part}.{end.connector} "
+                              f"({info['pitch_mm']} mm)", c.id)
+        if not ok:
+            continue
+        if c.kind == "direct":  # board-to-board / mezzanine: the two connectors mate, in every pose
+            gaps = {f: mech.polyline_length(mech.cable_points(conns, spec, c, f)[[0, -1]]) for f in (0.0, 1.0)}
+            if max(gaps.values()) > 3.0:
+                res.error(f"cable {c.id} (direct mate): connectors are {max(gaps.values()):.1f} mm apart", c.id)
+            report.append(row | {"gap_mm": round(max(gaps.values()), 2)})
+            continue
+        lengths = {f: mech.polyline_length(mech.cable_points(conns, spec, c, f)) for f in (0.0, 0.5, 1.0)}
+        need = max(lengths.values())
+        row.update(route_mm={str(k): round(v, 1) for k, v in lengths.items()}, length_mm=c.length_mm)
+        if c.length_mm + 0.5 < need:
+            res.error(f"cable {c.id}: {c.length_mm} mm is shorter than its route ({need:.1f} mm"
+                      f"{' with the hinge open' if lengths[1.0] > lengths[0.0] + 0.5 else ''})",
+                      c.id, "use a longer cable or route it closer to the hinge axis")
+        elif c.length_mm > 1.6 * need + 10:
+            res.warn(f"cable {c.id}: {c.length_mm} mm for a {need:.1f} mm route leaves a lot of slack to fold away")
+        # The route must run through free space, not through walls or other parts (ends excepted).
+        pts = mech.resample(mech.cable_points(conns, spec, c, 0.0), 2.0)
+        ends = np.asarray([pts[0], pts[-1]])
+        far = np.min(np.linalg.norm(pts[:, None, :] - ends[None], axis=2), axis=1) > 4.0
+        for pid, mesh in solids:
+            if pid in (c.a.part, c.b.part):
+                continue
+            inside = mesh.contains(pts[far]) if far.any() else np.array([], bool)
+            if inside.any():
+                q = pts[far][inside][0]
+                res.error(f"cable {c.id}: route passes through {pid} near {np.round(q, 1).tolist()}", c.id,
+                          "add waypoints that go around it")
+                break
+        report.append(row)
+    # Everything that needs a cable has one.
+    for pp in spec.purchased:
+        for k in pp.connectors:
+            if (pp.id, k.id) not in used:
+                res.error(f"{pp.id}.{k.id} ({k.kind or 'connector'}) is not connected by any cable", pp.id,
+                          "add a cables[] entry to the board connector it plugs into")
+    cabled = {e.part for c in spec.cables for e in (c.a, c.b)}
+    for sb in spec.sub_boards:
+        if f"pcba:{sb.id}" not in cabled:
+            res.error(f"board {sb.id} is not connected to anything (no cable ends on pcba:{sb.id})", sb.id)
+    res.metrics.update(cables=len(spec.cables))
+    res.evidence.append(str(ctx.build.relative_to(ctx.workspace) / "cables.json"))
+    (ctx.build / "cables.json").write_text(json.dumps(report, indent=1))

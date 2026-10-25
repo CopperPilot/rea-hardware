@@ -29,7 +29,7 @@ from .scaffold import create_kicad_project, init_workspace
 from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
-PIPELINE_VERSION = "v12"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v13"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -361,7 +361,7 @@ class Pipeline:
     async def integrate(self) -> None:
         stage = "integration"
         with self.rec.timed(stage):
-            only = ["mech.meshes", "mech.openings", "integration.assembly", "spec.locked"]
+            only = ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "spec.locked"]
             rep = await self.gates(None, only)
             self.rec.gate_round(stage, rep)
             rounds = 0
@@ -370,6 +370,17 @@ class Pipeline:
                 sess = self.sessions.get("mechanical") or await self.session(self.cfg.mech_agent or self.cfg.agent, "integration")
                 r = await sess.prompt(_render("integrate", **self.kw(report=_short_report(rep))))
                 self.rec.agent_result(stage, r)
+                rep = await self.gates(None, only)
+                self.rec.gate_round(stage, rep)
+            # PCB-side blockers (a missing cable connector, a part on the wrong edge) go to the electrical agent.
+            blockers = self.ws / "rea" / "blockers.md"
+            if rep["verdict"] != "PASS" and blockers.exists() and blockers.read_text().strip() \
+                    and self.sessions.get("electrical"):
+                msg = ("Integration with the enclosure found problems only the PCB can fix:\n\n" + blockers.read_text()
+                       + f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing` passing.")
+                await self.agent_loop("electrical", self.sessions["electrical"], msg, [], ["electrical", "sourcing"],
+                                      None, self.cfg.fix_rounds)
+                blockers.rename(blockers.with_suffix(".done.md"))
                 rep = await self.gates(None, only)
                 self.rec.gate_round(stage, rep)
             self.rec.stage(stage)["verdict"] = rep["verdict"]
@@ -400,8 +411,9 @@ class Pipeline:
 
     async def _judge_once(self, round_no: int) -> dict:
         stage = "judge"
-        renders = [self.ws / "docs" / f"render-{n}.png" for n in ("front", "rear", "iso", "exploded")]
-        renders = [p for p in renders if p.exists()]
+        renders = [self.ws / "docs" / f"render-{n}.png"
+                   for n in ("front", "rear", "iso", "exploded", "left", "right", "inside")]
+        renders = [r for r in renders if r.exists()]
         spec = load_spec(self.ws)
         feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in spec.fidelity.must_match)
         reqs = "\n".join(f"- {r.id}: {r.text} -> {r.how_met}" for r in spec.requirements) or "- (none listed)"
@@ -468,7 +480,7 @@ class Pipeline:
         jobs.append(self.agent_loop("mechanical", self.sessions["mechanical"], msg, self.inputs(), ["mechanical"], None,
                                     self.cfg.fix_rounds))
         await asyncio.gather(*jobs)
-        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "spec.locked"])
+        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "spec.locked"])
         self.rec.gate_round(stage, rep)
         if rep["verdict"] == "FAIL" and self.sessions.get("mechanical"):
             r = await self.sessions["mechanical"].prompt(_render("integrate", **self.kw(report=_short_report(rep))))
@@ -605,8 +617,9 @@ class Pipeline:
 
     async def _system_judge(self, sys_) -> None:
         stage = "judge"
-        renders = [self.ws / "docs" / f"render-{n}.png" for n in ("front", "rear", "iso", "exploded")]
-        renders = [p for p in renders if p.exists()]
+        renders = [self.ws / "docs" / f"render-{n}.png"
+                   for n in ("front", "rear", "iso", "exploded", "left", "right", "inside")]
+        renders = [r for r in renders if r.exists()]
         with self.rec.timed(stage):
             inputs = self.inputs()
             feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in sys_.fidelity.must_match)

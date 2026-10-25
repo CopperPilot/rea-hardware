@@ -153,6 +153,15 @@ class Part(_M):
     description: str = ""
 
 
+class PartConnector(_M):
+    """A connector on a bought part (a keyboard module's FPC tail, a display's eDP socket, a battery lead's plug)."""
+    id: str  # e.g. "fpc_tail", "edp", "lead"
+    at_mm: list[float]  # world frame (closed pose): where the mating cable or connector meets it
+    pins: int
+    pitch_mm: float = 0.0  # 0 for wire leads
+    kind: str = ""  # e.g. "FPC tail, 0.5 mm, contacts down", "JST-SH 3-pin plug on 50 mm lead", "eDP 40-pin socket"
+
+
 class Purchased(_M):
     id: str
     description: str
@@ -164,6 +173,15 @@ class Purchased(_M):
     position_mm: list[float]  # world-frame minimum corner when seated
     connects_to: str | None = None
     dims_source: str = ""
+    # Detailed geometry from the part's drawing, built by the mechanical agent with rea_hardware.cad (watertight STL,
+    # world frame, seated, inside the dims_mm box). Without it the part is its dims_mm box.
+    model: str | None = None  # e.g. case/purchased/keyboard_module.stl
+    # Printed/visible detail drawn in a contrasting colour but not collision-checked (key legends, a panel's
+    # active area), e.g. case/purchased/keyboard_module_legends.stl
+    decor: str | None = None
+    decor_color: str = "#f2f2f2"
+    connectors: list[PartConnector] = Field(default_factory=list)
+    color: str = "#20242a"
 
 
 class EnclosurePart(_M):
@@ -180,6 +198,8 @@ class EnclosurePart(_M):
     qty: int = 1
     color: str = "#3b3f46"
     description: str = ""
+    decor: str | None = None  # contrasting printed/embossed detail (legends) drawn but not collision-checked
+    decor_color: str = "#f2f2f2"
 
 
 class Enclosure(_M):
@@ -206,7 +226,42 @@ class Articulation(_M):
     pivot_mm: list[float]  # any point on the hinge axis, world frame
     axis: list[float]  # hinge axis direction; positive open_deg rotates by the right-hand rule about it
     open_deg: float  # use pose, e.g. 110 for a laptop lid
+    # The hardware that makes it a hinge: purchased torque/friction hinges (or enclosure hinge parts) sitting on the
+    # axis. They stay with the base; the moving leaf is part of the lid group or screwed to it.
+    hinge_parts: list[str] = Field(default_factory=list)
     note: str = ""
+
+
+class CableEnd(_M):
+    part: str  # scene id: "pcba", "pcba:<board id>", or a purchased part id
+    connector: str  # board connector refdes (e.g. "J9") or the purchased part's connector id (e.g. "edp")
+
+
+class Waypoint(_M):
+    at_mm: list[float]  # world frame, closed pose
+    follows: str = ""  # part id whose motion this point follows (a point on the lid moves with the lid)
+
+
+class Cable(_M):
+    """A flat flex / FFC / wire harness between two connectors, routed inside the enclosure."""
+    id: str
+    kind: Literal["ffc", "fpc", "harness", "coax", "direct"] = "ffc"  # direct: two connectors mate (mezzanine)
+    a: CableEnd
+    b: CableEnd
+    pins: int
+    pitch_mm: float = 0.5  # 0 for harnesses
+    length_mm: float = 0.0  # the cable you buy/make; must cover the route in every pose with sane slack
+    route: list[Waypoint] = Field(default_factory=list)  # between a and b; must stay inside the enclosure cavity
+    width_mm: float | None = None  # default: pins * pitch + 2 (ffc/fpc), 3 mm bundle (harness/coax)
+    mpn: str = ""
+    lcsc: str | None = None
+    url: str | None = None
+    note: str = ""
+
+    def width(self) -> float:
+        if self.width_mm:
+            return self.width_mm
+        return self.pins * self.pitch_mm + 2.0 if self.kind in ("ffc", "fpc") else 3.0
 
 
 class View(_M):
@@ -246,6 +301,7 @@ class Spec(_M):
     assembly: list[AssemblyStep]
     requirements: list[Requirement] = Field(default_factory=list)
     articulations: list[Articulation] = Field(default_factory=list)
+    cables: list[Cable] = Field(default_factory=list)
     view: View = Field(default_factory=View)
     decisions: list[Decision] = Field(default_factory=list)
 
@@ -312,6 +368,25 @@ def semantic_problems(spec: Spec) -> list[str]:
             problems.append(f"articulation {a.id}: pivot_mm and axis must be 3-vectors, axis non-zero")
         if not 0 < abs(a.open_deg) <= 270:
             problems.append(f"articulation {a.id}: open_deg must be within (0, 270]")
+    purchased = {p.id: p for p in spec.purchased}
+    for a in spec.articulations:
+        if not a.hinge_parts:
+            problems.append(f"articulation {a.id}: hinge_parts is empty - name the purchased hinges that carry it")
+        for h in a.hinge_parts:
+            if h not in ids:
+                problems.append(f"articulation {a.id}: hinge part '{h}' is not an enclosure/purchased part")
+    cids = [c.id for c in spec.cables]
+    if len(cids) != len(set(cids)):
+        problems.append("cable ids must be unique")
+    for c in spec.cables:
+        for end in (c.a, c.b):
+            if end.part not in ids:
+                problems.append(f"cable {c.id}: end part '{end.part}' is not pcba/purchased")
+            elif end.part in purchased and end.connector not in {k.id for k in purchased[end.part].connectors}:
+                problems.append(f"cable {c.id}: purchased part {end.part} has no connector '{end.connector}' "
+                                f"(declare it in purchased[].connectors)")
+        if c.pins < 1 or (c.length_mm <= 0 and c.kind != "direct"):
+            problems.append(f"cable {c.id}: pins and length_mm must be positive")
     up, front = spec.view.up, spec.view.front
     dot = sum(a * b for a, b in zip(up, front, strict=False))
     if len(up) != 3 or len(front) != 3 or not any(up) or not any(front) or abs(dot) > 1e-6:

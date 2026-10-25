@@ -213,3 +213,66 @@ def test_spec_view_and_articulation_validation():
                               "open_deg": 110}]
     probs = " ".join(semantic_problems(Spec.model_validate(data)))
     assert "perpendicular" in probs and "articulation lid: part 'nope'" in probs
+
+
+def _cable_workspace(tmp: Path, length: float = 20.0, waypoint=None, spare: bool = False) -> Path:
+    """Two bought parts inside the fixture shell, joined by one 8-pin FFC."""
+    ws = _mech_workspace(tmp)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    conn_a = [{"id": "tail", "at_mm": [12, -23, 0], "pins": 8, "pitch_mm": 0.5}]
+    if spare:
+        conn_a.append({"id": "spare", "at_mm": [12, -25, 0], "pins": 4, "pitch_mm": 0.5})
+    spec["purchased"] = [
+        {"id": "mod_a", "description": "a", "url": "https://example.com/a", "dims_mm": [10, 10, 2],
+         "position_mm": [2, -28, -1], "connectors": conn_a},
+        {"id": "mod_b", "description": "b", "url": "https://example.com/b", "dims_mm": [10, 10, 2],
+         "position_mm": [28, -28, -1], "connectors": [{"id": "fpc", "at_mm": [28, -23, 0], "pins": 8, "pitch_mm": 0.5}]}]
+    spec["cables"] = [{"id": "link", "kind": "ffc", "pins": 8, "pitch_mm": 0.5, "length_mm": length,
+                       "a": {"part": "mod_a", "connector": "tail"}, "b": {"part": "mod_b", "connector": "fpc"},
+                       "route": [{"at_mm": waypoint}] if waypoint else []}]
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    return ws
+
+
+def test_cables_good_route_passes(tmp_path):
+    r = _gate(_cable_workspace(tmp_path), "integration.cables")
+    assert r["status"] == "PASS", r["findings"]
+
+
+@pytest.mark.parametrize("kw,needle", [
+    ({"length": 10.0}, "shorter than its route"),
+    ({"waypoint": [20, -23, 6.4]}, "passes through front_shell"),
+    ({"spare": True}, "mod_a.spare"),
+])
+def test_cables_must_fail(tmp_path, kw, needle):
+    r = _gate(_cable_workspace(tmp_path, **kw), "integration.cables")
+    assert r["status"] == "FAIL" and any(needle in f["message"] for f in r["findings"]), r["findings"]
+
+
+def test_cable_across_hinge_needs_length_open():
+    """A connector on the lid moves with it: the route is longer open than closed."""
+    spec = SimpleNamespace(
+        articulations=[SimpleNamespace(id="lid", parts=["panel"], pivot_mm=[0, 0, 0], axis=[-1, 0, 0], open_deg=110)],
+        purchased=[SimpleNamespace(id="panel", connectors=[SimpleNamespace(id="edp", at_mm=[0, -20, 2], pins=40,
+                                                                           pitch_mm=0.5, kind="")]),
+                   SimpleNamespace(id="board", connectors=[SimpleNamespace(id="j", at_mm=[0, -20, -2], pins=40,
+                                                                           pitch_mm=0.5, kind="")])])
+    cable = SimpleNamespace(a=SimpleNamespace(part="board", connector="j"),
+                            b=SimpleNamespace(part="panel", connector="edp"), route=[])
+    conns = mech.Connectors(Path("."), spec)
+    closed = mech.polyline_length(mech.cable_points(conns, spec, cable, 0.0))
+    opened = mech.polyline_length(mech.cable_points(conns, spec, cable, 1.0))
+    assert abs(closed - 4.0) < 1e-6 and opened > 25
+
+
+def test_purchased_model_must_fill_its_datasheet_box(tmp_path):
+    ws = _cable_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    (ws / "case/purchased").mkdir()
+    cad.export(cad.box(10, 10, 2, at=(2, -28, -1)), ws / "case/purchased/mod_a.stl")
+    cad.export(cad.box(6, 10, 2, at=(28, -28, -1)), ws / "case/purchased/mod_b.stl")  # 40% narrower than its box
+    spec["purchased"][0]["model"] = "case/purchased/mod_a.stl"
+    spec["purchased"][1]["model"] = "case/purchased/mod_b.stl"
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    msgs = [f["message"] for f in _gate(ws, "mech.meshes")["findings"] if f["severity"] == "error"]
+    assert any("mod_b: model is smaller" in m for m in msgs) and not any("mod_a" in m for m in msgs), msgs

@@ -26,6 +26,8 @@ class ScenePart:
     color: str = "#888888"
     proxy: bool = False
     bodies: list[trimesh.Trimesh] = field(default_factory=list)
+    decor: trimesh.Trimesh | None = None  # printed detail (legends): rendered, never collision-checked
+    decor_color: str = "#f2f2f2"
 
 
 def _file_digest(path: Path) -> str:
@@ -118,10 +120,29 @@ def load_scene(workspace: Path, spec: Spec, build: Path, require_pcba: bool = Fa
             continue
         mesh = _as_mesh(trimesh.load(f, force="mesh"))
         bodies = list(mesh.split(only_watertight=False)) if len(mesh.faces) < 400_000 else [mesh]
-        parts[ep.id] = ScenePart(ep.id, "enclosure", mesh, ep.role, ep.color, bodies=bodies)
+        parts[ep.id] = ScenePart(ep.id, "enclosure", mesh, ep.role, ep.color, bodies=bodies,
+                                 decor=_decor(workspace, ep.decor, notes), decor_color=ep.decor_color)
     for pp in spec.purchased:
-        parts[pp.id] = ScenePart(pp.id, "purchased", purchased_box(pp.dims_mm, pp.position_mm), "purchased", "#20242a")
+        mesh, proxy = purchased_box(pp.dims_mm, pp.position_mm), True
+        if pp.model:
+            f = workspace / pp.model
+            if f.exists():
+                mesh, proxy = _as_mesh(trimesh.load(f, force="mesh")), False
+            else:
+                notes.append(f"missing purchased model {pp.model} (part {pp.id}); using its dims_mm box")
+        parts[pp.id] = ScenePart(pp.id, "purchased", mesh, "purchased", pp.color, proxy=proxy,
+                                 decor=_decor(workspace, pp.decor, notes), decor_color=pp.decor_color)
     return parts, notes
+
+
+def _decor(workspace: Path, rel: str | None, notes: list[str]) -> trimesh.Trimesh | None:
+    if not rel:
+        return None
+    f = workspace / rel
+    if not f.exists():
+        notes.append(f"missing decor file {rel}")
+        return None
+    return _as_mesh(trimesh.load(f, force="mesh"))
 
 
 def _manager(name: str, mesh: trimesh.Trimesh) -> trimesh.collision.CollisionManager:
@@ -252,6 +273,130 @@ def posed(parts: dict[str, ScenePart], spec: Spec, fraction: float = 1.0) -> dic
     return out
 
 
+def follow_transform(spec: Spec, part_id: str, fraction: float) -> np.ndarray:
+    """World transform of a point that moves with ``part_id`` when articulations open by ``fraction``."""
+    for art in spec.articulations:
+        if part_id and part_id in art.parts:
+            return articulation_transform(art, art.open_deg * fraction)
+    return np.eye(4)
+
+
+def _apply(tf: np.ndarray, pt) -> np.ndarray:
+    return (tf @ np.append(np.asarray(pt, float), 1.0))[:3]
+
+
+class Connectors:
+    """Resolves cable ends to world points: board connectors from the KiCad PCB, bought parts from the spec."""
+
+    def __init__(self, workspace: Path, spec: Spec):
+        self.workspace, self.spec = workspace, spec
+        self._boards: dict[str, tuple] = {}
+
+    def _board(self, part_id: str):
+        if part_id not in self._boards:
+            bid = "main" if part_id == "pcba" else part_id.split(":", 1)[1]
+            projects = kicad.find_projects(self.workspace, self.spec.product.slug, [b.id for b in self.spec.sub_boards])
+            if bid not in projects:
+                raise kicad.KiCadError(f"no KiCad project for board {bid}")
+            board = kicad.load_board(projects[bid].pcb)
+            tf = np.eye(4)
+            if bid != "main":
+                tf = board_transform(next(b for b in self.spec.sub_boards if b.id == bid))
+            self._boards[part_id] = (board, tf)
+        return self._boards[part_id]
+
+    def resolve(self, end) -> tuple[np.ndarray, dict]:
+        """(world point in the closed pose, {pins, pitch_mm, kind}) or raises LookupError with the reason."""
+        if end.part == "pcba" or end.part.startswith("pcba:"):
+            try:
+                board, tf = self._board(end.part)
+            except kicad.KiCadError as exc:
+                raise LookupError(str(exc)) from exc
+            fp = board.by_ref().get(end.connector)
+            if fp is None:
+                raise LookupError(f"{end.part} has no footprint {end.connector}")
+            x0, y0 = (board.outline_bbox or (0, 0, 0, 0))[:2]
+            z = board.thickness if fp.layer.startswith("F") else 0.0
+            return _apply(tf, [fp.x - x0, -(fp.y - y0), z]), {"pins": fp.pads, "pitch_mm": 0.0, "kind": fp.lib_id}
+        pp = next((p for p in self.spec.purchased if p.id == end.part), None)
+        if pp is None:
+            raise LookupError(f"unknown part {end.part}")
+        k = next((c for c in pp.connectors if c.id == end.connector), None)
+        if k is None:
+            raise LookupError(f"{end.part} has no connector {end.connector}")
+        return np.asarray(k.at_mm, float), {"pins": k.pins, "pitch_mm": k.pitch_mm, "kind": k.kind}
+
+
+def cable_points(conns: Connectors, spec: Spec, cable, fraction: float = 0.0) -> np.ndarray:
+    """Polyline of a cable's route (ends + waypoints) with articulations open by ``fraction``."""
+    a, _ = conns.resolve(cable.a)
+    b, _ = conns.resolve(cable.b)
+    pts = [_apply(follow_transform(spec, cable.a.part, fraction), a)]
+    pts += [_apply(follow_transform(spec, w.follows, fraction), w.at_mm) for w in cable.route]
+    pts.append(_apply(follow_transform(spec, cable.b.part, fraction), b))
+    return np.asarray(pts, float)
+
+
+def polyline_length(pts: np.ndarray) -> float:
+    return float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1))) if len(pts) > 1 else 0.0
+
+
+def resample(pts: np.ndarray, step: float) -> np.ndarray:
+    out = [pts[0]]
+    for p, q in zip(pts[:-1], pts[1:], strict=True):
+        n = max(1, int(math.ceil(np.linalg.norm(q - p) / step)))
+        out += [p + (q - p) * k / n for k in range(1, n + 1)]
+    return np.asarray(out)
+
+
+def cable_mesh(pts: np.ndarray, width: float, flat: bool = True, thickness: float = 0.25) -> trimesh.Trimesh | None:
+    """A ribbon (flat cable) or a round bundle along a polyline, as one mesh of per-segment pieces (render only)."""
+    pieces = []
+    y_prev = None
+    for p, q in zip(pts[:-1], pts[1:], strict=True):
+        d = q - p
+        L = float(np.linalg.norm(d))
+        if L < 1e-6:
+            continue
+        if not flat:
+            pieces.append(trimesh.creation.cylinder(radius=width / 2, segment=[p, q], sections=12))
+            continue
+        x = d / L
+        # Carry the ribbon's width direction along the route (parallel transport) so it bends, not twists.
+        y = None
+        if y_prev is not None:
+            y = y_prev - (y_prev @ x) * x
+            y = y / np.linalg.norm(y) if np.linalg.norm(y) > 1e-3 else None
+        if y is None:
+            ref = np.array([0.0, 0, 1]) if abs(x[2]) < 0.9 else np.array([0.0, 1, 0])
+            y = np.cross(ref, x)
+            y /= np.linalg.norm(y)
+        y_prev = y
+        z = np.cross(x, y)
+        box = trimesh.creation.box(extents=[L + 0.01, width, thickness])
+        tf = np.eye(4)
+        tf[:3, 0], tf[:3, 1], tf[:3, 2], tf[:3, 3] = x, y, z, (p + q) / 2
+        box.apply_transform(tf)
+        pieces.append(box)
+    return trimesh.util.concatenate(pieces) if pieces else None
+
+
+def hinge_offsets(parts: dict[str, ScenePart], spec: Spec) -> list[tuple[str, str, float]]:
+    """(articulation, hinge part, distance from the hinge axis to the part's nearest point) per hinge part."""
+    out = []
+    for art in spec.articulations:
+        ax = np.asarray(art.axis, float)
+        ax /= np.linalg.norm(ax)
+        piv = np.asarray(art.pivot_mm, float)
+        for h in art.hinge_parts:
+            if h not in parts:
+                continue
+            v = parts[h].mesh.vertices - piv
+            dist = np.linalg.norm(v - np.outer(v @ ax, ax), axis=1)
+            out.append((art.id, h, float(dist.min())))
+    return out
+
+
 @dataclass
 class SwingHit:
     articulation: str
@@ -313,22 +458,11 @@ def self_test(mesh: trimesh.Trimesh) -> str | None:
     return None
 
 
-def opening_blocked(parts: dict[str, ScenePart], spec: Spec, feature) -> bool | None:
-    """Ray test: is the feature's center covered by a shell part? None if not testable."""
-    if getattr(feature, "pose", "closed") == "open":
-        return None  # only exposed in the use pose; judged on the open-pose renders
-    if feature.center_mm is None or feature.view not in ("front", "rear", "top", "bottom", "left", "right"):
-        return None
-    # Anything solid that is not the feature itself can block it (a strap lug over a port counts).
-    shells = [p.mesh for p in parts.values() if p.kind == "enclosure" and p.role in ("shell", "door", "strap", "other")]
-    if not shells:
-        return None
+def feature_ray(spec: Spec, feature, far: float = 5.0) -> tuple[list[float], list[float]]:
+    """A point ``far`` mm outside the feature's face and the inward direction (world frame, closed pose)."""
     ox, oy, oz = (spec.envelope.front_origin_world_mm + [0, 0, 0])[:3]
     W, H, D = spec.envelope.width_mm, spec.envelope.height_mm, spec.envelope.depth_mm
     u, v = feature.center_mm[:2]
-    # Rays start just outside the body face: things far away (the far side of a wrist strap) do not count,
-    # but anything sitting on the face (a strap lug over a port) does.
-    far = 5.0
     if feature.view == "front":
         origin, direction = [ox + u, oy - v, oz + far], [0, 0, -1]
     elif feature.view == "rear":
@@ -341,6 +475,21 @@ def opening_blocked(parts: dict[str, ScenePart], spec: Spec, feature) -> bool | 
         origin, direction = [ox - far, oy - u, oz - v], [1, 0, 0]
     else:
         origin, direction = [ox + W + far, oy - u, oz - v], [-1, 0, 0]
+    return origin, direction
+
+
+def opening_blocked(parts: dict[str, ScenePart], spec: Spec, feature) -> bool | None:
+    """Ray test: is the feature's center covered by a shell part? None if not testable."""
+    if getattr(feature, "pose", "closed") == "open":
+        return None  # only exposed in the use pose; judged on the open-pose renders
+    if feature.center_mm is None or feature.view not in ("front", "rear", "top", "bottom", "left", "right"):
+        return None
+    # Anything solid that is not the feature itself can block it (a strap lug over a port counts).
+    shells = [p.mesh for p in parts.values() if p.kind == "enclosure" and p.role in ("shell", "door", "strap", "other")]
+    if not shells:
+        return None
+    far = 5.0
+    origin, direction = feature_ray(spec, feature, far)
     # Five rays: the centre and four points at +/-30% of the feature size. A pinhole that lets one ray
     # through is not an opening.
     origin = np.asarray(origin, float)

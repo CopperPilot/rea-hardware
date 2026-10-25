@@ -35,6 +35,13 @@ Requirements:
   lid's hinge edge or add a gap) so the swing to `open_deg` clears the base - the gate swings it in steps.
   A laptop: the base (bottom shell + top deck with keyboard well and trackpad window) lies flat, keyboard up;
   the lid (back cover + display bezel, display panel and webcam inside) lies closed on top, screen facing down.
+- Bought parts with a `model` in the spec: build each one with `rea_hardware.cad` from the drawing cited in its
+  `dims_source` (outline, tabs, holes, connector tail; seated at `position_mm`, filling `dims_mm`) and write it
+  to that path; `decor` files (key legends with `cad.text`, one per key at its real position) sit on top of the
+  model. These make the collision checks real: a keyboard module's tabs and tail must clear the deck and board.
+- Cables: you own `cables[].route` and `length_mm` (not the ends). Route each one through free space (the
+  gate samples it every 2 mm against every wall and part), add waypoints around obstacles, and check
+  `$rhw gates . --only integration.cables` once the boards exist.
 - Orientation sanity: the front of the product faces +Z. A wrist strap wraps *behind* the body (towards -Z)
   around the wrist, joining the body's two ends along its long axis; it must not cover any port or opening.
 

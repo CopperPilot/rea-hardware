@@ -86,6 +86,30 @@ carries). Every module must be fed by the power tree. A laptop or a handheld is 
    renders); edge ports stay `closed`. Set `view` to how a person looks at the product: a device held upright
    keeps the default (front +Z, up +Y); a laptop lying on a desk with the keyboard facing +Z and the hinge at
    +Y uses `view: {up: [0,0,1], front: [0,-1,0]}`.
+8c. **Cables are parts.** Every electrical link between separately mounted things is a `cables` entry: a
+   display across a hinge (eDP FFC/FPC), keyboard and trackpad FPC tails, daughter boards (FFC), a battery's
+   wire lead (`harness`), speakers, a camera module. Each names its two ends (`pcba`/`pcba:<id>` + connector
+   refdes, or a purchased part + one of its `connectors`), `pins`, `pitch_mm`, `length_mm` and a `route` of
+   waypoints through free space (a waypoint on the lid sets `follows: <lid part>`; route hinge cables close to
+   the hinge axis so the length barely changes when it opens). Put every board connector in that board's
+   `placement`. Two boards that plug straight into each other use `kind: direct`. `integration.cables` checks
+   that the connectors exist with enough pins at the same pitch, the cable covers its route closed, half open
+   and open, the route does not pass through walls or parts, and nothing that declares a connector is left
+   unplugged.
+8d. **Bought parts whose shape matters** (a keyboard module, a trackpad, a display, a hinge, a battery): find a
+   real listing with a dimensioned drawing and copy its numbers into `dims_source` (outline, thickness by
+   region, mounting tabs and holes, connector or tail position, pin count and pitch). Set `model:
+   case/purchased/<id>.stl` (the mechanical agent builds it from that drawing; it must fill the `dims_mm` box)
+   and declare its `connectors` (`at_mm`, `pins`, `pitch_mm`, `kind`). A bought keyboard module also sets
+   `decor: case/purchased/<id>_legends.stl` (every key's legend, drawn in a contrasting colour) and is listed
+   key by key in a `decisions` entry (layout, key pitch, travel). Use the generic part class, never a branded
+   replacement part name.
+8e. **Laptops and other clamshells** are built inside-out, like the real thing: the top case (deck) goes first,
+   face down; the keyboard module, trackpad, boards, battery and speakers install into it from inside
+   (`direction: [0, 0, 1]` when the deck faces +Z), cables next, the bottom cover last. The lid (back cover,
+   display, camera) is its own group on purchased torque hinges (`articulations[].hinge_parts`).
+   Feature `view` names world faces: front +Z, rear -Z, top +Y, bottom -Y, left -X, right +X. For a laptop
+   lying keyboard-up with the hinge at +Y, the left-edge ports are `view: left`, the front lip is `bottom`.
 9. Record defaults you chose for anything ambiguous in `decisions` (nobody will answer questions).
 
 Then run `$rhw gates . --stage scope` and fix until it passes. Do not read rea_hardware's source code;

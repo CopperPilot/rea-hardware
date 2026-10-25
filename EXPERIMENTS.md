@@ -13,7 +13,7 @@ the pipeline does not overfit one of them.
 | smart-band | i1–i6 | i5 (v6) | all pass | 7/10 | 106 min (best 56, i1 at 8 under the lenient judge) | wrist curvature; continuous strap through the pod |
 | rugged-smartwatch | i1–i3 | i1 (v6); i3 (v8) running | all pass | 7/10 | 59 min | crown encoder coupling; captive band channel; display now 1.92" in i3 |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; **i3 (v11 system build) running** | - | - | i2 judge 5/10 | - | i1/i2: CM5 on wrong connector, keyboard/mouse electronics wrong, no power path (fixed structurally in v11) |
-| thin-laptop | i1 (v9 -> v10) stopped at judge 3/10; i2 (v12) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
+| thin-laptop | i1 (v9 -> v10) stopped at judge 3/10; i2 (v12) stopped in scope; i3 (v13) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
 **Targets:**
 
@@ -421,3 +421,44 @@ lid at 110 deg, keyboard deck and trackpad up. The swing passes, and a wrong axi
 tests: `test_hinge_swing_checked_both_ways` and `test_spec_view_and_articulation_validation`; 23 pass.
 
 **Laptop i1 stopped; i2 runs on v12 from scratch.** It needs a new scope; the i1 spec is locked without a hinge.
+
+## 2026-10-25 - v13: cables, detailed bought parts, hinge hardware, laptop build order (owner review)
+
+**Owner review of the laptop video (i1, v10):**
+- it never opens or closes, and has no hinge;
+- no ribbon cables are shown: display through the hinge, keyboard, trackpad, daughter boards, battery;
+- the edge ports are not visible;
+- the keyboard and trackpad arrive after the top deck is already in place;
+- the keys have no readable labels.
+
+**Assessment.** All of it is correct.
+- v12 had already added the hinge pose, but it had no hinge hardware and no cables.
+- The assembly order passed the sweep check because the keyboard was one slab that fit down through the deck
+  opening. The check was geometrically right but physically meaningless, because a box stood in for the
+  keyboard.
+- The v11 keycap legends were embossed in the cap colour, so they were unreadable in any render.
+
+**Owner decisions:**
+- **Keyboard:** a bought laptop keyboard module, specified in detail from its drawing so assembly and
+  validation are real (JLC cannot assemble a laptop-thin keyboard at 12.7 mm).
+- **Hinge:** bought torque hinges.
+- **Battery:** standard packs with a wire lead into a board connector.
+
+| v13 change | Why |
+|---|---|
+| **`spec.cables`**: FFC/FPC/harness/coax/direct, two ends (a board refdes, or a bought part's declared connector), pins, pitch, length and a route of waypoints (a waypoint can `follow` the lid). Rendered as ribbons and bundles | cables were invisible and unchecked |
+| **`integration.cables` gate**. Each end must exist: the board footprint has enough pads, the bought connector matches pins and pitch. The cable must cover its route closed, half open and open. The route must not pass through walls or parts (sampled every 2 mm). Every declared connector must be plugged, and every daughter board must be connected | "make sure we accounted for that correctly" |
+| **Detailed bought parts**: `purchased[].model`, an STL the mechanical agent builds from the cited drawing. `mech.meshes` checks it is watertight, seated inside its datasheet box and not shrunk. `connectors` are declared on the part | a keyboard module as a box makes collision checks meaningless |
+| **`decor`** (enclosure and bought parts): legends and printed detail in a contrasting colour, moving and posing with the part, never collision-checked | unreadable keys |
+| **Hinge hardware**: `articulations[].hinge_parts` is required, and the axis must run through each hinge (within 3 mm) | "I don't think we added a hinge" |
+| Film: after the step that installs a cable's second end, the cable draws in connector to connector, with the shells see-through and a caption giving pins, pitch and length. Each edge port gets a close-up. The lid opens, closes and opens again, with cables flexing | show it opening and closing, show the cables and ports |
+| Stills: `render-left/right` when ports or controls are on those faces; `render-inside` hides the shells to show boards, bought modules and every cable. The judge gets all of them | ports and internals visible to the judge |
+| Scope rules: cables are parts; bought parts whose shape matters need a drawing, a model and connectors; clamshells are built inside-out (deck face down, internals from inside, bottom cover last); feature views name world faces. Electrical: cable connectors use the named refdes with the right pins and pitch. Integration: PCB-side blockers in `rea/blockers.md` now go to the electrical agent (they used to be dropped) | root causes in scope and routing |
+
+Check on the i1 copy with cables, hinges and legends added by hand:
+- The gate found the display FPC route passing through the bottom shell at the hinge: no cable slot existed,
+  so the mechanical agent must now design one.
+- It also found the camera lead too short.
+- Renders show legible keys, both USB-C ports on the left, the jack on the right, and every cable inside.
+
+Six new tests (29 total).

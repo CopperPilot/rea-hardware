@@ -181,7 +181,12 @@ class Stage:
             # Straps are drawn translucent so the body (and a wearable's sensor face) stays visible.
             opacity = 0.55 if p.role == "window" else (0.35 if p.role == "strap" else 1.0)
             self.actors[pid] = [self._add(p.mesh, color, opacity)]
+            if p.decor is not None:  # legends etc. move and pose with their part
+                self.actors[pid].append(self._add(p.decor, _hex(p.decor_color)))
         self.parts = parts
+        self.conns = mech.Connectors(workspace, spec)
+        self.cable_actors: dict[str, object] = {}
+        self.cable_shown: set[str] = set()
         up = np.asarray(spec.view.up, float)
         fr = np.asarray(spec.view.front, float)
         self.up, self.front = up / np.linalg.norm(up), fr / np.linalg.norm(fr)
@@ -204,6 +209,55 @@ class Stage:
                     a.user_matrix = tf
         if refit and self.spec.articulations:
             self._fit(mech.posed(self.parts, self.spec, fraction))
+
+    def cable(self, cable_id: str, fraction: float = 0.0, drawn: float = 1.0) -> np.ndarray | None:
+        """(Re)draw one cable for an articulation pose; ``drawn`` < 1 shows only the first part (draw-on)."""
+        c = next(c for c in self.spec.cables if c.id == cable_id)
+        if cable_id in self.cable_actors:
+            self.plotter.remove_actor(self.cable_actors.pop(cable_id))
+        if c.kind == "direct":
+            return None
+        try:
+            pts = mech.resample(mech.cable_points(self.conns, self.spec, c, fraction), 1.0)
+        except LookupError:
+            return None
+        if drawn < 1.0:
+            pts = pts[: max(2, int(len(pts) * drawn))]
+        mesh = mech.cable_mesh(pts, c.width(), flat=c.kind in ("ffc", "fpc"))
+        if mesh is None:
+            return None
+        color = {"ffc": "#d9d9d6", "fpc": "#c8782a", "harness": "#b0302a", "coax": "#303030"}[c.kind]
+        self.cable_actors[cable_id] = self._add(mesh, _hex(color))
+        self.cable_shown.add(cable_id)
+        return pts
+
+    def xray(self, on: bool, opacity: float = 0.15, keep: tuple = ()) -> None:
+        """See-through shells and bought parts (except ``keep``), so a cable being fitted stays visible."""
+        for pid, p in self.parts.items():
+            if p.kind not in ("enclosure", "purchased") or pid in keep:
+                continue
+            for a in self.actors.get(pid, []):
+                prop = a.GetProperty()
+                if on:
+                    a._rea_opacity = prop.GetOpacity()
+                    prop.SetOpacity(opacity)
+                elif hasattr(a, "_rea_opacity"):
+                    prop.SetOpacity(a._rea_opacity)
+
+    def cables(self, fraction: float = 0.0) -> None:
+        for cid in list(self.cable_shown):
+            self.cable(cid, fraction)
+
+    def look_at(self, point, normal, distance: float) -> None:
+        """Camera ``distance`` mm out along ``normal`` from ``point``, looking back at it."""
+        n = np.asarray(normal, float)
+        n /= np.linalg.norm(n)
+        up = self.up if abs(float(n @ self.up)) < 0.9 else -self.front
+        # A slight tilt from straight-on so the opening reads as a hole, not a flat patch.
+        tilt = (0.35 * up + 0.25 * np.cross(up, n))
+        pos = np.asarray(point, float) + distance * (n + tilt) / np.linalg.norm(n + tilt)
+        self.plotter.camera_position = [tuple(pos), tuple(point), tuple(up)]
+        self.plotter.camera.view_angle = 30
 
     def _eye(self, c, d: float, azimuth_deg: float, elevation_deg: float):
         az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
@@ -262,7 +316,10 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
     paths = []
     straps = [pid for pid, p in st.parts.items() if p.role == "strap"]
     st.pose(1.0)  # hinged products are shown in their use pose (lid open)
-    for name, az, el in (("front", 0, 0), ("rear", 180, 0), ("iso", 35, 25)):
+    views = [("front", 0, 0), ("rear", 180, 0), ("iso", 35, 25)]
+    sides = {f.view for f in spec.fidelity.must_match if f.kind in ("port", "button", "switch")}
+    views += [(v, az, 8) for v, az in (("left", -90), ("right", 90)) if v in sides]
+    for name, az, el in views:
         # The rear view shows the product's back face (sensor windows, screws): a wrist strap loop would sit in
         # front of it from a distant camera although on a wrist the back faces the wrist inside the loop.
         for pid in straps:
@@ -273,6 +330,22 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
         paths.append(p)
     for pid in straps:
         st.place(pid, visible=True)
+    # Inside: shells hidden, boards, bought parts and every cable visible (in the use pose).
+    if spec.cables:
+        shells = [pid for pid, p in st.parts.items() if p.kind == "enclosure"]
+        for pid in shells:
+            st.place(pid, visible=False)
+        for c in spec.cables:
+            st.cable(c.id, 1.0)
+        st.camera(25, 55, 1.0)
+        p = out_dir / "render-inside.png"
+        st.snap(p)
+        paths.append(p)
+        for pid in shells:
+            st.place(pid, visible=True)
+        for cid in list(st.cable_actors):
+            st.plotter.remove_actor(st.cable_actors.pop(cid))
+        st.cable_shown.clear()
     st.pose(0.0)
     # Exploded view along each part's insertion direction.
     for i, step in enumerate(spec.assembly):
@@ -411,7 +484,7 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                 lo, hi = st.center - st.radius, st.center + st.radius
             start_lo, start_hi = lo - d * travel, hi - d * travel
             flo, fhi = np.minimum(lo, start_lo), np.maximum(hi, start_hi)
-            below = d[2] > 0.5
+            below = float(d @ st.up) > 0.5  # travelling up into its seat: show it from below
             n = int(move_s * fps) if travel else int(0.8 * fps)
             for k in range(n + 1):
                 t = _ease(k / max(n, 1))
@@ -420,20 +493,68 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                 writer.append_data(st.snap())
             installed.append(step.part)
             frames(int(hold_s * fps))
+            # Cables whose two ends are now in place: drawn on, connector to connector, camera on the route.
+            for c in spec.cables:
+                if c.id in st.cable_shown or c.kind == "direct" or not {c.a.part, c.b.part} <= set(installed):
+                    continue
+                try:
+                    full = mech.cable_points(st.conns, spec, c, 0.0)
+                except LookupError:
+                    continue
+                desc = (f"{c.pins}-pin {c.pitch_mm} mm {c.kind.upper()}" if c.kind in ("ffc", "fpc")
+                        else f"{c.pins}-wire {c.kind}")
+                title(f"cable {c.id}: {c.a.part} {c.a.connector} -> {c.b.part} {c.b.connector}  ({desc}, "
+                      f"{c.length_mm:.0f} mm)")
+                # A cable that crosses a hinge is shown with the lid open: closed, the lid covers its route.
+                moving = {p for a in spec.articulations for p in a.parts}
+                hinged = bool(moving & ({c.a.part, c.b.part} | {w.follows for w in c.route}))
+                pose_f = 1.0 if hinged else 0.0
+                if hinged:
+                    st.pose(1.0, refit=False)
+                    full = mech.cable_points(st.conns, spec, c, 1.0)
+                lo_c, hi_c = full.min(axis=0) - 4, full.max(axis=0) + 4
+                st.xray(True, keep=(c.a.part, c.b.part))
+                n = int(1.4 * fps)
+                for k in range(n + 1):
+                    st.cable(c.id, pose_f, drawn=_ease(k / n))
+                    st.frame(lo_c, hi_c, 25, -50 if below and not hinged else 50, margin=1.5)
+                    writer.append_data(st.snap())
+                frames(int(0.5 * fps))
+                st.xray(False)
+                if hinged:
+                    st.pose(0.0, refit=False)
+                    st.cable(c.id, 0.0)
 
         # ---- 3. finished product (hinged products open into their use pose first)
         title("assembled - every part collision-checked seated and along its insertion path")
+        # Every edge port and side control, close up, so you can see it is reachable.
+        for f in spec.fidelity.must_match:
+            if f.kind not in ("port", "switch") or f.center_mm is None or f.view == "any" or f.pose == "open":
+                continue
+            origin, direction = mech.feature_ray(spec, f, 0.0)
+            title(f"{f.view} edge: {f.name}")
+            size = max((f.size_mm or [10, 10])[:2] + [8.0])
+            for _ in range(int(1.2 * fps)):
+                st.look_at(origin, -np.asarray(direction, float), size * 6)
+                writer.append_data(st.snap())
         if spec.articulations:
             st.pose(1.0)
             open_center, open_radius = st.center, st.radius
             st.pose(0.0, refit=False)
             st.center, st.radius = open_center, open_radius
-            title("opening - the hinge swing is collision-checked from closed to the use pose")
-            n = int(1.6 * fps)
-            for k in range(n + 1):
-                st.pose(_ease(k / n), refit=False)
-                st.camera(30, 22, 1.2)
-                writer.append_data(st.snap())
+            arts = ", ".join(f"{a.id} {a.open_deg:.0f} deg on {' + '.join(a.hinge_parts) or 'hinge'}"
+                             for a in spec.articulations)
+            # Open, close, open: the swing (and every cable that crosses the hinge) is checked at 24 angles.
+            for a0, a1, label in ((0, 1, "opening"), (1, 0, "closing"), (0, 1, "opening")):
+                title(f"{label}: {arts}")
+                n = int(1.4 * fps)
+                for k in range(n + 1):
+                    f_ = a0 + (a1 - a0) * _ease(k / n)
+                    st.pose(f_, refit=False)
+                    st.cables(f_)
+                    st.camera(35, 20, 1.15)
+                    writer.append_data(st.snap())
+                frames(int(0.3 * fps))
             title("assembled - every part collision-checked seated and along its insertion path")
         n = int(orbit_s * fps)
         for k in range(n):
