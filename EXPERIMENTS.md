@@ -12,7 +12,7 @@ the pipeline does not overfit one of them.
 | retro-handheld | i1–i6 | i6 (v7) | all pass | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
 | rugged-smartwatch | i1–i4 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); **i4 (v14) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
-| compact-desktop | i1 (v8), i2 (v9/v10) stopped; **i3 (v11 system build) running** | - | - | i2 judge 5/10 | - | i1/i2: CM5 on wrong connector, keyboard/mouse electronics wrong, no power path (fixed structurally in v11) |
+| compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; **i4 (v15) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
 | thin-laptop | i1 (v9 -> v10) stopped at judge 3/10; i2 (v12) stopped in scope; i3 (v13) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
 **Targets:**
@@ -520,3 +520,36 @@ review ran before the re-grounding fix; `mouse` 8/10 (requirements 9), review P0
 - **`cad.loft` / `cad.wedge` / `cad.hull`**, and a mechanical rule to match the photo's form.
 
 **Watch i4 starts on v14.** It is the product most limited by form tools. Desktop i3 (v11) and laptop i3 (v13) finish on their versions; their final gates get re-run with the `NotApplicable` fix afterwards.
+
+## 2026-10-25 - desktop i3 (v11 system build) result, and v15
+
+**Desktop i3**, the first system build: 3 modules built in parallel, 3.8 h end to end. Every module judged 8/10.
+Its record, re-gated with the fixed code (`review.summarize` re-reads the saved validate reports, re-grounded):
+- **mouse PASS** (review P0s fixed in its round);
+- **keyboard FAIL** (1 review P0 left after one round);
+- **desktop FAIL** (6 P0 + 4 P1, which the v11 review parser had silently dropped);
+- system gates: valid, assembly and cables pass; `system.modules` fails on those two.
+
+Owner-feedback checks on its film:
+- each module's PCB builds first; the camera zooms on each part;
+- every key has its legend, though they are faint (fixed in v14);
+- the mouse is built;
+- the PSU appears as a purchased module.
+
+Gaps the owner would object to:
+- in the system scene the keyboard and mouse stand upright, below the computer, because the system frame had
+  no convention;
+- no cables join the modules (the PSU floats unconnected).
+
+| v15 change | Why |
+|---|---|
+| **Desk frame** for systems (`frame: desk`). Z is up, the user sits at -Y, and modules are oriented by their own `spec.view` and set down on the desk at a footprint centre | keyboard and mouse stood on end below the computer |
+| **System cables**, plug to plug. Wired interfaces get a `port` id chosen by the system scope; each module's brief tells its scope to declare that port feature; `cables` join ports (a bought module gives `at_mm`) | the PSU, keyboard and mouse were never connected |
+| Desk routing out of each port, down to the desk and around the footprint of any module in the way. **`system.cables`** fails if a route still passes through a module or the cable is too short | the first straight routes ran through the computer |
+| The system film draws each cable, captioned with kind, modules and length, filmed from the side its ports face; the stills include cables | "show how they connect" |
+| `system.valid` requires a cable for every wired interface and power rail between modules (desk frame) | the power path must be physical |
+| `review.summarize()` re-reads a saved validate report | honest re-gating without re-running a 10-minute review |
+
+Check: the desk3sys copy, with i3's modules placed on a desk frame and three cables added, routes power 361 mm,
+keyboard 625 mm and mouse 547 mm around the computer into the rear ports; the renders show all three plugged in.
+Tests: 34.

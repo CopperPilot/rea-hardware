@@ -29,7 +29,7 @@ from .scaffold import create_kicad_project, init_workspace
 from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
-PIPELINE_VERSION = "v14"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v15"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
