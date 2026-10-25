@@ -386,12 +386,24 @@ def _actuator_views(st, workspace: Path, spec: Spec):
     return out
 
 
-def _actuator_camera(st, body, tgt, inward) -> None:
-    """Close-up from the component side of the board (where the switch is soldered), across the motion."""
+def _actuator_camera(st, body, tgt, inward, kind: str = "push") -> None:
+    """Close-up from the component side of the board (where the switch is soldered), across the motion. Windows and
+    magnets are viewed from the case side, along the line from the sensor to the window."""
     lo = np.minimum(body.bounds[0], tgt.bounds[0]) - 2
     hi = np.maximum(body.bounds[1], tgt.bounds[1]) + 2
     c = (lo + hi) / 2
     board_n = np.array([0.0, 0, 1]) if tgt.centroid[2] >= 0.8 else np.array([0.0, 0, -1])
+    if kind in ("optical", "magnetic"):
+        along = body.centroid - tgt.centroid
+        along = along / (np.linalg.norm(along) or 1)
+        side = np.cross(along, board_n if abs(float(along @ board_n)) < 0.9 else np.array([1.0, 0, 0]))
+        d = along + 0.5 * (side / (np.linalg.norm(side) or 1))
+        d /= np.linalg.norm(d)
+        dist = max(float(np.linalg.norm(hi - lo)) / 2, 5.0) / math.tan(math.radians(15)) * 1.05
+        up = st.up if abs(float(d @ st.up)) < 0.9 else -st.front
+        st.plotter.camera_position = [tuple(c + d * dist), tuple(c), tuple(up)]
+        st.plotter.camera.view_angle = 30
+        return
     side = np.cross(inward, board_n)
     d = -0.7 * inward + 1.0 * board_n + 0.45 * (side / (np.linalg.norm(side) or 1))
     d /= np.linalg.norm(d)
@@ -413,10 +425,10 @@ def actuator_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
         views = _actuator_views(st, workspace, spec)
         for a, body, tgt, inward in views:
             for pid, p in st.parts.items():
-                hide = (p.kind == "enclosure" and p.role in ("shell", "strap", "window", "other", "door")) or (
-                    p.kind == "purchased" and pid != a.target.part)
+                hide = ((p.kind == "enclosure" and p.role in ("shell", "strap", "window", "other", "door")) or (
+                    p.kind == "purchased" and pid != a.target.part)) and pid != a.case_part
                 st.place(pid, visible=not hide)
-            _actuator_camera(st, body, tgt, inward)
+            _actuator_camera(st, body, tgt, inward, a.kind)
             img = Image.fromarray(st.snap())
             ImageDraw.Draw(img).text((10, 10), f"{a.id}: {a.kind} -> {a.target.ref or a.target.part}", fill="black")
             tiles.append(img)
@@ -612,7 +624,7 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                     t = math.sin(math.pi * k / n)  # in and back out
                     for ac in acts:
                         ac.SetPosition(*(inward * a.travel_mm * t))
-                    _actuator_camera(st, body, tgt, inward)
+                    _actuator_camera(st, body, tgt, inward, a.kind)
                     writer.append_data(st.snap())
                 for ac in acts:
                     ac.SetPosition(0, 0, 0)
@@ -623,7 +635,7 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                     rot = trimesh.transformations.rotation_matrix(2 * math.pi * k / n, inward, c)
                     for ac in acts:
                         ac.user_matrix = rot
-                    _actuator_camera(st, body, tgt, inward)
+                    _actuator_camera(st, body, tgt, inward, a.kind)
                     writer.append_data(st.snap())
                 for ac in acts:
                     ac.user_matrix = np.eye(4)
