@@ -419,6 +419,34 @@ def semantic_problems(spec: Spec) -> list[str]:
         if f.kind in ("button", "switch") and f.implement not in ("none", "case") and f.id not in acts:
             problems.append(f"feature {f.id} ({f.name}) is a {f.kind} but no `actuators` entry says how the case part "
                             "works its switch/encoder")
+    from .actuation import axis_problem, classify
+
+    mpn_of: dict[tuple[str, str], str] = {}
+    for part in spec.bom:
+        refs = part.refs if isinstance(part.refs, list) else [r.strip() for r in str(part.refs).split(",")]
+        for r in refs:
+            mpn_of[(getattr(part, "board", None) or "main", r)] = part.mpn or ""
+    for a in spec.actuators:
+        if a.target.part.startswith("pcba") and a.target.ref and len(a.element_axis) == 3:
+            bid = "main" if a.target.part == "pcba" else a.target.part.split(":", 1)[1]
+            mpn = mpn_of.get((bid, a.target.ref)) or mpn_of.get(("main", a.target.ref), "")
+            cls = classify(mpn)
+            if cls:
+                import math
+
+                n = [0.0, 0.0, 1.0]
+                if bid != "main":
+                    sb = next((b for b in spec.sub_boards if b.id == bid), None)
+                    if sb is not None:
+                        import trimesh
+
+                        rx, ry, rz = (math.radians(v) for v in (list(sb.world_rotation_deg) + [0, 0, 0])[:3])
+                        n = list(trimesh.transformations.euler_matrix(rx, ry, rz, "sxyz")[:3, 2])
+                ax = a.element_axis
+                L = math.sqrt(sum(c * c for c in ax)) or 1.0
+                prob = axis_problem(cls, a.kind, sum(x * y for x, y in zip(ax, n, strict=True)) / L, mpn)
+                if prob:
+                    problems.append(f"actuator {a.id}: {prob}")
     for a in spec.actuators:
         if a.feature not in feats:
             problems.append(f"actuator {a.id}: unknown feature '{a.feature}'")

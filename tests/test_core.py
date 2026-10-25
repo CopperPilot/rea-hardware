@@ -388,3 +388,17 @@ def test_actuator_button_reaches_its_switch(tmp_path):
 def test_actuator_must_fail(tmp_path, kw, needle):
     r = _gate(_actuator_ws(tmp_path, **kw), "integration.actuators")
     assert r["status"] == "FAIL" and any(needle in f["message"] for f in r["findings"]), r["findings"]
+
+
+def test_known_switch_actuation_overrides_the_declared_axis():
+    from rea_hardware.actuation import axis_problem, classify
+
+    assert classify("B3U-3000P") == "top" and classify("B3U-3100P") == "side" and classify("SH-7010TA") == "code_switch"
+    assert "top-actuated" in axis_problem("top", "push", 0.0, "B3U-3000P")  # declared sideways
+    assert axis_problem("side", "push", 0.0, "B3U-3100P") is None
+    assert axis_problem("top", "push", -1.0, "PTS526") is None
+    assert "code switch" in axis_problem("code_switch", "rotate", 1.0, "SH-7010")
+    d = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    d["actuators"][0]["element_axis"] = [1, 0, 0]
+    d["bom"].append({"refs": ["SW1", "SW2"], "role": "buttons", "mpn": "B3U-3000P"})
+    assert any("A1: B3U-3000P is top-actuated" in p for p in semantic_problems(Spec.model_validate(d)))

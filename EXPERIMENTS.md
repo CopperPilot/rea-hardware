@@ -11,7 +11,7 @@ the pipeline does not overfit one of them.
 |---|---|---|---|---|---|---|
 | retro-handheld | i1–i6 | i6 (v7) | all pass | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
-| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; **i6 (v17) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
+| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; **i4 (v15) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
 | thin-laptop | i1 (v9 -> v10) stopped at judge 3/10; i2 (v12) stopped in scope; i3 (v13) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
@@ -617,3 +617,25 @@ On watch i4 (actuators added by hand to describe its build) the gate fails all t
 crown axis [-1, 0, 0] vs shaft [0, 0, 1] and 2.45 mm short; both buttons misaligned with their switches and about
 3 mm away. Tests: 39, including a passing fixture and must-fail cases for a sideways switch and an unreachable
 switch.
+
+### 2026-10-25 - v18: actuation of known parts is not taken on the agent's word
+
+Watch i6 (v17) scope did almost everything right:
+- 4 actuators;
+- an Alps EC10E horizontal encoder with the crown on its shaft;
+- plungers on both buttons;
+- rear magnetic charging contacts;
+- a bought 49 mm band sliding along X.
+
+But it declared both side switches "Omron B3U-3000P: side-actuated right-angle". The B3U-3000P is
+**top-actuated**; the side-operated part is the B3U-3100P. The v17 geometric check trusts the declared axis, so
+it would have passed a switch that cannot work.
+
+v18 adds `actuation.py`, a table of parts whose actuation is certain (Omron B3U/B3F/B3FS/B3SN, C&K PTS,
+XKB TS-1187A/TS-1088, Panasonic EVQ-P7, Nidec SH-7010/7030 code switches). It checks the declared axis against
+the part's class relative to its board (top / side / rotary horizontal / rotary vertical / code switch):
+- the check runs in `spec.valid`, so the scope agent has to fix the part before any board work;
+- on watch i6 it flags both buttons, with the fix named (B3U-3100P);
+- parts not in the table still rely on the declared axis plus the cutaway and the judge.
+
+Test `test_known_switch_actuation_overrides_the_declared_axis`; 40 tests in total. **Watch i7 starts on v18.**
