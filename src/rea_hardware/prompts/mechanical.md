@@ -39,6 +39,8 @@ Requirements:
   lid's hinge edge or add a gap) so the swing to `open_deg` clears the base - the gate swings it in steps.
   A laptop: the base (bottom shell + top deck with keyboard well and trackpad window) lies flat, keyboard up;
   the lid (back cover + display bezel, display panel and webcam inside) lies closed on top, screen facing down.
+  Closed, the lid's TOP edge (webcam, lid magnet) is at the FRONT of the base, away from the hinge; the edge at the
+  hinge becomes the bottom bezel when it opens. Check `render-iso.png` (open): the webcam must sit above the screen.
 - Bought parts with a `model` in the spec: build each one with `rea_hardware.cad` from the drawing cited in its
   `dims_source` (outline, tabs, holes, connector tail; seated at `position_mm`, filling `dims_mm`) and write it
   to that path; `decor` files (key legends with `cad.text`, one per key at its real position) sit on top of the
