@@ -351,7 +351,8 @@ def test_invented_visible_features_and_sideways_ports_are_rejected(tmp_path):
     assert "runs through the PCB's plane" in mech.port_against_board(Spec.model_validate(spec), Spec.model_validate(spec).fidelity.must_match[-1])
     usb.update(view="rear", size_mm=[9, 3.5])
     s2 = Spec.model_validate(spec)
-    assert "F9" not in " ".join(semantic_problems(s2)) and mech.port_against_board(s2, s2.fidelity.must_match[-1]) is None
+    assert "source: default" not in " ".join(semantic_problems(s2))
+    assert mech.port_against_board(s2, s2.fidelity.must_match[-1]) is None
 
 
 def test_strap_must_slide_into_its_lugs(tmp_path):
@@ -436,3 +437,22 @@ def test_lcsc_cache_writes_do_not_race(tmp_path, monkeypatch):
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert not errors and isinstance(lcsc._load_cache(), dict)
+
+
+def test_rear_port_placement_must_line_up_with_its_feature():
+    """Rear-view u runs towards -X (seen from behind): a connector placed with front-view x is mirrored."""
+    from rea_hardware.spec import _placement_alignment
+
+    d = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    env = d["envelope"]
+    ox = env["front_origin_world_mm"][0]
+    f = {"id": "R1", "name": "rear usb", "kind": "port", "view": "rear", "center_mm": [10, 20], "size_mm": [9, 3.5]}
+    d["fidelity"]["must_match"].append(f)
+    mirrored_x = ox + 10  # the front-view mapping: wrong for a rear feature
+    right_x = ox + env["width_mm"] - 10
+    d["board"]["placement"].append({"ref": "J9", "role": "usb", "x_mm": mirrored_x, "y_mm": 20, "feature": "R1"})
+    assert any("J9" in p and "rear-view u runs towards -X" in p for p in _placement_alignment(Spec.model_validate(d)))
+    d["board"]["placement"][-1]["x_mm"] = right_x
+    oy = env["front_origin_world_mm"][1]
+    d["board"]["placement"][-1]["y_mm"] = -(oy - 20)
+    assert not any("J9" in p for p in _placement_alignment(Spec.model_validate(d)))

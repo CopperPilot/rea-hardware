@@ -460,6 +460,7 @@ def semantic_problems(spec: Spec) -> list[str]:
             problems.append(f"actuator {a.id}: element_axis must be a non-zero 3-vector")
         if a.kind in ("magnetic", "optical") and a.range_mm <= 0:
             problems.append(f"actuator {a.id}: {a.kind} needs range_mm from the sensor datasheet")
+    problems += _placement_alignment(spec)
     for f in spec.fidelity.must_match:
         if (f.source == "default" and f.kind in ("port", "button", "switch", "led") and f.implement != "none"
                 and f.view not in ("rear", "bottom", "any")):
@@ -548,3 +549,40 @@ def field_reference() -> str:
 
     walk(Spec, "")
     return "\n".join(lines)
+
+
+def _placement_alignment(spec: Spec) -> list[str]:
+    """Each port/button/switch placed on a board must sit across from its feature on the product face (the depth
+    into the product is free). Rear-view coordinates are mirrored (seen from behind, u runs towards -X), which is
+    easy to get wrong - catch it here, before any board is routed around the wrong positions."""
+    import numpy as np
+
+    from . import mech
+
+    out = []
+    feats = {f.id: f for f in spec.fidelity.must_match}
+    boards = [("main", spec.board, None)] + [(sb.id, sb, sb) for sb in spec.sub_boards]
+    for bid, bs, sb in boards:
+        tf = mech.board_transform(sb) if sb is not None else np.eye(4)
+        for pl in bs.placement:
+            f = feats.get(getattr(pl, "feature", None) or "")
+            # Front/rear only: side-view feature coordinates have no unambiguous convention yet, and side controls
+            # are checked from real geometry by integration.actuators / integration.ports.
+            if f is None or f.center_mm is None or f.view not in ("front", "rear") or f.kind not in (
+                    "port", "button", "switch", "led", "display", "sensor"):
+                continue
+            origin, inward = (np.asarray(v, float) for v in mech.feature_ray(spec, f, 0.0))
+            world = (tf @ np.array([pl.x_mm, -pl.y_mm, 0.0, 1.0]))[:3]
+            d = world - origin
+            d -= (d @ inward) * inward  # ignore depth
+            # Only the in-plane axis that runs along the board counts for edge parts: also drop the board normal.
+            n = tf[:3, :3] @ np.array([0.0, 0, 1])
+            d_along = d - (d @ n) * n if abs(float(inward @ n)) < 0.5 else d
+            tol = max(getattr(pl, "tolerance_mm", 2.0) or 2.0, 0.5 * max(f.size_mm or [0, 0])) + 3.0
+            off = float(np.linalg.norm(d_along))
+            if off > tol:
+                hint = (" (rear-view u runs towards -X: world X = origin + width - u)" if f.view == "rear" else
+                        " (side-view u runs towards -Y)" if f.view in ("left", "right") else "")
+                out.append(f"[{bid}] {pl.ref} is {off:.0f} mm across the face from its feature {f.id} ({f.view} view)"
+                           f"{hint}: move the placement or the feature so they line up")
+    return out
