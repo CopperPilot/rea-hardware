@@ -629,9 +629,12 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                     ac.user_matrix = np.eye(4)
             st.xray(False)
         # Every edge port and side control, close up, so you can see it is reachable.
-        for f in spec.fidelity.must_match:
-            if f.kind not in ("port", "switch") or f.center_mm is None or f.view == "any" or f.pose == "open":
-                continue
+        # Ports always; switches only when there are a few (a keyboard's 60 keys are not 60 close-ups).
+        switches = [f for f in spec.fidelity.must_match if f.kind == "switch"]
+        closeups = [f for f in spec.fidelity.must_match
+                    if (f.kind == "port" or (f.kind == "switch" and len(switches) <= 6))
+                    and f.center_mm is not None and f.view != "any" and f.pose != "open"]
+        for f in closeups:
             origin, direction = mech.feature_ray(spec, f, 0.0)
             title(f"{f.view} edge: {f.name}")
             size = max((f.size_mm or [10, 10])[:2] + [8.0])
