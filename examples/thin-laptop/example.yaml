@@ -1,0 +1,4 @@
+name: thin-laptop
+description: ~13in thin aluminium laptop; CM5 carrier mainboard + ribbon-connected daughter boards (I/O, keyboard/trackpad, camera), LiPo packs.
+images_dir: ~/Projects/rea-hardware-inputs/thin-laptop
+brand_denylist: [apple, macbook, "macbook neo", "macbook pro", "macbook air", ifixit]

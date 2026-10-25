@@ -1,35 +1,52 @@
 # Experiment log
 
-Goal: make "photos + a light prompt -> manufacturable hardware repo + build video" fast, unattended
-and product-agnostic. Every change to rea-hardware is judged on runs of two different products, so
-the pipeline does not overfit the first one:
+**Goal:** a few photos + a basic prompt -> a good-looking build video and valid design files that can be
+manufactured and assembled (PCB + PCBA at JLCPCB, 3D-printed and CNC parts), **correctly and as fast as
+possible**, with zero human input. Every change to rea-hardware is measured on several different products so
+the pipeline does not overfit one of them.
 
-| Example | Input | What "done" means |
+## Dashboard (updated 2026-10-25 10:45 IST)
+
+| Product | Runs | Best run so far | Gates | Fidelity (strict judge) | Wall clock | Open issues |
+|---|---|---|---|---|---|---|
+| retro-handheld | i1–i6 | i6 (v7) | all pass | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
+| smart-band | i1–i6 | i5 (v6) | all pass | 7/10 | 106 min (best 56, i1 at 8 under the lenient judge) | wrist curvature; continuous strap through the pod |
+| rugged-smartwatch | i1–i3 | i1 (v6); i3 (v8) running | all pass | 7/10 | 59 min | crown encoder coupling; captive band channel; display now 1.92" in i3 |
+| compact-desktop | i1 (v8), i2 (v9) running | - | - | - | - | first multi-device product (computer + keyboard + mouse) |
+| thin-laptop | i1 (v9) running | - | - | - | - | CM5 carrier + ribbon daughter boards; CNC chassis |
+
+**Targets:**
+
+| # | Target | Status |
 |---|---|---|
-| `retro-handheld` | 4 photos of a vertical handheld console, a 2-line prompt | all gates green, build video, fidelity >= 7/10 |
-| `smart-band` | 2 photos of a screenless strap tracker, a 1-line prompt | same |
+| T1 | All gates pass, zero human messages | met on handheld, band, watch |
+| T2 | <= 2 h photos -> repo + video | met on all completed products (48–106 min) |
+| T3 | Strict judge >= 7 incl. requirements | met on handheld, band, watch; desktop and laptop pending |
+| T4 | One pipeline for every product class | 5 classes on one codebase; multi-board added in v9 |
 
-## Targets
+**Pipeline versions** (each frozen and tagged `pipeline-vN`, installed in its own venv for runs):
 
-| # | Target | Why |
-|---|---|---|
-| T1 | Every hard gate PASS with zero human messages | the hand-steered build needed 3 rounds of human pushback |
-| T2 | Wall clock <= 2 h from photos to green repo + video | the hand-steered build took ~1.5 days of sessions |
-| T3 | Independent fidelity judge >= 7/10 vs the photos | "looks like the input" is the point |
-| T4 | Same pipeline/prompt set passes on both products | no Game-Boy-specific logic |
+| Version | Change |
+|---|---|
+| v1 | MCP + ACP orchestrator, deterministic gates, CAD kit, renders/video, parallel electrical/mechanical |
+| v2 | `measure` + `footprint` tools; strict form-scoring judge with a fix loop; brand-word check |
+| v3 | straps excluded from the envelope check; workload-sized architecture |
+| v4 | spec lock (`spec.locked`) |
+| v5 | orchestrator process title, never-kill rule, `--resume`, `cad.loop` |
+| v6 | fresh session after hosted errors; 5-ray opening test from just outside the face |
+| v7 | explicit user requirements in the spec, judged; never downgrade an ask; `cad.bend` |
+| v8 | judge findings routed to their owner (re-scope + re-lock, electrical, mechanical) |
+| v9 | multi-board products (`sub_boards`, per-board projects, gates, fab, parallel electrical agents) |
 
-## Metrics recorded per run
+**Next:** per-part manufacturing process (3D print / CNC / sheet metal) with a mechanical fab package
+(STL + STEP + manifest); showcase docs for the best run of each product; desktop and laptop iterations.
 
-`rea/runs/<run>/metrics.json` (summarize with `rea-hw bench <run dirs>`): wall clock per stage, agent
-turns, tool calls, fix rounds and the failing gates in each round, final gate counts, fidelity score,
-effort level used. Raw agent transcripts: `rea/runs/<run>/<stage>.jsonl`.
+---
 
-## Method
+# Log (chronological)
 
-One variable at a time where possible. A run that dies from an infrastructure bug is not a data point;
-the bug is fixed and the run repeated.
-
-## Findings before the first full run
+## Setup
+### Findings before the first full run
 
 These came from probing copper-pilot over ACP (about 30 s per probe) before spending a full build:
 
