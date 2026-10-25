@@ -11,7 +11,7 @@ the pipeline does not overfit one of them.
 |---|---|---|---|---|---|---|
 | retro-handheld | i1–i6 | i6 (v7) | all pass at the time; **fails v20 `integration.rf`** (external-antenna ESP32 with no antenna) | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) and under v20 `integration.rf` (external-antenna ESP32, no antenna) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
-| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18): judge 8/10 (best watch), every actuator passes (crown coaxial 0.01 mm, buttons contact when pressed), final FAIL on 5 review P0s (electrical regressed 1 -> 5)**; **i8 (v21) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
+| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18): judge 8/10 (best watch), every actuator passes (crown coaxial 0.01 mm, buttons contact when pressed), final FAIL on 5 review P0s (electrical regressed 1 -> 5)**; **i8 (v21): final PASS** (the first passing watch): judge 7/10, review P0s 3 -> 3 (new ones) -> **0**, every actuator, port and RF gate passes, and the crown turns freely; fails v24's band retention check (no lug channel); **i9 (v24) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; i4 (v15) done: judge 8/10, FAIL under v20 (ports, actuators, reviews); **i5 (v20): system and every module judged 8/10; keyboard PASSES every gate (the first full desktop module); computer and mouse FAIL only on open review P0s**; i6 (v22) stopped after 10 min for the v23 fix; **i7 (v23) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
 | thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10** (form/features/requirements 8), final FAIL on 4 open review P0s (daughter boards); **i4 (v19) running** | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
@@ -815,3 +815,24 @@ v23:
 
 On laptop i4: **23 -> 1** cable error (the real J7). Test added; 48 total. Desktop i6 (v22, 10 min in) was
 stopped; **desktop i7 runs v23**.
+
+## 2026-10-26 - watch i8 (v21) PASS, and v24
+
+**Watch i8** (v21): **final PASS**, the first rugged watch to pass. Judge 7/10 (form 7, features 8,
+requirements 7).
+- Review P0s: 3 -> 3 (all different: the first 3 fixed, deeper ones found) -> **0**. v21 made it converge: the
+  agent amended the spec with reasons (`rea/spec_changes.yaml`), and the findings were re-sent after
+  interruptions.
+- Re-checked with the newest gates: actuators (including the crown spin), ports, RF and spec.valid all pass.
+- The display is about 1.9 in, near edge to edge.
+
+The judge still found the lug hoods were solid blocks: no slide-in channel, with the band's bars floating
+outside the case.
+
+| v24 change | Why |
+|---|---|
+| **Band retention**: nudged 1 mm across its slide axis in either direction, a band must hit the case (only the slide axis is free). Fails watch i8, watch i7 and band i6: **no band so far is actually held**. Mechanical rule: the lug channel captures the bar, open only along the slide axis | the owner's slide-in band feedback: the direction was right, but nothing held the band |
+| A session that reports "conversation too large" is marked exhausted and replaced (re-briefed) before any reuse: review batches, judge revisions, integration | a desktop i7 review turn failed in 0.5 s on a full session |
+| Sensors that work through the case need actuators (lid magnet: magnetic, closed pose; windows: optical). Lid orientation: the closed lid's top edge (webcam, magnet) is at the front | laptop i4: webcam on the bottom bezel, lid sensor at the hinge |
+
+**Watch i9 starts on v24.**
