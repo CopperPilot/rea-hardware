@@ -199,3 +199,35 @@ Handheld trend: **61.3 (fail) -> 51.9 -> 47.7 min**, all later runs PASS.
 
 The handheld i4 run was stopped and continued with `rea-hw build --resume` on v6. Scope was reused,
 mechanical skipped because its gates passed, and electrical continued in a fresh session.
+
+## Iteration 5: confirmation runs on v6, plus a third product
+
+### retro-handheld i5 (v6)
+**17/17 PASS, 58 min, fidelity 7.** The mechanical turn hit a hosted crash; v6 opened a fresh session
+with the brief and gate report, and that session passed. That's the first time the fresh-session
+recovery fired in a real run, and it worked. Electrical took 14.4 min, the fastest yet.
+
+### rugged-smartwatch i1 (v6): a new product class, first try
+Inputs: three photos (front, angled front, rear) of a large rugged smartwatch with an ocean-style strap.
+Prompt: "fit the same standard watch bands, have the same buttons, crown and display size, and track
+heart rate."
+
+- **17/17 PASS in 59 min**, every agent phase on its first turn, fidelity 7/10.
+- Scope found the published 44 x 49 x 14.4 mm case; the enclosure has the crown with an orange ring, the
+  side-button guard, the action button, and a ribbed strap loop.
+- **But the build quietly broke three explicit asks**, and nothing caught it:
+  - **Display:** a 1.69" 240x280 TFT instead of the ~1.9" 410x502 class. Smaller, because it was in stock.
+  - **Crown:** a tactile push switch, not a rotary encoder ("dials").
+  - **Heart rate:** a reflective IR proximity sensor (ITR8307) instead of a heart-rate sensor.
+- The strict judge noticed the wide bezel visually, but nothing checked the asks themselves.
+
+## Iteration 6 changes (pipeline v7)
+
+| Change | Why |
+|---|---|
+| `spec.requirements`: every explicit ask in the prompt, with `how_met` and a measurable `quantity`; `spec.valid` fails if empty | asks were invisible to every gate |
+| Scope rule: never downgrade an ask to what is in stock; use a purchased module with a vendor URL instead | the 1.69" display, push-button crown and IR proximity sensor |
+| Judge scores requirements (met/partial/not_met); overall = min(form, features, requirements); `not_met` fails `fidelity.judge` | the judge only graded self-chosen features |
+| "Do not invent visible features the photos do not show" (scope + mechanical) | the band judge kept penalising an exposed button and LED cutout |
+| `cad.bend(solid, radius)` curves a body to a wrist/arm | "boxy puck instead of wrist-curved module", band i2–i5 |
+| `rea-hw showcase` packages a run (prompt, inputs, comparisons, renders, video + GIF, metrics) | PR documentation |
