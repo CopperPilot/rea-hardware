@@ -17,7 +17,7 @@ import yaml
 
 from ..spec import Spec, validate_file
 
-STAGES = ("scope", "sourcing", "electrical", "mechanical", "integration", "package", "release")
+STAGES = ("scope", "sourcing", "electrical", "review", "mechanical", "integration", "package", "release", "system")
 
 
 @dataclass
@@ -181,7 +181,7 @@ def select(stages: list[str] | None = None, only: list[str] | None = None) -> li
             raise KeyError(f"unknown gates: {unknown}; known: {sorted(REGISTRY)}")
     if stages or only:
         return [g for g in ids if (stages and REGISTRY[g][0] in stages) or (only and g in only)
-                or (stages and g == "spec.locked" and set(stages) - {"scope"})]
+                or (stages and g == "spec.locked" and set(stages) & {"electrical", "sourcing", "mechanical", "integration", "package"})]
     return ids
 
 
@@ -227,4 +227,4 @@ def format_report(report: dict, verbose: bool = False) -> str:
 
 
 def _load_all() -> None:
-    from . import electrical, mechanical, package, scope, sourcing  # noqa: F401
+    from . import electrical, mechanical, package, scope, sourcing, system  # noqa: F401

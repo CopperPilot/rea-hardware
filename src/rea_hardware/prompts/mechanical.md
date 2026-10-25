@@ -29,6 +29,8 @@ Requirements:
 - Make every part manufacturable by its `process` (`mech.dfm` checks walls >= the process minimum - 0.8 mm
   for FDM/MJF/CNC aluminium, 0.6 mm SLA - and the build/stock size). CNC parts need tool access: no fully
   enclosed internal cavities, internal corner radii >= 1 mm.
+- Keyboards: one keycap per key in the real layout with its legend (`cad.keycap(width_u, legend, at=...)`),
+  matching the purchased keycap set in the spec.
 - Orientation sanity: the front of the product faces +Z. A wrist strap wraps *behind* the body (towards -Z)
   around the wrist, joining the body's two ends along its long axis; it must not cover any port or opening.
 

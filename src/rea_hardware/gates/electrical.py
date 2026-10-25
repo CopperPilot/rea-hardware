@@ -274,3 +274,27 @@ def _models(ctx: Context, res, bid: str, proj) -> None:
                   fix="assign stock KiCad models or add a project model")
     if unresolved:
         res.error(f"{len(unresolved)} 3D model paths do not resolve: {unresolved[:10]}")
+
+
+@gate("review.design", "review", "Datasheet-level design review (CopperPilot validate): no P0 findings")
+def review_gate(ctx: Context, res: GateResult) -> None:
+    import json
+
+    files = sorted(ctx.build.glob("review-*.json"))
+    if ctx.board_filter:
+        files = [f for f in files if f.stem == f"review-{ctx.board_filter}"]
+    if not files:
+        raise Skip("no design review run yet (runs after the electrical gates pass)")
+    for f in files:
+        d = json.loads(f.read_text())
+        bid = d.get("board", f.stem.removeprefix("review-"))
+        res.metrics[bid] = {k: d.get(k) for k in ("verdict", "p0", "p1", "p2", "checks")}
+        if d.get("verdict") == "ERROR":
+            res.warn(f"[{bid}] review could not run: {d.get('error', '')[:200]}")
+            continue
+        for x in d.get("findings", []):
+            if x["severity"] == "P0":
+                res.error(f"[{bid}] {x['title']}", (x.get("locator") or {}).get("refs", "") and ",".join(x["locator"]["refs"]) or "",
+                          (x.get("suggested_action") or "")[:300])
+            elif x["severity"] == "P1":
+                res.warn(f"[{bid}] {x['title']}")

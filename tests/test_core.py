@@ -158,3 +158,24 @@ def test_mech_pinhole_is_not_an_opening(tmp_path):
     shell = shell - cad.hole(20, -15, 0.6)
     cad.export(shell, ws / "case/out/front_shell.stl")
     assert _gate(ws, "mech.openings")["status"] == "FAIL"
+
+
+def test_system_spec_validation():
+    from importlib import resources
+
+    from rea_hardware.system import SystemSpec, system_problems
+
+    data = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "system_example.yaml").read_text())
+    assert system_problems(SystemSpec.model_validate(data)) == []
+    bad = copy.deepcopy(data)
+    bad["power"]["rails"] = [r for r in bad["power"]["rails"] if r["name"] != "LED_DRIVE"]
+    assert any("not fed by any power rail" in p for p in system_problems(SystemSpec.model_validate(bad)))
+    bad = copy.deepcopy(data)
+    bad["power"]["source"] = "230 V mains flyback on our PCB"
+    assert any("mains" in p for p in system_problems(SystemSpec.model_validate(bad)))
+
+
+def test_cad_text_and_keycap_are_watertight():
+    assert cad.to_trimesh(cad.text("8@B", 3.0)).is_watertight
+    row = cad.union(*[cad.keycap(1, c, at=(i * 18, 0, 0)) for i, c in enumerate("QWERTY")])
+    assert cad.to_trimesh(row).is_watertight

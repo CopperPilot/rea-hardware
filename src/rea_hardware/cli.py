@@ -113,7 +113,7 @@ def cmd_build(a) -> int:
     cfg = BuildConfig(workspace=Path(a.workspace), images=images, prompt=prompt, agent=a.agent,
                       mech_agent=a.mech_agent, judge_agent=a.judge_agent, fab=a.fab, effort=a.effort,
                       parallel=not a.sequential, judge=not a.no_judge, video=not a.no_video, echo=a.echo,
-                      stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds, resume=a.resume,
+                      stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds, resume=a.resume, review=not a.no_review,
                       brand_denylist=denylist)
     try:
         # Agents sometimes `pkill -f <package>` to clear their own stuck commands; don't be a match.
@@ -294,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--stop-after", choices=["scope", "parallel"])
     s.add_argument("--fix-rounds", type=int, default=5)
     s.add_argument("--resume", action="store_true", help="skip agent phases whose gates already pass")
+    s.add_argument("--no-review", action="store_true", help="skip the CopperPilot validate design review per board")
     s.add_argument("--label")
     s.add_argument("--echo", action="store_true", help="stream agent text to the terminal")
     s.set_defaults(fn=cmd_build)

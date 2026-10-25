@@ -219,10 +219,11 @@ def _create_board_project(hw: Path, slug: str, spec: Spec, b, layers: int, overw
                                       "track_widths": [0.0, 0.15, 0.2, 0.3, 0.5, 0.8], "via_dimensions": [
                                           {"diameter": 0.0, "drill": 0.0}, {"diameter": classes[0]["via_diameter"], "drill": classes[0]["via_drill"]}]}},
         "meta": {"filename": pro.name, "version": 3},
+        # KiCad 10 names schematic nets with a sheet path ("/+5V", "/VBUS"), so patterns must allow a prefix.
         "net_settings": {"classes": classes, "meta": {"version": 4}, "netclass_patterns": [
-            {"netclass": "Power", "pattern": "+*"}, {"netclass": "Power", "pattern": "VBAT*"},
-            {"netclass": "Power", "pattern": "VBUS*"}, {"netclass": "Power", "pattern": "VSYS*"},
-            {"netclass": "Power", "pattern": "GND"}]},
+            {"netclass": "Power", "pattern": p} for p in (
+                "+*", "/+*", "*/+*", "VBAT*", "*VBAT*", "VBUS*", "*VBUS*", "VSYS*", "*VSYS*", "VIN*", "*VIN*",
+                "*5V*", "*3V3*", "*12V*", "GND", "/GND", "*PGND*")]},
         "rea_hardware": {"generated_from": "rea/spec.yaml", "fab": fab["id"]},
     }, indent=2))
     copper = {2: _LAYERS_2, 4: _LAYERS_4, 6: _LAYERS_6}.get(layers, _LAYERS_2)

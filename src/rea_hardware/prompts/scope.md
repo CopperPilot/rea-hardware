@@ -9,6 +9,17 @@ build the electronics and the enclosure **in parallel from your spec alone**, an
 will hold them to it, so every number you write becomes a requirement. Do not design the schematic,
 PCB or case yourself.
 
+## Step 0: one product or a system of modules?
+If the request is a module of a larger system (it says "Build the ... module of ..."), it is a single product:
+write `rea/spec.yaml`. Otherwise decide: is this ONE unit (one enclosure, possibly a few PCBs inside) or
+SEVERAL units that would be built and tested separately and then put together (a computer with a separate
+keyboard and mouse; a lamp with a remote; a power adapter)? For several units write **`rea/system.yaml`**
+instead (format: the system example at the end; check with `$rhw gates . --only system.valid`) and stop:
+each `build` module then gets its own complete build. Give each module a detailed `brief` (function, key parts,
+look, which photo shows it), its envelope, placement, power source and interfaces (connector + what it
+carries). Every module must be fed by the power tree. A laptop or a handheld is ONE product (with
+`sub_boards`), not a system.
+
 ## What to do (aim for ~15 minutes)
 1. Identify the product type and look up its **published dimensions** (web search for the product class or
    the specific model; spec sheets list W x H x D). Only if none exist, scale from a known-size anchor in the
@@ -37,6 +48,12 @@ PCB or case yourself.
    show it (e.g. a USB-C charging port on an edge), with `center_mm`/`size_mm` in the product front-view frame
    (origin top-left of that view, x right, y down) and `view`.
 5. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
+   **Trace the power path** from the source (battery, USB-C, wall) through protection and conversion to
+   every load, with a current budget in `decisions`. Mains-powered products use an external certified USB-C
+   PD adapter (a purchased part) feeding a PD sink on the board; never design mains circuitry.
+   Use the part class real products of this category use (an optical 2D sensor for a mouse, a rotary encoder
+   for a dial, one real switch per key on a keyboard with a purchased keycap set that has legends - model
+   the full layout with `rea_hardware.cad.keycap(width_u, legend)`), and count them in `bom`.
    Size it for the workload implied by the request, with numbers: e.g. a 320x240 16-bit display needs a
    150 KB frame buffer (or a line-buffer scheme), games need tens of MHz and RAM headroom, wireless sync
    needs BLE, a wearable needs low sleep current. Record the numbers and the choice in `decisions`.
@@ -69,4 +86,10 @@ Follow this worked example of a *different* product exactly in structure (field 
 
 ```yaml
 $spec_example
+```
+
+System example (`rea/system.yaml`, only for products made of several separately built units):
+
+```yaml
+$system_example
 ```

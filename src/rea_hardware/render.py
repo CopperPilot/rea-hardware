@@ -75,6 +75,77 @@ def pcba_color_meshes(workspace: Path, build: Path, project=None, tag: str = "ma
     return out
 
 
+GROUPS = (
+    ("ICs and modules", ("U", "IC", "M", "MOD", "Q")),
+    ("connectors, switches and batteries", ("J", "P", "CN", "SW", "S", "K", "BT", "X", "Y")),
+    ("passives and the rest", ()),
+)
+
+
+def _glb_meshes(path: Path, world: np.ndarray | None) -> list[tuple[trimesh.Trimesh, tuple]]:
+    scene = trimesh.load(path)
+    if isinstance(scene, trimesh.Trimesh):
+        scene = trimesh.Scene(scene)
+    groups: dict[tuple, list[trimesh.Trimesh]] = {}
+    for node in scene.graph.nodes_geometry:
+        tf, gname = scene.graph[node]
+        g = scene.geometry[gname]
+        if not isinstance(g, trimesh.Trimesh) or len(g.faces) == 0:
+            continue
+        color = (0.5, 0.5, 0.5)
+        try:
+            bc = getattr(getattr(g.visual, "material", None), "baseColorFactor", None)
+            if bc is not None:
+                color = tuple(np.asarray(bc[:3], float) / (255.0 if np.max(bc[:3]) > 1 else 1.0))
+        except Exception:  # noqa: BLE001
+            pass
+        m = g.copy()
+        m.visual = trimesh.visual.ColorVisuals(m)
+        m.apply_transform(tf)
+        groups.setdefault(tuple(round(c, 2) for c in color), []).append(m)
+    to_world = np.array([[1000, 0, 0, 0], [0, 0, -1000, 0], [0, 1000, 0, 0], [0, 0, 0, 1]], float)
+    out = []
+    for color, meshes in groups.items():
+        merged = trimesh.util.concatenate(meshes)
+        merged.apply_transform(to_world)
+        if world is not None:
+            merged.apply_transform(world)
+        out.append((merged, color))
+    return out
+
+
+def board_build_stages(project, build: Path, tag: str, world: np.ndarray | None) -> list[tuple[str, list]]:
+    """Bare board, then component groups, each exported by kicad-cli (cached on the PCB hash)."""
+    board = kicad.load_board(project.pcb)
+    refs = [f.ref for f in board.footprints if f.ref and not f.ref.startswith("#") and f.models]
+    buckets: dict[str, list[str]] = {name: [] for name, _ in GROUPS}
+    for ref in refs:
+        head = "".join(c for c in ref if c.isalpha()).upper()
+        for name, prefixes in GROUPS:
+            if not prefixes or head in prefixes:
+                buckets[name].append(ref)
+                break
+    digest = mech._file_digest(project.pcb)
+    stages = []
+    bare = build / f"stage-{tag}-{digest}-bare.glb"
+    if not bare.exists():
+        kicad.run_cli("pcb", "export", "glb", "-f", "-o", str(bare), "--board-only", str(project.pcb))
+    if bare.exists():
+        stages.append((f"bare {board.size[0]:.0f} x {board.size[1]:.0f} mm, {len(board.copper_layers)}-layer PCB",
+                       _glb_meshes(bare, world)))
+    for i, (name, _) in enumerate(GROUPS):
+        group = buckets[name]
+        if not group:
+            continue
+        out = build / f"stage-{tag}-{digest}-g{i}.glb"
+        if not out.exists():
+            kicad.run_cli("pcb", "export", "glb", "-f", "-o", str(out), "--no-board-body", "--subst-models",
+                          "--component-filter", ",".join(group), str(project.pcb))
+        if out.exists():
+            stages.append((f"{name} ({len(group)})", _glb_meshes(out, world)))
+    return stages
+
+
 class Stage:
     """A pyvista plotter with every part added once; parts are moved by updating actor positions."""
 
@@ -136,6 +207,22 @@ class Stage:
         pos = c + d * np.array([math.sin(az) * math.cos(el), math.sin(el), math.cos(az) * math.cos(el)])
         self.plotter.camera_position = [tuple(pos), tuple(c), (0, 1, 0)]
         self.plotter.camera.view_angle = 30
+
+    def frame(self, lo, hi, azimuth_deg: float, elevation_deg: float, margin: float = 1.15) -> None:
+        lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+        c = (lo + hi) / 2
+        r = max(float(np.linalg.norm(hi - lo)) / 2, 5.0)
+        d = r / math.tan(math.radians(15)) * margin
+        az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
+        pos = c + d * np.array([math.sin(az) * math.cos(el), math.sin(el), math.cos(az) * math.cos(el)])
+        self.plotter.camera_position = [tuple(pos), tuple(c), (0, 1, 0)]
+        self.plotter.camera.view_angle = 30
+
+    def add_meshes(self, meshes: list, visible: bool = False) -> list:
+        acts = [self._add(m, c) for m, c in meshes]
+        for a in acts:
+            a.SetVisibility(visible)
+        return acts
 
     def snap(self, path: Path | None = None):
         self.plotter.render()
@@ -217,8 +304,25 @@ def _ease(t: float) -> float:
     return t * t * (3 - 2 * t)
 
 
+def _board_list(workspace: Path, spec: Spec) -> list[tuple[str, object, np.ndarray | None, str]]:
+    """[(part id, project, world transform, label)] for every board with a KiCad project."""
+    ids = [b.id for b in spec.sub_boards]
+    projects = kicad.find_projects(workspace, spec.product.slug, ids)
+    out = []
+    if "main" in projects:
+        out.append(("pcba", projects["main"], None, "main board"))
+    for sb in spec.sub_boards:
+        if sb.id in projects:
+            out.append((f"pcba:{sb.id}", projects[sb.id], mech.board_transform(sb), sb.name or sb.id))
+    return out
+
+
 def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s: float = 1.6, hold_s: float = 0.4,
                 orbit_s: float = 6.0, size=(W, H)) -> Path:
+    """Chaptered build film:
+    1. one chapter per PCB: bare board, then component groups populating (camera on that board);
+    2. assembly in spec order, the camera framing the moving part and its seat (small parts fill the frame);
+    3. an orbit of the finished product."""
     import imageio.v2 as imageio
 
     workspace = Path(workspace)
@@ -227,9 +331,6 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
     out = out or workspace / "docs" / "build-video.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
     st = Stage(workspace, spec, build, size=size)
-    steps = [s for s in spec.assembly if s.part in st.actors]
-    for s in steps:
-        st.place(s.part, visible=False)
     writer = imageio.get_writer(out, fps=fps, codec="libx264", quality=8, macro_block_size=8)
     title_actor = None
 
@@ -239,32 +340,203 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
             st.plotter.remove_actor(title_actor)
         title_actor = st.plotter.add_text(text, position="upper_left", font_size=14, color="#202020")
 
+    def frames(n: int):
+        for _ in range(max(n, 1)):
+            writer.append_data(st.snap())
+
+    all_parts = list(st.actors)
     try:
+        # ---- 1. PCB chapters
+        for pid in all_parts:
+            st.place(pid, visible=False)
+        for pid, project, world, label in _board_list(workspace, spec):
+            try:
+                stages = board_build_stages(project, build, pid.replace(":", "_"), world)
+            except Exception:  # noqa: BLE001 - a board that cannot be staged is shown whole later
+                stages = []
+            if not stages:
+                continue
+            actors = [(lbl, st.add_meshes(m)) for lbl, m in stages]
+            lo = np.min([m.bounds[0] for _, ms in stages for m, _ in ms], axis=0)
+            hi = np.max([m.bounds[1] for _, ms in stages for m, _ in ms], axis=0)
+            n_parts = sum(int("".join(c for c in lbl.split("(")[-1] if c.isdigit()) or 0) for lbl, _ in stages[1:])
+            for k, (lbl, acts) in enumerate(actors):
+                title(f"{label}: {lbl}" if k else f"{label}: {lbl}  ({n_parts} parts)")
+                lift = 0.0 if k == 0 else 18.0
+                n = int((0.9 if k == 0 else 1.0) * fps)
+                for i in range(n + 1):
+                    t = _ease(i / max(n, 1))
+                    for a in acts:
+                        a.SetVisibility(True)
+                        a.SetPosition(0, 0, lift * (1 - t))
+                    st.frame(lo, hi, 20 + 25 * (k + t) / len(actors), 35)
+                    writer.append_data(st.snap())
+                frames(int(0.3 * fps))
+            for _, acts in actors:
+                for a in acts:
+                    a.SetVisibility(False)
+
+        # ---- 2. assembly, camera on the moving part
+        steps = [s_ for s_ in spec.assembly if s_.part in st.actors]
+        for s_ in steps:
+            st.place(s_.part, visible=False)
         installed: list[str] = []
-        az0 = 30.0
         for i, step in enumerate(steps):
             d = np.asarray(step.direction, float)
             d = d / (np.linalg.norm(d) or 1)
-            travel = max(step.travel_mm, 25.0) if i else 0.0
+            part = st.parts.get(step.part) if step.part in st.parts else None
+            travel = max(step.travel_mm, 15.0) if i else 0.0
             note = (step.note[:70] + "...") if len(step.note) > 73 else step.note
-            title(f"{i + 1}/{len(steps)}  {step.part.replace('_', ' ')}" + (f" - {note}" if note else ""))
-            below = d[2] > 0.5  # parts that come in from the back: show from behind
-            az = 150.0 if below else az0
+            title(f"{i + 1}/{len(steps)}  {step.part.replace('_', ' ').replace(':', ': ')}" + (f" - {note}" if note else ""))
+            if part is not None:
+                lo, hi = part.mesh.bounds
+            else:
+                lo, hi = st.center - st.radius, st.center + st.radius
+            start_lo, start_hi = lo - d * travel, hi - d * travel
+            flo, fhi = np.minimum(lo, start_lo), np.maximum(hi, start_hi)
+            below = d[2] > 0.5
             n = int(move_s * fps) if travel else int(0.8 * fps)
             for k in range(n + 1):
                 t = _ease(k / max(n, 1))
                 st.place(step.part, tuple(-d * travel * (1 - t)), True)
-                st.camera(az, 22 if not below else -18, 1.3)
+                st.frame(flo, fhi, 150.0 if below else 30.0, -18 if below else 22, margin=1.7)
                 writer.append_data(st.snap())
             installed.append(step.part)
-            for _ in range(int(hold_s * fps)):
-                writer.append_data(st.snap())
-        title("assembled - collision-checked seated and along every insertion path")
+            frames(int(hold_s * fps))
+
+        # ---- 3. finished product
+        title("assembled - every part collision-checked seated and along its insertion path")
         n = int(orbit_s * fps)
         for k in range(n):
-            st.camera(az0 + 360.0 * k / n, 18 + 8 * math.sin(2 * math.pi * k / n), 0.95)
+            st.camera(30 + 360.0 * k / n, 18 + 8 * math.sin(2 * math.pi * k / n), 1.2)
             writer.append_data(st.snap())
     finally:
         writer.close()
         st.close()
     return out
+
+
+# ----------------------------------------------------------------------------- systems of modules
+
+
+def module_colored_meshes(mws: Path) -> list[tuple[trimesh.Trimesh, tuple]]:
+    """A built module's assembled look in its own frame: every board (KiCad colours) + enclosure + purchased."""
+    spec = load_spec(mws)
+    build = mws / "build" / "rea"
+    out: list[tuple[trimesh.Trimesh, tuple]] = []
+    for pid, project, world, _ in _board_list(mws, spec):
+        try:
+            out += pcba_color_meshes(mws, build, project, pid.replace(":", "_") if pid != "pcba" else "main", world)
+        except Exception:  # noqa: BLE001
+            pass
+    parts, _ = mech.load_scene(mws, spec, build, require_pcba=False)
+    for p in parts.values():
+        if p.kind in ("enclosure", "purchased"):
+            out.append((p.mesh, _hex(p.color) if p.color.startswith("#") else (0.3, 0.3, 0.32)))
+    return out
+
+
+class SystemStage(Stage):
+    def __init__(self, workspace: Path, sys_, size=(W, H)):  # noqa: D107 - deliberately not calling Stage.__init__
+        from . import system as S
+
+        pv = _pv()
+        self.pv = pv
+        self.plotter = pv.Plotter(off_screen=True, window_size=list(size))
+        self.plotter.set_background(BG)
+        self.plotter.enable_anti_aliasing("ssaa")
+        self.actors: dict[str, list] = {}
+        self.bounds: dict[str, tuple] = {}
+        self.parts = {}
+        for m in sys_.modules:
+            tf = S.module_transform(m)
+            if m.kind == "purchased":
+                box = trimesh.creation.box(extents=m.envelope_mm)
+                box.apply_translation(np.asarray(m.envelope_mm, float) / 2)
+                meshes = [(box, _hex(m.color) if m.color.startswith("#") else (0.2, 0.2, 0.2))]
+            else:
+                try:
+                    meshes = module_colored_meshes(workspace / "modules" / m.id)
+                except Exception:  # noqa: BLE001
+                    meshes = []
+            placed = []
+            for mesh, color in meshes:
+                mm = mesh.copy()
+                mm.apply_transform(tf)
+                placed.append((mm, color))
+            if not placed:
+                continue
+            self.actors[m.id] = [self._add(mm, c) for mm, c in placed]
+            lo = np.min([mm.bounds[0] for mm, _ in placed], axis=0)
+            hi = np.max([mm.bounds[1] for mm, _ in placed], axis=0)
+            self.bounds[m.id] = (lo, hi)
+        lo = np.min([b[0] for b in self.bounds.values()], axis=0)
+        hi = np.max([b[1] for b in self.bounds.values()], axis=0)
+        self.center = (lo + hi) / 2
+        self.radius = float(np.linalg.norm(hi - lo)) / 2
+        self.plotter.add_light(pv.Light(position=(1, 1, 2), light_type="camera light", intensity=0.35))
+
+
+def system_render(workspace: Path, sys_, fps: int = 30, size=(W, H)) -> dict:
+    """System stills (+ comparisons) and the system-assembly video segment."""
+    import imageio.v2 as imageio
+
+    workspace = Path(workspace)
+    docs = workspace / "docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    st = SystemStage(workspace, sys_, size=(1200, 1200))
+    for name, az, el in (("front", 0, 10), ("rear", 180, 10), ("iso", 35, 25)):
+        st.camera(az, el, 1.0)
+        st.snap(docs / f"render-{name}.png")
+    for i, step in enumerate(sys_.assembly):
+        d = np.asarray(step.direction, float)
+        d = d / (np.linalg.norm(d) or 1)
+        st.place(step.module, tuple(-d * (40 + 15 * i)))
+    st.camera(35, 25, 1.6)
+    st.snap(docs / "render-exploded.png")
+    st.close()
+    # Comparisons reuse the single-product helper through a duck-typed spec.
+    from types import SimpleNamespace
+
+    comparisons(workspace, SimpleNamespace(inputs=sys_.inputs), docs)
+
+    seg = workspace / "build" / "rea" / "system-assembly.mp4"
+    seg.parent.mkdir(parents=True, exist_ok=True)
+    st = SystemStage(workspace, sys_, size=size)
+    writer = imageio.get_writer(seg, fps=fps, codec="libx264", quality=8, macro_block_size=8)
+    title_actor = None
+
+    def title(text):
+        nonlocal title_actor
+        if title_actor is not None:
+            st.plotter.remove_actor(title_actor)
+        title_actor = st.plotter.add_text(text, position="upper_left", font_size=14, color="#202020")
+
+    try:
+        steps = [s for s in sys_.assembly if s.module in st.actors]
+        for s in steps:
+            st.place(s.module, visible=False)
+        names = {m.id: m.name for m in sys_.modules}
+        for i, step in enumerate(steps):
+            d = np.asarray(step.direction, float)
+            d = d / (np.linalg.norm(d) or 1)
+            travel = max(step.travel_mm, 40.0) if i else 0.0
+            title(f"System {i + 1}/{len(steps)}: {names.get(step.module, step.module)}" + (f" - {step.note[:60]}" if step.note else ""))
+            lo, hi = st.bounds[step.module]
+            n = int(1.6 * fps) if travel else int(0.8 * fps)
+            for k in range(n + 1):
+                t = _ease(k / max(n, 1))
+                st.place(step.module, tuple(-d * travel * (1 - t)), True)
+                st.frame(np.minimum(lo, lo - d * travel), np.maximum(hi, hi - d * travel), 30, 22, margin=1.6)
+                writer.append_data(st.snap())
+            for _ in range(int(0.4 * fps)):
+                writer.append_data(st.snap())
+        title(f"{sys_.product.name} - every module built, checked and assembled")
+        n = int(6 * fps)
+        for k in range(n):
+            st.camera(30 + 360.0 * k / n, 18 + 8 * math.sin(2 * math.pi * k / n), 1.2)
+            writer.append_data(st.snap())
+    finally:
+        writer.close()
+        st.close()
+    return {"segment": str(seg)}

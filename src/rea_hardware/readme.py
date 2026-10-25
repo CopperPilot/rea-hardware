@@ -81,3 +81,50 @@ def generate(workspace: str | Path) -> Path:
     path = ws / "README.md"
     path.write_text("\n".join(out))
     return path
+
+
+def generate_system(workspace: str | Path) -> Path:
+    """README for a system of separately built modules."""
+    from . import system as S
+
+    ws = Path(workspace)
+    sys_ = S.load_system(ws)
+    res = S.module_results(ws, sys_)
+    out = [f"# {sys_.product.name}", "", sys_.product.summary, "",
+           "Generated from photos with [rea-hardware](https://github.com/CopperPilot/rea-hardware) as a **system of "
+           "separately built modules**: each module has its own KiCad project(s), enclosure, gates and build film; "
+           "the system level checks how they fit and connect.", ""]
+    for name in ("iso", "front"):
+        if (ws / "docs" / f"compare-{name}.png").exists():
+            out.append(f"![input vs build](docs/compare-{name}.png)")
+            break
+    if (ws / "docs" / "build-video.mp4").exists():
+        out += ["", "**Build film:** [docs/build-video.mp4](docs/build-video.mp4) - one chapter per module "
+                "(bare PCB, parts populating, module assembly) followed by the system assembly.", ""]
+    out += ["## Modules", "", "| Module | Kind | Gates | Fidelity | Docs |", "|---|---|---|---|---|"]
+    for m in sys_.modules:
+        r = res.get(m.id, {})
+        docs = f"[modules/{m.id}](modules/{m.id}/README.md)" if m.kind == "build" else (m.url or m.mpn)
+        out.append(f"| **{m.name}** (`{m.id}`) | {m.kind} | {r.get('verdict', '')} | {r.get('fidelity', '')} | {docs} |")
+    out += ["", "## Power", "", f"Source: {sys_.power.source}", ""]
+    for rail in sys_.power.rails:
+        out.append(f"- **{rail.name}**: {rail.voltage_v} V, up to {rail.max_current_a} A, from {rail.from_module} "
+                   f"to {', '.join(rail.to_modules)}")
+    out += ["", "## Interfaces", ""]
+    for m in sys_.modules:
+        for i in m.interfaces:
+            out.append(f"- {m.name} -> {i.to}: {i.name} via {i.connector}" + (f" ({i.carries})" if i.carries else ""))
+    if sys_.requirements:
+        out += ["", "## Requirements", ""]
+        for r in sys_.requirements:
+            out.append(f"- **{r.id}** {r.text} -> {r.how_met}")
+    if sys_.decisions:
+        out += ["", "## Decisions", ""]
+        for d in sys_.decisions:
+            out.append(f"- {d.question} -> {d.choice}" + (f" ({d.reason})" if d.reason else ""))
+    out += ["", "Manufacturing files live in each module: `modules/<id>/fab/` (PCB: Gerbers, BOM, CPL; mechanical: "
+            "STL/STEP + manifest).", "",
+            "Not affiliated with or endorsed by the maker of any product shown in the reference photos.", ""]
+    path = ws / "README.md"
+    path.write_text("\n".join(out))
+    return path

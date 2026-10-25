@@ -29,7 +29,7 @@ from .scaffold import create_kicad_project, init_workspace
 from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
-PIPELINE_VERSION = "v10"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v11"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -54,6 +54,8 @@ class BuildConfig:
     label: str = ""
     brand_denylist: list[str] = field(default_factory=list)
     resume: bool = False
+    review: bool = True  # CopperPilot validate design review per board after its gates pass
+    review_rounds: int = 1
 
 
 class Recorder:
@@ -185,6 +187,9 @@ class Pipeline:
                          board: str | None = None) -> dict:
         r = await sess.prompt(first_prompt, images=images)
         self.rec.agent_result(stage, r)
+        if stage == "scope" and (self.ws / "rea" / "system.yaml").exists():
+            # The scope agent decided this product is a system of separately built modules.
+            stages, only = None, ["system.valid", "inputs.present"]
         report = await self.gates(stages, only, board)
         self.rec.gate_round(stage, report)
         gate_args = f"--stage {','.join(stages)}" if stages else f"--only {','.join(only or [])}"
@@ -218,6 +223,14 @@ class Pipeline:
     async def scope(self) -> None:
         stage = "scope"
         with self.rec.timed(stage):
+            from .system import validate_system
+
+            sys_, sys_problems = validate_system(self.ws)
+            if sys_ is not None and not sys_problems and not (self.ws / "rea" / "spec.yaml").exists():
+                self.rec.event(stage, "reuse_existing_system")
+                self.rec.stage(stage)["verdict"] = "PASS"
+                self.is_system = True
+                return
             spec, problems = validate_file(self.ws)
             if spec is not None and not problems:
                 rep = await self.gates(["scope"])
@@ -227,10 +240,15 @@ class Pipeline:
                     return
             sess = await self.session(self.cfg.agent, "scope")
             example = (PROMPTS / "spec_example.yaml").read_text()
-            text = _render("scope", **self.kw(spec_example=example))
+            text = _render("scope", **self.kw(spec_example=example,
+                                               system_example=(PROMPTS / "system_example.yaml").read_text()))
             rep = await self.agent_loop(stage, sess, text, self.inputs(), ["scope"], None, self.cfg.scope_rounds)
             if rep["verdict"] == "FAIL":
                 raise RuntimeError("scope gates still failing; see " + rep.get("report_path", ""))
+        if (self.ws / "rea" / "system.yaml").exists() and not (self.ws / "rea" / "spec.yaml").exists():
+            self.is_system = True
+            _git_commit(self.ws, "rea: system decomposition")
+            return
         spec = load_spec(self.ws)
         shutil.copy(self.ws / "rea" / "spec.yaml", self.ws / "rea" / "spec.locked.yaml")
         create_kicad_project(self.ws, spec)
@@ -255,8 +273,9 @@ class Pipeline:
             if not spec.sub_boards:
                 sess = await self.session(self.cfg.agent, "electrical")
                 self.sessions["electrical"] = sess
-                await self.agent_loop(stage, sess, _render("electrical", **self.kw(**self._board_kw(spec, "main"))), [],
-                                      ["electrical", "sourcing"], None, self.cfg.fix_rounds)
+                rep = await self.agent_loop(stage, sess, _render("electrical", **self.kw(**self._board_kw(spec, "main"))),
+                                            [], ["electrical", "sourcing"], None, self.cfg.fix_rounds)
+                await self._review_board(stage, sess, "main", rep, spec)
                 return
             # One agent per PCB, in parallel; each one is held to its own board's gates.
             async def one(bid: str) -> None:
@@ -264,8 +283,10 @@ class Pipeline:
                 self.sessions[f"electrical:{bid}"] = sess
                 if bid == "main":
                     self.sessions["electrical"] = sess
-                await self.agent_loop(f"electrical:{bid}", sess, _render("electrical", **self.kw(**self._board_kw(spec, bid))),
-                                      [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid)
+                rep = await self.agent_loop(f"electrical:{bid}", sess,
+                                            _render("electrical", **self.kw(**self._board_kw(spec, bid))),
+                                            [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid)
+                await self._review_board(f"electrical:{bid}", sess, bid, rep, spec)
 
             results = await asyncio.gather(*(one(bid) for bid, _, _ in spec.boards()), return_exceptions=True)
             for (bid, _, _), r in zip(spec.boards(), results, strict=True):
@@ -279,6 +300,35 @@ class Pipeline:
             rep = await self.gates(["electrical", "sourcing"])
             self.rec.gate_round(stage, rep)
             self.rec.stage(stage)["verdict"] = rep["verdict"]
+
+    async def _review_board(self, stage: str, sess: AgentSession, bid: str, rep: dict, spec) -> None:
+        """Datasheet-level review of a board that already passes its gates; P0/P1 findings go back to its agent."""
+        import shutil as _sh
+
+        from . import kicad
+        from .review import fix_prompt, run_review
+
+        if not self.cfg.review or rep.get("verdict") == "FAIL" or not _sh.which("copper-pilot"):
+            return
+        multi = bool(spec.sub_boards)
+        for k in range(self.cfg.review_rounds + 1):
+            projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+            if bid not in projects:
+                return
+            t0 = time.time()
+            summary = await run_review(self.ws, projects[bid], bid)
+            self.rec.event(stage, "review", round=k, verdict=summary.get("verdict"), p0=summary.get("p0"),
+                           p1=summary.get("p1"), seconds=round(time.time() - t0, 1))
+            self.rec.stage(stage).setdefault("reviews", []).append(
+                {k2: summary.get(k2) for k2 in ("verdict", "p0", "p1", "p2")})
+            if k == self.cfg.review_rounds or summary.get("verdict") == "ERROR" or not (
+                    (summary.get("p0") or 0) + (summary.get("p1") or 0)):
+                return
+            r = await sess.prompt(fix_prompt(summary, self.rhw, f" --board {bid}" if multi else ""))
+            self.rec.agent_result(stage, r)
+            await self.agent_loop(stage, sess, _render("fix", **self.kw(
+                report="Re-check after the design-review fixes.", gate_args="--stage electrical,sourcing")),
+                [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid if multi else None)
 
     def _board_kw(self, spec, bid: str) -> dict:
         if bid == "main":
@@ -473,12 +523,16 @@ class Pipeline:
             cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
         self.rec = Recorder(self.run_dir, cfg)
         self.sessions: dict[str, AgentSession] = {}
+        self.is_system = False
         status = "ok"
         try:
             async with self.stack:
                 await self.scope()
                 if cfg.stop_after == "scope":
                     return self._finish("stopped_after_scope")
+                if self.is_system:
+                    status = await self.run_system()
+                    return self._finish(status)
                 if cfg.parallel:
                     res = await asyncio.gather(self.electrical(), self.mechanical(), return_exceptions=True)
                     for name, r in zip(("electrical", "mechanical"), res, strict=True):
@@ -501,6 +555,76 @@ class Pipeline:
             status = "error"
             self.rec.metrics["error"] = f"{type(exc).__name__}: {exc}"
         return self._finish(status)
+
+    async def run_system(self) -> str:
+        """Build every module as its own full rea build, in parallel, then integrate the system."""
+        from dataclasses import replace
+
+        from . import readme, render
+        from . import system as S
+
+        sys_ = S.load_system(self.ws)
+        mods = S.init_modules(self.ws, sys_, self.cfg.prompt)
+        self.rec.event("modules", "start", modules=[m.id for m, _ in mods])
+
+        async def one(m, mws):
+            sub = replace(self.cfg, workspace=mws, images=[], prompt=(mws / "inputs" / "prompt.md").read_text(),
+                          label=f"{self.cfg.label}-{m.id}".strip("-"), brand_denylist=[], stop_after=None)
+            metrics = await Pipeline(sub).run()
+            return m.id, metrics
+
+        with self.rec.timed("modules"):
+            results = await asyncio.gather(*(one(m, w) for m, w in mods), return_exceptions=True)
+        summary = {}
+        for (m, _), r in zip(mods, results, strict=True):
+            if isinstance(r, Exception):
+                summary[m.id] = {"status": "error", "error": f"{type(r).__name__}: {r}"[:300]}
+            else:
+                summary[m.id] = {"status": r[1].get("status"), "elapsed_s": r[1].get("elapsed_s")}
+        self.rec.metrics["modules"] = summary
+        self.rec.event("modules", "done", summary=summary)
+        with self.rec.timed("system"):
+            rep = await self.gates(["system"])
+            self.rec.gate_round("system", rep)
+            try:
+                seg = await asyncio.to_thread(render.system_render, self.ws, sys_)
+                films = [self.ws / "modules" / m.id / "docs" / "build-video.mp4" for m, _ in mods]
+                await asyncio.to_thread(S.concat_videos, films + [Path(seg["segment"])],
+                                        self.ws / "docs" / "build-video.mp4")
+            except Exception as exc:  # noqa: BLE001
+                self.rec.event("system", "render_error", error=f"{type(exc).__name__}: {exc}"[:300])
+            await asyncio.to_thread(readme.generate_system, self.ws)
+        if self.cfg.judge:
+            await self._system_judge(sys_)
+        rep = await self.gates(["system"], ["fidelity.judge"])
+        self.rec.gate_round("final", rep)
+        self.rec.stage("final").update(verdict=rep["verdict"], counts=rep["counts"])
+        await asyncio.to_thread(readme.generate_system, self.ws)
+        _git_commit(self.ws, f"rea: system build complete ({rep['verdict']})")
+        return "pass" if rep["verdict"] == "PASS" else "fail"
+
+    async def _system_judge(self, sys_) -> None:
+        stage = "judge"
+        renders = [self.ws / "docs" / f"render-{n}.png" for n in ("front", "rear", "iso", "exploded")]
+        renders = [p for p in renders if p.exists()]
+        with self.rec.timed(stage):
+            inputs = self.inputs()
+            feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in sys_.fidelity.must_match)
+            reqs = "\n".join(f"- {r.id}: {r.text} -> {r.how_met}" for r in sys_.requirements) or "- (none)"
+            async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws, self.run_dir / "judge-system.jsonl",
+                                    effort=self.cfg.effort, label="judge") as sess:
+                text = _render("judge", **self.kw(n_inputs=len(inputs), features=feats, requirements=reqs)).split(
+                    "## Ground rules")[0]
+                text += ("\n\nThis product was built as separate modules; their own reports are in "
+                         "modules/<id>/rea/fidelity.json and modules/<id>/README.md. Judge the whole system: are all "
+                         "modules present, do they look like the photos together, is the power path complete?")
+                r = await sess.prompt(text, images=inputs + renders)
+            self.rec.agent_result(stage, r)
+            try:
+                self.rec.stage(stage)["score"] = json.loads((self.ws / "rea" / "fidelity.json").read_text()).get(
+                    "overall_score")
+            except Exception:  # noqa: BLE001
+                pass
 
     def _finish(self, status: str) -> dict:
         self.rec.flush(status=status, finished=time.strftime("%Y-%m-%dT%H:%M:%S"))

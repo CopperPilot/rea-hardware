@@ -211,3 +211,39 @@ def bend(solid: Manifold, radius: float, axis: str = "x", center: float = 0.0, z
         return (nu, y, nz) if axis == "x" else (x, nu, nz)
 
     return s.warp(warp)
+
+
+def text(s: str, size: float, at=(0.0, 0.0, 0.0), depth: float = 0.4, font: str = "DejaVu Sans",
+         halign: str = "center") -> Manifold:
+    """Extruded text (keycap legends, panel labels). ``size`` is the cap height in mm; the text sits on the XY
+    plane at ``at`` (centre of the line when halign='center') and extrudes +Z by ``depth``. Union it onto a
+    surface to emboss, subtract it to engrave."""
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextPath
+
+    if not s.strip():
+        return Manifold()
+    tp = TextPath((0, 0), s, size=size * 1.4, prop=FontProperties(family=font))
+    polys = [np.asarray(p, float) for p in tp.to_polygons() if len(p) >= 3]
+    if not polys:
+        return Manifold()
+    from manifold3d import FillRule
+
+    cs = CrossSection([p[:-1] if np.allclose(p[0], p[-1]) else p for p in polys], FillRule.EvenOdd)
+    xmin, ymin, xmax, ymax = cs.bounds()
+    dx = -(xmin + xmax) / 2 if halign == "center" else -xmin
+    dy = -(ymin + ymax) / 2
+    solid = Manifold.extrude(cs.translate((dx, dy)), depth)
+    return solid.translate(tuple(at))
+
+
+def keycap(w_u: float = 1.0, legend: str = "", at=(0.0, 0.0, 0.0), unit: float = 18.0, height: float = 3.0,
+           gap: float = 1.0, legend_size: float = 3.2, r: float = 1.2) -> Manifold:
+    """A low-profile keycap of width ``w_u`` key units (1u = ``unit`` mm pitch) with an embossed legend on top,
+    centred at ``at`` (x, y = key centre, z = bottom of the cap)."""
+    cx, cy, z = at
+    w, h = w_u * unit - gap, unit - gap
+    cap = slot(cx, cy, w, h, depth=height, r=r, z0=z)
+    if legend:
+        cap = cap + text(legend, legend_size, at=(cx, cy, z + height), depth=0.3)
+    return cap
