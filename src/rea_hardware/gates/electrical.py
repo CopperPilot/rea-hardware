@@ -60,7 +60,7 @@ def per_board(ctx: Context, res: GateResult, fn) -> None:
         raise Skip("no board could be checked")
 
 
-def _out(ctx: Context, name: str, bid: str) -> "Path":  # noqa: F821
+def _out(ctx: Context, name: str, bid: str) -> Path:  # noqa: F821
     return ctx.build / (f"{name}.json" if bid == "main" else f"{name}-{bid}.json")
 
 

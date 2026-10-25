@@ -39,6 +39,9 @@ class Feature(_M):
     implement: Literal["pcb", "case", "purchased", "pcb+case", "none"] = "case"
     source: Literal["photo", "prompt", "default", "research"] = "photo"
     confidence: Literal["high", "medium", "low"] = "medium"
+    # "open": only visible in the use pose of an articulated product (a laptop's keyboard and screen). The
+    # closed-pose ray test skips it; the judge checks it on the open-pose renders.
+    pose: Literal["closed", "open"] = "closed"
     notes: str = ""
 
 
@@ -195,6 +198,24 @@ class AssemblyStep(_M):
     note: str = ""
 
 
+class Articulation(_M):
+    """A hinged group of parts (laptop lid, flip cover, folding stand). Every part is modelled CLOSED (that is the
+    pose the envelope, collision and opening gates check); renders and the build film show the use pose."""
+    id: str
+    parts: list[str]  # scene ids that move together: enclosure part ids, purchased ids, "pcba:<id>"
+    pivot_mm: list[float]  # any point on the hinge axis, world frame
+    axis: list[float]  # hinge axis direction; positive open_deg rotates by the right-hand rule about it
+    open_deg: float  # use pose, e.g. 110 for a laptop lid
+    note: str = ""
+
+
+class View(_M):
+    """How a person looks at the product. Defaults suit things held upright facing you (front face +Z, Y up).
+    A laptop lying on a desk with its keyboard facing +Z and its hinge at +Y uses up [0,0,1], front [0,-1,0]."""
+    up: list[float] = Field(default_factory=lambda: [0.0, 1.0, 0.0])
+    front: list[float] = Field(default_factory=lambda: [0.0, 0.0, 1.0])  # camera side for the front view
+
+
 class Requirement(_M):
     """An explicit ask from the user's prompt. These outrank part availability and convenience."""
     id: str
@@ -224,6 +245,8 @@ class Spec(_M):
     enclosure: Enclosure
     assembly: list[AssemblyStep]
     requirements: list[Requirement] = Field(default_factory=list)
+    articulations: list[Articulation] = Field(default_factory=list)
+    view: View = Field(default_factory=View)
     decisions: list[Decision] = Field(default_factory=list)
 
     def part_ids(self) -> set[str]:
@@ -281,6 +304,18 @@ def semantic_problems(spec: Spec) -> list[str]:
                 problems.append(f"assembly step {step.part}: may_touch '{t}' unknown")
         if abs(sum(c * c for c in step.direction)) < 1e-9:
             problems.append(f"assembly step {step.part}: zero direction")
+    for a in spec.articulations:
+        for pid in a.parts:
+            if pid not in ids:
+                problems.append(f"articulation {a.id}: part '{pid}' is not pcba/enclosure/purchased")
+        if len(a.pivot_mm) != 3 or len(a.axis) != 3 or sum(c * c for c in a.axis) < 1e-9:
+            problems.append(f"articulation {a.id}: pivot_mm and axis must be 3-vectors, axis non-zero")
+        if not 0 < abs(a.open_deg) <= 270:
+            problems.append(f"articulation {a.id}: open_deg must be within (0, 270]")
+    up, front = spec.view.up, spec.view.front
+    dot = sum(a * b for a, b in zip(up, front, strict=False))
+    if len(up) != 3 or len(front) != 3 or not any(up) or not any(front) or abs(dot) > 1e-6:
+        problems.append("view.up and view.front must be non-zero, perpendicular 3-vectors")
     missing = ids - seen
     if missing:
         problems.append(f"parts never assembled: {sorted(missing)}")

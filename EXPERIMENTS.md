@@ -13,7 +13,7 @@ the pipeline does not overfit one of them.
 | smart-band | i1–i6 | i5 (v6) | all pass | 7/10 | 106 min (best 56, i1 at 8 under the lenient judge) | wrist curvature; continuous strap through the pod |
 | rugged-smartwatch | i1–i3 | i1 (v6); i3 (v8) running | all pass | 7/10 | 59 min | crown encoder coupling; captive band channel; display now 1.92" in i3 |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; **i3 (v11 system build) running** | - | - | i2 judge 5/10 | - | i1/i2: CM5 on wrong connector, keyboard/mouse electronics wrong, no power path (fixed structurally in v11) |
-| thin-laptop | i1 (v9 -> resumed on v10) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis |
+| thin-laptop | i1 (v9 -> v10) stopped at judge 3/10; i2 (v12) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
 **Targets:**
 
@@ -394,3 +394,30 @@ hierarchical net names (`/+5V`), so power nets on every board so far defaulted t
 | Net-class patterns match `/+5V`-style names | rea bug found by the review |
 
 Desktop i1/i2 were stopped (superseded). **Desktop i3 runs on v11 as a system build.**
+
+## 2026-10-25 - v12: hinged products (articulations) and a product view frame
+
+**Laptop i1 (v10)** passed every deterministic gate on all three boards. The judge gave it 3/10 (form 3), and
+the renders explain why: the product is a closed 297.5 x 206.4 x 12.7 mm slab. The display lies face-up over
+the keyboard and trackpad, and the camera treats Y as up, so the laptop stands on edge like a tablet. Scope had
+listed the hinge as "static mating clamshell frames" in `out_of_scope`. Nothing in the spec could express a lid
+that opens, so the judge's 13 mechanical findings had no fix the locked spec allowed.
+
+The same judge also found floating control pins on the battery charger (BQ25895) and the audio amplifier
+(PAM8403). This run started before v11, so the per-board design review that catches this class never ran on
+these boards.
+
+| v12 change | Why |
+|---|---|
+| `spec.articulations` (parts, `pivot_mm`, `axis`, `open_deg`). Parts are modelled **closed**, so envelope, collisions and openings are checked in the pose they ship in | laptops, flip covers, folding stands |
+| The `mech.assembly` / `integration.assembly` gates **swing each hinge** in 24 steps from closed to `open_deg`. They report anything it runs into; closed-pose contacts may persist but not deepen, which also catches a wrong axis sign | the hinge must work, not just render |
+| Renders (front/rear/iso) and the film's finale show the **use pose**. The film assembles closed, then opens the lid, then orbits | a laptop must look like a laptop |
+| `spec.view` (`up`, `front`) sets the camera basis. The default (front +Z, up +Y) suits upright devices; a laptop on a desk uses up +Z, front -Y | the laptop was rendered standing on edge |
+| `Feature.pose: open` marks features exposed only when open (screen, keyboard, trackpad). The ray test skips them and the judge checks them on the open renders; using `open` without an articulation is an error | the closed-pose ray test cannot see them |
+| Scope rule: never put the hinge, the open pose or what it reveals out of scope. Mechanical rule: hinge clearance and the laptop part split. The judge is told renders are open | root cause was in scope |
+
+Check: the i1 workspace with an articulation and view added by hand (`/tmp/lapv12`) renders as an open laptop:
+lid at 110 deg, keyboard deck and trackpad up. The swing passes, and a wrong axis sign fails (unit test). New
+tests: `test_hinge_swing_checked_both_ways` and `test_spec_view_and_articulation_validation`; 23 pass.
+
+**Laptop i1 stopped; i2 runs on v12 from scratch.** It needs a new scope; the i1 spec is locked without a hinge.

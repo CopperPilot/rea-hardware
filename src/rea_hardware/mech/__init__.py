@@ -232,6 +232,71 @@ def sweep_assembly(parts: dict[str, ScenePart], spec: Spec, step_mm: float = SWE
     return hits
 
 
+def articulation_transform(art, deg: float) -> np.ndarray:
+    """Rotation of an articulated group about its hinge axis by ``deg`` (0 = closed, art.open_deg = use pose)."""
+    return trimesh.transformations.rotation_matrix(math.radians(deg), np.asarray(art.axis, float),
+                                                   np.asarray(art.pivot_mm, float))
+
+
+def posed(parts: dict[str, ScenePart], spec: Spec, fraction: float = 1.0) -> dict[str, ScenePart]:
+    """The scene with every articulation opened by ``fraction`` of its open angle (1.0 = use pose)."""
+    out = dict(parts)
+    for art in spec.articulations:
+        tf = articulation_transform(art, art.open_deg * fraction)
+        for pid in art.parts:
+            if pid in out:
+                p = out[pid]
+                m = p.mesh.copy()
+                m.apply_transform(tf)
+                out[pid] = ScenePart(p.id, p.kind, m, p.role, p.color, p.proxy)
+    return out
+
+
+@dataclass
+class SwingHit:
+    articulation: str
+    part: str
+    obstacle: str
+    angle_deg: float
+    depth_mm: float
+
+
+def sweep_articulations(parts: dict[str, ScenePart], spec: Spec, steps: int = 24) -> list[SwingHit]:
+    """Swing each hinged group from closed to its open angle; report anything it runs into on the way.
+    Contacts that already exist closed (hinge barrels, a lid resting on bumpers) may persist but not deepen."""
+    hits: list[SwingHit] = []
+    for art in spec.articulations:
+        moving = [pid for pid in art.parts if pid in parts]
+        static = trimesh.collision.CollisionManager()
+        n_static = 0
+        for pid, p in parts.items():
+            if pid not in art.parts:
+                static.add_object(pid, p.mesh)
+                n_static += 1
+        if not moving or not n_static:
+            continue
+        base: dict[tuple[str, str], float] = {}
+        for pid in moving:
+            hit, data = static.in_collision_single(parts[pid].mesh, return_data=True)
+            for c in data if hit else []:
+                key = (pid, next(iter(c.names - {"__external"}), ""))
+                base[key] = max(base.get(key, 0.0), float(c.depth))
+        seen: set[tuple[str, str]] = set()
+        for k in range(1, steps + 1):
+            ang = art.open_deg * k / steps
+            tf = articulation_transform(art, ang)
+            for pid in moving:
+                hit, data = static.in_collision_single(parts[pid].mesh, transform=tf, return_data=True)
+                for c in data if hit else []:
+                    other = next(iter(c.names - {"__external"}), "")
+                    key = (pid, other)
+                    if key in seen or float(c.depth) <= base.get(key, -1.0) + SEAT_TOUCH_DEPTH_MM:
+                        continue
+                    seen.add(key)
+                    hits.append(SwingHit(art.id, pid, other, round(ang, 1), round(float(c.depth), 2)))
+    return hits
+
+
 def self_test(mesh: trimesh.Trimesh) -> str | None:
     """Prove the collision engine can fail on this geometry: an overlapping copy must collide and a
     copy moved clear by 0.5 mm must measure ~0.5 mm. Returns an error string or None."""
@@ -250,6 +315,8 @@ def self_test(mesh: trimesh.Trimesh) -> str | None:
 
 def opening_blocked(parts: dict[str, ScenePart], spec: Spec, feature) -> bool | None:
     """Ray test: is the feature's center covered by a shell part? None if not testable."""
+    if getattr(feature, "pose", "closed") == "open":
+        return None  # only exposed in the use pose; judged on the open-pose renders
     if feature.center_mm is None or feature.view not in ("front", "rear", "top", "bottom", "left", "right"):
         return None
     # Anything solid that is not the feature itself can block it (a strap lug over a port counts).

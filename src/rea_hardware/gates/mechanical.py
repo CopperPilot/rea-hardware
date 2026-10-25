@@ -79,6 +79,11 @@ def openings_gate(ctx: Context, res: GateResult) -> None:
             res.error(f"feature {f.id} ({f.name}, {f.view} view at {f.center_mm}) is covered by shell material",
                       f.id, "cut the opening in the shell, or fix envelope.front_origin_world_mm / center_mm")
     res.metrics["features_tested"] = tested
+    open_only = [f.id for f in spec.fidelity.must_match if f.pose == "open"]
+    if open_only:
+        res.info(f"use-pose features left to the judge's open renders: {open_only}")
+        if not spec.articulations:
+            res.error(f"features {open_only} are marked pose: open but the spec has no articulations")
     if tested == 0:
         res.warn("no feature openings could be tested (add center_mm to must_match features)")
 
@@ -127,6 +132,15 @@ def _assembly(ctx: Context, res: GateResult, require_pcba: bool) -> None:
         report["sweeps"].append(h.__dict__)
         res.error(f"path: {h.part} hits already-installed {h.obstacle} {h.offset_mm} mm before seating",
                   h.part, "change the assembly order, the insertion direction, or the geometry")
+    # 4. Hinged groups swing from closed to their use pose without running into anything.
+    report["swings"] = []
+    for h in mech.sweep_articulations(parts, spec):
+        report["swings"].append(h.__dict__)
+        res.error(f"hinge: {h.part} ({h.articulation}) hits {h.obstacle} at {h.angle_deg} deg "
+                  f"(depth {h.depth_mm} mm)", h.part,
+                  "check the hinge pivot/axis sign, add clearance at the hinge, or reduce open_deg")
+    if spec.articulations:
+        res.metrics["articulations"] = len(spec.articulations)
     out = ctx.build / f"assembly-{'final' if require_pcba else 'draft'}.json"
     out.write_text(json.dumps(report, indent=1, default=float))
     res.evidence.append(str(out.relative_to(ctx.workspace)))

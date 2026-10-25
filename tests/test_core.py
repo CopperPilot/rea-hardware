@@ -5,9 +5,11 @@ from __future__ import annotations
 import copy
 from importlib import resources
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import trimesh
 import yaml
 
 from rea_hardware import cad, mech, sexpr
@@ -179,3 +181,35 @@ def test_cad_text_and_keycap_are_watertight():
     assert cad.to_trimesh(cad.text("8@B", 3.0)).is_watertight
     row = cad.union(*[cad.keycap(1, c, at=(i * 18, 0, 0)) for i, c in enumerate("QWERTY")])
     assert cad.to_trimesh(row).is_watertight
+
+
+def _clamshell(axis):
+    """Base slab plus a lid lying on it, hinged along the rear (+Y) top edge."""
+    base = trimesh.creation.box(extents=[100, 60, 8])
+    base.apply_translation([50, 30, 4])
+    lid = trimesh.creation.box(extents=[100, 60, 4])
+    lid.apply_translation([50, 30, 10.2])  # 0.2 mm above the base
+    parts = {"base": mech.ScenePart("base", "enclosure", base, "shell"),
+             "lid": mech.ScenePart("lid", "enclosure", lid, "shell")}
+    spec = SimpleNamespace(articulations=[SimpleNamespace(id="lid", parts=["lid"], pivot_mm=[0, 60, 8.2],
+                                                          axis=axis, open_deg=110)])
+    return parts, spec
+
+
+def test_hinge_swing_checked_both_ways():
+    parts, spec = _clamshell([-1, 0, 0])  # lid lifts up away from the base
+    assert mech.sweep_articulations(parts, spec) == []
+    lo, hi = mech.posed(parts, spec)["lid"].mesh.bounds
+    assert hi[2] > 60  # opened: the lid now stands well above the base
+    parts, spec = _clamshell([1, 0, 0])  # wrong sign: the lid swings down into the base
+    hits = mech.sweep_articulations(parts, spec)
+    assert hits and hits[0].obstacle == "base" and hits[0].angle_deg < 20
+
+
+def test_spec_view_and_articulation_validation():
+    data = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    data["view"] = {"up": [0, 0, 1], "front": [0, 0, 1]}
+    data["articulations"] = [{"id": "lid", "parts": ["nope"], "pivot_mm": [0, 0, 0], "axis": [1, 0, 0],
+                              "open_deg": 110}]
+    probs = " ".join(semantic_problems(Spec.model_validate(data)))
+    assert "perpendicular" in probs and "articulation lid: part 'nope'" in probs

@@ -76,6 +76,16 @@ carries). Every module must be fed by the power tree. A laptop or a handheld is 
    **assembly order** with each part's insertion direction (world frame: X right, Y up, Z out of the
    board's front face; board occupies X 0..W, Y -H..0, Z 0..t), `travel_mm`, and `may_touch`.
    The order must be physically possible: things that sit under a shell go in before the shell.
+8b. **Hinged products** (laptop lid, flip cover, folding stand, clamshell): model every part CLOSED (the
+   envelope, collision and opening gates check that pose) and declare each moving group in `articulations`
+   (`parts` that move together, `pivot_mm` on the hinge axis and `axis` in the world frame, `open_deg` of the
+   use pose, e.g. 110 for a laptop lid; positive opens by the right-hand rule - the `mech.assembly` gate swings
+   it and reports anything it hits, which also catches a wrong sign). Renders and the build film show the use
+   pose, so never list the hinge, the open pose or what it reveals as out of scope. Features that are only
+   visible open (a laptop's screen, keyboard, trackpad) set `pose: open` (the judge checks them on the open
+   renders); edge ports stay `closed`. Set `view` to how a person looks at the product: a device held upright
+   keeps the default (front +Z, up +Y); a laptop lying on a desk with the keyboard facing +Z and the hinge at
+   +Y uses `view: {up: [0,0,1], front: [0,-1,0]}`.
 9. Record defaults you chose for anything ambiguous in `decisions` (nobody will answer questions).
 
 Then run `$rhw gates . --stage scope` and fix until it passes. Do not read rea_hardware's source code;

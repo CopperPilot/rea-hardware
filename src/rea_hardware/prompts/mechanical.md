@@ -31,6 +31,10 @@ Requirements:
   enclosed internal cavities, internal corner radii >= 1 mm.
 - Keyboards: one keycap per key in the real layout with its legend (`cad.keycap(width_u, legend, at=...)`),
   matching the purchased keycap set in the spec.
+- Hinged products (`articulations` in the spec): build every part closed; leave hinge clearance (round the
+  lid's hinge edge or add a gap) so the swing to `open_deg` clears the base - the gate swings it in steps.
+  A laptop: the base (bottom shell + top deck with keyboard well and trackpad window) lies flat, keyboard up;
+  the lid (back cover + display bezel, display panel and webcam inside) lies closed on top, screen facing down.
 - Orientation sanity: the front of the product faces +Z. A wrist strap wraps *behind* the body (towards -Z)
   around the wrist, joining the body's two ends along its long axis; it must not cover any port or opening.
 

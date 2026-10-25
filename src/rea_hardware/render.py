@@ -182,11 +182,35 @@ class Stage:
             opacity = 0.55 if p.role == "window" else (0.35 if p.role == "strap" else 1.0)
             self.actors[pid] = [self._add(p.mesh, color, opacity)]
         self.parts = parts
+        up = np.asarray(spec.view.up, float)
+        fr = np.asarray(spec.view.front, float)
+        self.up, self.front = up / np.linalg.norm(up), fr / np.linalg.norm(fr)
+        self.right = np.cross(self.up, self.front)
+        self._fit(parts)
+        self.plotter.add_light(pv.Light(position=(1, 1, 2), light_type="camera light", intensity=0.35))
+
+    def _fit(self, parts) -> None:
         lo = np.min([p.mesh.bounds[0] for p in parts.values()], axis=0)
         hi = np.max([p.mesh.bounds[1] for p in parts.values()], axis=0)
         self.center = (lo + hi) / 2
         self.radius = float(np.linalg.norm(hi - lo)) / 2
-        self.plotter.add_light(pv.Light(position=(1, 1, 2), light_type="camera light", intensity=0.35))
+
+    def pose(self, fraction: float, refit: bool = True) -> None:
+        """Open every articulation by ``fraction`` of its open angle (0 = closed as modelled, 1 = use pose)."""
+        for art in self.spec.articulations:
+            tf = mech.articulation_transform(art, art.open_deg * fraction)
+            for pid in art.parts:
+                for a in self.actors.get(pid, []):
+                    a.user_matrix = tf
+        if refit and self.spec.articulations:
+            self._fit(mech.posed(self.parts, self.spec, fraction))
+
+    def _eye(self, c, d: float, azimuth_deg: float, elevation_deg: float):
+        az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
+        # Azimuth 0 = looking at the front (spec.view.front side) with spec.view.up up.
+        off = math.sin(az) * math.cos(el) * self.right + math.sin(el) * self.up + math.cos(az) * math.cos(el) * self.front
+        self.plotter.camera_position = [tuple(c + d * off), tuple(c), tuple(self.up)]
+        self.plotter.camera.view_angle = 30
 
     def _add(self, mesh: trimesh.Trimesh, color, opacity: float = 1.0):
         pm = self.pv.wrap(mesh).compute_normals(feature_angle=35, split_vertices=True, auto_orient_normals=False)
@@ -201,22 +225,13 @@ class Stage:
     def camera(self, azimuth_deg: float, elevation_deg: float, distance_scale: float = 2.6, look=None) -> None:
         c = self.center if look is None else np.asarray(look)
         # distance_scale 1.0 frames the whole assembly's bounding sphere in the 30 degree view.
-        d = self.radius / math.tan(math.radians(15)) * distance_scale
-        az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
-        # Azimuth 0 = looking at the front (+Z side) with Y up.
-        pos = c + d * np.array([math.sin(az) * math.cos(el), math.sin(el), math.cos(az) * math.cos(el)])
-        self.plotter.camera_position = [tuple(pos), tuple(c), (0, 1, 0)]
-        self.plotter.camera.view_angle = 30
+        self._eye(c, self.radius / math.tan(math.radians(15)) * distance_scale, azimuth_deg, elevation_deg)
 
     def frame(self, lo, hi, azimuth_deg: float, elevation_deg: float, margin: float = 1.15) -> None:
         lo, hi = np.asarray(lo, float), np.asarray(hi, float)
         c = (lo + hi) / 2
         r = max(float(np.linalg.norm(hi - lo)) / 2, 5.0)
-        d = r / math.tan(math.radians(15)) * margin
-        az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
-        pos = c + d * np.array([math.sin(az) * math.cos(el), math.sin(el), math.cos(az) * math.cos(el)])
-        self.plotter.camera_position = [tuple(pos), tuple(c), (0, 1, 0)]
-        self.plotter.camera.view_angle = 30
+        self._eye(c, r / math.tan(math.radians(15)) * margin, azimuth_deg, elevation_deg)
 
     def add_meshes(self, meshes: list, visible: bool = False) -> list:
         acts = [self._add(m, c) for m, c in meshes]
@@ -246,6 +261,7 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
     st = Stage(workspace, spec, build, size=(1200, 1200))
     paths = []
     straps = [pid for pid, p in st.parts.items() if p.role == "strap"]
+    st.pose(1.0)  # hinged products are shown in their use pose (lid open)
     for name, az, el in (("front", 0, 0), ("rear", 180, 0), ("iso", 35, 25)):
         # The rear view shows the product's back face (sensor windows, screws): a wrist strap loop would sit in
         # front of it from a distant camera although on a wrist the back faces the wrist inside the loop.
@@ -257,6 +273,7 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
         paths.append(p)
     for pid in straps:
         st.place(pid, visible=True)
+    st.pose(0.0)
     # Exploded view along each part's insertion direction.
     for i, step in enumerate(spec.assembly):
         d = np.asarray(step.direction, float)
@@ -404,8 +421,20 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
             installed.append(step.part)
             frames(int(hold_s * fps))
 
-        # ---- 3. finished product
+        # ---- 3. finished product (hinged products open into their use pose first)
         title("assembled - every part collision-checked seated and along its insertion path")
+        if spec.articulations:
+            st.pose(1.0)
+            open_center, open_radius = st.center, st.radius
+            st.pose(0.0, refit=False)
+            st.center, st.radius = open_center, open_radius
+            title("opening - the hinge swing is collision-checked from closed to the use pose")
+            n = int(1.6 * fps)
+            for k in range(n + 1):
+                st.pose(_ease(k / n), refit=False)
+                st.camera(30, 22, 1.2)
+                writer.append_data(st.snap())
+            title("assembled - every part collision-checked seated and along its insertion path")
         n = int(orbit_s * fps)
         for k in range(n):
             st.camera(30 + 360.0 * k / n, 18 + 8 * math.sin(2 * math.pi * k / n), 1.2)
@@ -446,6 +475,7 @@ class SystemStage(Stage):
         self.plotter.set_background(BG)
         self.plotter.enable_anti_aliasing("ssaa")
         self.actors: dict[str, list] = {}
+        self.up, self.front, self.right = np.array([0.0, 1, 0]), np.array([0.0, 0, 1]), np.array([1.0, 0, 0])
         self.bounds: dict[str, tuple] = {}
         self.parts = {}
         for m in sys_.modules:

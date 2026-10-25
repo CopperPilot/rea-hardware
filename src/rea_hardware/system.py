@@ -22,7 +22,7 @@ import trimesh
 import yaml
 from pydantic import Field, ValidationError
 
-from .spec import Decision, Fidelity, Product, Requirement, _M
+from .spec import _M, Decision, Fidelity, Product, Requirement
 
 SYSTEM_PATH = Path("rea/system.yaml")
 

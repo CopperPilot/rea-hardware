@@ -29,7 +29,7 @@ from .scaffold import create_kicad_project, init_workspace
 from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
-PIPELINE_VERSION = "v11"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v12"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -333,11 +333,11 @@ class Pipeline:
     def _board_kw(self, spec, bid: str) -> dict:
         if bid == "main":
             path = f"hardware/{spec.product.slug}"
-            bs, layers, what = spec.board, spec.fab.layers, "the main board"
+            layers, what = spec.fab.layers, "the main board"
         else:
             sb = next(b for b in spec.sub_boards if b.id == bid)
             path = f"hardware/{bid}/{spec.product.slug}-{bid}"
-            bs, layers, what = sb, sb.layers or spec.fab.layers, f"the `{bid}` board ({sb.name or bid})"
+            layers, what = sb.layers or spec.fab.layers, f"the `{bid}` board ({sb.name or bid})"
         others = [b for b, _, _ in spec.boards() if b != bid]
         scope_note = ""
         if others:
