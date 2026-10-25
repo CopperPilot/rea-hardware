@@ -284,7 +284,21 @@ def validate_file(workspace: str | Path) -> tuple[Spec | None, list[str]]:
 
 
 def json_schema() -> dict:
-    return Spec.model_json_schema()
+    """JSON schema with every $ref inlined and no `$`-prefixed keys. Some hosted agents fail on turns whose
+    tool output contains raw `$defs`/`$ref` JSON-Schema text, so this is the only form rea ever emits."""
+    raw = Spec.model_json_schema()
+    defs = raw.get("$defs", {})
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return walk(defs[node["$ref"].split("/")[-1]])
+            return {k: walk(v) for k, v in node.items() if not k.startswith("$")}
+        if isinstance(node, list):
+            return [walk(x) for x in node]
+        return node
+
+    return walk(raw)
 
 
 def field_reference() -> str:

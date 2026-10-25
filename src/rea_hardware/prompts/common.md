@@ -4,6 +4,9 @@
   is the only acceptable evidence. Never report something as done or verified without a passing gate.
 - Part lookup (live JLCPCB/LCSC catalog, sorted by stock): `$rhw parts search "<value> <package>"` and
   `$rhw parts check C12345`. Never type an LCSC number from memory.
+- For the spec format use the worked example and `$rhw spec-schema` (a plain field list). Do not print
+  rea_hardware's JSON schema in any form (CLI or Python): JSON-schema text in a tool result can crash the
+  hosted session.
 - Footprint facts in one call (courtyard, pads, real 3D height above/below board):
   `$rhw footprint <Lib:Name> [<Lib:Name> ...]`. Do not build throwaway boards to measure parts.
 - Never loosen design rules, silence DRC/ERC checks, edit `tests/`, `rea/tests.lock.json`, `fab/*.yaml`,
