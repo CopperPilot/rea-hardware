@@ -37,6 +37,12 @@ def build_package(workspace: Path, profile: str = "jlcpcb") -> dict:
     main = logs.get("main", {})
     if len(logs) > 1:
         main = {**main, "boards": {k: v.get("files") for k, v in logs.items()}}
+    try:
+        from .mechfab import build_mech_package
+
+        main["mech"] = build_mech_package(workspace, spec)
+    except Exception as exc:  # noqa: BLE001 - the PCB package is still valid without it
+        main["mech_error"] = f"{type(exc).__name__}: {exc}"[:300]
     return main
 
 

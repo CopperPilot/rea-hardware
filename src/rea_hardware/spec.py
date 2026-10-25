@@ -170,12 +170,17 @@ class EnclosurePart(_M):
     # Parts that extend beyond the product body (wrist straps, stands, lanyards) are excluded from the
     # envelope size check; everything else must fit the envelope.
     in_envelope: bool = True
+    # How this part is made (defaults to enclosure.process): fdm | sla | mjf | cnc | sheet_metal | injection
+    process: str | None = None
+    material: str | None = None  # e.g. "6061-T6 aluminium", "PETG", "silicone (cast)"
+    finish: str = ""  # e.g. "bead blast + anodise", "sanded"
+    qty: int = 1
     color: str = "#3b3f46"
     description: str = ""
 
 
 class Enclosure(_M):
-    process: Literal["fdm", "sla", "mjf", "cnc", "injection"] = "fdm"
+    process: Literal["fdm", "sla", "mjf", "cnc", "sheet_metal", "injection"] = "fdm"
     wall_mm: float = 1.6
     parts: list[EnclosurePart]
     clearance_floor_mm: float = 0.2

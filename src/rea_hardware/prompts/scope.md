@@ -52,7 +52,9 @@ PCB or case yourself.
 7. Purchased off-board parts (display module, battery, strap...): real MPN/URL, `dims_mm` and
    `position_mm` (world frame minimum corner when seated) **from a datasheet or listing**; cite it in
    `dims_source`.
-8. Enclosure parts (ids, files under `case/out/`, role shell|button|door|window|strap) and the
+8. Enclosure parts (ids, files under `case/out/`, role shell|button|door|window|strap, and how each is
+   made: `process` fdm|sla|mjf|cnc|sheet_metal, `material`, `finish`; e.g. an aluminium chassis is `cnc`
+   6061-T6 bead-blast + anodise, a strap is cast silicone or printed TPU) and the
    **assembly order** with each part's insertion direction (world frame: X right, Y up, Z out of the
    board's front face; board occupies X 0..W, Y -H..0, Z 0..t), `travel_mm`, and `may_touch`.
    The order must be physically possible: things that sit under a shell go in before the shell.

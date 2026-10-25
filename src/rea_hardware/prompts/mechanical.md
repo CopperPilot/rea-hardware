@@ -26,6 +26,9 @@ Requirements:
 - Do not add visible controls, openings or markings that the photos do not show (a button or LED cutout
   on a face the photo shows as plain is a fidelity error); put such controls where the product hides
   them (under a strap, on an edge, or use the IMU for taps). Curved products (wrist-worn) use `bend`.
+- Make every part manufacturable by its `process` (`mech.dfm` checks walls >= the process minimum - 0.8 mm
+  for FDM/MJF/CNC aluminium, 0.6 mm SLA - and the build/stock size). CNC parts need tool access: no fully
+  enclosed internal cavities, internal corner radii >= 1 mm.
 - Orientation sanity: the front of the product faces +Z. A wrist strap wraps *behind* the body (towards -Z)
   around the wrist, joining the body's two ends along its long axis; it must not cover any port or opening.
 

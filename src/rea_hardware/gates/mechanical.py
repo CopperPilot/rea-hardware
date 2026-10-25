@@ -142,3 +142,35 @@ def assembly_draft(ctx: Context, res: GateResult) -> None:
 @gate("integration.assembly", "integration", "Final assembly with the KiCad-exported PCBA: no collisions")
 def assembly_final(ctx: Context, res: GateResult) -> None:
     _assembly(ctx, res, require_pcba=True)
+
+
+@gate("mech.dfm", "mechanical", "Each enclosure part is manufacturable by its process (walls, build size)")
+def dfm_gate(ctx: Context, res: GateResult) -> None:
+    from .. import mechfab
+
+    spec = ctx.spec()
+    parts = _scene(ctx, res, require_pcba=False)
+    for ep in spec.enclosure.parts:
+        p = parts.get(ep.id)
+        if p is None:
+            continue
+        proc = mechfab.part_process(ep, spec.enclosure.process)
+        prof = mechfab.PROCESSES.get(proc)
+        if prof is None:
+            res.error(f"{ep.id}: unknown process '{proc}'", fix=f"one of {sorted(mechfab.PROCESSES)}")
+            continue
+        ext = sorted(float(x) for x in p.mesh.extents)
+        lim = sorted(prof["max_mm"])
+        if any(e > m for e, m in zip(ext, lim, strict=True)):
+            res.error(f"{ep.id}: {'x'.join(f'{e:.0f}' for e in ext)} mm exceeds {proc} build/stock size "
+                      f"{'x'.join(str(m) for m in lim)} mm", ep.file, "split the part or change process")
+        if ep.role in ("strap",) and proc in ("fdm", "sla", "mjf") and not ep.material:
+            res.warn(f"{ep.id}: printed strap without a flexible material (set material, e.g. TPU)")
+        t = mechfab.wall_thickness(p.mesh)
+        if len(t) < 20:
+            continue
+        p2 = float(np.percentile(t, 2))
+        res.metrics[ep.id] = {"process": proc, "wall_p2_mm": round(p2, 2), "wall_median_mm": round(float(np.median(t)), 2)}
+        if p2 + 1e-6 < prof["min_wall_mm"] * 0.9:
+            res.error(f"{ep.id}: thinnest walls ~{p2:.2f} mm (2nd percentile) are below the {proc} minimum "
+                      f"{prof['min_wall_mm']} mm", ep.file, f"thicken walls/ribs (source: {prof['source']})")
