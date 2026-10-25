@@ -255,6 +255,13 @@ def cmd_publish(a) -> int:
     return subprocess.run(cmd).returncode
 
 
+def cmd_showcase(a) -> int:
+    from .showcase import make
+
+    print(make(a.workspace, a.dest, a.title))
+    return 0
+
+
 def cmd_agents(a) -> int:
     from .acp import AGENTS
 
@@ -376,6 +383,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--allow-failing", action="store_true")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_publish)
+
+    s = sub.add_parser("showcase", help="package a finished run (prompt, inputs, renders, video, metrics) for docs")
+    s.add_argument("workspace")
+    s.add_argument("dest")
+    s.add_argument("--title")
+    s.set_defaults(fn=cmd_showcase)
 
     s = sub.add_parser("agents", help="list ACP agents")
     s.set_defaults(fn=cmd_agents)

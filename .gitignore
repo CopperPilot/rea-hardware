@@ -9,3 +9,6 @@ dist/
 runs/
 examples/smart-band/inputs/*
 !examples/smart-band/inputs/README.md
+
+examples/rugged-smartwatch/inputs/*
+!examples/rugged-smartwatch/inputs/README.md

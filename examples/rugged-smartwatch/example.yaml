@@ -1,0 +1,5 @@
+name: rugged-smartwatch
+description: Large rugged smartwatch (~49 mm case, flat sapphire-style display, crown + side button + action button, optical HR sensor) on a standard large-case band.
+# Third-party product photos are not committed; point images_dir at a local folder.
+images_dir: ~/Projects/rea-hardware-inputs/rugged-smartwatch
+brand_denylist: [apple, "apple watch", "watch ultra", "ocean band", "digital crown"]
