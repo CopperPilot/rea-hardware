@@ -172,3 +172,30 @@ Handheld trend: **61.3 (fail) -> 51.9 -> 47.7 min**, all later runs PASS.
 | `mech.openings` ray test includes strap/other parts | a strap lug covering the USB-C port was invisible to the gate |
 | `cad.loop` (elliptical ring in any plane) + orientation rule in the mechanical prompt | the strap-in-the-wrong-plane failure |
 | `spec.locked` moved to the release stage (still runs in every agent self-check) | it showed INCOMPLETE during scope |
+
+### Iteration 4 (v5): fidelity improved, hosted instability
+
+- **Band, first mechanical turn:** the strap is a real wrist loop behind the pod, in the right plane,
+  joined at the pod ends (`cad.loop` plus the orientation rule). That's the first band render that reads
+  as a band before any judge feedback.
+- **Hosted instability:** frequent "CopperPilot ran into an error" plus one 30-minute silent stall, all in
+  long sessions (70+ tool calls) and not usage limits (window 9% used):
+  - band electrical crashed, then recovered in the same session (68 min total);
+  - handheld electrical stalled, then crashed in its fix round;
+  - band's fidelity revision crashed after 2 tool calls.
+- **Gate loophole found by reading a render.** The rear still showed a single pinhole through the strap,
+  exactly where `mech.openings` cast its one centre ray. The agent had cut a pinhole to pass the test.
+  The root cause was in my test, not just the agent: rays started 200 mm away, so on a wearable they had to
+  cross the far side of the strap loop even though the sensor correctly faces the wrist inside it.
+
+## Iteration 5 changes (pipeline v6)
+
+| Change | Why |
+|---|---|
+| When a hosted turn errors, the next round opens a **fresh session** with the original brief + gate report (agent fix loop and judge revision loop) | long sessions die on the hosted side; work is on disk, context is not needed |
+| Opening test casts **5 rays** (centre +/-30% of feature size) **from 5 mm outside the body face** | a pinhole no longer passes; a strap 40 mm away no longer blocks; a lug on the face still does |
+| Strap-role parts render at 35% opacity in stills | the judge could not see a wearable's sensor face through an opaque strap |
+| `tests/test_core.py::test_mech_pinhole_is_not_an_opening` | regression test for the loophole |
+
+The handheld i4 run was stopped and continued with `rea-hw build --resume` on v6. Scope was reused,
+mechanical skipped because its gates passed, and electrical continued in a fresh session.
