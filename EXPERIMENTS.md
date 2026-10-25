@@ -12,7 +12,7 @@ the pipeline does not overfit one of them.
 | retro-handheld | i1–i6 | i6 (v7) | all pass at the time; **fails v20 `integration.rf`** (external-antenna ESP32 with no antenna) | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) and under v20 `integration.rf` (external-antenna ESP32, no antenna) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
 | rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18): judge 8/10 (best watch), every actuator passes (crown coaxial 0.01 mm, buttons contact when pressed), final FAIL on 5 review P0s (electrical regressed 1 -> 5)**; **i8 (v21) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
-| compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; i4 (v15) done: judge 8/10 (system and every module), FAIL under v20 (ports, actuators, reviews); **i5 (v20) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
+| compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; i4 (v15) done: judge 8/10, FAIL under v20 (ports, actuators, reviews); **i5 (v20): system and every module judged 8/10; keyboard PASSES every gate (the first full desktop module); computer and mouse FAIL only on open review P0s**; **i6 (v22) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
 | thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10** (form/features/requirements 8), final FAIL on 4 open review P0s (daughter boards); **i4 (v19) running** | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
 **Targets:**
@@ -765,3 +765,37 @@ a turn that changed nothing (validate returned its cached result in 1.8 s). Desk
 | Watch prompt: display about 1.9 in near edge to edge; mechanical: a bought band modelled as the real product | i7 shrank the display to 1.69 in; the band was a closed ring |
 
 **Watch i8 starts on v21.**
+
+## 2026-10-26 - desktop i5 (v20) result, and v22
+
+**Desktop i5** (v20): 3 modules in about 4 h, system plus modules about 4.3 h.
+- **The keyboard passes every gate** (27, including actuators per key, ports, RF and placement): the first desktop
+  module to do so. It lies flat on the desk with dark, legible legends. Its form is still a flat slab, where the
+  photos show a wedge.
+- Computer and mouse: judge 8/10. They fail only `review.design` (open P0s), and every geometric or physical gate
+  passes.
+- The v20 routing worked: the judge passed the computer, and it still got electrical-only revisions for its open
+  review P0s, though they did not close.
+- The integration agent diagnosed **rear-view mirroring** (scope placed rear ports with front-view x; connectors
+  55-115 mm from their openings). It wrote a blocker, the electrical agent moved the connectors, and ports passed.
+- The system judge (8/10) found the brightness **thumbwheel cannot turn**: a rectangular tab in a rectangular
+  slot. The actuator gate had passed it (coaxial, seated).
+- `system.cables`: the keyboard cable was routed through the computer (a router bug: it skipped the obstacle
+  whose margin contained the plug's desk point).
+
+**Laptop i4** (v19), still running:
+- Review P0s: main 6 -> 3 -> 6, usb_left 2 -> 5 -> 5.
+- Fix turns of 1.5-2 h with 170-220 tool calls died to an idle timeout, a hosted error and a service restart (1012).
+- Integration: 22-23 cable errors (the CM5 not seated, 62 mm from its sockets; cables 18-45 mm long for 97-225 mm
+  routes; routes through the deck and outside the case). The integration agent did not converge.
+
+| v22 change | Why |
+|---|---|
+| Review findings are sent **in batches of 3 per turn**, with the gates re-checked between batches | 2-hour turns die; short turns keep progress |
+| `spec.valid`: each placed port, button or switch must line up across the face with its front/rear feature; the message explains that rear-view x is mirrored. The scope prompt states the convention | rear ports placed mirrored, caught only 2 h later at integration |
+| **Rotating controls must turn**: the crown, dial or thumbwheel is spun a full turn (30 deg steps) against the case. It catches desktop i5's thumbwheel (hits the bezel 3.97 mm at 30 deg) and **watch i7's crown** (its ridges hit the blocky crown guard, 1.5 mm at 30 deg) | coaxial and seated is not "turns" |
+| The system cable router keeps the end modules as obstacles with zero margin (the plug sits just outside them) | a cable through the computer |
+| Electrical standing rules: a programming path, free strapping pins, an antenna path | the same review P0s on every watch run |
+| ACP close codes 1012/1001 and "socket closed" are transient (retry with backoff) | the service restart |
+
+**Desktop i6 starts on v22.**
