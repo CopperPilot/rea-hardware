@@ -231,3 +231,35 @@ heart rate."
 | "Do not invent visible features the photos do not show" (scope + mechanical) | the band judge kept penalising an exposed button and LED cutout |
 | `cad.bend(solid, radius)` curves a body to a wrist/arm | "boxy puck instead of wrist-curved module", band i2–i5 |
 | `rea-hw showcase` packages a run (prompt, inputs, comparisons, renders, video + GIF, metrics) | PR documentation |
+
+## Iteration 6 results (pipeline v7: explicit requirements)
+
+### retro-handheld i6 (v7)
+**All gates pass, 56 min, fidelity 8/10** (form 8, features 9, **requirements 9**). The judge verified all
+three asks (photo form factor; an MCU sized for 2D games, 240 MHz with 520 KB SRAM; USB-C charging) with
+reasons. That's the fifth clean handheld PASS in a row.
+
+### rugged-smartwatch i2 (v7): requirements visible, so the next failure mode is visible
+The v7 scope turned each ask into a traced requirement, and the design changed accordingly:
+- **Crown:** a "rotary encoder crown" instead of a push switch.
+- **Heart rate:** a MAX30102 PPG sensor instead of an IR proximity sensor.
+- **Bands:** slide-in lug channels with band and lug dimensions.
+- **Display:** a 1.83" module (i1 had 1.69").
+
+All deterministic gates passed: ERC, DRC with parity, sourcing, collisions and integration. **The v7
+judge then failed it (5/10, requirements 5)** on problems no deterministic gate could see:
+- **Band (not met):** the lug cuts are open steps with no captive channel, so a standard band can't lock in.
+- **Crown (partial):** the chosen "encoder" (SH-7070TB) is a top-adjust rotary coding switch mounted flat
+  on the PCB. It isn't coupled to the side crown. Wrong part for the job.
+- **Display (partial):** 1.83" vs ~1.9", leaving a ~6.5 mm bezel.
+
+In v7 the fidelity loop could only talk to the mechanical agent, and the spec lock correctly forbids it
+from changing parts, so two of these could never be fixed. The run was stopped during that loop.
+
+## Iteration 7 changes (pipeline v8)
+
+| Change | Why |
+|---|---|
+| Every judge verdict names its owner: `mechanical`, `electrical` or `scope` | the v7 loop sent part-level problems to the enclosure agent |
+| Scope-owned findings go to a re-scope agent that amends `rea/spec.yaml` (parts, purchased modules, placement); the orchestrator re-locks the spec and commits it; electrical and mechanical then fix **in parallel** against the amended spec, followed by integration, fab, re-render, re-judge | closes the loop from "the reviewer says the part is wrong" to a new part on the board |
+| JSON schema is always flattened (no `$defs`/`$ref`); prompts forbid printing it | band i6 hit the hosted crash by printing the schema through Python |
