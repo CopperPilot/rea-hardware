@@ -13,7 +13,7 @@ the pipeline does not overfit one of them.
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
 | rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; **i4 (v15) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
-| thin-laptop | i1 (v9 -> v10) stopped at judge 3/10; i2 (v12) stopped in scope; i3 (v13) running | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
+| thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10** (form/features/requirements 8), final FAIL on 4 open review P0s (daughter boards); **i4 (v19) running** | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
 **Targets:**
 
@@ -639,3 +639,37 @@ the part's class relative to its board (top / side / rotary horizontal / rotary 
 - parts not in the table still rely on the declared axis plus the cutaway and the judge.
 
 Test `test_known_switch_actuation_overrides_the_declared_axis`; 40 tests in total. **Watch i7 starts on v18.**
+
+## 2026-10-25 - laptop i3 (v13) and v19: cables inside the case, ports reach their connectors
+
+**Laptop i3:**
+- judge **8/10** (from 3/10 in i1);
+- the lid opens on bought torque hinges; 7 cables are drawn connector to connector; the build is inside-out;
+- 2x USB-C left and the jack right, with close-ups; the keyboard-module legends are readable;
+- final FAIL on 4 open review P0s on the daughter boards (v13 had one review round and no revision routing);
+- the main board's final review crashed on a hosted error (old review code was already loaded). It was re-run
+  after the build with the fixed code; see below.
+
+Judge findings the gates missed:
+- the webcam FPC runs along the *outside* of the lid bezel;
+- the keyboard module hides the boards in the overhead inside render.
+
+**Desktop i4 computer module (v15):**
+- judge 8/10 (requirements 9);
+- its rear USB-C ports and front SD socket have openings, but the connectors are **136-167 mm behind them**
+  (the board is at mid-depth). No plug could mate, and the system cables plug into nothing. Nothing checked it.
+
+| v19 change | Why |
+|---|---|
+| `integration.cables`: route points must be inside the product (blocked both ways along >= 2 axes, by shells or bought parts). On laptop i3 it flags only the webcam FPC (49 of 211 points outside) and the 12-vs-24-pin socket; all internal cables pass | cable on the outside of the bezel |
+| **`integration.ports`**: every port feature's connector (KiCad 3D model by refdes) must be within 4 mm of the opening. Desktop i4 fails all 4; the laptop, handheld and band pass | a plug must be able to mate, the same as a button must reach its switch |
+| `render-inside-under`: the inside view from below too; the judge gets it | the keyboard module hid the boards |
+| Scope rule: a port's connector sits right behind its opening (board at that wall, or a daughter board there) | |
+
+Hosted review crashes today: `arch.review` errored on 3 of about 10 boards (watch i4, laptop i3 main, desktop i4
+computer), all large boards after 16-28 min. Reported to the copper-pilot fix thread (300 s silence cap?).
+rea retries once and records ERROR, not a clean FAIL.
+
+**Watch i7 (v18) scope:** B3U-3100P side-actuated switches (passes the known-part table), an ED089050
+horizontal encoder with the crown on its shaft, rear charging contacts (`source: prompt`), and a bought band
+sliding along X.
