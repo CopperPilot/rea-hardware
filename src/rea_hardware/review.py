@@ -62,7 +62,19 @@ def reground(finding: dict, refs: set[str], nets: set[str]) -> bool:
 
 
 async def run_review(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
-                     timeout_s: float = 2400) -> dict:
+                     timeout_s: float = 2400, attempts: int = 2) -> dict:
+    """Run the review; a hosted failure of the check itself (no findings, check ERROR) is retried once."""
+    summary: dict = {}
+    for attempt in range(attempts):
+        summary = await _run_review_once(workspace, project, board_id, checks, timeout_s)
+        if summary.get("verdict") != "ERROR":
+            break
+        summary["attempts"] = attempt + 1
+    return summary
+
+
+async def _run_review_once(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
+                           timeout_s: float = 2400) -> dict:
     workspace = Path(workspace)
     build = workspace / "build" / "rea"
     build.mkdir(parents=True, exist_ok=True)
@@ -99,6 +111,12 @@ def summarize(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHE
         summary.update(verdict="ERROR", error="validate produced no report")
     else:
         report = json.loads(runs[-1].read_text())
+        errored = [r.get("check_id") for r in report.get("results", []) if r.get("status") == "ERROR"]
+        if errored:
+            # The check itself failed (e.g. a hosted "CopperPilot ran into an error"): no findings is not "clean".
+            summary.update(verdict="ERROR", error=f"review check(s) {errored} errored; see "
+                           f"{runs[-1].with_name('REPORT.md').relative_to(workspace)}")
+            return summary
         refs, nets = _design_names(project)
         findings = []
         for r in report.get("results", []):
