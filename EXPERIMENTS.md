@@ -490,3 +490,16 @@ Fix:
 The frozen v11 and v13 venvs were hot-patched (`review.py`, `gates/electrical.py`). Both are imported lazily, so
 the running desktop i3 (keyboard module review still to come) and laptop i3 pick the fix up. The desktop
 module's own review had already been dropped; its 6 P0s are open and will be fed back after the run.
+
+### 2026-10-25 - fixes found while watching desktop i3 and laptop i3 (queued for v14)
+
+| Finding | Fix |
+|---|---|
+| Laptop `usb_c_left`: J203 is a 24-position socket, while the 12-conductor FFC's other end (carrier J3) is 12-position. `integration.cables` only checked that each socket had "at least" the cable's pins | Flat cables need matching positions at both board ends (pads minus 2 mounting pads). On laptop i3 this is the only cable failure: every route, length and pose passes |
+| One design-review fix round left 3 P0s on `usb_c_left` (from 4) and 7 open on the laptop carrier | `review_rounds` 1 -> 2. P0s still open go into the judge revision as electrical items |
+| Judge revision sent every electrical item to the main-board agent, sub-board problems included | Items are routed to the agent that owns each board; a fresh board agent with its brief is created if none is alive |
+| A design-review fix turn timed out; the next prompt on that session got "A turn is already running" | Fresh session after any failed or timed-out review-fix turn |
+| Single products and system modules ended **INCOMPLETE** because the `system.*` gates SKIP without `rea/system.yaml`, and `system.modules` requires each module's verdict to be PASS, so every system build would have failed | New `NotApplicable` gate outcome: PASS with a note. Test: `test_system_gates_do_not_apply_to_a_single_device`. Venvs patched for CLI calls; running processes loaded the old code, so desktop i3 and laptop i3 get their final gates re-run after they finish |
+
+Desktop i3 module results: `desktop` 8/10 (form 8, requirements 8), with its 6 review P0s still open because the
+review ran before the re-grounding fix; `mouse` 8/10 (requirements 9), review P0s fixed in its round.
