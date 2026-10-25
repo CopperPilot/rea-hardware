@@ -394,3 +394,93 @@ def ports_gate(ctx: Context, res: GateResult) -> None:
                           f"reach it (max {PORT_REACH_MM} mm)", f.id,
                           "put the connector at the wall (move the board, or put the port on a daughter board there)")
     res.metrics["ports_tested"] = tested
+
+
+# Radio parts with an antenna on the part itself (module PCB antenna or a chip antenna). "U"/"IPEX" variants use an
+# external antenna and are skipped.
+_ANTENNA_PARTS = ("WROOM", "MINI-1", "ESP32-C3-MINI", "ESP32-S3-MINI", "NRF52", "NINA-B", "BGM", "MGM", "ANT", "CHIP ANTENNA")
+_EXTERNAL_ANT = ("WROOM-02U", "WROOM-32U", "MINI-1U", "IPEX", "-U-", "WROOM-1U")
+# Bought compute/radio modules with an antenna on the module.
+_MODULE_RADIOS = ("CM5", "COMPUTE MODULE 5", "CM4", "COMPUTE MODULE 4", "RASPBERRY PI ZERO", "PICO W", "ESP32")
+_METALS = ("alumin", "steel", "titanium", "brass", "copper", "zinc", "magnesium", "stainless")
+
+
+def _is_metal(ep, default_process: str) -> bool:
+    mat = (ep.material or "").lower()
+    if mat:
+        return any(m in mat for m in _METALS)
+    return (ep.process or default_process) in ("cnc", "sheet_metal")  # default materials are aluminium
+
+
+@gate("integration.rf", "integration", "A radio's antenna is not sealed inside metal (an RF window exists)")
+def rf_gate(ctx: Context, res: GateResult) -> None:
+    spec = ctx.spec()
+    from .. import kicad
+
+    # What is really on the boards (the agent may have changed a part since the spec was locked), plus bought modules.
+    on_board: list[tuple[str, str, str]] = []  # (scene part, ref, part number text)
+    try:
+        projects = kicad.find_projects(ctx.workspace, spec.product.slug, [b.id for b in spec.sub_boards])
+    except kicad.KiCadError:
+        projects = {}
+    for bid, proj in projects.items():
+        try:
+            board = kicad.load_board(proj.pcb)
+        except Exception:  # noqa: BLE001
+            continue
+        for fp in board.footprints:
+            text = " ".join([fp.value, fp.lib_id] + [v for k, v in fp.fields.items() if k.upper() in ("MPN", "LCSC", "PART")])
+            on_board.append(("pcba" if bid == "main" else f"pcba:{bid}", fp.ref, text.upper()))
+    radios, external = [], []
+    for pid, ref, text in on_board:
+        if any(k in text for k in _ANTENNA_PARTS):
+            (external if any(k in text for k in _EXTERNAL_ANT) else radios).append((pid, ref, text[:40]))
+    for pp in spec.purchased:
+        text = f"{pp.mpn} {pp.description}".upper()
+        if any(k in text for k in _MODULE_RADIOS):
+            radios.append((pp.id, "", text[:40]))
+    # An external-antenna module needs an antenna somewhere (a u.FL/IPEX lead to a bought antenna, or a chip antenna).
+    has_antenna = any(("ANT" in t and "WROOM" not in t) or "U.FL" in t or "IPEX" in t for _, _, t in on_board) or any(
+        "antenna" in f"{pp.description} {pp.mpn}".lower() for pp in spec.purchased)
+    for _pid, ref, text in external:
+        if not has_antenna:
+            res.error(f"{ref} ({text.strip()}) is an external-antenna radio module but there is no antenna (connector + "
+                      "bought antenna, or a chip antenna): it will barely work", ref)
+    if not radios:
+        res.info("no on-part antennas on the boards or in bought modules")
+        return
+    parts = _scene(ctx, res, require_pcba=False)
+    metal = [parts[ep.id].mesh for ep in spec.enclosure.parts
+             if ep.id in parts and ep.role not in ("strap",) and _is_metal(ep, spec.enclosure.process)]
+    other = [parts[ep.id].mesh for ep in spec.enclosure.parts
+             if ep.id in parts and ep.role not in ("strap",) and not _is_metal(ep, spec.enclosure.process)]
+    if not metal:
+        res.info("no metal enclosure parts")
+        return
+    metal_m = trimesh.util.concatenate(metal)
+    other_m = trimesh.util.concatenate(other) if other else None
+    for pid, ref, mpn in radios:
+        if ref:
+            mesh = mech.component_mesh(ctx.workspace, spec, pid, ref, ctx.build)
+        else:
+            mesh = parts[pid].mesh if pid in parts else None
+            ref = pid
+        if mesh is None:
+            res.warn(f"{ref} ({mpn}): no 3D model; RF enclosure not checked")
+            continue
+        c = mesh.centroid
+        open_dirs = []
+        for d in ([1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]):
+            o, v = c.reshape(1, 3), np.asarray([d], float)
+            hm = metal_m.ray.intersects_location(o, v)[0]
+            dm = float(np.min(np.linalg.norm(hm - c, axis=1))) if len(hm) else np.inf
+            dn = np.inf
+            if other_m is not None:
+                hn = other_m.ray.intersects_location(o, v)[0]
+                dn = float(np.min(np.linalg.norm(hn - c, axis=1))) if len(hn) else np.inf
+            if dn < dm or dm == np.inf:  # a non-metal part (window, back) or open air comes first
+                open_dirs.append(d)
+        res.metrics[ref] = {"mpn": mpn, "rf_open_directions": open_dirs}
+        if not open_dirs:
+            res.error(f"{ref} ({mpn}) antenna is sealed inside metal on every side; give it an RF-transparent window "
+                      "(ceramic/sapphire/plastic back or an antenna slot) or use an external-antenna variant", ref)

@@ -366,7 +366,7 @@ class Pipeline:
     async def integrate(self) -> None:
         stage = "integration"
         with self.rec.timed(stage):
-            only = ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "spec.locked"]
+            only = ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.rf", "spec.locked"]
             rep = await self.gates(None, only)
             self.rec.gate_round(stage, rep)
             rounds = 0
@@ -516,7 +516,7 @@ class Pipeline:
             jobs.append(self.agent_loop("mechanical", self.sessions["mechanical"], msg, self.inputs(), ["mechanical"],
                                         None, self.cfg.fix_rounds))
         await asyncio.gather(*jobs)
-        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "spec.locked"])
+        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.rf", "spec.locked"])
         self.rec.gate_round(stage, rep)
         if rep["verdict"] == "FAIL" and self.sessions.get("mechanical"):
             r = await self.sessions["mechanical"].prompt(_render("integrate", **self.kw(report=_short_report(rep))))

@@ -99,6 +99,10 @@ reaches. A laptop or a handheld is ONE product (with
    code switch; a magnet must turn about the axis its angle sensor reads. `integration.actuators` checks each one
    against the KiCad 3D model of the part: axis alignment, gap at rest no bigger than the travel, contact when
    pressed, crown coaxial with and seated on the shaft, sensors within range on axis. The film runs a press test.
+7c. **Radios need an antenna that can radiate.** A module with an on-module antenna (ESP32-*-WROOM/MINI, nRF
+   modules, a CM5) needs an RF-transparent path: no metal all around it (a ceramic/sapphire/plastic back, a
+   plastic antenna window or slot). An external-antenna module (`...U`, `...UE`) needs its antenna in the BOM
+   (u.FL lead + bought antenna, or a chip antenna). `integration.rf` checks both.
 8a. **Wearables with standard bands**: "fits the same bands" means a bought standard band. Model it from the
    listing's drawing as an enclosure part (`role: strap`, `process: purchased`, the band's name and URL in
    `description`, `in_envelope: false`), with its connector bars, and size the lug channels to those bars. Bands

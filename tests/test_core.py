@@ -403,3 +403,15 @@ def test_known_switch_actuation_overrides_the_declared_axis():
     d["actuators"][0]["element_axis"] = [1, 0, 0]
     d["bom"].append({"refs": ["SW1", "SW2"], "role": "buttons", "mpn": "B3U-3000P"})
     assert any("A1: B3U-3000P is top-actuated" in p for p in semantic_problems(Spec.model_validate(d)))
+
+
+def test_rf_metal_classification():
+    from types import SimpleNamespace as N
+
+    from rea_hardware.gates.mechanical import _EXTERNAL_ANT, _is_metal
+
+    assert _is_metal(N(material="6061-T6 aluminium", process="cnc"), "fdm")
+    assert not _is_metal(N(material="sapphire crystal", process="cnc"), "fdm")
+    assert _is_metal(N(material=None, process=None), "cnc")  # default CNC material is aluminium
+    assert not _is_metal(N(material=None, process=None), "fdm")
+    assert any(k in "ESP32-C3-WROOM-02U-N4" for k in _EXTERNAL_ANT)
