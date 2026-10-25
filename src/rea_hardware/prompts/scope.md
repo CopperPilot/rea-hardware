@@ -84,8 +84,8 @@ carries). Every module must be fed by the power tree. A laptop or a handheld is 
    pose, so never list the hinge, the open pose or what it reveals as out of scope. Features that are only
    visible open (a laptop's screen, keyboard, trackpad) set `pose: open` (the judge checks them on the open
    renders); edge ports stay `closed`. Set `view` to how a person looks at the product: a device held upright
-   keeps the default (front +Z, up +Y); a laptop lying on a desk with the keyboard facing +Z and the hinge at
-   +Y uses `view: {up: [0,0,1], front: [0,-1,0]}`.
+   keeps the default (front +Z, up +Y); anything that rests on a desk face-up (a laptop, a keyboard, a mouse,
+   a desk device whose front face is +Z) uses `view: {up: [0,0,1], front: [0,-1,0]}` (the user sits at -Y).
 8c. **Cables are parts.** Every electrical link between separately mounted things is a `cables` entry: a
    display across a hinge (eDP FFC/FPC), keyboard and trackpad FPC tails, daughter boards (FFC), a battery's
    wire lead (`harness`), speakers, a camera module. Each names its two ends (`pcba`/`pcba:<id>` + connector

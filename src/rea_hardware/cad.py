@@ -238,12 +238,23 @@ def text(s: str, size: float, at=(0.0, 0.0, 0.0), depth: float = 0.4, font: str 
 
 
 def keycap(w_u: float = 1.0, legend: str = "", at=(0.0, 0.0, 0.0), unit: float = 18.0, height: float = 3.0,
-           gap: float = 1.0, legend_size: float = 3.2, r: float = 1.2) -> Manifold:
+           gap: float = 1.0, legend_size: float = 3.2, r: float = 1.2, emboss: bool = True) -> Manifold:
     """A low-profile keycap of width ``w_u`` key units (1u = ``unit`` mm pitch) with an embossed legend on top,
     centred at ``at`` (x, y = key centre, z = bottom of the cap)."""
     cx, cy, z = at
     w, h = w_u * unit - gap, unit - gap
     cap = slot(cx, cy, w, h, depth=height, r=r, z0=z)
-    if legend:
+    if legend and emboss:
         cap = cap + text(legend, legend_size, at=(cx, cy, z + height), depth=0.3)
     return cap
+
+
+def keycap_legend(legend: str, at=(0.0, 0.0, 0.0), height: float = 3.0, legend_size: float = 3.2,
+                  w_u: float = 1.0, unit: float = 18.0) -> Manifold | None:
+    """The printed legend for ``keycap(..., emboss=False)``: a thin layer on the cap top, exported as the part's
+    ``decor`` file so it renders in a contrasting colour (embossed same-colour legends are unreadable)."""
+    if not legend:
+        return None
+    size = min(legend_size, 0.8 * (w_u * unit - 1.0) / max(1, len(legend)) * 1.6)
+    cx, cy, z = at
+    return text(legend, size, at=(cx, cy, z + height), depth=0.15)

@@ -29,8 +29,9 @@ Requirements:
 - Make every part manufacturable by its `process` (`mech.dfm` checks walls >= the process minimum - 0.8 mm
   for FDM/MJF/CNC aluminium, 0.6 mm SLA - and the build/stock size). CNC parts need tool access: no fully
   enclosed internal cavities, internal corner radii >= 1 mm.
-- Keyboards: one keycap per key in the real layout with its legend (`cad.keycap(width_u, legend, at=...)`),
-  matching the purchased keycap set in the spec.
+- Keyboards: one keycap per key in the real layout (`cad.keycap(width_u, at=..., emboss=False)`), and every
+  legend in a separate STL (`cad.keycap_legend(legend, at=..., w_u=...)`, unioned) set as that part's `decor`
+  so it renders in a contrasting colour (`decor_color`). Same-colour embossed legends are unreadable.
 - Hinged products (`articulations` in the spec): build every part closed; leave hinge clearance (round the
   lid's hinge edge or add a gap) so the swing to `open_deg` clears the base - the gate swings it in steps.
   A laptop: the base (bottom shell + top deck with keyboard well and trackpad window) lies flat, keyboard up;
