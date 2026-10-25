@@ -13,7 +13,7 @@ the pipeline does not overfit one of them.
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) and under v20 `integration.rf` (external-antenna ESP32, no antenna) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
 | rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18): judge 8/10 (best watch), every actuator passes (crown coaxial 0.01 mm, buttons contact when pressed), final FAIL on 5 review P0s (electrical regressed 1 -> 5)**; **i8 (v21): final PASS** (the first passing watch): judge 7/10, review P0s 3 -> 3 (new ones) -> **0**, every actuator, port and RF gate passes, and the crown turns freely; fails v24's band retention check (no lug channel); **i9 (v24) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; i4 (v15) done: judge 8/10, FAIL under v20 (ports, actuators, reviews); **i5 (v20): system and every module judged 8/10; keyboard PASSES every gate (the first full desktop module); computer and mouse FAIL only on open review P0s**; i6 (v22) stopped after 10 min for the v23 fix; **i7 (v23) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
-| thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10** (form/features/requirements 8), final FAIL on 4 open review P0s (daughter boards); **i4 (v19) running** | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
+| thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10**, final FAIL on review P0s; i4 (v19) judge 6/10, stopped after 9 h (oscillating review P0s, 2-h turns, cable-frame bug; every cause fixed in v21-v24); **i5 (v25) running** | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
 **Targets:**
 
@@ -836,3 +836,22 @@ outside the case.
 | Sensors that work through the case need actuators (lid magnet: magnetic, closed pose; windows: optical). Lid orientation: the closed lid's top edge (webcam, magnet) is at the front | laptop i4: webcam on the bottom bezel, lid sensor at the hinge |
 
 **Watch i9 starts on v24.**
+
+### 2026-10-26 - laptop i4 stopped; v25
+
+**Laptop i4** (v19): stopped after 9.1 h. The judge gave 6/10:
+- the webcam was on the bottom bezel (lid orientation);
+- the lid sensor was at the hinge;
+- the cables looped outside (the connector-frame bug).
+
+Review P0s oscillated: main 6 -> 3 -> 6, usb_left 2 -> 5 -> 5, under v19's "do not edit the spec". Fix turns
+reached 2.4 h and 289 tool calls, ending in "conversation too large". Re-gated with current code: FAIL on
+review.design, integration.cables (the real J7 pin count) and the judge; 22 gates pass. Each cause has a fix in
+v21-v24.
+
+**v25** = v24 plus three standing electrical rules, all recurring watch review P0s:
+- charge current <= 1C, with a load-sharing power path;
+- exposed contacts protected against reverse polarity, ESD and over-voltage;
+- no reset-sensitive outputs on strapping pins (IO2/IO8/IO9 included).
+
+**Laptop i5 starts on v25.**
