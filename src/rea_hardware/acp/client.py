@@ -222,6 +222,7 @@ class AgentSession:
         self.echo = echo
         self.mcp_servers = mcp_servers or []
         self.idle_timeout_s = idle_timeout_s
+        self.exhausted = False
         self.recorder = _Recorder(self.workspace, self.log_path, self.label, echo=echo)
         self.session_id: str | None = None
         self.effort: str | None = None
@@ -363,6 +364,8 @@ class AgentSession:
                     continue
                 result.error = f"{exc} {msg[:500]}"
                 result.stop_reason = "error"
+                if "too large" in msg.lower() or "context" in msg.lower() and "exceed" in msg.lower():
+                    self.exhausted = True  # this conversation cannot take another turn: callers must start a new one
                 break
             except asyncio.TimeoutError:
                 await self.cancel()

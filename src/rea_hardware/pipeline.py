@@ -339,6 +339,9 @@ class Pipeline:
             items = open_items(summary)
             batches = [items[i:i + 3] for i in range(0, len(items), 3)][:5]
             for bi, batch in enumerate(batches):
+                if getattr(sess, "exhausted", False):  # its conversation is full: start a new one for this batch
+                    self.rec.event(stage, "fresh_session", reason="conversation too large")
+                    sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}-fresh")
                 ask = fix_prompt(summary, self.rhw, f" --board {bid}" if multi else "", batch, (bi + 1, len(batches)))
                 before = _design_digest(projects[bid])
                 r = await sess.prompt(ask)
@@ -398,7 +401,7 @@ class Pipeline:
             rounds = 0
             while rep["verdict"] != "PASS" and rounds < self.cfg.integrate_rounds:
                 rounds += 1
-                sess = self.sessions.get("mechanical") or await self.session(self.cfg.mech_agent or self.cfg.agent, "integration")
+                sess = await self._mech_session("integration")
                 r = await sess.prompt(_render("integrate", **self.kw(report=_short_report(rep))))
                 self.rec.agent_result(stage, r)
                 rep = await self.gates(None, only)
@@ -465,6 +468,16 @@ class Pipeline:
         self.rec.stage(stage)["score"] = data.get("overall_score")
         return {"report": rep, "data": data}
 
+    async def _mech_session(self, name: str):
+        """The mechanical agent's session, replaced (and re-briefed) when its conversation is full."""
+        sess = self.sessions.get("mechanical")
+        if sess is None or getattr(sess, "exhausted", False):
+            sess = await self.session(self.cfg.mech_agent or self.cfg.agent, name)
+            await sess.prompt("You are taking over the enclosure work on this product; the files on disk hold the "
+                              "work so far. Your brief:\n\n" + _render("mechanical", **self.kw()))
+            self.sessions["mechanical"] = sess
+        return sess
+
     def _open_review_p0(self) -> bool:
         for f in (self.ws / "build" / "rea").glob("review-*.json"):
             rv = json.loads(f.read_text())
@@ -526,6 +539,8 @@ class Pipeline:
             if not lines:
                 continue
             sess = self.sessions.get(f"electrical:{bid}") or (self.sessions.get("electrical") if bid == "main" else None)
+            if sess is not None and getattr(sess, "exhausted", False):
+                sess = None  # full conversation: brief a new agent below
             if sess is None:
                 sess = await self.session(self.cfg.agent, f"electrical-{bid}-rev{k + 1}")
                 lines = [_render("electrical", **self.kw(**self._board_kw(spec, bid))), "", "---", ""] + lines
@@ -539,13 +554,15 @@ class Pipeline:
             mech_items = by_owner["mechanical"] or ["- improve overall form towards the photos"]
             msg = head + "Enclosure items:\n" + "\n".join(mech_items) + (
                 f"\n\nFix them in case/generate_case.py and keep `{self.rhw} gates . --stage mechanical` passing.")
-            jobs.append(self.agent_loop("mechanical", self.sessions["mechanical"], msg, self.inputs(), ["mechanical"],
+            jobs.append(self.agent_loop("mechanical", await self._mech_session(f"mechanical-rev{k + 1}"), msg,
+                                        self.inputs(), ["mechanical"],
                                         None, self.cfg.fix_rounds))
         await asyncio.gather(*jobs)
         rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.rf", "spec.locked"])
         self.rec.gate_round(stage, rep)
         if rep["verdict"] == "FAIL" and self.sessions.get("mechanical"):
-            r = await self.sessions["mechanical"].prompt(_render("integrate", **self.kw(report=_short_report(rep))))
+            r = await (await self._mech_session("mechanical-int")).prompt(
+                _render("integrate", **self.kw(report=_short_report(rep))))
             self.rec.agent_result(stage, r)
         from . import fab
 
