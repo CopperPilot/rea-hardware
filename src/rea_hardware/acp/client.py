@@ -202,7 +202,8 @@ def _values(opt: dict) -> list[str]:
 
 
 # Errors that mean "the hosted service is unreachable right now", not "the task failed".
-TRANSIENT = ("503", "502", "504", "websocket", "connection refused", "connection reset", "temporarily unavailable")
+TRANSIENT = ("503", "502", "504", "websocket", "connection refused", "connection reset", "temporarily unavailable",
+             "close code 1012", "close code 1001", "socket closed before")
 TRANSIENT_BACKOFF_S = (30, 60, 120, 240, 480)
 
 
