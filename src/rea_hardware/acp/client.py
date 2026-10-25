@@ -28,6 +28,35 @@ from acp.schema import (
 from .agents import AgentSpec, resolve_agent
 
 STDIO_LIMIT = 64 * 1024 * 1024
+# Agent CLIs keep local state files (copper-pilot: ~/.copper-pilot/.state/recent-projects.json, written via a
+# shared tmp name). Concurrent handshakes race on them, so rea starts sessions one at a time.
+_HANDSHAKE_LOCK: asyncio.Lock | None = None
+
+
+def _flock_acquire() -> int:
+    import fcntl
+
+    d = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "rea-hardware"
+    d.mkdir(parents=True, exist_ok=True)
+    fd = os.open(d / "acp-handshake.lock", os.O_CREAT | os.O_RDWR, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def _flock_release(fd: int) -> None:
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _handshake_lock() -> asyncio.Lock:
+    global _HANDSHAKE_LOCK
+    if _HANDSHAKE_LOCK is None:
+        _HANDSHAKE_LOCK = asyncio.Lock()
+    return _HANDSHAKE_LOCK
 
 
 @dataclass
@@ -195,6 +224,26 @@ class AgentSession:
         self._conn = None
 
     async def __aenter__(self) -> AgentSession:
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                async with _handshake_lock():
+                    fd = await asyncio.to_thread(_flock_acquire)  # also across concurrent rea processes
+                    try:
+                        await self._start()
+                        await asyncio.sleep(1.0)  # let the agent finish writing its local state
+                    finally:
+                        _flock_release(fd)
+                return self
+            except Exception as exc:  # noqa: BLE001 - retried; the last error is raised
+                last = exc
+                self.recorder._log("handshake_retry", {"attempt": attempt + 1, "error": f"{type(exc).__name__}: {exc}"})
+                await self.__aexit__(None, None, None)
+                self._cm = None
+                await asyncio.sleep(3.0 * (attempt + 1))
+        raise last  # type: ignore[misc]
+
+    async def _start(self) -> None:
         env = {**os.environ, **self.spec.env}
         # Never leave stderr on an unread pipe: a chatty agent would block once the pipe fills.
         self._stderr = open(self.log_path.with_suffix(".stderr.log"), "ab")
@@ -231,7 +280,6 @@ class AgentSession:
         opts = _options(resp)
         self.recorder._log("session", {"id": self.session_id, "options": list(opts)})
         await self._configure(opts)
-        return self
 
     async def _configure(self, opts: dict[str, dict]) -> None:
         sp = self.spec

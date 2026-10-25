@@ -29,7 +29,7 @@ from .scaffold import create_kicad_project, init_workspace
 from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
-PIPELINE_VERSION = "v9"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v10"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -267,7 +267,15 @@ class Pipeline:
                 await self.agent_loop(f"electrical:{bid}", sess, _render("electrical", **self.kw(**self._board_kw(spec, bid))),
                                       [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid)
 
-            await asyncio.gather(*(one(bid) for bid, _, _ in spec.boards()))
+            results = await asyncio.gather(*(one(bid) for bid, _, _ in spec.boards()), return_exceptions=True)
+            for (bid, _, _), r in zip(spec.boards(), results, strict=True):
+                if isinstance(r, Exception):
+                    # One board's agent failing must not take the others down; record it and retry it once.
+                    self.rec.event(stage, "board_agent_error", board=bid, error=f"{type(r).__name__}: {r}"[:200])
+                    try:
+                        await one(bid)
+                    except Exception as exc:  # noqa: BLE001
+                        self.rec.event(stage, "board_agent_failed", board=bid, error=str(exc)[:200])
             rep = await self.gates(["electrical", "sourcing"])
             self.rec.gate_round(stage, rep)
             self.rec.stage(stage)["verdict"] = rep["verdict"]
@@ -472,7 +480,11 @@ class Pipeline:
                 if cfg.stop_after == "scope":
                     return self._finish("stopped_after_scope")
                 if cfg.parallel:
-                    await asyncio.gather(self.electrical(), self.mechanical())
+                    res = await asyncio.gather(self.electrical(), self.mechanical(), return_exceptions=True)
+                    for name, r in zip(("electrical", "mechanical"), res, strict=True):
+                        if isinstance(r, Exception):
+                            self.rec.event(name, "stage_error", error=f"{type(r).__name__}: {r}"[:300])
+                            await (self.electrical() if name == "electrical" else self.mechanical())
                 else:
                     await self.electrical()
                     await self.mechanical()
