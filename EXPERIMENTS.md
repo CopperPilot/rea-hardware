@@ -11,7 +11,7 @@ the pipeline does not overfit one of them.
 |---|---|---|---|---|---|---|
 | retro-handheld | i1–i6 | i6 (v7) | all pass at the time; **fails v20 `integration.rf`** (external-antenna ESP32 with no antenna) | 8/10 (requirements 9) | 56 min (best 48, i3) | shoulder buttons; edge-to-edge screen needs a larger panel |
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) and under v20 `integration.rf` (external-antenna ESP32, no antenna) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
-| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18): judge 8/10 (best watch), every actuator passes (crown coaxial 0.01 mm, buttons contact when pressed), final FAIL on 5 review P0s (electrical regressed 1 -> 5)**; **i8 (v21): final PASS** (the first passing watch): judge 7/10, review P0s 3 -> 3 (new ones) -> **0**, every actuator, port and RF gate passes, and the crown turns freely; fails v24's band retention check (no lug channel); **i9 (v24) running** | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
+| rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18): judge 8/10 (best watch), every actuator passes (crown coaxial 0.01 mm, buttons contact when pressed), final FAIL on 5 review P0s (electrical regressed 1 -> 5)**; **i8 (v21): final PASS** (the first passing watch): judge 7/10, review P0s 3 -> 3 (new ones) -> **0**, every actuator, port and RF gate passes, and the crown turns freely; fails v24's band retention check (no lug channel); **i9 (v24): final PASS under every gate including band retention; judge 8/10 (requirements 9); review P0s 3 -> 2 (new) -> 0** - the best watch | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; i4 (v15) done: judge 8/10, FAIL under v20 (ports, actuators, reviews); **i5 (v20): system and every module judged 8/10; keyboard PASSES every gate (the first full desktop module); computer and mouse FAIL only on open review P0s**; i6 (v22) stopped after 10 min for the v23 fix; **i7 (v23) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
 | thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10**, final FAIL on review P0s; i4 (v19) judge 6/10, stopped after 9 h (oscillating review P0s, 2-h turns, cable-frame bug; every cause fixed in v21-v24); **i5 (v25) running** | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
@@ -855,3 +855,29 @@ v21-v24.
 - no reset-sensitive outputs on strapping pins (IO2/IO8/IO9 included).
 
 **Laptop i5 starts on v25.**
+
+## 2026-10-26 - watch i9 (v24): the first watch to pass under every gate
+
+**Watch i9**, about 3.8 h. **Final PASS** with nothing waived; judge 8/10 (form 8, features 8, requirements 9).
+Every point from the owner's watch reviews holds:
+- **No invented visible features.** Charging is through rear magnetic contacts (`source: prompt`).
+- **Ports oriented to their PCB.**
+- **The band is a bought 49 mm band that slides in along X and is held:** the v24 retention check (nudged
+  1 mm across the slide axis, it hits the lug channel every way).
+- **Buttons:** B3U-3100P side-actuated switches (checked against the known-part table); the press test shows
+  contact.
+- **Crown:** coaxial on the encoder shaft and **turns freely** (360 deg spin, 30 deg steps).
+- **Heart-rate window** on the MAX30102 axis.
+- **Antenna:** an on-module antenna with an RF path out of the case.
+- **Review P0s 3 -> 2 -> 0.** The first 3 (charge current, contact protection, a backlight on a strapping pin)
+  were fixed; 2 deeper ones were found (charger STAT back-feeding 3V3, the encoder on UART0); both were fixed.
+  These became standing rules.
+
+Watch trajectory: i1 7 (lenient) -> i3 6 -> i4 6 -> i7 8 (FAIL: P0s, crown blocked) -> i8 7 PASS (band not
+held) -> **i9 8 PASS (all gates)**.
+
+What the judge still sees:
+- a raised guard around the action button (the reference has a flush wall with speaker holes);
+- a stepped rear with a pogo cutout (the reference has a smooth ceramic dome with charging rings);
+- slim gaps beside the display;
+- block-shaped band keepers.
