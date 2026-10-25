@@ -148,3 +148,27 @@ part). The remaining fidelity gap is part selection: a standard 2.4" panel's 49 
 photo's near edge-to-edge 57 mm screen, plus the missing shoulder buttons.
 
 Handheld trend: **61.3 (fail) -> 51.9 -> 47.7 min**, all later runs PASS.
+
+### smart-band i3 (v4): killed by its own agent
+
+- Scope hit the hosted JSON-Schema crash again. The agent found `spec-schema --json` via `--help` and
+  printed the raw schema. The session survived and the fix round produced a passing spec (22 min).
+- With `in_envelope: false` the first mechanical turn produced a realistic 38x28x12.5 mm pod plus a real
+  strap loop, with no contract edits.
+- Electrical PASS on first turn (19.3 min); integration PASS.
+- The strict judge gave it 3/10. The strap loop sat in the wrong plane (a sideways D-ring) and its lug
+  covered the USB-C port. `mech.openings` missed that because it only ray-tested shell/door parts.
+- During the fidelity revision, a slow command chain (case + 33 s gate + render) made the mechanical agent
+  run `pkill -f "rea_hardware"`. That matched the orchestrator's own command line and **killed the build**.
+
+## Iteration 4 changes (pipeline v5)
+
+| Change | Why |
+|---|---|
+| Orchestrator sets its process title (`rea-hw-orchestrator <ws>`) | a broad `pkill -f` by an agent can no longer match it |
+| "Never kill processes you did not start; use `timeout`" in every prompt | the root cause behaviour |
+| `rea-hw build --resume` skips agent phases whose gates already pass | an interrupted build costs minutes, not the whole run |
+| `spec-schema --json` writes a file, never stdout | second occurrence of the hosted JSON-Schema crash |
+| `mech.openings` ray test includes strap/other parts | a strap lug covering the USB-C port was invisible to the gate |
+| `cad.loop` (elliptical ring in any plane) + orientation rule in the mechanical prompt | the strap-in-the-wrong-plane failure |
+| `spec.locked` moved to the release stage (still runs in every agent self-check) | it showed INCOMPLETE during scope |
