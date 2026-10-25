@@ -3,7 +3,14 @@ the target product (the first $n_inputs images) with renders of the generated de
 images: front, rear, iso, exploded). Judge visual and functional fidelity only; ignore colour,
 material, logos and photo lighting.
 
-Score two things separately:
+The user asked for:
+
+> $user_prompt
+
+The designer claims to meet these requirements:
+$requirements
+
+Score three things separately:
 
 1. **Form (0-10)**: would someone recognise this as the same kind of product at a glance? Check the
    overall silhouette, proportions (width : height : thickness), edge rounding/curvature, and every
@@ -11,15 +18,19 @@ Score two things separately:
    designer listed it as out of scope.
 2. **Features**: for each must_match feature below, decide `ok`, `approximate`, `wrong` or `missing`,
    with one short note.
+3. **Requirements (0-10)**: does the design (renders + the claims above) actually meet each thing the
+   user asked for? A downgraded ask (smaller display, push button instead of a rotary dial, non-standard
+   strap interface) is a failure of that requirement.
 
 Features:
 $features
 
-`overall_score` = the lower of the form score and your feature-level score. Be strict: 7 means "a
+`overall_score` = the lowest of the form, feature and requirements scores. Be strict: 7 means "a
 person would accept it as the same product layout"; a correct feature set on the wrong body shape is
 at most 5.
 
 Write ONLY this JSON to `rea/fidelity.json` (and nothing else to any file):
-{"overall_score": <0-10>, "form_score": <0-10>, "feature_score": <0-10>, "threshold": 7,
+{"overall_score": <0-10>, "form_score": <0-10>, "feature_score": <0-10>, "requirements_score": <0-10>, "threshold": 7,
+ "requirements": [{"id": "R1", "verdict": "met|partial|not_met", "note": "..."}],
  "features": [{"id": "F1", "verdict": "ok", "note": "..."}],
  "top_differences": ["most important first", "..."]}

@@ -128,5 +128,9 @@ def fidelity_gate(ctx: Context, res: GateResult) -> None:
     for f in data.get("features", []):
         if f.get("verdict") in ("missing", "wrong"):
             res.error(f"feature {f.get('id')}: {f.get('verdict')} - {f.get('note', '')}")
+    for r in data.get("requirements", []):
+        if r.get("verdict") == "not_met":
+            res.error(f"requirement {r.get('id')} not met - {r.get('note', '')}")
+    res.metrics["requirements_score"] = data.get("requirements_score")
     if score < threshold:
         res.error(f"fidelity score {score} < {threshold}")

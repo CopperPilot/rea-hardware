@@ -17,7 +17,12 @@ PCB or case yourself.
    the product outline and every contrasting region (screen, buttons, ports) with centre/size in mm in the
    front-view frame, and writes an annotated image to `build/rea/` that you can open to map region numbers
    to features. Use those numbers rather than writing your own image-processing scripts.
-2. **Narrow the scope.** Implement only what reproduces what is visible plus what the request asks.
+2. **Write down the user's explicit asks** as `requirements` (id, text, how_met, quantity). Each one is a
+   hard requirement: size, display size, controls ("buttons and dials" means the same kinds of controls,
+   e.g. a rotary crown needs a rotary encoder), compatibility ("fits standard bands" means the real
+   interface geometry, looked up), sensing, connectivity, charging. If no LCSC part meets an ask, use a
+   purchased module with a vendor URL. Never quietly downgrade an ask to what is in stock.
+3. **Narrow the scope.** Implement only what reproduces what is visible plus what the request asks.
    Prefer one MCU module, stock KiCad footprints, LCSC basic/in-stock parts, 2 layers unless density
    truly needs 4. Put everything else in `fidelity.out_of_scope`. Never put anything that defines the
    product's silhouette out of scope (a strap, stand, bezel, curved back): model it as an enclosure part
@@ -25,26 +30,26 @@ PCB or case yourself.
    product *body*; parts that extend beyond it at their real size (a closed wrist strap loop, a stand) set
    `in_envelope: false`. List every visible logo/model name in
    `fidelity.brand_marks_excluded`.
-3. **Measure the photo into `fidelity.must_match`**: one entry per visible opening/control/window/port
+4. **Measure the photo into `fidelity.must_match`**: one entry per visible opening/control/window/port
    (one per button, not one per cluster), with `center_mm`/`size_mm` in the product front-view frame
    (origin top-left of that view, x right, y down) and `view`.
-4. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
+5. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
    Size it for the workload implied by the request, with numbers: e.g. a 320x240 16-bit display needs a
    150 KB frame buffer (or a line-buffer scheme), games need tens of MHz and RAM headroom, wireless sync
    needs BLE, a wearable needs low sleep current. Record the numbers and the choice in `decisions`.
    Check every key part with `$rhw parts search` and record LCSC numbers in `bom` (refs, role, mpn, lcsc,
    footprint = stock KiCad footprint name).
-5. Board: size, corner radius, mounting holes and **placement of every user-facing part** in board
+6. Board: size, corner radius, mounting holes and **placement of every user-facing part** in board
    coords (origin = outline top-left, x right, y down), each tied to its feature id. These positions must
    line up with the must_match features through `envelope.front_origin_world_mm`.
-6. Purchased off-board parts (display module, battery, strap...): real MPN/URL, `dims_mm` and
+7. Purchased off-board parts (display module, battery, strap...): real MPN/URL, `dims_mm` and
    `position_mm` (world frame minimum corner when seated) **from a datasheet or listing**; cite it in
    `dims_source`.
-7. Enclosure parts (ids, files under `case/out/`, role shell|button|door|window|strap) and the
+8. Enclosure parts (ids, files under `case/out/`, role shell|button|door|window|strap) and the
    **assembly order** with each part's insertion direction (world frame: X right, Y up, Z out of the
    board's front face; board occupies X 0..W, Y -H..0, Z 0..t), `travel_mm`, and `may_touch`.
    The order must be physically possible: things that sit under a shell go in before the shell.
-8. Record defaults you chose for anything ambiguous in `decisions` (nobody will answer questions).
+9. Record defaults you chose for anything ambiguous in `decisions` (nobody will answer questions).
 
 Then run `$rhw gates . --stage scope` and fix until it passes. Do not read rea_hardware's source code;
 everything the gates check is listed below.

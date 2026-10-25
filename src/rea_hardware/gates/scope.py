@@ -43,6 +43,16 @@ def spec_valid(ctx: Context, res: GateResult) -> None:
                       fix="add a placement row tying the PCB part to this feature")
     if not spec.decisions:
         res.warn("no recorded decisions; record the defaults chosen for ambiguous requirements")
+    prompt_p = ctx.workspace / "inputs" / "prompt.md"
+    prompt = prompt_p.read_text() if prompt_p.exists() else ""
+    if not spec.requirements:
+        res.error("spec.requirements is empty: list every explicit ask in inputs/prompt.md with how it is met",
+                  fix="one entry per ask (function, compatibility, size, controls, battery, connectivity)")
+    for r in spec.requirements:
+        if len(r.how_met.strip()) < 8:
+            res.error(f"requirement {r.id} has no concrete how_met", r.id)
+    res.metrics["requirements"] = len(spec.requirements)
+    res.metrics["prompt_chars"] = len(prompt)
 
 
 @gate("inputs.present", "scope", "Input images and prompt are inside the workspace")

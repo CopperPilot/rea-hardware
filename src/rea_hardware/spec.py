@@ -171,6 +171,14 @@ class AssemblyStep(_M):
     note: str = ""
 
 
+class Requirement(_M):
+    """An explicit ask from the user's prompt. These outrank part availability and convenience."""
+    id: str
+    text: str  # the user's ask, quoted or closely paraphrased
+    how_met: str  # the concrete design choice that satisfies it (part, dimension, mechanism)
+    quantity: str = ""  # the measurable target, e.g. "display diagonal >= 1.9 in", "rotary encoder"
+
+
 class Decision(_M):
     question: str
     choice: str
@@ -190,6 +198,7 @@ class Spec(_M):
     purchased: list[Purchased] = Field(default_factory=list)
     enclosure: Enclosure
     assembly: list[AssemblyStep]
+    requirements: list[Requirement] = Field(default_factory=list)
     decisions: list[Decision] = Field(default_factory=list)
 
     def part_ids(self) -> set[str]:

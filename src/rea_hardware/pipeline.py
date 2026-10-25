@@ -308,11 +308,12 @@ class Pipeline:
         renders = [p for p in renders if p.exists()]
         spec = load_spec(self.ws)
         feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in spec.fidelity.must_match)
+        reqs = "\n".join(f"- {r.id}: {r.text} -> {r.how_met}" for r in spec.requirements) or "- (none listed)"
         inputs = self.inputs()
         # A fresh session each round: the judge never sees its own earlier verdicts.
         async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws, self.run_dir / f"judge-{round_no}.jsonl",
                                 effort=self.cfg.effort, label="judge") as sess:
-            text = _render("judge", **self.kw(n_inputs=len(inputs), features=feats)).split("## Ground rules")[0]
+            text = _render("judge", **self.kw(n_inputs=len(inputs), features=feats, requirements=reqs)).split("## Ground rules")[0]
             r = await sess.prompt(text, images=inputs + renders)
         self.rec.agent_result(stage, r)
         rep = await self.gates(None, ["fidelity.judge"])
