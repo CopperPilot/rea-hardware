@@ -6,6 +6,13 @@ $fab fab rules, the $layers-layer stackup, the board outline at the origin and t
 $board_note
 Do not change rules, stackup, outline or holes. Do not touch `case/` (another agent owns it).
 
+Standing rules (the datasheet review flags these again and again):
+- Every MCU has a programming/debug path that is reachable after assembly: USB data to the MCU, or SWD/UART/boot
+  pads exposed through the case (pogo pads on the back count).
+- Boot-strapping pins (ESP32 IO0/IO2/IO8/IO9, STM32 BOOT0, RP2040 QSPI_SS, ...) are not shared with buttons, encoders
+  or sensor interrupt lines; give them their datasheet pull-ups/downs.
+- Every radio has a working antenna path (an on-module antenna with an RF-transparent window, or an antenna part).
+
 Deliver, in this order:
 1. Schematic: every block in `electrical.blocks`, copied from proven reference circuits. Every placed
    symbol gets a footprint and an `LCSC` field verified with `$rhw parts check` (in stock). Keep
