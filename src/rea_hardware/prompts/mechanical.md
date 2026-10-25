@@ -6,7 +6,10 @@ looks like the attached photos. Do not touch `hardware/` (another agent owns it)
 Write `case/generate_case.py`: a parametric script that reads all numbers from `rea/spec.yaml` (use
 `rea_hardware.cad.board_frame()`), builds every part in `enclosure.parts` with `rea_hardware.cad`
 (manifold3d booleans: `rounded_box`, `slot`, `hole`, `edge_cut`, `button_cap`, `standoff`, `grooves`,
-`loop` for straps/lanyards/handles, `bend` to curve a body to a wrist/arm, `export`) and writes watertight STLs to the listed `case/out/*.stl` paths, in the world frame
+`loop` for straps/lanyards/handles, `bend` to curve a body to a wrist/arm, `loft` for tapered/bevelled/
+domed bodies through rounded-rectangle sections, `wedge` for sloped desk products, `hull` to blend shapes,
+`export`). Match the photo's form, not just its footprint: a box is never the answer when the product tapers,
+slopes, or has broad bevels and writes watertight STLs to the listed `case/out/*.stl` paths, in the world frame
 (X right, Y up, Z out of the board front; board at X 0..W, Y -H..0, Z 0..t). Read
 `$python -c "import rea_hardware.cad as c; help(c)"` for the API. Run it with `$python case/generate_case.py`.
 

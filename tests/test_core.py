@@ -300,3 +300,13 @@ def test_system_gates_do_not_apply_to_a_single_device(tmp_path):
     rep = run_gates(ws, only=["system.valid", "system.modules", "system.assembly"], offline=True)
     assert rep["verdict"] == "PASS", rep["results"]
     assert all("not applicable" in r["findings"][0]["message"] for r in rep["results"])
+
+
+def test_cad_form_primitives_are_watertight():
+    for m, ext in ((cad.loft([(0, 40, 48, 10), (9, 44, 50, 11), (13, 40, 46, 9)]), (44, 50, 13)),
+                   (cad.wedge(300, 140, 22, 40, r=8, bevel=4), (300, 140, 40))):
+        t = cad.to_trimesh(m)
+        assert t.is_watertight and np.allclose(t.extents, ext, atol=0.05)
+    w = cad.to_trimesh(cad.wedge(100, 50, 10, 30))
+    front = w.slice_plane([0, 1, 0], [0, 1, 0]).bounds[1][2]
+    assert abs(front - 10) < 0.6  # the top rises from the front to the back

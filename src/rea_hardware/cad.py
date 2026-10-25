@@ -122,6 +122,42 @@ def grooves(x0: float, y0: float, count: int, pitch: float, w: float, length: fl
     return out
 
 
+def hull(*parts: Manifold) -> Manifold:
+    """Convex hull of solids: blend between shapes (a rounded slab at the front and a taller one at the back is a
+    wedge; a footprint and a smaller top is a tapered or bevelled body)."""
+    return Manifold.batch_hull(list(parts))
+
+
+def loft(sections: list, at=(0.0, 0.0, 0.0)) -> Manifold:
+    """Convex body through horizontal rounded-rectangle sections ``[(z, w, h, r), ...]`` or
+    ``[(z, w, h, r, cx, cy), ...]`` (centred at cx, cy; default 0, 0): tapered sides, broad bevels, domed tops,
+    a watch case that narrows towards the back."""
+    slabs = []
+    for sec in sections:
+        z, w, h, r = sec[:4]
+        cx, cy = (list(sec[4:6]) + [0.0, 0.0])[:2]
+        slabs.append(Manifold.extrude(rounded_rect(w, h, r), 1e-3).translate((cx - w / 2, cy - h / 2, z)))
+    return Manifold.batch_hull(slabs).translate(tuple(at))
+
+
+def wedge(w: float, d: float, h_front: float, h_back: float, r: float = 0.0, at=(0.0, 0.0, 0.0),
+          bevel: float = 0.0) -> Manifold:
+    """A sloped body (desk keyboard, console): ``w`` wide along X, ``d`` deep along Y (front at y=0), top rising
+    from ``h_front`` to ``h_back`` (Z up). ``r`` rounds the plan-view corners; ``bevel`` chamfers the top edge."""
+    t = 1e-3
+    parts = []
+    for y, h in ((0.0, h_front), (d - t, h_back)):
+        x0, w_ = 0.0, w
+        base = Manifold.extrude(rounded_rect(w_, t, 0.0), max(h - bevel, t)).translate((x0, y, 0.0))
+        parts.append(base)
+        if bevel > 0:
+            parts.append(Manifold.extrude(rounded_rect(w - 2 * bevel, t, 0.0), t).translate((bevel, y, h - t)))
+    body = Manifold.batch_hull(parts)
+    if r > 0:  # round the plan-view corners by intersecting with a rounded prism
+        body = body ^ Manifold.extrude(rounded_rect(w, d, r), max(h_front, h_back) + 1)
+    return body.translate(tuple(at))
+
+
 def union(*parts: Manifold) -> Manifold:
     return Manifold.batch_boolean(list(parts), _op("Add")) if len(parts) > 1 else parts[0]
 
