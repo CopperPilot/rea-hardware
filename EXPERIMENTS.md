@@ -1094,3 +1094,5 @@ v35:
   switches on only after a sink attaches.
 - Review summary: a "something is missing" finding that names a sibling board, or cites only refs on a sibling
   board, becomes an unverified warning with a note. It no longer counts as a P0 for this board.
+- Desktop i12 resumes on v35. The pinout with the 22-way MIPI table was re-installed into its computer project. The
+  keyboard's integration now re-runs spec.valid, so its BOOTSEL axis can be fixed.
