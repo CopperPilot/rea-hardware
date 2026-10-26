@@ -65,6 +65,42 @@ def reground(finding: dict, refs: set[str], nets: set[str]) -> bool:
     return all(r in refs for r in want_refs) and all(n in nets for n in want_nets)
 
 
+_MISSING = re.compile(r"\b(missing|absent|not (present|included|implemented|in the (kicad )?project))\b", re.I)
+
+
+def _sibling_boards(workspace: Path, project) -> dict[str, set[str]]:
+    """Other board projects in the workspace (hardware/ and hardware/<id>/): id -> its reference designators."""
+    from types import SimpleNamespace
+
+    out: dict[str, set[str]] = {}
+    own = project.pro.parent.resolve()
+    hw = Path(workspace) / "hardware"
+    for d in [hw, *(x for x in hw.iterdir() if x.is_dir())] if hw.exists() else []:
+        if d.resolve() == own:
+            continue
+        sch = sorted(d.glob("*.kicad_sch"))
+        if not sch:
+            continue
+        pcb = next(iter(sorted(d.glob("*.kicad_pcb"))), d / "none.kicad_pcb")
+        refs, _ = _design_names(SimpleNamespace(pcb=pcb, sch=sch[0]))
+        out["main" if d == hw else d.name] = refs
+    return out
+
+
+def _claims_sibling_missing(finding: dict, siblings: dict[str, set[str]], own_refs: set[str]) -> str | None:
+    """The sibling board a 'something is missing' finding is really about, else None."""
+    text = f"{finding.get('title', '')} {finding.get('detail', '')}"
+    if not siblings or not _MISSING.search(text):
+        return None
+    for bid, sib_refs in siblings.items():
+        if re.search(rf"\b{re.escape(bid)}\b", text, re.I):
+            return bid
+        cited = [r.upper() for r in (finding.get("locator") or {}).get("refs") or []]
+        if cited and all(r in sib_refs and r not in own_refs for r in cited):
+            return bid
+    return None
+
+
 def design_digest(project) -> str:
     """Hash of a board's schematic sheets and PCB: which design a review summary belongs to."""
     import hashlib
@@ -149,6 +185,7 @@ def summarize(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHE
                            f"{runs[-1].with_name('REPORT.md').relative_to(workspace)}")
             return summary
         refs, nets = _design_names(project)
+        siblings = _sibling_boards(workspace, project)
         findings = []
         for r in report.get("results", []):
             for f in r.get("findings", []) or []:
@@ -158,6 +195,11 @@ def summarize(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHE
                 if row["grounded"] and f.get("grounded") is False:
                     row["regrounded"] = True  # copper-pilot's index missed KiCad 10 "/NET" names
                     row["title"] = re.sub(r"^\[UNGROUNDED:[^\]]*\]\s*", "", row["title"] or "")
+                other = _claims_sibling_missing(f, siblings, refs)
+                if row["grounded"] and other:
+                    # each board is reviewed alone: "the front sub-board is missing" is not a finding about this board
+                    row["grounded"] = False
+                    row["note"] = f"refers to board '{other}', which is a separate project in this workspace"
                 findings.append(row)
         sev = [f["severity"] for f in findings if f["grounded"]]
         loose = [f["severity"] for f in findings if not f["grounded"]]

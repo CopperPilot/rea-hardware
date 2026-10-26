@@ -27,6 +27,13 @@ Standing rules (the datasheet review flags these again and again):
   returns alongside its power and fast signals; a MOSFET's |V_GS| stays inside its absolute maximum at the
   highest input (clamp the gate with a Zener and a divider when the rail exceeds it). List these checks in the
   board README.
+- A USB-C port that supplies power (a host port for a keyboard or mouse) is a *source*: CC1 and CC2 each get
+  an Rp pull-up (56 kOhm to 5 V, or 22 kOhm to 3.3 V, for default USB power), never 5.1 kOhm (that is the Rd
+  a *sink* uses). Its VBUS stays off until a sink is attached: use a load switch enabled by CC-attach
+  detection, or a source controller. A USB-C sink (a device, or a PD input) gets 5.1 kOhm Rd or a PD sink
+  controller.
+- MIPI DSI/CSI on a CM5 carrier uses the Raspberry Pi 22-way FFC pinout, which is in `pinout-cm5.md` (read from
+  Raspberry Pi's IO board). No pin carries 5 V: pin 22 is +3.3 V, and every third pin is GND.
 - Every part sits on a footprint that can take that exact part: same package, pinout and mounting. Never swap
   in a footprint because it has a 3D model. Keyswitches go on `Button_Switch_Keyboard` footprints (an MX-style
   switch on `SW_Cherry_MX_1.00u_PCB`); KiCad ships no 3D model for those, so generate one with

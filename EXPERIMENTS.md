@@ -1077,3 +1077,20 @@ actuator-axis check pass by declaring a top-actuated TS-1187A as side-pressed. T
 that, but spec.valid ran only at scope and final, so nothing could fix it any more. The defect is real: the
 BOOTSEL button cannot work. v34 adds spec.valid to the integration gate set, which has fix rounds. Electrical
 already runs the scope gates.
+
+### v35 (prepared): verified DSI pinout, USB-C source rule, sibling-board findings
+
+Desktop i12 computer main board, first review (v33): 4 P0s. **The flashing path is not among them**; the v33
+scope rule worked. Three are repeats:
+- USB-C host ports with 5.1 kOhm (sink Rd) pull-ups and always-on VBUS;
+- the 22-pin DSI connector with 5 V on pins 19 and 22;
+- "ui_board is missing", which is a separate project the per-board review cannot see.
+
+v35:
+- The CM5 reference install now also writes the **22-way MIPI FFC pinout**, read from Raspberry Pi's IO board
+  netlist (J5/J16): GND on pins 1/4/7/10/13/16/19, lanes D0, D1, C, D2, D3, then CAM_GPIO0/1, SCL/SDA, and
+  +3.3 V on pin 22. These are interface facts only.
+- Electrical rule: a USB-C port that supplies power is a source (Rp 56 k to 5 V or 22 k to 3.3 V), and its VBUS
+  switches on only after a sink attaches.
+- Review summary: a "something is missing" finding that names a sibling board, or cites only refs on a sibling
+  board, becomes an unverified warning with a note. It no longer counts as a P0 for this board.

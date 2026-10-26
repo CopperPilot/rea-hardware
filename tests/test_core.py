@@ -618,3 +618,14 @@ def test_review_snapshot_carries_project_local_libraries(tmp_path):
     dest.mkdir()
     _copy_board(SimpleNamespace(pro=src / "b.kicad_pro", sch=src / "b.kicad_sch", pcb=src / "b.kicad_pcb"), dest)
     assert {"rea_refs.kicad_sym", "mouse.kicad_sym", "sym-lib-table", "rea_refs.pretty"} <= {p.name for p in dest.iterdir()}
+
+
+def test_missing_sibling_board_is_not_a_finding_about_this_board():
+    from rea_hardware.review import _claims_sibling_missing
+
+    sib = {"ui_board": {"J_SD1", "SW_ENC1", "J_UI_SUB"}}
+    f = {"title": "Front UI sub-board (ui_board with J_SD1, SW_ENC1) is missing from the KiCad project",
+         "locator": {"refs": ["J_SD1", "SW_ENC1"]}}
+    assert _claims_sibling_missing(f, sib, {"U1", "J_DSI1"}) == "ui_board"
+    real = {"title": "Bypass capacitor missing on U3 VIN", "locator": {"refs": ["U3"]}}
+    assert _claims_sibling_missing(real, sib, {"U3"}) is None

@@ -31,6 +31,10 @@ REFS = {
         "symbol": "ComputeModule5-CM5",
         "footprint": "CM5IO.pretty/Raspberry-Pi-5-Compute-Module.kicad_mod",
         "models": "CM5IO.3dshapes",
+        "schematic": "CM5IO.kicad_sch",
+        # connector pinouts read from the reference netlist (interface facts only, not its circuits)
+        "connectors": {"J5": "MIPI 22-way FFC (DSI/CSI port 0, Hirose FH12-22S-0.5SH)",
+                       "J16": "MIPI 22-way FFC (DSI/CSI port 1, Hirose FH12-22S-0.5SH)"},
     },
 }
 
@@ -144,6 +148,7 @@ def install(name: str, project_dir: str | Path) -> dict:
              f"Symbol `{LIB}:{ref['symbol']}`, footprint `{LIB}:{fp_src.stem}`. Use these: do not draw your own.", "",
              "| Pin | Name | Type |", "|---|---|---|"]
     lines += [f"| {n} | {nm} | {t} |" for n, nm, t in pins]
+    lines += _connector_tables(root, ref)
     pinout = proj / f"pinout-{name}.md"
     pinout.write_text("\n".join(lines) + "\n")
     return {"symbol": f"{LIB}:{ref['symbol']}", "footprint": f"{LIB}:{fp_src.stem}", "pins": len(pins),
@@ -168,3 +173,35 @@ def auto_install(workspace: Path) -> list[dict]:
                 except Exception as e:  # noqa: BLE001 - a missing reference must not stop the build
                     out.append({"board": bid, "ref": name, "error": f"{type(e).__name__}: {e}"})
     return out
+
+
+def _connector_tables(root: Path, ref: dict) -> list[str]:
+    """Pin -> signal tables for the reference board's named connectors, read from its netlist (kicad-cli)."""
+    import subprocess
+    import tempfile
+    import xml.etree.ElementTree as ET
+
+    if not ref.get("connectors"):
+        return []
+    sch = _find(root, ref["schematic"])
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "net.xml"
+        subprocess.run(["kicad-cli", "sch", "export", "netlist", "--format", "kicadxml", "--output", str(out),
+                        str(sch)], cwd=sch.parent, capture_output=True, text=True, timeout=300, check=False)
+        if not out.exists():
+            return ["", "(connector pinouts unavailable: kicad-cli could not export the reference netlist)"]
+        net = ET.parse(out).getroot()
+    lines: list[str] = []
+    for refdes, title in ref["connectors"].items():
+        pins: dict[int, str] = {}
+        for n in net.iter("net"):
+            for node in n.iter("node"):
+                if node.get("ref") == refdes and node.get("pin", "").isdigit():
+                    pins[int(node.get("pin"))] = n.get("name", "").rsplit("/", 1)[-1]
+        if not pins:
+            continue
+        lines += ["", f"## {title}", "", "Signal names as on the CM5 (see the table above).", "",
+                  "| Pin | Signal |", "|---|---|"]
+        lines += [f"| {k} | {'(not connected)' if v.startswith(('unconnected', 'Net-(')) else v} |"
+                  for k, v in sorted(pins.items())]
+    return lines
