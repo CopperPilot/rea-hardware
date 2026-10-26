@@ -1054,3 +1054,4 @@ README.
 - The official CM5 symbol removed the pin-mapping class entirely. What remains are circuit errors around the
   CM5: the USB boot path (in every desktop run), the DSI connector pinout, and USB-C port protection.
 - Showcase moves to i10 (keyboard and mouse genuinely pass; the computer is labelled with its 3 open P0s).
+- Desktop i11 starts on v32.
