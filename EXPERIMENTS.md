@@ -1169,3 +1169,8 @@ needs `rea-hw ref cm5 <dir>` first to write the lock.
 - Desktop i12 final: FAIL on system.modules (the computer); system judge 8/10. The desktop showcase moves to i12
   (computer at 1 P0, against 3 in i10). v38 adds a scope rule: plan the backlight path (driver, rail, PWM dimming,
   cable). Desktop i13 starts on v38.
+- copper-pilot PR #37 (merged): the 64 MB stream budget counted the request prompt, which the hosted service echoes in
+  every streamed message. Laptop i7 arch.review: 75.9 KB prompt x ~815 messages = ~62 MB. Echoed fields no longer
+  count (that review now counts ~4.4 MB). It reaches rea when ~/Projects/copper-pilot-cli is pulled. Per the owner,
+  that happens after the running builds finish (desktop i13). Then rea's handshake lock and settle delay come out,
+  and the laptop i7 main board is re-reviewed. The 3600 s reviewer timeout stays (that review takes about 43 min).
