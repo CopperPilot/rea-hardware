@@ -1068,3 +1068,12 @@ official pin table:
 - user USB on the RP1 host pairs (134/136, 163/165).
 - Desktop i11 (v32) stopped after scope (15 min): its computer spec has no flashing path. Desktop i12 starts
   fresh on v33; a resume would reuse that spec.
+
+### v34 (prepared): integration re-checks the spec after amendments
+
+Desktop i12 keyboard (v33): judge 8/10, then **final FAIL on spec.valid**. During integration an agent amended
+the spec to "Align A_BOOTSEL element_axis with F_BOOTSEL bottom-view inward vector [0, 1, 0]". That made the
+actuator-axis check pass by declaring a top-actuated TS-1187A as side-pressed. The known-part table rejects
+that, but spec.valid ran only at scope and final, so nothing could fix it any more. The defect is real: the
+BOOTSEL button cannot work. v34 adds spec.valid to the integration gate set, which has fix rounds. Electrical
+already runs the scope gates.

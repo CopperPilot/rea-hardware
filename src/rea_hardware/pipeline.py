@@ -30,7 +30,7 @@ from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
-PIPELINE_VERSION = "v33"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v34"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -407,7 +407,7 @@ class Pipeline:
     async def integrate(self) -> None:
         stage = "integration"
         with self.rec.timed(stage):
-            only = ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.rf", "spec.locked"]
+            only = ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.rf", "spec.locked", "spec.valid"]
             rep = await self.gates(None, only)
             self.rec.gate_round(stage, rep)
             rounds = 0
@@ -592,7 +592,7 @@ class Pipeline:
                                         self.inputs(), ["mechanical"],
                                         None, self.cfg.fix_rounds))
         await asyncio.gather(*jobs)
-        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.rf", "spec.locked"])
+        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.rf", "spec.locked", "spec.valid"])
         self.rec.gate_round(stage, rep)
         if rep["verdict"] == "FAIL" and self.sessions.get("mechanical"):
             r = await (await self._mech_session("mechanical-int")).prompt(
