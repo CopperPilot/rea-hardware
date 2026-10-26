@@ -143,7 +143,7 @@ reaches. A laptop or a handheld is ONE product (with
    keeps the default (front +Z, up +Y); anything that rests on a desk face-up (a laptop, a keyboard, a mouse,
    a desk device whose front face is +Z) uses `view: {up: [0,0,1], front: [0,-1,0]}` (the user sits at -Y).
 8c. **Cables are parts.** Every electrical link between separately mounted things is a `cables` entry: a
-   display across a hinge (eDP FFC/FPC), keyboard and trackpad FPC tails, daughter boards (FFC), a battery's
+   display across a hinge (an FFC/FPC carrying the interface the processor really drives: MIPI DSI, or eDP only behind a named bridge), keyboard and trackpad FPC tails, daughter boards (FFC), a battery's
    wire lead (`harness`), speakers, a camera module. Each names its two ends (`pcba`/`pcba:<id>` + connector
    refdes, or a purchased part + one of its `connectors`), `pins`, `pitch_mm`, `length_mm` and a `route` of
    waypoints through free space (a waypoint on the lid sets `follows: <lid part>`; route hinge cables close to
