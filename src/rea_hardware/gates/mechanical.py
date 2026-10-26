@@ -410,18 +410,25 @@ def ports_gate(ctx: Context, res: GateResult) -> None:
         origin, _ = mech.feature_ray(spec, f, 0.0)
         probe = trimesh.creation.icosphere(subdivisions=1, radius=0.1)
         probe.apply_translation(origin)
+        # A feature tags its receptacle and often supporting parts too (the FFC to its daughter board, a VBUS
+        # switch): the port works if the closest tagged connector is at the opening (laptop i7 v35 false positive).
+        reach: list[tuple[float, str, str]] = []
         for pid, ref in refs:
             mesh = mech.component_mesh(ctx.workspace, spec, pid, ref, ctx.build)
             if mesh is None:
-                res.warn(f"port {f.id}: no 3D model for {ref}; reach not checked")
                 continue
-            tested += 1
-            d = float(mech._manager("c", mesh).min_distance_single(probe))
-            res.metrics[f.id] = {"ref": ref, "reach_mm": round(d, 1)}
-            if d > PORT_REACH_MM:
-                res.error(f"port {f.id} ({f.name}): connector {ref} is {d:.1f} mm behind the opening; a plug cannot "
-                          f"reach it (max {PORT_REACH_MM} mm)", f.id,
-                          "put the connector at the wall (move the board, or put the port on a daughter board there)")
+            reach.append((float(mech._manager("c", mesh).min_distance_single(probe)), pid, ref))
+        if not reach:
+            res.warn(f"port {f.id}: no 3D model for {', '.join(r for _, r in refs)}; reach not checked")
+            continue
+        tested += 1
+        d, pid, ref = min(reach)
+        res.metrics[f.id] = {"ref": f"{pid}/{ref}", "reach_mm": round(d, 1),
+                             "also_tagged": [f"{p}/{r}" for _, p, r in sorted(reach)[1:]]}
+        if d > PORT_REACH_MM:
+            res.error(f"port {f.id} ({f.name}): the nearest connector ({ref}) is {d:.1f} mm behind the opening; a "
+                      f"plug cannot reach it (max {PORT_REACH_MM} mm)", f.id,
+                      "put the connector at the wall (move the board, or put the port on a daughter board there)")
     res.metrics["ports_tested"] = tested
 
 

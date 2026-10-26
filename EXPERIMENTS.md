@@ -1098,3 +1098,14 @@ v35:
   keyboard's integration now re-runs spec.valid, so its BOOTSEL axis can be fixed.
 - Laptop i7 resumes on v35. Its main board's third review errored (hosted), and v30 would have counted that as
   current and as a warning. Its main board was at 3 P0s (6 -> 3); audio and USB-C boards are at 0.
+
+### v36: port reach uses the nearest tagged connector; commit failures are visible
+
+- Laptop i7 (resumed on v35) failed integration.ports for F5, F6 and F7 with connectors 85-123 mm behind the
+  openings. These were main-board parts (the FFCs to the daughter boards and a VBUS switch) that scope had also
+  tagged with the port's feature. The real receptacles on the USB-C and audio boards were at the wall. The gate
+  now passes a port when its nearest tagged connector reaches, and lists the others as information. Without the
+  fix, the integration agent would have moved FFC connectors to the case wall.
+- The laptop i7 workspace git had **no commits at all**: `_git_commit` discarded errors. A hand commit worked, so
+  the failures were probably an agent's index.lock. Commits now retry once on index.lock and print failures to the
+  run log.

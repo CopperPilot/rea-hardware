@@ -30,7 +30,7 @@ from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
-PIPELINE_VERSION = "v35"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v36"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -148,9 +148,20 @@ def _install_refs(rec, ws: Path) -> list[dict]:
 
 
 def _git_commit(ws: Path, msg: str) -> None:
-    subprocess.run(["git", "add", "-A"], cwd=ws, capture_output=True)
-    subprocess.run(["git", "-c", "user.name=rea-hardware", "-c", "user.email=rea-hardware@users.noreply.github.com",
-                    "commit", "-q", "-m", msg], cwd=ws, capture_output=True)
+    """Commit the workspace; a failure is printed to the run log (laptop i7 had no commits at all for a day)."""
+    for attempt in range(2):
+        add = subprocess.run(["git", "add", "-A"], cwd=ws, capture_output=True, text=True)
+        com = subprocess.run(["git", "-c", "user.name=rea-hardware", "-c",
+                              "user.email=rea-hardware@users.noreply.github.com", "commit", "-q", "-m", msg],
+                             cwd=ws, capture_output=True, text=True)
+        out = (add.stderr + com.stdout + com.stderr).strip()
+        if com.returncode == 0 or "nothing to commit" in out:
+            return
+        if attempt == 0 and "index.lock" in out:
+            time.sleep(5)  # an agent's git command was mid-flight
+            continue
+        print(f"[git] commit failed in {ws}: {out[-400:]}", flush=True)
+        return
 
 
 def _short_report(report: dict, limit: int = 40) -> str:
