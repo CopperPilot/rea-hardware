@@ -1153,3 +1153,16 @@ needs `rea-hw ref cm5 <dir>` first to write the lock.
     chapters;
   - the audio board installs from below at the right edge.
 - Showcased, labelled with the unreviewed main board.
+
+### desktop i12 (v33 to v36, resumed): computer at 1 P0
+
+- keyboard PASS (8/10; BOOTSEL axis fixed after v34), mouse PASS (8/10), both on current reviews.
+- computer final FAIL:
+  - review.design: 1 P0 (4 -> 1 -> 1). The swapped CH224K pins were fixed; the last finding is the DSI
+    backlight: no 5 V or dimming path, and header J_BL1 has no cable.
+  - fab.package: the agent added a second connector part `J_CM5_2` for the other CM5 socket, without an LCSC
+    number. The official CM5 footprint holds both 100-pin sockets, and Raspberry Pi's own BOM lists the module as
+    one line with no supplier part. How rea should source the two sockets for assembly is still open, so there is
+    no rule yet.
+- Not seen this run (fixed earlier): the CM5 boot path (v33), CM5 pin mapping (v28), the 22-way DSI pinout
+  (v35).
