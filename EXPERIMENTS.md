@@ -1096,3 +1096,5 @@ v35:
   board, becomes an unverified warning with a note. It no longer counts as a P0 for this board.
 - Desktop i12 resumes on v35. The pinout with the 22-way MIPI table was re-installed into its computer project. The
   keyboard's integration now re-runs spec.valid, so its BOOTSEL axis can be fixed.
+- Laptop i7 resumes on v35. Its main board's third review errored (hosted), and v30 would have counted that as
+  current and as a warning. Its main board was at 3 P0s (6 -> 3); audio and USB-C boards are at 0.
