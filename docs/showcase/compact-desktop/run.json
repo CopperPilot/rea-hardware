@@ -1,10 +1,10 @@
 {
  "metrics": {
-  "pipeline": "v23",
-  "label": "i7-v23",
-  "started": "2026-10-26T00:30:48",
+  "pipeline": "v26",
+  "label": "i8-v26",
+  "started": "2026-10-26T08:21:41",
   "config": {
-   "workspace": "compact-desktop-i7",
+   "workspace": "compact-desktop-i8",
    "prompt": "Build a compact all-in-one desktop computer like the one in these photos, with its keyboard and mouse.\nIt should boot a full desktop OS, so use a Raspberry Pi Compute Module 5 as the brain.\n",
    "agent": "copper-pilot",
    "mech_agent": null,
@@ -20,7 +20,7 @@
    "video": true,
    "echo": false,
    "stop_after": null,
-   "label": "i7-v23",
+   "label": "i8-v26",
    "brand_denylist": [
     "apple",
     "macintosh",
@@ -41,7 +41,7 @@
    "scope": {
     "rounds": [
      {
-      "t": 305.0,
+      "t": 458.7,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
@@ -49,25 +49,25 @@
     ],
     "agent_turns": 1,
     "tool_calls": 16,
-    "tokens": 84805,
+    "tokens": 93889,
     "start_s": 0.0,
-    "agent_seconds": 302.1,
+    "agent_seconds": 456.4,
     "effort": "intelligence",
     "verdict": "PASS",
-    "seconds": 305.0
+    "seconds": 458.7
    },
    "modules": {
     "rounds": [],
     "agent_turns": 0,
     "tool_calls": 0,
     "tokens": 0,
-    "start_s": 305.2,
-    "seconds": 27936.2
+    "start_s": 459.0,
+    "seconds": 19901.5
    },
    "system": {
     "rounds": [
      {
-      "t": 28258.4,
+      "t": 20377.0,
       "verdict": "FAIL",
       "failing": [
        "system.modules"
@@ -78,24 +78,24 @@
     "agent_turns": 0,
     "tool_calls": 0,
     "tokens": 0,
-    "start_s": 28241.4,
-    "seconds": 221.8
+    "start_s": 20360.5,
+    "seconds": 227.1
    },
    "judge": {
     "rounds": [],
     "agent_turns": 1,
-    "tool_calls": 21,
-    "tokens": 78344,
-    "start_s": 28463.2,
-    "agent_seconds": 189.4,
+    "tool_calls": 25,
+    "tokens": 105238,
+    "start_s": 20587.7,
+    "agent_seconds": 256.6,
     "effort": "intelligence",
-    "score": 8,
-    "seconds": 191.8
+    "score": 7,
+    "seconds": 258.9
    },
    "final": {
     "rounds": [
      {
-      "t": 28671.7,
+      "t": 20862.1,
       "verdict": "FAIL",
       "failing": [
        "system.modules"
@@ -117,28 +117,28 @@
    }
   },
   "status": "fail",
-  "elapsed_s": 28672.4,
+  "elapsed_s": 20862.6,
   "modules": {
    "computer": {
     "status": "fail",
-    "elapsed_s": 27936.2
+    "elapsed_s": 19901.5
    },
    "keyboard": {
     "status": "pass",
-    "elapsed_s": 14246.3
+    "elapsed_s": 9247.2
    },
    "mouse": {
     "status": "pass",
-    "elapsed_s": 11639.0
+    "elapsed_s": 17689.1
    }
   },
-  "finished": "2026-10-26T08:28:40"
+  "finished": "2026-10-26T14:09:24"
  },
  "gates": {},
  "fidelity": {
-  "overall_score": 8,
-  "form_score": 8,
-  "feature_score": 8,
+  "overall_score": 7,
+  "form_score": 7,
+  "feature_score": 9,
   "requirements_score": 9,
   "threshold": 7,
   "requirements": [
@@ -146,82 +146,95 @@
     "id": "R1",
     "verdict": "met",
     "owner": "mechanical",
-    "note": "Vertical 244 x 277 x 345 mm beige all-in-one enclosure features the recessed 9-inch 4:3 IPS LCD window, lower-right 3.5-inch media slot recess with microSD push-push socket and captive eject button, lower-left brightness dial, notched top carrying handle trough, and vented lower chin skirt."
+    "note": "Two-piece 244 x 345 x 277 mm warm-beige monobloc desktop enclosure reproduces the upright 1984 all-in-one proportions, recessed 4:3 CRT bezel, lower-right disk media slot, under-chin brightness control, side cooling louvers, and top carry handle recess."
    },
    {
     "id": "R2",
     "verdict": "met",
     "owner": "electrical",
-    "note": "Custom carrier PCB inside the computer mounts the Raspberry Pi Compute Module 5 on dual 100-pin DF40C-100DS-0.4V sockets, receives 15 V / 3 A from the external 45 W USB-C PD adapter into a CH224K PD sink and 5 V / 5 A buck converter, drives the internal 4:3 LCD, and supplies 5 V VBUS and USB 2.0 host data over rear USB-C ports to the keyboard and mouse."
+    "note": "Purchased Raspberry Pi Compute Module 5 mounts on dual 100-pin Hirose DF40C-100DS-0.4V mezzanine connectors on the rear carrier PCB, powered from the external 65 W USB-C PD adapter via a 15 V PD sink (CH224K) and 5 V / 5 A buck regulator, driving the 8-inch 4:3 IPS display and internal 4-port USB 2.0 hub."
    },
    {
     "id": "R3",
     "verdict": "met",
     "owner": "mechanical",
-    "note": "Separate 340 x 149 x 54 mm sloped two-tone beige mechanical keyboard sits in front of the computer with 58 tactile switches, 1N4148W diode matrix, sculpted keycaps with legends, RP2040 USB HID controller, 3.3 V LDO, and a rear USB-C cable connected to P_KBD on the computer."
+    "note": "Separate 330 x 138 x 45 mm beige stepped-bezel mechanical keyboard houses the RP2040 USB HID PCB, 58 diode-isolated switches with individual sculpted keycaps and legends, and connects via USB-C cable (P_KB_USB to P_USB_KB) receiving 5 V USB VBUS and USB 2.0 data."
    },
    {
     "id": "R4",
     "verdict": "met",
     "owner": "mechanical",
-    "note": "Separate 64 x 98 x 38 mm boxy beige single-button wired optical mouse sits to the right of the keyboard with a 42 x 22 mm darker-beige primary click button, tactile switch, bottom optical navigation sensor window, RP2040 USB HID controller, and a rear USB-C cable connected to P_MOUSE on the computer."
+    "note": "Separate 62 x 98 x 33 mm rectangular beige single-button mouse houses the CH552G USB HID PCB, bottom PAW3395DM-T6QU optical navigation sensor with aperture window, top KSC641JLFS tactile switch under the rectangular button cap, and connects via USB-C cable (P_MOUSE_USB to P_USB_MOUSE) receiving 5 V USB VBUS and USB 2.0 data."
    }
   ],
   "features": [
    {
-    "id": "F1",
+    "id": "F_SCREEN",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Recessed 184 x 138 mm 4:3 screen bezel window with rounded corners and sloped inner funnel frames the 9.7-inch IPS LCD panel."
+    "note": "Recessed 4:3 CRT-style display bezel funnel and screen window on the computer front face match the reference proportions and placement."
    },
    {
-    "id": "F2",
+    "id": "F_FLOPPY_SLOT",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Lower-right 96 x 12 mm 3.5-inch media slot recess with deeper right-side bay houses the microSD push-push socket and right-side captive eject button."
+    "note": "Lower-right horizontal media slot opening with wider right-hand eject recess and pinhole closely matches the reference front bezel."
    },
    {
-    "id": "F3",
+    "id": "F_BRIGHTNESS",
     "verdict": "approximate",
     "owner": "mechanical",
-    "note": "Lower-left brightness dial under the chin overhang couples via a front-to-back Z-axis shaft to rear PCB encoder SW3, exposing the flat wheel face in the slot rather than a horizontal-axis edge-rolling thumbwheel."
+    "note": "Brightness dial at the lower-left chin mates with rotary encoder SW1, but is oriented with its rotation shaft pointing forward inside a wide rectangular slot exposing the sub-board PCB rather than protruding edge-on as a thumbwheel tucked beneath the chin overhang."
    },
    {
-    "id": "F4",
+    "id": "P_PWR",
     "verdict": "ok",
     "owner": "electrical",
-    "note": "Rear USB-C PD power input receptacle (P_PWR / J3) is aligned with its rear lower cutout and cabled to the external 45 W USB-C PD power adapter."
+    "note": "Rear lower I/O USB-C PD power input receptacle J1 aligns with the rear shell cutout and connects via USB-C power cable to the external 65 W PD power supply."
    },
    {
-    "id": "F5",
+    "id": "P_USB_KB",
     "verdict": "ok",
     "owner": "electrical",
-    "note": "Rear USB-C keyboard host receptacle (P_KBD / J4) is aligned with its rear lower cutout and cabled to the keyboard rear USB-C port."
+    "note": "Rear lower I/O keyboard USB-C host receptacle J2 aligns with the rear shell opening and connects via USB-C cable to the keyboard."
    },
    {
-    "id": "F6",
+    "id": "P_USB_MOUSE",
     "verdict": "ok",
     "owner": "electrical",
-    "note": "Rear USB-C mouse host receptacle (P_MOUSE / J5) is aligned with its rear lower cutout and cabled to the mouse rear USB-C port."
+    "note": "Rear lower I/O mouse USB-C host receptacle J3 aligns with the rear shell opening and connects via USB-C cable to the mouse."
    },
    {
-    "id": "F7",
+    "id": "F_KB_KEYS",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Stepped 5-row, 58-key sculpted beige mechanical keycap array with contrasting legends sits inside the recessed keyboard bezel well."
+    "note": "All 58 sculpted mechanical keycaps and actuators across the 5-row stepped key well match the reference compact keyboard layout."
    },
    {
-    "id": "F8",
+    "id": "P_KB_USB",
+    "verdict": "ok",
+    "owner": "electrical",
+    "note": "Keyboard rear-edge USB-C device receptacle J1 is centered on the +Y rear edge and mated to the keyboard USB-C cable."
+   },
+   {
+    "id": "F_MOUSE_BTN",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Rectangular 42 x 22 mm darker-beige primary click button is positioned near the rear top deck of the boxy mouse shell."
+    "note": "Wide contrasting tan rectangular click button cap sits on the top deck near the cord end and actuates tactile switch SW1."
+   },
+   {
+    "id": "P_MOUSE_USB",
+    "verdict": "ok",
+    "owner": "electrical",
+    "note": "Mouse rear-edge USB-C device receptacle J1 is centered on the +Y rear cord edge and mated to the mouse USB-C cable."
    }
   ],
   "top_differences": [
-   "On the computer enclosure, the upper CRT housing tapers inward toward the rear (to 214 mm wide) while the lower pedestal skirt stays 238 mm wide for its full depth, creating an outward-stepping lower side ledge toward the back instead of a recessed pedestal base, and the front bezel face is strictly vertical rather than tilted slightly backward.",
-   "The purchased black 45 W USB-C PD power brick sits visibly on the desk to the left of the computer in the front and rear system renders, whereas the reference desktop photos show only the computer, keyboard, and mouse without an external power brick in frame.",
-   "The computer's lower-left brightness control rotates around a front-to-back (Z) shaft connected to the rear PCB, presenting the flat face of the wheel in the front slot rather than a horizontal-axis edge-rolling thumbwheel under the chin overhang.",
-   "The keyboard cable is rendered as a straight segment rather than a coiled telephone-style cord, and the keycaps sit slightly lower in the key well with a flatter spacebar top profile than the tall deep-dish sculpted keycaps in the reference photos."
+   "The computer's lower chin section below the front bezel overhang is taller (~21% of total height vs ~13% in the reference) and flush with the full 244 mm side width rather than slightly inset as a lower pedestal.",
+   "The computer's top carry handle recess is modeled as a rectangular pocket cut into a flat top surface instead of a stepped upper bridge trough between raised left and right side shoulders.",
+   "The under-chin brightness dial is oriented with its rotation axis pointing forward inside a wide rectangular slot exposing the front-chin sub-board PCB, rather than protruding edge-on as a horizontal thumbwheel under the chin overhang.",
+   "The computer enclosure uses vertical orthogonal walls and a flat front bezel plane rather than the slight backward CRT screen tilt and subtle rear bucket taper of the reference unit.",
+   "An external black rectangular USB-C PD power brick sits to the left of the computer in the system renders to supply 15 V PD power, whereas the original unit housed an internal mains power supply."
   ]
  }
 }

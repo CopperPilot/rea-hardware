@@ -30,6 +30,24 @@ def _needs_part(ref: str, lib_id: str) -> bool:
     return head not in NON_BOM_PREFIXES
 
 
+# Part classes whose catalogue description is unambiguous, and the footprint names that can take them. A part on a
+# footprint of another class cannot be assembled (desktop i8: a keyswitch ordered onto a 12 mm tactile footprint
+# because KiCad ships no 3D model for keyswitch footprints).
+PART_CLASSES = (
+    ("keyswitch", ("mechanical keyboard", "keyboard switch", "keyswitch"),
+     ("cherry_mx", "kailh", "choc", "gateron", "hotswap", "hot_swap", "keyswitch", "sw_mx", "matias", "keyboard")),
+)
+
+
+def class_mismatch(description: str, footprint: str) -> str | None:
+    """The class a part's catalogue description names when its footprint cannot take that class, else None."""
+    d, f = description.lower(), footprint.lower().replace(" ", "")
+    for name, words, fps in PART_CLASSES:
+        if any(w in d for w in words) and not any(k in f for k in fps):
+            return name
+    return None
+
+
 @gate("sourcing.bom", "sourcing", "Every placed part has a live, in-stock LCSC/JLCPCB part")
 def bom_gate(ctx: Context, res: GateResult) -> None:
     fab = ctx.fab()
@@ -48,6 +66,7 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
     if not symbols:
         raise Skip("no schematic symbols")
     by_code: dict[str, list[str]] = {}
+    fp_of: dict[str, str] = {}
     for s in symbols:
         code = lcsc_of(s.fields)
         if not code:
@@ -55,6 +74,7 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
                       "search with `rea-hw parts search \"<value> <package>\"` and set the LCSC field on the symbol")
             continue
         by_code.setdefault(code.upper(), []).append(s.ref)
+        fp_of[s.ref] = s.fields.get("Footprint", "")
     try:
         spec = ctx.spec()
         for p in spec.purchased:
@@ -82,6 +102,16 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
             res.error(f"{code} does not exist in the JLCPCB/LCSC catalog (used by {', '.join(refs[:6])})",
                       ",".join(refs[:6]), "pick a real part: rea-hw parts search \"<value> <package>\"")
             continue
+        wrong = {}
+        for r in refs:
+            cls = fp_of.get(r) and class_mismatch(info.description, fp_of[r])
+            if cls:
+                wrong.setdefault((cls, fp_of[r]), []).append(r)
+        for (cls, fp), rs in wrong.items():
+            hint = (" (KiCad ships no keyswitch 3D model: generate one with rea_hardware.cad.keyswitch_model)"
+                    if cls == "keyswitch" else "")
+            res.error(f"{code} {info.mpn} is a {cls} but {', '.join(rs[:6])} use footprint {fp}, which cannot take "
+                      f"it", ",".join(rs[:6]), f"use a {cls} footprint{hint}")
         qty_needed = len([r for r in refs if not r.startswith("purchased:")]) or 1
         if info.stock < max(qty_needed * 5, 10):
             res.error(f"{code} {info.mpn} stock {info.stock} is too low for {qty_needed} placements", ",".join(refs[:6]))

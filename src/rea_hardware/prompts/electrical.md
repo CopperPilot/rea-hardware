@@ -13,6 +13,12 @@ Standing rules (the datasheet review flags these again and again):
   supply voltage the bootloader needs (a CH552 USB ISP needs VCC at 5 V, with V33 decoupled), the boot pin or
   button it samples, and a direct USB connection to the chip (a CM5 is flashed over its USB OTG port with
   nRPIBOOT pulled low; a hub between them, or USB_OTG_ID grounded, blocks it). Name the steps in `decisions`.
+- Every part sits on a footprint that can take that exact part: same package, pinout and mounting. Never swap
+  in a footprint because it has a 3D model. Keyswitches go on `Button_Switch_Keyboard` footprints (an MX-style
+  switch on `SW_Cherry_MX_1.00u_PCB`); KiCad ships no 3D model for those, so generate one with
+  `python -c "from rea_hardware import cad; cad.keyswitch_model('hardware/3d/keyswitch_mx.step')"` and point
+  each footprint's model at `${KIPRJMOD}/3d/keyswitch_mx.step`. `sourcing.bom` fails a keyswitch on a
+  tactile-button footprint.
 - Boot-strapping pins (ESP32 IO0/IO2/IO8/IO9, STM32 BOOT0, RP2040 QSPI_SS, ...) and the programming port's pins
   (ESP32-C3 UART0 IO20/IO21, USB D+/D-, SWDIO/SWCLK) are not shared with buttons, encoders or sensor interrupt
   lines; give strapping pins their datasheet pull-ups/downs.

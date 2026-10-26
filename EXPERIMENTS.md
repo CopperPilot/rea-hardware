@@ -929,3 +929,23 @@ and write each check in `decisions`. v26 runs continue on their frozen venv.
   voltage, boot pin, a direct USB link). Desktop i8's last P0s were a CH552G on 3.3 V (no USB ISP) and a CM5
   whose rpiboot path ran through a hub with USB_OTG_ID grounded.
 - Render: the actuator sheet shows at most 9 actuators (keyboard i8 produced a 58-tile, 14000 px sheet).
+
+### desktop i8 (v26): mouse PASS (8/10), keyboard PASS under v26 (9/10), computer FAIL (1 P0); system judge 7/10
+
+- Final FAIL only on system.modules, from the computer. Its one open P0 is the CM5 flashing path: USB OTG through a
+  hub with USB_OTG_ID grounded. The 58-minute fix turn did not clear it; v27's programming rule targets it.
+- No rods or deep sockets: every v26 actuator and port check passes on all three modules. The judge saw the
+  same desk scene as the photo, with the cables between modules.
+- **Owner-side check of the keyboard found a real defect the gates missed.** The CPG151101D13 keyswitch (an
+  MX-style switch) was placed on a 12 mm tactile-button footprint, because KiCad ships no 3D model for keyswitch
+  footprints and `kicad.models` requires one. v27 adds:
+  - `sourcing.bom` fails a part whose catalogue description says keyswitch on a non-keyswitch footprint (the
+    i8 keyboard fails it);
+  - `cad.keyswitch_model()` writes an MX switch STEP in the KiCad footprint frame, checked against the
+    footprint's centre hole;
+  - an electrical rule: the footprint must take the exact part; never swap footprints for a 3D model.
+- Render: when a button presses along the board normal (keys), the actuator close-up now looks from about 55
+  degrees off the axis, from the user's side, with the other case parts hidden. Looking down the axis, the cap
+  hid the switch.
+- Showcase: the desktop showcase moves to i8, because it passes every physical check i7 fails. The keyboard's
+  v26 PASS is noted as failing the v27 footprint check.

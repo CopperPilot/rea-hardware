@@ -294,3 +294,40 @@ def keycap_legend(legend: str, at=(0.0, 0.0, 0.0), height: float = 3.0, legend_s
     size = min(legend_size, 0.8 * (w_u * unit - 1.0) / max(1, len(legend)) * 1.6)
     cx, cy, z = at
     return text(legend, size, at=(cx, cy, z + height), depth=0.15)
+
+
+# KiCad ships keyswitch footprints (Button_Switch_Keyboard) but no 3D models for them, which pushed agents onto
+# tactile-button footprints that cannot take the keyswitch they order (desktop i8). Generate the model instead.
+KEYSWITCH_CENTER = {"mx": (-2.54, -5.08)}  # switch centre in the KiCad footprint's model frame (Y up)
+
+
+def keyswitch_solid(kind: str = "mx") -> Manifold:
+    """The keyswitch body in the KiCad footprint's model frame (see ``keyswitch_model``)."""
+    if kind not in KEYSWITCH_CENTER:
+        raise ValueError(f"unknown keyswitch kind {kind!r}; known: {sorted(KEYSWITCH_CENTER)}")
+    cx, cy = KEYSWITCH_CENTER[kind]
+    body = box(14.0, 14.0, 5.0, at=(cx - 7.0, cy - 7.0, 0.0))
+    top = rounded_box(14.6, 14.6, 6.6, r=1.0, at=(cx - 7.3, cy - 7.3, 5.0))
+    stem = box(4.0, 1.3, 3.6, at=(cx - 2.0, cy - 0.65, 11.6)) + box(1.3, 4.0, 3.6, at=(cx - 0.65, cy - 2.0, 11.6))
+    pins = [cylinder(0.75, 3.3, at=(x, y, -3.3)) for x, y in ((0.0, 0.0), (-6.35, -2.54))]
+    posts = [cylinder(1.9, 3.0, at=(cx, cy, -3.0))] + [cylinder(0.85, 3.0, at=(cx + dx, cy, -3.0)) for dx in (-5.08, 5.08)]
+    return union(body, top, stem, *pins, *posts)
+
+
+def keyswitch_model(path: str | Path, kind: str = "mx") -> Path:
+    """Write a STEP model of an MX-style PCB-mount keyswitch in the frame of KiCad's ``SW_Cherry_MX_*_PCB``
+    footprints (bottom housing 14 x 14 x 5 mm, top housing to 11.6 mm, cross stem to 15.2 mm, pins below the board).
+    Reference it from the footprint as ``${KIPRJMOD}/<path relative to the project>``. Needs the ``cad`` extra."""
+    import tempfile
+
+    from .mechfab import to_step
+
+    solid = keyswitch_solid(kind)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as td:
+        stl = Path(td) / "switch.stl"
+        export(solid, stl)
+        if not to_step(stl, path):
+            raise RuntimeError("STEP export needs the cad extra (cadquery-ocp)")
+    return path

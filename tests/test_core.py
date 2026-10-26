@@ -521,3 +521,22 @@ def test_actuator_must_not_be_a_long_rod(tmp_path):
     (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
     r = _gate(ws, "integration.actuators")
     assert any("long part along its motion" in f["message"] for f in r["findings"]), r["findings"]
+
+
+def test_keyswitch_must_sit_on_a_keyswitch_footprint():
+    from rea_hardware.gates.sourcing import class_mismatch
+
+    desc = "-40C~+70C 12V 2.2mm 50gf Blue Switch Plugin Mechanical Keyboard Shaft ROHS"
+    assert class_mismatch(desc, "Button_Switch_THT:SW_PUSH-12mm_Wuerth-430476085716") == "keyswitch"
+    assert class_mismatch(desc, "Button_Switch_Keyboard:SW_Cherry_MX_1.00u_PCB") is None
+    assert class_mismatch("Tactile Switch SPST 6x6mm", "Button_Switch_THT:SW_PUSH_6mm") is None
+
+
+def test_keyswitch_model_sits_on_the_mx_footprint_centre(tmp_path):
+    m = cad.to_trimesh(cad.keyswitch_solid("mx"))
+    top = m.vertices[m.vertices[:, 2] > 14]
+    assert np.allclose(top[:, :2].mean(0), cad.KEYSWITCH_CENTER["mx"], atol=0.05)
+    assert m.bounds[1][2] == pytest.approx(15.2, abs=0.01) and m.is_watertight
+    pytest.importorskip("OCP")
+    step = cad.keyswitch_model(tmp_path / "mx.step")
+    assert step.stat().st_size > 1000

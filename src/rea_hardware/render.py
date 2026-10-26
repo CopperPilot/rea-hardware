@@ -405,7 +405,14 @@ def _actuator_camera(st, body, tgt, inward, kind: str = "push") -> None:
         st.plotter.camera.view_angle = 30
         return
     side = np.cross(inward, board_n)
-    d = -0.7 * inward + 1.0 * board_n + 0.45 * (side / (np.linalg.norm(side) or 1))
+    if np.linalg.norm(side) < 0.3:
+        # pressed along the board normal (keys, top-actuated buttons): looking down the axis the cap hides the
+        # switch, so look from ~55 degrees off the axis, from the user's side (legends read upright)
+        side = st.front - float(st.front @ board_n) * board_n
+        side = side if np.linalg.norm(side) > 1e-6 else np.cross(board_n, [1.0, 0, 0])
+        d = 0.7 * board_n + 1.0 * (side / np.linalg.norm(side))
+    else:
+        d = -0.7 * inward + 1.0 * board_n + 0.45 * (side / (np.linalg.norm(side) or 1))
     d /= np.linalg.norm(d)
     dist = max(float(np.linalg.norm(hi - lo)) / 2, 5.0) / math.tan(math.radians(15)) * 1.05
     up = st.up if abs(float(d @ st.up)) < 0.9 else -st.front
@@ -441,11 +448,13 @@ def actuator_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
         views = _sample_actuators(_actuator_views(st, workspace, spec))
         for a, body, tgt, inward in views:
             for pid, p in st.parts.items():
-                hide = ((p.kind == "enclosure" and p.role in ("shell", "strap", "window", "other", "door")) or (
-                    p.kind == "purchased" and pid != a.target.part)) and pid != a.case_part
+                hide = (p.kind == "enclosure" or (p.kind == "purchased" and pid != a.target.part)) and pid != a.case_part
                 st.place(pid, visible=not hide)
             _actuator_camera(st, body, tgt, inward, a.kind)
+            # half see-through case part, so the switch or encoder it works shows behind a knob or keycap
+            st.xray(True, 0.5, keep=tuple(pid for pid in st.parts if pid != a.case_part))
             img = Image.fromarray(st.snap())
+            st.xray(False, keep=tuple(pid for pid in st.parts if pid != a.case_part))
             ImageDraw.Draw(img).text((10, 10), f"{a.id}: {a.kind} -> {a.target.ref or a.target.part}", fill="black")
             tiles.append(img)
     finally:
