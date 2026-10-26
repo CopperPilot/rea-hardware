@@ -30,7 +30,7 @@ from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
-PIPELINE_VERSION = "v30"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v31"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -609,11 +609,15 @@ class Pipeline:
             self.rec.event(stage, "skipped", reason="no renders")
             return
         with self.rec.timed(stage):
+            # a resumed run skips the electrical stage, and with it the per-board review: review now, so the
+            # revise loop below sees any open P0 (desktop i10's computer reached the judge never reviewed)
+            await self._ensure_reviews(stage)
             res = await self._judge_once(1)
             for k in range(self.cfg.fidelity_rounds):
                 judged_ok = res["report"]["verdict"] == "PASS"
                 # A design the judge likes can still have open datasheet-review P0s: keep revising (electrical only).
-                if (judged_ok and not self._open_review_p0()) or not self.sessions.get("mechanical"):
+                # (sessions are opened on demand: a resumed run has none, and must still revise)
+                if judged_ok and not self._open_review_p0():
                     break
                 await self._revise_from_judge(res["data"], k, electrical_only=judged_ok)
                 await asyncio.to_thread(render.stills, self.ws)

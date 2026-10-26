@@ -600,7 +600,10 @@ def test_review_record_is_tied_to_the_design(tmp_path):
     rec = tmp_path / "build" / "rea" / "review-main.json"
     rec.write_text(json.dumps({"design_digest": review.design_digest(proj)}))
     assert review.review_state(tmp_path, proj, "main") == "current"
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj), "verdict": "ERROR"}))
+    assert review.review_state(tmp_path, proj, "main") == "error"
     pcb.write_text("(kicad_pcb (edited))")
+    rec.write_text(json.dumps({"design_digest": "old"}))
     assert review.review_state(tmp_path, proj, "main") == "stale"
 
 

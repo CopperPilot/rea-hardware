@@ -77,7 +77,7 @@ def design_digest(project) -> str:
 
 
 def review_state(workspace: Path, project, board_id: str) -> str:
-    """'current' if build/rea/review-<board>.json reviewed this exact design, else 'missing' or 'stale'."""
+    """'current' if build/rea/review-<board>.json reviewed this exact design, else 'missing', 'error' or 'stale'."""
     f = Path(workspace) / "build" / "rea" / f"review-{board_id}.json"
     if not f.exists():
         return "missing"
@@ -85,6 +85,8 @@ def review_state(workspace: Path, project, board_id: str) -> str:
         d = json.loads(f.read_text())
     except ValueError:
         return "missing"
+    if d.get("verdict") == "ERROR":
+        return "error"  # the review never ran: not a record of anything
     return "current" if d.get("design_digest") == design_digest(project) else "stale"
 
 

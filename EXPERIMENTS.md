@@ -996,3 +996,15 @@ design shortcuts.
 - v30 also: the review snapshot left out project-local symbol libraries (`*.kicad_sym`, `.3dshapes`, `3d/`). The
   netlist export failed in the copy and the review errored: the desktop i10 mouse re-review, and every board
   using `rea_refs` (all CM5 boards from v28). Laptop i7 and desktop i10 resume on v30.
+
+### v31: resumed runs review and revise
+
+Resuming desktop i10 on v30 showed three gaps:
+- A resume skips the electrical stage when its gates pass, and the per-board review runs only inside that stage.
+  The computer's CM5 main board reached the judge never reviewed. Fix: `_ensure_reviews` also runs before the
+  judge, so the revise loop sees open P0s.
+- The judge's revise loop stopped when no mechanical session existed, and a resumed run has none. So a resumed
+  run never revised. Sessions open on demand, so the condition was dropped.
+- An ERROR review whose digest matched the design counted as current (the mouse's hand re-review errored before
+  the snapshot fix). An errored review is never current now.
+Desktop i10 resumes on v31; laptop i7 stays on v30 (its electrical stage is running normally).
