@@ -1055,3 +1055,14 @@ README.
   CM5: the USB boot path (in every desktop run), the DSI connector pinout, and USB-C port protection.
 - Showcase moves to i10 (keyboard and mouse genuinely pass; the computer is labelled with its 3 open P0s).
 - Desktop i11 starts on v32.
+
+### v33 (prepared): the flashing path is planned at scope
+
+Desktop i11 (v32) scope for the computer has no boot path at all: no mention of nRPIBOOT, OTG or a service port.
+The programming rule lived only in electrical.md, so scope never set aside a port for it. Electrical then improvised:
+i8 used a hub, i10 a USB mux on the keyboard port. Both were review P0s. v33's scope rule names the pins from the
+official pin table:
+- USB2_P/N (105/103) go to a dedicated service USB-C, with no hub or mux;
+- an nRPIBOOT (93) button;
+- USB_OTG_ID (101) set per the CM5 datasheet;
+- user USB on the RP1 host pairs (134/136, 163/165).

@@ -79,6 +79,12 @@ reaches. A laptop or a handheld is ONE product (with
      named bridge chip with its clock, rails and backlight driver;
    - every module power pin the datasheet lists (all 5 V pins, and GPIO_VREF on the CM5) is fed;
    - a keyboard matrix wires every key in the layout.
+   - **every processor has a flashing path in the plan**: name the port, the boot pin and how it is driven. For a
+     CM5 carrier, give the CM5's USB 2.0 OTG pair (`USB2_P`/`USB2_N`, pins 105/103) its own service USB-C
+     receptacle, wired directly with no hub or mux between them. Add a button to hold `nRPIBOOT` (pin 93) low
+     at power-up, and set `USB_OTG_ID` (pin 101) as the CM5 datasheet's USB boot section requires. Put user
+     USB devices (keyboard, mouse, hubs) on the RP1 host pairs `USB3-0-D_P/N` (134/136) and `USB3-1-D_P/N`
+     (163/165). Every desktop run so far broke this path by routing user ports through the OTG pair.
    Use the part class real products of this category use (an optical 2D sensor for a mouse, a rotary encoder
    for a dial, one real switch per key on a keyboard with a purchased keycap set that has legends - model
    the full layout with `rea_hardware.cad.keycap(width_u, legend)`), and count them in `bom`. A desktop
