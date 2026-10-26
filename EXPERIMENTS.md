@@ -1132,3 +1132,24 @@ needs `rea-hw ref cm5 <dir>` first to write the lock.
   budget." rea cannot configure this. Reported to the copper-pilot thread for a root-cause fix (what streams more
   than 64 MB in one review?). Until it is fixed, large CM5 boards cannot complete arch.review, and the laptop's
   main board ends INCOMPLETE (v32+), not PASS.
+
+### laptop i7 (v28 to v37, resumed): best laptop so far; main board unreviewable
+
+| Gate group | Result |
+|---|---|
+| Electrical (ERC, DRC, contract, models, refs) | PASS on all three boards |
+| Mechanical and integration (hinge swing, cables in every pose, actuators, ports, RF) | PASS |
+| Judge | **8/10** (form 8, features 9, requirements 9; every requirement met) |
+| Review P0 | audio 0, USB-C 0; **main: unknown** (it was 3 at the last completed review) |
+
+- Totals: 26 PASS, 2 WARN, 1 ERROR (review.design). The main board's arch.review cannot finish: 1800 s timeouts,
+  then the 64 MB client stream cap at 2601 s. It is reported to the copper-pilot thread. I stopped the run before
+  a third doomed final review and recorded the gates by hand.
+- The owner's earlier laptop feedback, checked in the renders and video:
+  - the lid opens on two bought hinges;
+  - both left USB-C ports and the right headphone jack are visible;
+  - the key legends are legible;
+  - the battery leads, keyboard FPC (24-pin, 45 mm), speaker harness and daughter boards are drawn as cable
+    chapters;
+  - the audio board installs from below at the right edge.
+- Showcased, labelled with the unreviewed main board.
