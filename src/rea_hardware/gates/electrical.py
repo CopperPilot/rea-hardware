@@ -287,6 +287,11 @@ def refs_gate(ctx: Context, res: GateResult) -> None:
 
 
 def _refs(res, bid: str, proj) -> None:
+    from ..refs import library_problems
+
+    for msg in library_problems(proj.pro.parent):
+        res.error(msg, "", "rea_refs holds only parts rea installed from their maker; draw your own symbols in "
+                          "the project library")
     if not proj.sch.exists():
         return
     for s in kicad.load_schematic_symbols(proj.sch):

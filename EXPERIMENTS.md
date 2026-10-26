@@ -1118,3 +1118,12 @@ the board unreviewed. Under v32+ that is INCOMPLETE, never PASS, but the fix rou
 copper-pilot's `validate --config` layers a graph onto its defaults, so rea now passes
 `reviewer: {timeout_s: 3600}` (written to build/rea/validate-config.yaml, outside the snapshot) and waits
 3600 + 600 s.
+
+### v38 (prepared): rea_refs holds verified parts only
+
+Desktop i12 computer (v36), after one revise round: **4 -> 1 P0**. The one left: "CH224K pins 8 (VBUS) and 9 (CFG1)
+swapped in symbol rea_refs:CH224K". The agent had added five hand-drawn symbols (CH224K, LM393DR, SY6280AAC,
+TPS54531DDAR, USBLC6-2SC6) to `rea_refs.kicad_sym`, the verified-reference library, so a hand-drawn pinout looked
+verified. `refs.install` now writes `rea_refs.lock.json` (installed symbol to normalised hash). `kicad.refs` fails
+any symbol in the library that rea did not install, and any installed symbol that was edited. A run resumed onto v38
+needs `rea-hw ref cm5 <dir>` first to write the lock.

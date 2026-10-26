@@ -629,3 +629,17 @@ def test_missing_sibling_board_is_not_a_finding_about_this_board():
     assert _claims_sibling_missing(f, sib, {"U1", "J_DSI1"}) == "ui_board"
     real = {"title": "Bypass capacitor missing on U3 VIN", "locator": {"refs": ["U3"]}}
     assert _claims_sibling_missing(real, sib, {"U3"}) is None
+
+
+def test_reference_library_holds_only_installed_symbols(tmp_path):
+    from rea_hardware import refs
+
+    sym = '(symbol "X" (pin input line (name "A" (effects)) (number "1" (effects))))'
+    (tmp_path / "rea_refs.kicad_sym").write_text(f"(kicad_symbol_lib\\n  {sym}\\n)\\n")
+    refs._lock_symbol(tmp_path, "X", sym)
+    assert refs.library_problems(tmp_path) == []
+    extra = '(symbol "CH224K" (pin input line (name "VBUS" (effects)) (number "9" (effects))))'
+    (tmp_path / "rea_refs.kicad_sym").write_text(f"(kicad_symbol_lib\\n  {sym}\\n  {extra}\\n)\\n")
+    assert any("CH224K" in m for m in refs.library_problems(tmp_path))
+    (tmp_path / "rea_refs.kicad_sym").write_text(f"(kicad_symbol_lib\\n  {sym.replace('A', 'B')}\\n)\\n")
+    assert any("edited" in m for m in refs.library_problems(tmp_path))

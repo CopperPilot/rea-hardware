@@ -125,6 +125,8 @@ def install(name: str, project_dir: str | Path) -> dict:
     else:
         sym_path.write_text(f'(kicad_symbol_lib\n  (version 20231120)\n  (generator "rea-hardware")\n  {sym}\n)\n')
 
+    _lock_symbol(proj, ref["symbol"], sym)
+
     fp_dir = proj / f"{LIB}.pretty"
     fp_dir.mkdir(exist_ok=True)
     fp_src = _find(root, ref["footprint"])
@@ -205,3 +207,46 @@ def _connector_tables(root: Path, ref: dict) -> list[str]:
         lines += [f"| {k} | {'(not connected)' if v.startswith(('unconnected', 'Net-(')) else v} |"
                   for k, v in sorted(pins.items())]
     return lines
+
+
+LOCK = f"{LIB}.lock.json"
+
+
+def _sym_hash(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha1(re.sub(r"\s+", " ", text).encode()).hexdigest()
+
+
+def _lock_symbol(proj: Path, name: str, text: str) -> None:
+    """Record an installed symbol's hash: the library holds verified parts only (desktop i12's agent added five
+    hand-drawn symbols, one with two pins swapped, to rea_refs)."""
+    import json
+
+    path = proj / LOCK
+    lock = json.loads(path.read_text()) if path.exists() else {}
+    lock[name] = _sym_hash(text)
+    path.write_text(json.dumps(lock, indent=1, sort_keys=True) + "\n")
+
+
+def library_problems(proj: Path) -> list[str]:
+    """Symbols in rea_refs.kicad_sym that rea did not install, or that changed since it did."""
+    import json
+
+    lib = proj / f"{LIB}.kicad_sym"
+    if not lib.exists():
+        return []
+    path = proj / LOCK
+    lock = json.loads(path.read_text()) if path.exists() else {}
+    text = lib.read_text()
+    out = []
+    for m in re.finditer(r'\(symbol "([^"]+)"', text):
+        name = m.group(1)
+        if re.search(r"_\d+_\d+$", name):  # a unit block inside a symbol
+            continue
+        if name not in lock:
+            out.append(f"{name} is in {LIB}.kicad_sym but is not a verified reference part; move it to the "
+                       f"project's own symbol library")
+        elif _sym_hash(_sexpr_block(text, m.start())) != lock[name]:
+            out.append(f"{name} in {LIB}.kicad_sym was edited after rea installed it")
+    return out
