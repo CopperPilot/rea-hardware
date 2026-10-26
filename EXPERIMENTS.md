@@ -911,3 +911,17 @@ data. Laptop i5 was stopped because its locked spec carries the complex design.
 - Showcased as the best desktop so far, labelled with its partial status (docs/showcase/compact-desktop).
   The showcase now handles a system workspace (module table, power tree, cables) and re-encodes build videos
   over 10 MB.
+
+### v27 (prepared, not yet run): power-path and interface checks at scope time
+
+Laptop i6 main board, first review: 8 P0s. Desktop i8 computer main board, first review: 7 P0s. Most of them
+come from the architecture locked at scope, not from the schematic work:
+- a 20 V PD request into a 14 V-max BQ25895;
+- a step-down TPS54531 asked to make 5 V from a 1S cell;
+- an AMS1117-3.3 fighting the CM5's own 3.3 V;
+- eDP/LVDS panels on a CM5, which has DSI and HDMI only;
+- CM5 power pins and GPIO_VREF left unfed;
+- a keyboard matrix wiring 36 of 78 keys.
+
+v27 adds a scope rule: check every hop of the power path and the display interface against datasheet limits,
+and write each check in `decisions`. v26 runs continue on their frozen venv.

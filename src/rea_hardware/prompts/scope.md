@@ -67,6 +67,18 @@ reaches. A laptop or a handheld is ONE product (with
    brings datasheet-review findings that each fix multiplies. **Trace the power path** from the source (battery, USB-C, wall) through protection and conversion to
    every load, with a current budget in `decisions`. Mains-powered products use an external certified USB-C
    PD adapter (a purchased part) feeding a PD sink on the board; never design mains circuitry.
+   **Check every hop of that path against the datasheet limits before you lock it**, and write the check in
+   `decisions` (the review rejects these first, and a locked contract makes them expensive):
+   - the PD voltage you request is at or below the absolute maximum input of the chip it feeds (a 20 V
+     request into a 14 V charger destroys it);
+   - a converter can make its output from its input over the whole input range (a buck cannot make 5 V from
+     a 1S cell at 3.0-4.35 V; use a boost, or a charger with a boost/OTG output);
+   - two regulators never drive the same rail (a module with its own 3.3 V PMIC, such as the CM5, supplies
+     3.3 V - do not add an LDO on that rail);
+   - the display interface the processor really has (the CM5 has MIPI DSI and HDMI only: no eDP, no LVDS) or a
+     named bridge chip with its clock, rails and backlight driver;
+   - every module power pin the datasheet lists (all 5 V pins, and GPIO_VREF on the CM5) is fed;
+   - a keyboard matrix wires every key in the layout.
    Use the part class real products of this category use (an optical 2D sensor for a mouse, a rotary encoder
    for a dial, one real switch per key on a keyboard with a purchased keycap set that has legends - model
    the full layout with `rea_hardware.cad.keycap(width_u, legend)`), and count them in `bom`.
