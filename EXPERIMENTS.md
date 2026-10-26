@@ -1166,3 +1166,6 @@ needs `rea-hw ref cm5 <dir>` first to write the lock.
     no rule yet.
 - Not seen this run (fixed earlier): the CM5 boot path (v33), CM5 pin mapping (v28), the 22-way DSI pinout
   (v35).
+- Desktop i12 final: FAIL on system.modules (the computer); system judge 8/10. The desktop showcase moves to i12
+  (computer at 1 P0, against 3 in i10). v38 adds a scope rule: plan the backlight path (driver, rail, PWM dimming,
+  cable). Desktop i13 starts on v38.

@@ -79,6 +79,9 @@ reaches. A laptop or a handheld is ONE product (with
      named bridge chip with its clock, rails and backlight driver;
    - every module power pin the datasheet lists (all 5 V pins, and GPIO_VREF on the CM5) is fed;
    - a keyboard matrix wires every key in the layout.
+   - a display's backlight has its own path in the plan: the LED driver (a boost/current regulator, or the panel's
+     own driver input), its supply rail, a PWM dimming signal from the processor, and the cable that carries it
+     to the panel. MIPI DSI connectors carry no backlight power (desktop i12's last P0).
    - **every processor has a flashing path in the plan**: name the port, the boot pin and how it is driven. For a
      CM5 carrier, give the CM5's USB 2.0 OTG pair (`USB2_P`/`USB2_N`, pins 105/103) its own service USB-C
      receptacle, wired directly with no hub or mux between them. Add a button to hold `nRPIBOOT` (pin 93) low
