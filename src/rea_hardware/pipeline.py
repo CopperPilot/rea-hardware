@@ -29,6 +29,7 @@ from .scaffold import create_kicad_project, init_workspace
 from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
+REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 PIPELINE_VERSION = "v25"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
@@ -344,7 +345,9 @@ class Pipeline:
                     sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}-fresh")
                 ask = fix_prompt(summary, self.rhw, f" --board {bid}" if multi else "", batch, (bi + 1, len(batches)))
                 before = _design_digest(projects[bid])
-                r = await sess.prompt(ask)
+                # Cap a fix turn at 45 min: past that, turns die to hosted errors or a full conversation anyway.
+                # The work is on disk; the error path below continues it in a fresh session.
+                r = await sess.prompt(ask, timeout_s=REVIEW_TURN_S)
                 self.rec.agent_result(stage, r)
                 if r.error:
                     # A timed-out or failed hosted turn can keep running server-side ("A turn is already running"):
