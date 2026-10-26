@@ -413,6 +413,22 @@ def _actuator_camera(st, body, tgt, inward, kind: str = "push") -> None:
     st.plotter.camera.view_angle = 30
 
 
+MAX_ACTUATOR_TILES = 9
+
+
+def _sample_actuators(views: list, n: int = MAX_ACTUATOR_TILES) -> list:
+    """At most ``n`` views: every non-push actuator (crowns, dials, sliders) first, then push buttons spread evenly,
+    so a 58-key keyboard yields a readable sheet instead of a 20-row one (the gate still checks every actuator)."""
+    if len(views) <= n:
+        return views
+    special = [v for v in views if v[0].kind != "push"][:n]
+    push = [v for v in views if v[0].kind == "push"]
+    k = n - len(special)
+    picked = [push[round(i * (len(push) - 1) / max(k - 1, 1))] for i in range(k)] if k > 0 and push else []
+    keep = {id(v) for v in special + picked}
+    return [v for v in views if id(v) in keep]
+
+
 def actuator_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
     """One cutaway close-up per actuator (shells hidden): the case part and the switch/encoder it works."""
     from PIL import Image, ImageDraw
@@ -422,7 +438,7 @@ def actuator_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
     st = Stage(workspace, spec, workspace / "build" / "rea", size=(700, 700))
     tiles = []
     try:
-        views = _actuator_views(st, workspace, spec)
+        views = _sample_actuators(_actuator_views(st, workspace, spec))
         for a, body, tgt, inward in views:
             for pid, p in st.parts.items():
                 hide = ((p.kind == "enclosure" and p.role in ("shell", "strap", "window", "other", "door")) or (
