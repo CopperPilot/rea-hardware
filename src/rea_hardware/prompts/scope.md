@@ -102,6 +102,9 @@ reaches. A laptop or a handheld is ONE product (with
    against the KiCad 3D model of the part: axis alignment, gap at rest no bigger than the travel, contact when
    pressed, crown coaxial with and seated on the shaft, sensors within range on axis. The film runs a press test.
    A keyboard has one actuator per key (keycap -> its switch); generate them in a loop rather than by hand.
+   Controls, sockets and card slots sit on a board right behind their face: when the main board is far away (a
+   desktop's rear-wall carrier and its front buttons, SD slot and brightness wheel), add a small front sub-board
+   joined by a cable. No rods across the case: an actuator is at most 40 mm long, a socket within 4 mm of its slot.
    Sensors that work through the case are actuators too: a lid Hall sensor and the magnet in the lid (kind
    magnetic, checked in the CLOSED pose, so put the sensor where the magnet lands when the lid shuts - the front
    edge for a laptop), a heart-rate or light sensor and its window (kind optical).

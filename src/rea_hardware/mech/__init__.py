@@ -14,6 +14,7 @@ from .. import kicad
 from ..spec import Spec
 
 SEAT_TOUCH_DEPTH_MM = 0.10  # allowed interpenetration for parts declared to rest on each other
+MAX_ACTUATOR_MM = 40.0  # longest believable button/plunger/knob along its motion (a tall mouse button is ~30)
 SWEEP_STEP_MM = 0.5
 
 
@@ -629,6 +630,14 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
     tgt = _manager("target", target_mesh)
     gap_rest = 0.0 if tgt.in_collision_single(body) else float(tgt.min_distance_single(body))
     m["gap_rest_mm"] = round(gap_rest, 3)
+    # A control is a short part near its switch: a 250 mm rod from a front button to a rear-wall board "works" in
+    # geometry and in no real product. Put the switch near the control (front daughter board or flex) instead.
+    reach = float(np.ptp(body.vertices @ inward))
+    m["length_along_motion_mm"] = round(reach, 1)
+    if act.kind in ("push", "slide", "rotate") and reach > MAX_ACTUATOR_MM:
+        probs.append(f"the {feat.name} is a {reach:.0f} mm long part along its motion; a real button/knob is under "
+                     f"{MAX_ACTUATOR_MM:.0f} mm - put {act.target.ref or act.target.part} near the control (a small "
+                     "board or flex behind that face)")
     if act.kind in ("push", "slide"):
         cos = abs(float(axis @ inward))
         m["alignment"] = round(cos, 3)

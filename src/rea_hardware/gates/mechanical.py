@@ -397,7 +397,10 @@ def ports_gate(ctx: Context, res: GateResult) -> None:
     tested = 0
     boards = [("pcba", spec.board)] + [(f"pcba:{sb.id}", sb) for sb in spec.sub_boards]
     for f in spec.fidelity.must_match:
-        if f.kind != "port" or f.view not in mech.VIEW_AXES or f.center_mm is None or f.implement == "none":
+        takes_something = f.kind in ("port", "slot", "card", "card_slot") or (
+            "pcb" in f.implement and f.kind not in ("button", "switch", "led", "display", "sensor")
+            and any(w in f.name.lower() for w in ("slot", "socket", "card", "jack", "port")))
+        if not takes_something or f.view not in mech.VIEW_AXES or f.center_mm is None or f.implement == "none":
             continue
         refs = [(pid, pl.ref) for pid, bs in boards for pl in bs.placement if getattr(pl, "feature", None) == f.id]
         if not refs:

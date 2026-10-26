@@ -510,3 +510,14 @@ def test_band_must_be_held_by_a_lug_channel(tmp_path):
     (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
     r = _gate(ws, "mech.assembly")
     assert any("is not held" in f["message"] for f in r["findings"]), r["findings"]
+
+
+def test_actuator_must_not_be_a_long_rod(tmp_path):
+    """A button that reaches its switch through a 100 mm rod 'works' geometrically and in no real product."""
+    ws = _actuator_ws(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    rod = cad.box(4, 4, 100, at=(18, -17, 3.15))  # a 100 mm plunger down onto the switch (top at z=3.1)
+    cad.export(rod, ws / "case/out/buttons.stl")
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    r = _gate(ws, "integration.actuators")
+    assert any("long part along its motion" in f["message"] for f in r["findings"]), r["findings"]
