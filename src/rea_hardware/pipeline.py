@@ -339,7 +339,9 @@ class Pipeline:
                            p1=summary.get("p1"), seconds=round(time.time() - t0, 1))
             self.rec.stage(stage).setdefault("reviews", []).append(
                 {k2: summary.get(k2) for k2 in ("verdict", "p0", "p1", "p2")})
-            n_open = sum(summary.get(x) or 0 for x in ("p0", "p1", "ungrounded_p0", "ungrounded_p1"))
+            # Rounds continue only while P0s are open: P1-only rounds cost ~45 min of fixing plus a 20-40 min
+            # review each (laptop i7 spent 2 h on its audio board after its P0s were gone); P1s stay as warnings.
+            n_open = sum(summary.get(x) or 0 for x in ("p0", "ungrounded_p0"))
             if k == self.cfg.review_rounds or summary.get("verdict") == "ERROR" or not n_open:
                 return
             # Findings go out in batches of 3: a 2-hour, 200-tool-call turn dies to hosted errors and restarts; short

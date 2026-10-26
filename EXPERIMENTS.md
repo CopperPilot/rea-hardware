@@ -1025,3 +1025,6 @@ current, ground returns in every FFC, and MOSFET V_GS kept inside its maximum. T
 README.
 - v32 also: the judge's revise loop reviews again each board a revision changed (`_ensure_reviews` after every
   round). Before, `_open_review_p0` read the pre-revision findings, so it could not see a P0 being closed.
+- v32 also: per-board review rounds continue only while P0s are open. P1-only rounds (45-minute fix turns plus a
+  20-40 minute review) cost laptop i7 about 2 h on the audio board and 45 min on the USB-C board after their P0s
+  were gone. P1s stay as warnings in review.design.
