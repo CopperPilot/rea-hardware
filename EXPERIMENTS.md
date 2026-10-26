@@ -1066,3 +1066,5 @@ official pin table:
 - an nRPIBOOT (93) button;
 - USB_OTG_ID (101) set per the CM5 datasheet;
 - user USB on the RP1 host pairs (134/136, 163/165).
+- Desktop i11 (v32) stopped after scope (15 min): its computer spec has no flashing path. Desktop i12 starts
+  fresh on v33; a resume would reuse that spec.
