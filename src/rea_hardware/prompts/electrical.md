@@ -18,7 +18,9 @@ Standing rules (the datasheet review flags these again and again):
   project directory (or run `rea-hw ref cm5 <project dir>`). Place that symbol: one symbol with two units for
   the two 100-pin connectors. Connect each pin by its name in the table: all six `+5v_(Input)` pins,
   `GPIO_VREF`, `nRPIBOOT`, and both display and USB pairs. Never draw your own CM5 connector symbols;
-  `kicad.refs` fails them. The CM5 drives MIPI DSI and HDMI only.
+  `kicad.refs` fails them. The CM5 drives MIPI DSI and HDMI only. Pin numbers written in `rea/spec.yaml`
+  were guessed before the table was installed: the table wins (laptop i7's spec put GPIO_VREF on pin 75;
+  it is pin 78).
 - Every part sits on a footprint that can take that exact part: same package, pinout and mounting. Never swap
   in a footprint because it has a 3D model. Keyswitches go on `Button_Switch_Keyboard` footprints (an MX-style
   switch on `SW_Cherry_MX_1.00u_PCB`); KiCad ships no 3D model for those, so generate one with

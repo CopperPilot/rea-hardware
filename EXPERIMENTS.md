@@ -970,3 +970,10 @@ missing stock model is not a reason to change the part.
 - Stopped laptop i6 (v26, ~7.5 h; main board stuck at 5 P0s, hand-drawn `Conn_CM5_J1`) and desktop i9 (v27, ~75
   min; computer main 6 P0s from the CM5 pinout, keyboard on tactile switches). Both failures are what v28 fixes.
   Laptop i7 and desktop i10 start on v28.
+
+### v29 (prepared): the installed pin table beats pin numbers in the spec
+
+Laptop i7 (v28) scope: native 4-lane DSI with a backlight boost, a 3S pack into a 28 V-rated buck, 20 V PD into a
+26 V-rated charger, and no external 3V3 LDO. Every v27 power and display rule held. The reference CM5 part was
+installed into `hardware/`. One slip: the spec's decisions put GPIO_VREF on "J1 pin 75". The table has pin 78;
+scope wrote the number before the table existed. v29 tells the electrical agent the table wins.
