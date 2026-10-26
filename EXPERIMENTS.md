@@ -1028,3 +1028,6 @@ README.
 - v32 also: per-board review rounds continue only while P0s are open. P1-only rounds (45-minute fix turns plus a
   20-40 minute review) cost laptop i7 about 2 h on the audio board and 45 min on the USB-C board after their P0s
   were gone. P1s stay as warnings in review.design.
+- v32 also: an errored design review makes `review.design` ERROR (verdict INCOMPLETE), not a PASS with a warning.
+  The desktop i10 computer's final re-review timed out twice (`arch.review` at its 1800 s hosted limit, the known
+  large-board issue). Under v31 the module could have passed without a review of its revised design.

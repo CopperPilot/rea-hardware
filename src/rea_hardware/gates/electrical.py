@@ -318,7 +318,10 @@ def review_gate(ctx: Context, res: GateResult) -> None:
         bid = d.get("board", f.stem.removeprefix("review-"))
         res.metrics[bid] = {k: d.get(k) for k in ("verdict", "p0", "p1", "p2", "checks")}
         if d.get("verdict") == "ERROR":
-            res.warn(f"[{bid}] review could not run: {d.get('error', '')[:200]}")
+            # an unreviewed board is not a reviewed one: ERROR (verdict INCOMPLETE), never a PASS with a warning
+            res.error(f"[{bid}] review could not run: {d.get('error', '')[:200]}", "",
+                      "the pipeline retries the review; if the hosted check keeps timing out, report it")
+            res.status = "ERROR"
             continue
         for x in d.get("findings", []):
             if x.get("grounded") is False:
