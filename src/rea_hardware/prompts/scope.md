@@ -81,7 +81,10 @@ reaches. A laptop or a handheld is ONE product (with
    - a keyboard matrix wires every key in the layout.
    Use the part class real products of this category use (an optical 2D sensor for a mouse, a rotary encoder
    for a dial, one real switch per key on a keyboard with a purchased keycap set that has legends - model
-   the full layout with `rea_hardware.cad.keycap(width_u, legend)`), and count them in `bom`.
+   the full layout with `rea_hardware.cad.keycap(width_u, legend)`), and count them in `bom`. A desktop
+   keyboard uses mechanical keyswitches (MX-style on `Button_Switch_Keyboard:SW_Cherry_MX_*_PCB`), not tactile
+   buttons. A missing stock 3D model is not a reason to change the part: `rea_hardware.cad.keyswitch_model()`
+   writes one for the MX footprints.
    Size it for the workload implied by the request, with numbers: e.g. a 320x240 16-bit display needs a
    150 KB frame buffer (or a line-buffer scheme), games need tens of MHz and RAM headroom, wireless sync
    needs BLE, a wearable needs low sleep current. Record the numbers and the choice in `decisions`.

@@ -949,3 +949,11 @@ and write each check in `decisions`. v26 runs continue on their frozen venv.
   hid the switch.
 - Showcase: the desktop showcase moves to i8, because it passes every physical check i7 fails. The keyboard's
   v26 PASS is noted as failing the v27 footprint check.
+
+### v28 (prepared): scope knows about the keyswitch model
+
+The desktop i9 (v27) keyboard scope avoided the footprint mismatch by switching to Omron B3FS 6 mm tactile
+switches on their matching footprint. Its decision note says it wanted "a stock KiCad footprint with a verified 3D
+model". It is consistent and assemblable, but not the mechanical keyboard in the photo. Only electrical.md knew
+about `cad.keyswitch_model()`. v28 tells scope that a desktop keyboard uses MX-style keyswitches, and that a
+missing stock model is not a reason to change the part.
