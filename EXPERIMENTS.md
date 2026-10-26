@@ -13,7 +13,7 @@ the pipeline does not overfit one of them.
 | smart-band | i1–i6 | **i6 (v7): PASS, 8/10** (form 8, req 9); under v16 it fails `spec.valid` (an invented left pairing button) and under v20 `integration.rf` (external-antenna ESP32, no antenna) | all pass | 8/10 | 285 min for i6 (long revision loop; best 56) | strap loop depth; slide-on battery pack not reproduced |
 | rugged-smartwatch | i1–i5 | i1 (v6); i3 (v8) FAIL at 6/10 (4 -> 5 -> 6 over revisions); i4 (v14) 6/10 on its first judge, stopped (invented USB-C, strap pushed in, controls not coupled); i5 (v16) stopped in scope; i6 (v17) stopped after scope (B3U-3000P falsely declared side-actuated); **i7 (v18): judge 8/10 (best watch), every actuator passes (crown coaxial 0.01 mm, buttons contact when pressed), final FAIL on 5 review P0s (electrical regressed 1 -> 5)**; **i8 (v21): final PASS** (the first passing watch): judge 7/10, review P0s 3 -> 3 (new ones) -> **0**, every actuator, port and RF gate passes, and the crown turns freely; fails v24's band retention check (no lug channel); **i9 (v24): final PASS under every gate including band retention; judge 8/10 (requirements 9); review P0s 3 -> 2 (new) -> 0** - the best watch | all pass | 6/10 (i3) | 59 min | crown encoder axis wrong for the MT6701; sealed USB-C; thick bezel; boxy case (v14 adds loft/wedge/hull) |
 | compact-desktop | i1 (v8), i2 (v9/v10) stopped; i3 (v11 system) done; i4 (v15) done: judge 8/10, FAIL under v20 (ports, actuators, reviews); **i5 (v20): system and every module judged 8/10; keyboard PASSES every gate (the first full desktop module); computer and mouse FAIL only on open review P0s**; i6 (v22) stopped after 10 min for the v23 fix; **i7 (v23) running** | i3: mouse PASS 8/10; keyboard 8/10 FAIL (1 review P0); desktop 8/10 FAIL (6 review P0s) | system gates pass except modules | 8/10 per module | 3.8 h (system, 3 modules in parallel) | review P0s on the carrier (PD sink unpowered, rail contention, DF40 current); modules stood upright and had no cables in the system scene (fixed in v15) |
-| thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10**, final FAIL on review P0s; i4 (v19) judge 6/10, stopped after 9 h (oscillating review P0s, 2-h turns, cable-frame bug; every cause fixed in v21-v24); **i5 (v25) running** | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
+| thin-laptop | i1 (v9 -> v10) judge 3/10; i2 (v12) stopped; **i3 (v13) judge 8/10**, final FAIL on review P0s; i4 (v19) judge 6/10, stopped after 9 h (oscillating review P0s, 2-h turns, cable-frame bug; every cause fixed in v21-v24); i5 (v25) stopped: usb_left spiralled (4 -> 5 P0s) building dual-role 20 V PD on both ports; **i6 (v26) running** (owner: one charging port, both data) | - | - | - | - | CM5 carrier + 2 ribbon daughter boards; 37 Wh pack; CNC 6061 chassis; i1 rendered as a closed slab (no hinge) |
 
 **Targets:**
 
@@ -881,3 +881,23 @@ What the judge still sees:
 - a stepped rear with a pogo cutout (the reference has a smooth ceramic dome with charging rings);
 - slim gaps beside the display;
 - block-shaped band keepers.
+
+## 2026-10-26 - v26: owner decision on the laptop USB-C, and simpler power architecture
+
+**Laptop i5**: the usb_left board went from **4 to 5 P0s**, the same as i4. The agent had built full dual-role
+20 V PD on both left ports: a FUSB302B per port, AO3401A load switches, level shifting, 2S buck-boost
+charging. Each fix added parts, and the new parts brought new violations (24 V ESD on 6 V pins, clamps above
+the absolute maximum, soft-start caps wired backwards, SOT-23 switches for 3-6 A).
+
+**Owner decision:** one charging port (an integrated PD charger with a reference design), both ports carry
+data. Laptop i5 was stopped because its locked spec carries the complex design.
+
+| v26 change | Why |
+|---|---|
+| Laptop prompt: front-left port is PD charge + data; the second port is data + 5 V out | owner decision |
+| Scope rule: keep the power architecture simple (one integrated chip with a reference design over discrete stages) | complexity spiral |
+| **Actuators at most 40 mm along their motion**; port reach covers slots/sockets by name; scope rule: controls far from the main board get a front sub-board | desktop i7: a 248 mm thumbwheel rod, a 267 mm eject plunger, an SD socket 270 mm behind its slot |
+| Review fix turns capped at 45 min, then continued in a fresh session | 99-minute turns |
+| Standing electrical rules: programming-port pins free; status outputs pulled to the reader's rail | watch i9 review P0s |
+
+**Laptop i6 starts on v26.**

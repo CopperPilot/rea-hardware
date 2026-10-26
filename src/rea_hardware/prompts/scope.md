@@ -62,7 +62,9 @@ reaches. A laptop or a handheld is ONE product (with
    right behind its opening (`integration.ports`: within 4 mm): put the board at that wall, or the port on a
    daughter board there (with a cable to the main board).
 5. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
-   **Trace the power path** from the source (battery, USB-C, wall) through protection and conversion to
+   **Keep the power architecture simple**: one integrated chip with a manufacturer reference design (a USB-PD
+   charger, a PMIC) beats a discrete stage of controllers, MOSFET switches and level shifters - every extra part
+   brings datasheet-review findings that each fix multiplies. **Trace the power path** from the source (battery, USB-C, wall) through protection and conversion to
    every load, with a current budget in `decisions`. Mains-powered products use an external certified USB-C
    PD adapter (a purchased part) feeding a PD sink on the board; never design mains circuitry.
    Use the part class real products of this category use (an optical 2D sensor for a mouse, a rotary encoder

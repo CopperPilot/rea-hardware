@@ -16,3 +16,6 @@ Decisions already made:
   pin count and pitch) so the assembly and collision checks are real. Every key's legend must be readable.
 - Hinge: a pair of bought laptop torque hinges.
 - Battery: standard LiPo packs with their wire lead into a board connector (no ribbon needed there).
+- USB-C: the front-left port is the charging port (USB-C PD sink, about 45-65 W, using one integrated PD charger
+  chip with its reference design) and also carries data; the second left port is data plus 5 V out for
+  accessories. Both look identical on the edge.
