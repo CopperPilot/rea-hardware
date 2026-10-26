@@ -27,8 +27,12 @@ def _copy_board(project, dest: Path) -> Path:
     for extra in ("fp-lib-table", "sym-lib-table"):
         if (src / extra).exists():
             shutil.copy(src / extra, dest / extra)
+    # project-local libraries the lib tables point at (${KIPRJMOD}/*.kicad_sym, e.g. rea_refs.kicad_sym): without
+    # them kicad-cli cannot export the netlist and the review errors (desktop i10 mouse, every rea_refs board)
+    for lib in list(src.glob("*.kicad_sym")) + list(src.glob("*.kicad_dru")):
+        shutil.copy(lib, dest / lib.name)
     for sub in src.iterdir():
-        if sub.is_dir() and (sub.suffix in (".pretty",) or sub.name in ("libs", "lib", "3dmodels")):
+        if sub.is_dir() and (sub.suffix in (".pretty", ".3dshapes") or sub.name in ("libs", "lib", "3d", "3dmodels")):
             shutil.copytree(sub, dest / sub.name, dirs_exist_ok=True)
     for sch in src.glob("*.kicad_sch"):
         if not (dest / sch.name).exists():

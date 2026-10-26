@@ -602,3 +602,16 @@ def test_review_record_is_tied_to_the_design(tmp_path):
     assert review.review_state(tmp_path, proj, "main") == "current"
     pcb.write_text("(kicad_pcb (edited))")
     assert review.review_state(tmp_path, proj, "main") == "stale"
+
+
+def test_review_snapshot_carries_project_local_libraries(tmp_path):
+    from rea_hardware.review import _copy_board
+
+    src = tmp_path / "hw"
+    (src / "rea_refs.pretty").mkdir(parents=True)
+    for name in ("b.kicad_pro", "b.kicad_sch", "b.kicad_pcb", "sym-lib-table", "rea_refs.kicad_sym", "mouse.kicad_sym"):
+        (src / name).write_text("x")
+    dest = tmp_path / "snap"
+    dest.mkdir()
+    _copy_board(SimpleNamespace(pro=src / "b.kicad_pro", sch=src / "b.kicad_sch", pcb=src / "b.kicad_pcb"), dest)
+    assert {"rea_refs.kicad_sym", "mouse.kicad_sym", "sym-lib-table", "rea_refs.pretty"} <= {p.name for p in dest.iterdir()}

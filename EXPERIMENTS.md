@@ -993,3 +993,6 @@ design shortcuts.
   (`review_refresh`).
 - common.md: the review record belongs to the pipeline; a missing review does not pass.
 - The mouse was re-reviewed by hand with the current code so desktop i10's system stage sees its real state.
+- v30 also: the review snapshot left out project-local symbol libraries (`*.kicad_sym`, `.3dshapes`, `3d/`). The
+  netlist export failed in the copy and the review errored: the desktop i10 mouse re-review, and every board
+  using `rea_refs` (all CM5 boards from v28). Laptop i7 and desktop i10 resume on v30.
