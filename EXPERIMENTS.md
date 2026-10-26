@@ -1109,3 +1109,12 @@ v35:
 - The laptop i7 workspace git had **no commits at all**: `_git_commit` discarded errors. A hand commit worked, so
   the failures were probably an agent's index.lock. Commits now retry once on index.lock and print failures to the
   run log.
+
+### v37: longer reviewer timeout for large boards
+
+The hosted `arch.review` timed out at copper-pilot's client-side `reviewer.timeout_s` (1800 s) on every large CM5
+board: desktop i10 twice, laptop i7 three times (the latest during v36's pre-judge refresh). A timed-out review leaves
+the board unreviewed. Under v32+ that is INCOMPLETE, never PASS, but the fix rounds then have nothing to work from.
+copper-pilot's `validate --config` layers a graph onto its defaults, so rea now passes
+`reviewer: {timeout_s: 3600}` (written to build/rea/validate-config.yaml, outside the snapshot) and waits
+3600 + 600 s.

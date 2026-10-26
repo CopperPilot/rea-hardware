@@ -16,6 +16,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+REVIEWER_TIMEOUT_S = 3600
 DEFAULT_CHECKS = "arch.review"
 
 
@@ -127,7 +128,7 @@ def review_state(workspace: Path, project, board_id: str) -> str:
 
 
 async def run_review(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
-                     timeout_s: float = 2400, attempts: int = 2) -> dict:
+                     timeout_s: float = REVIEWER_TIMEOUT_S + 600, attempts: int = 2) -> dict:
     """Run the review; a hosted failure of the check itself (no findings, check ERROR) is retried once."""
     summary: dict = {}
     for attempt in range(attempts):
@@ -139,7 +140,7 @@ async def run_review(workspace: Path, project, board_id: str, checks: str = DEFA
 
 
 async def _run_review_once(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
-                           timeout_s: float = 2400) -> dict:
+                           timeout_s: float = REVIEWER_TIMEOUT_S + 600) -> dict:
     # absolute: copper-pilot runs kicad-cli from inside the snapshot, so a relative --out lands the netlist there
     # and intake reports "did not write netlist.xml"
     workspace = Path(workspace).resolve()
@@ -150,7 +151,12 @@ async def _run_review_once(workspace: Path, project, board_id: str, checks: str 
     summary: dict = {"board": board_id, "checks": checks, "design_digest": design_digest(project)}
     with tempfile.TemporaryDirectory(prefix=f"rea-review-{board_id}-") as td:
         snap = _copy_board(project, Path(td))
-        cmd = ["copper-pilot", "validate", str(snap), "--only", checks, "--gate", "full", "--out", str(out_dir)]
+        # copper-pilot waits reviewer.timeout_s (default 1800 s) for a hosted reviewer; arch.review on a large CM5
+        # board needs longer (desktop i10/i12 and laptop i7 timed out at 1800 s, repeatedly)
+        cfg = build / "validate-config.yaml"  # outside the snapshot copper-pilot copies
+        cfg.write_text(f"extends: default\nreviewer:\n  timeout_s: {REVIEWER_TIMEOUT_S}\n")
+        cmd = ["copper-pilot", "validate", str(snap), "--only", checks, "--gate", "full", "--out", str(out_dir),
+               "--config", str(cfg)]
         if context:
             cmd += ["--context", *context]
         try:
