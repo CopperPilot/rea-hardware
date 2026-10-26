@@ -220,6 +220,16 @@ def cmd_measure(a) -> int:
     return 0
 
 
+def cmd_ref(a) -> int:
+    from .refs import REFS, install
+
+    if a.name not in REFS:
+        print(f"unknown reference {a.name!r}; known: {', '.join(sorted(REFS))}")
+        return 2
+    print(json.dumps(install(a.name, a.project_dir), indent=1))
+    return 0
+
+
 def cmd_footprint(a) -> int:
     from .footprints import info
 
@@ -376,6 +386,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-height", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_footprint)
+
+    s = sub.add_parser("ref", help="install a verified reference part (symbol, footprint, 3D model, pinout)")
+    s.add_argument("name", help="e.g. cm5")
+    s.add_argument("project_dir", help="the KiCad project directory, e.g. hardware/")
+    s.set_defaults(fn=cmd_ref)
 
     s = sub.add_parser("publish", help="create a GitHub repo for a generated design (gates must pass)")
     s.add_argument("workspace")

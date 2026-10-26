@@ -1,0 +1,170 @@
+"""Verified reference parts fetched from their maker, installed into a KiCad project on demand.
+
+Agents guessing a module's board-to-board pinout was the largest single source of P0 review findings on the
+CM5 builds (laptop i6, desktop i8/i9: +5 V pins on GND, nRPIBOOT and GLOBAL_EN misplaced). Raspberry Pi publishes
+the CM5 IO board KiCad project; we fetch it from Raspberry Pi at use time (it is not redistributed here) and
+copy the CM5 symbol, footprint and connector 3D model into the project, plus a pin table for the agents.
+
+    rea-hw ref cm5 hardware/        # -> hardware/rea_refs.kicad_sym, rea_refs.pretty/, rea_refs.3dshapes/,
+                                    #    pinout-cm5.md, and lib-table entries named "rea_refs"
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import urllib.request
+import zipfile
+from pathlib import Path
+
+LIB = "rea_refs"
+# "CM5" alone or as an ordering code (CM5104032), not inside another word or number (AM5728, CM50, SCM5B)
+DETECT = {"cm5": re.compile(r"(?<![A-Za-z0-9])CM5(?:\d{6})?(?![0-9])|Compute[ _-]?Module[ _-]?5", re.I)}
+
+REFS = {
+    "cm5": {
+        "title": "Raspberry Pi Compute Module 5 (2x 100-pin board-to-board)",
+        "url": "https://pip-assets.raspberrypi.com/categories/1098-design-files/documents/"
+               "RP-008099-DD-1-CM5%20IO%20Board,%20revision%202,%20KiCAD%20files..zip",
+        "source": "Raspberry Pi CM5 IO Board rev 2 KiCad files (pip.raspberrypi.com, design files)",
+        "symbol_lib": "CM5IO.kicad_sym",
+        "symbol": "ComputeModule5-CM5",
+        "footprint": "CM5IO.pretty/Raspberry-Pi-5-Compute-Module.kicad_mod",
+        "models": "CM5IO.3dshapes",
+    },
+}
+
+
+def _cache_dir(name: str) -> Path:
+    return Path.home() / ".cache" / "rea-hardware" / "refs" / name
+
+
+def fetch(name: str) -> Path:
+    """Download and unpack the reference project once; returns its directory."""
+    ref = REFS[name]
+    root = _cache_dir(name)
+    done = root / ".ok"
+    if done.exists():
+        return root
+    root.mkdir(parents=True, exist_ok=True)
+    zpath = root / "src.zip"
+    req = urllib.request.Request(ref["url"], headers={"User-Agent": "rea-hardware (+https://github.com/CopperPilot/rea-hardware)"})
+    with urllib.request.urlopen(req, timeout=120) as r, open(zpath, "wb") as f:  # noqa: S310 - fixed https URL
+        shutil.copyfileobj(r, f)
+    with zipfile.ZipFile(zpath) as z:
+        for m in z.infolist():
+            target = (root / "x" / m.filename).resolve()
+            if not str(target).startswith(str((root / "x").resolve())):
+                raise RuntimeError(f"unsafe path in reference archive: {m.filename}")
+        z.extractall(root / "x")
+    done.write_text(ref["url"])
+    return root
+
+
+def _sexpr_block(text: str, start: int) -> str:
+    depth = 0
+    for j in range(start, len(text)):
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start:j + 1]
+    raise ValueError("unbalanced s-expression")
+
+
+def _find(root: Path, rel: str) -> Path:
+    hits = [p for p in (root / "x").rglob(Path(rel).name) if p.as_posix().endswith(rel)]
+    if not hits:
+        raise FileNotFoundError(f"{rel} not in the reference archive")
+    return hits[0]
+
+
+def symbol_pins(symbol_text: str) -> list[tuple[str, str, str]]:
+    """(number, name, electrical type) for every pin of a KiCad symbol block, sorted by number."""
+    pins = re.findall(r'\(pin (\w+) \w+.*?\(name "([^"]*)".*?\(number "([^"]*)"', symbol_text, re.S)
+    out = [(num, nm, typ) for typ, nm, num in pins]
+    return sorted(set(out), key=lambda p: (int(p[0]) if p[0].isdigit() else 10**6, p[0]))
+
+
+def _ensure_table(path: Path, kind: str, uri: str) -> None:
+    head = "sym_lib_table" if kind == "sym" else "fp_lib_table"
+    entry = f'  (lib (name "{LIB}")(type "KiCad")(uri "{uri}")(options "")(descr "rea verified reference parts"))'
+    if path.exists():
+        text = path.read_text()
+        if f'(name "{LIB}")' in text:
+            return
+        text = text.rstrip()
+        text = text[:text.rfind(")")] + entry + "\n)\n"
+    else:
+        text = f"({head}\n  (version 7)\n{entry}\n)\n"
+    path.write_text(text)
+
+
+def install(name: str, project_dir: str | Path) -> dict:
+    """Copy the reference symbol, footprint and 3D models into ``project_dir`` (a KiCad project directory)."""
+    ref = REFS[name]
+    root = fetch(name)
+    proj = Path(project_dir)
+    proj.mkdir(parents=True, exist_ok=True)
+
+    lib_text = _find(root, ref["symbol_lib"]).read_text()
+    i = lib_text.index(f'(symbol "{ref["symbol"]}"')
+    sym = _sexpr_block(lib_text, i)
+    sym = re.sub(r'\(property "Footprint" "[^"]*"', f'(property "Footprint" "{LIB}:{Path(ref["footprint"]).stem}"', sym)
+    sym_path = proj / f"{LIB}.kicad_sym"
+    if sym_path.exists():
+        existing = sym_path.read_text()
+        if f'(symbol "{ref["symbol"]}"' not in existing:
+            existing = existing.rstrip()
+            sym_path.write_text(existing[:existing.rfind(")")] + "  " + sym + "\n)\n")
+    else:
+        sym_path.write_text(f'(kicad_symbol_lib\n  (version 20231120)\n  (generator "rea-hardware")\n  {sym}\n)\n')
+
+    fp_dir = proj / f"{LIB}.pretty"
+    fp_dir.mkdir(exist_ok=True)
+    fp_src = _find(root, ref["footprint"])
+    fp_text = fp_src.read_text()
+    fp_text = re.sub(r'\(footprint "[^"]*"', f'(footprint "{fp_src.stem}"', fp_text, count=1)
+    fp_text = fp_text.replace(f"${{KIPRJMOD}}/{ref['models']}/", f"${{KIPRJMOD}}/{LIB}.3dshapes/")
+    (fp_dir / fp_src.name).write_text(fp_text)
+    models_dir = proj / f"{LIB}.3dshapes"
+    models_dir.mkdir(exist_ok=True)
+    for m in re.findall(r'\(model "\$\{KIPRJMOD\}/' + LIB + r'\.3dshapes/([^"]+)"', fp_text):
+        src = next((root / "x").rglob(m), None)
+        if src:
+            shutil.copy(src, models_dir / m)
+
+    _ensure_table(proj / "sym-lib-table", "sym", f"${{KIPRJMOD}}/{LIB}.kicad_sym")
+    _ensure_table(proj / "fp-lib-table", "fp", f"${{KIPRJMOD}}/{LIB}.pretty")
+
+    pins = symbol_pins(sym)
+    lines = [f"# {ref['title']}: verified pinout", "",
+             f"Source: {ref['source']} (fetched from the maker at build time).",
+             f"Symbol `{LIB}:{ref['symbol']}`, footprint `{LIB}:{fp_src.stem}`. Use these: do not draw your own.", "",
+             "| Pin | Name | Type |", "|---|---|---|"]
+    lines += [f"| {n} | {nm} | {t} |" for n, nm, t in pins]
+    pinout = proj / f"pinout-{name}.md"
+    pinout.write_text("\n".join(lines) + "\n")
+    return {"symbol": f"{LIB}:{ref['symbol']}", "footprint": f"{LIB}:{fp_src.stem}", "pins": len(pins),
+            "pinout": str(pinout)}
+
+
+def auto_install(workspace: Path) -> list[dict]:
+    """Install every reference part the locked spec mentions into each board project directory that mentions it
+    (the main board in hardware/, sub-boards in hardware/<id>/). Network failures are reported, not raised."""
+    import yaml
+
+    spec = yaml.safe_load((workspace / "rea" / "spec.yaml").read_text()) or {}
+    out = []
+    boards = [("main", workspace / "hardware", {k: v for k, v in spec.items() if k != "sub_boards"})]
+    boards += [(sb.get("id", "?"), workspace / "hardware" / sb.get("id", "?"), sb) for sb in spec.get("sub_boards") or []]
+    for bid, proj, part in boards:
+        text = yaml.safe_dump(part)
+        for name, pat in DETECT.items():
+            if pat.search(text):
+                try:
+                    out.append({"board": bid, "ref": name, **install(name, proj)})
+                except Exception as e:  # noqa: BLE001 - a missing reference must not stop the build
+                    out.append({"board": bid, "ref": name, "error": f"{type(e).__name__}: {e}"})
+    return out

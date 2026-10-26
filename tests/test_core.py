@@ -540,3 +540,32 @@ def test_keyswitch_model_sits_on_the_mx_footprint_centre(tmp_path):
     pytest.importorskip("OCP")
     step = cad.keyswitch_model(tmp_path / "mx.step")
     assert step.stat().st_size > 1000
+
+
+def test_cm5_must_use_the_verified_reference_symbol():
+    from rea_hardware.gates.electrical import _REF_PARTS
+
+    _, pat, sym, _fp = _REF_PARTS[0]
+    for text in ("Custom:CM5_J4_100P", "Custom:Conn_CM5_J1", "Raspberry Pi Compute Module 5", "CM5104032"):
+        assert pat.search(text), text
+    for text in ("power:+3V3", "Device:R CM50", "AM5728", "SCM5B"):
+        assert not pat.search(text), text
+    assert sym == "rea_refs:ComputeModule5-CM5"
+
+
+def test_reference_install_tables_and_pins(tmp_path):
+    from rea_hardware import refs
+
+    sym = ('(symbol "X" (symbol "X_1_1" (pin power_in line (at 0 0 0) (length 2.54) (name "GND" (effects)) '
+           '(number "2" (effects))) (pin input line (at 0 0 0) (length 2.54) (name "nRPIBOOT" (effects)) '
+           '(number "93" (effects)))))')
+    assert refs.symbol_pins(sym) == [("2", "GND", "power_in"), ("93", "nRPIBOOT", "input")]
+    refs._ensure_table(tmp_path / "sym-lib-table", "sym", "${KIPRJMOD}/rea_refs.kicad_sym")
+    refs._ensure_table(tmp_path / "sym-lib-table", "sym", "${KIPRJMOD}/rea_refs.kicad_sym")
+    text = (tmp_path / "sym-lib-table").read_text()
+    assert text.count('(name "rea_refs")') == 1 and text.startswith("(sym_lib_table")
+    (tmp_path / "fp-lib-table").write_text('(fp_lib_table\n  (version 7)\n  (lib (name "Custom")(type "KiCad")'
+                                           '(uri "x")(options "")(descr ""))\n)\n')
+    refs._ensure_table(tmp_path / "fp-lib-table", "fp", "${KIPRJMOD}/rea_refs.pretty")
+    t = (tmp_path / "fp-lib-table").read_text()
+    assert '(name "Custom")' in t and '(name "rea_refs")' in t and t.count("(") == t.count(")")

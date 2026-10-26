@@ -6,6 +6,7 @@ import math
 from collections import Counter
 
 from .. import kicad
+from ..refs import DETECT
 from . import Context, GateResult, Skip, gate
 
 # DRC/ERC checks that may never be silenced (set to "ignore") without an approved exception.
@@ -274,6 +275,33 @@ def _models(ctx: Context, res, bid: str, proj) -> None:
                   fix="assign stock KiCad models or add a project model")
     if unresolved:
         res.error(f"{len(unresolved)} 3D model paths do not resolve: {unresolved[:10]}")
+
+
+# A module whose pinout agents guessed wrong run after run; a verified symbol exists (rea_hardware.refs).
+_REF_PARTS = (("cm5", DETECT["cm5"], "rea_refs:ComputeModule5-CM5", "rea_refs:Raspberry-Pi-5-Compute-Module"),)
+
+
+@gate("kicad.refs", "electrical", "Modules with a verified reference symbol use it (no hand-drawn pinouts)")
+def refs_gate(ctx: Context, res: GateResult) -> None:
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _refs(r, bid, proj))
+
+
+def _refs(res, bid: str, proj) -> None:
+    if not proj.sch.exists():
+        return
+    for s in kicad.load_schematic_symbols(proj.sch):
+        if s.lib_id.lower().startswith("power:"):
+            continue
+        text = " ".join([s.lib_id, s.value or "", *(s.fields.get(k, "") for k in ("MPN", "Description"))])
+        for name, pat, sym, fp in _REF_PARTS:
+            if not pat.search(text):
+                continue
+            if s.lib_id != sym:
+                res.error(f"{s.ref} ({s.value}) is a {name.upper()} drawn with {s.lib_id}; use the verified symbol "
+                          f"{sym}", s.ref, f"run `rea-hw ref {name} <project dir>` and place {sym} (one symbol, "
+                          f"both connectors; pin table in pinout-{name}.md)")
+            elif s.fields.get("Footprint", "") != fp:
+                res.error(f"{s.ref} uses footprint {s.fields.get('Footprint')}; the verified one is {fp}", s.ref)
 
 
 @gate("review.design", "review", "Datasheet-level design review (CopperPilot validate): no P0 findings")

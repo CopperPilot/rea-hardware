@@ -957,3 +957,13 @@ switches on their matching footprint. Its decision note says it wanted "a stock 
 model". It is consistent and assemblable, but not the mechanical keyboard in the photo. Only electrical.md knew
 about `cad.keyswitch_model()`. v28 tells scope that a desktop keyboard uses MX-style keyswitches, and that a
 missing stock model is not a reason to change the part.
+- **v28: verified CM5 reference part.** Hand-guessed CM5 board-to-board pinouts were the largest source of P0s
+  on every CM5 board: laptop i6 main, desktop i8 and i9 computer. Examples: +5 V pins shorted to GND, nRPIBOOT
+  and GLOBAL_EN on the wrong pins, the 1.8 V rail between SYS_5V and GND.
+  - `rea_hardware.refs` fetches Raspberry Pi's CM5 IO board rev 2 KiCad project from pip.raspberrypi.com at
+    build time; it is not redistributed (the archive carries no licence for the design). It installs the
+    `ComputeModule5-CM5` symbol (200 pins, two units), its footprint, the connector STEP, and
+    `pinout-cm5.md`. The pipeline runs this after scope for every board whose spec mentions a CM5;
+    `rea-hw ref cm5 <dir>` does it by hand.
+  - New gate `kicad.refs`: a CM5 drawn with any other symbol or footprint fails. It catches desktop i8's
+    `Custom:CM5_J4_100P` and laptop i6's `Custom:Conn_CM5_J1`.

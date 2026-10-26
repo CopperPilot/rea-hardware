@@ -263,6 +263,10 @@ class Pipeline:
         spec = load_spec(self.ws)
         shutil.copy(self.ws / "rea" / "spec.yaml", self.ws / "rea" / "spec.locked.yaml")
         create_kicad_project(self.ws, spec)
+        from .refs import auto_install
+
+        for r in auto_install(self.ws):
+            self.rec.event("scope", "reference_part", r)
         _git_commit(self.ws, "rea: scope contract + generated KiCad project")
 
     async def _already_done(self, stage: str, stages: list[str]) -> bool:
