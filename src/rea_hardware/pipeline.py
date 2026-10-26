@@ -620,6 +620,8 @@ class Pipeline:
                 if judged_ok and not self._open_review_p0():
                     break
                 await self._revise_from_judge(res["data"], k, electrical_only=judged_ok)
+                # re-review boards the revision changed, so the next check sees which P0s are really closed
+                await self._ensure_reviews(stage)
                 await asyncio.to_thread(render.stills, self.ws)
                 if self.cfg.video:
                     await asyncio.to_thread(render.build_video, self.ws)

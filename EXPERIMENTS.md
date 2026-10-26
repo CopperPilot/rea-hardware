@@ -1023,3 +1023,5 @@ was most of the list. What is left is ordinary rating errors:
 v32 adds a standing electrical rule: capacitor voltage at least 1.5x the net, connector contacts sized to the rail
 current, ground returns in every FFC, and MOSFET V_GS kept inside its maximum. The checks are listed in the board
 README.
+- v32 also: the judge's revise loop reviews again each board a revision changed (`_ensure_reviews` after every
+  round). Before, `_open_review_p0` read the pre-revision findings, so it could not see a P0 being closed.
