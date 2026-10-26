@@ -1127,3 +1127,8 @@ TPS54531DDAR, USBLC6-2SC6) to `rea_refs.kicad_sym`, the verified-reference libra
 verified. `refs.install` now writes `rea_refs.lock.json` (installed symbol to normalised hash). `kicad.refs` fails
 any symbol in the library that rea did not install, and any installed symbol that was edited. A run resumed onto v38
 needs `rea-hw ref cm5 <dir>` first to write the lock.
+- v37 result on laptop i7: the main board's arch.review ran 2601 s (past the old 1800 s limit), then failed on
+  copper-pilot's hard-coded client stream budget (`MAX_STREAM_BYTES` = 64 MB): "Chat exceeded the client stream byte
+  budget." rea cannot configure this. Reported to the copper-pilot thread for a root-cause fix (what streams more
+  than 64 MB in one review?). Until it is fixed, large CM5 boards cannot complete arch.review, and the laptop's
+  main board ends INCOMPLETE (v32+), not PASS.
