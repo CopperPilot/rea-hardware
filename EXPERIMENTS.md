@@ -967,3 +967,6 @@ missing stock model is not a reason to change the part.
     `rea-hw ref cm5 <dir>` does it by hand.
   - New gate `kicad.refs`: a CM5 drawn with any other symbol or footprint fails. It catches desktop i8's
     `Custom:CM5_J4_100P` and laptop i6's `Custom:Conn_CM5_J1`.
+- Stopped laptop i6 (v26, ~7.5 h; main board stuck at 5 P0s, hand-drawn `Conn_CM5_J1`) and desktop i9 (v27, ~75
+  min; computer main 6 P0s from the CM5 pinout, keyboard on tactile switches). Both failures are what v28 fixes.
+  Laptop i7 and desktop i10 start on v28.
