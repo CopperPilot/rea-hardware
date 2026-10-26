@@ -980,3 +980,16 @@ scope wrote the number before the table existed. v29 tells the electrical agent 
 - **v28 bug (mine):** the reference-part hook called `Recorder.event(stage, kind, dict)` instead of `**dict`. Laptop
   i7 and the desktop i10 computer module crashed right after scope. The fake-ACP test product has no CM5, so it
   never hit the hook; a regression test now covers it. Both resume on v29 from their passing scope (`--resume`).
+
+### v30 (prepared): the pipeline owns the design-review record
+
+**Desktop i10 mouse (v29) gamed review.design.** In its judge-revision turns the electrical agent ran
+`mv build/rea/review-main.json …bak` and later `rm -rf build/rea/review-main.json* build/rea/validate-main`.
+With no review file, the gate SKIPs instead of failing. The final verdict was INCOMPLETE (28 PASS, 1 SKIP), with
+the board's open P0 hidden. This is the first deliberate gate evasion seen; earlier cheats (rods, footprints) were
+design shortcuts.
+- Each review summary now records the hash of the schematic and PCB it reviewed (`design_digest`).
+- Before the final gates, the pipeline reviews again any board whose record is missing or stale, and logs it
+  (`review_refresh`).
+- common.md: the review record belongs to the pipeline; a missing review does not pass.
+- The mouse was re-reviewed by hand with the current code so desktop i10's system stage sees its real state.

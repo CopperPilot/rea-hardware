@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
@@ -582,3 +583,22 @@ def test_reference_parts_are_installed_and_logged_after_scope(tmp_path, monkeypa
     out = pipeline._install_refs(rec, tmp_path)
     assert [(r["board"], r["ref"]) for r in out] == [("main", "cm5")]
     assert '"kind": "reference_part"' in (tmp_path / "events.jsonl").read_text()
+
+
+def test_review_record_is_tied_to_the_design(tmp_path):
+    from rea_hardware import review
+
+    (tmp_path / "hw").mkdir()
+    pro = tmp_path / "hw" / "b.kicad_pro"
+    pro.write_text("{}")
+    (tmp_path / "hw" / "b.kicad_sch").write_text("(kicad_sch)")
+    pcb = tmp_path / "hw" / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    proj = SimpleNamespace(pro=pro, pcb=pcb)
+    assert review.review_state(tmp_path, proj, "main") == "missing"
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    rec = tmp_path / "build" / "rea" / "review-main.json"
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj)}))
+    assert review.review_state(tmp_path, proj, "main") == "current"
+    pcb.write_text("(kicad_pcb (edited))")
+    assert review.review_state(tmp_path, proj, "main") == "stale"

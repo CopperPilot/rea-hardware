@@ -30,7 +30,7 @@ from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
-PIPELINE_VERSION = "v29"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v30"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -126,13 +126,9 @@ class Recorder:
 
 
 def _design_digest(project) -> str:
-    import hashlib
+    from .review import design_digest
 
-    h = hashlib.sha1()
-    for f in sorted(project.pro.parent.glob("*.kicad_sch")) + [project.pcb]:
-        if f.exists():
-            h.update(f.read_bytes())
-    return h.hexdigest()
+    return design_digest(project)
 
 
 def _render(name: str, **kw) -> str:
@@ -492,6 +488,28 @@ class Pipeline:
             self.sessions["mechanical"] = sess
         return sess
 
+    async def _ensure_reviews(self, stage: str) -> None:
+        """The pipeline, not an agent, owns the design review: before the final gates, every board whose review
+        summary is missing or was made for an older design is reviewed again (desktop i10's mouse agent deleted
+        build/rea/review-main.json so review.design skipped instead of failing)."""
+        import shutil as _sh
+
+        from . import kicad
+        from .review import review_state, run_review
+
+        if not self.cfg.review or not _sh.which("copper-pilot") or not (self.ws / "rea" / "spec.yaml").exists():
+            return
+        spec = load_spec(self.ws)
+        projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        for bid, proj in projects.items():
+            state = review_state(self.ws, proj, bid)
+            if state == "current":
+                continue
+            self.rec.event(stage, "review_refresh", board=bid, reason=state)
+            summary = await run_review(self.ws, proj, bid)
+            self.rec.event(stage, "review", round="final", board=bid, verdict=summary.get("verdict"),
+                           p0=summary.get("p0"), p1=summary.get("p1"))
+
     def _open_review_p0(self) -> bool:
         for f in (self.ws / "build" / "rea").glob("review-*.json"):
             rv = json.loads(f.read_text())
@@ -609,6 +627,7 @@ class Pipeline:
 
         stage = "final"
         with self.rec.timed(stage):
+            await self._ensure_reviews(stage)
             rep = await self.gates()
             self.rec.gate_round(stage, rep)
             await asyncio.to_thread(readme.generate, self.ws)

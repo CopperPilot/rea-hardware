@@ -61,6 +61,29 @@ def reground(finding: dict, refs: set[str], nets: set[str]) -> bool:
     return all(r in refs for r in want_refs) and all(n in nets for n in want_nets)
 
 
+def design_digest(project) -> str:
+    """Hash of a board's schematic sheets and PCB: which design a review summary belongs to."""
+    import hashlib
+
+    h = hashlib.sha1()
+    for f in sorted(project.pro.parent.glob("*.kicad_sch")) + [project.pcb]:
+        if f.exists():
+            h.update(f.read_bytes())
+    return h.hexdigest()
+
+
+def review_state(workspace: Path, project, board_id: str) -> str:
+    """'current' if build/rea/review-<board>.json reviewed this exact design, else 'missing' or 'stale'."""
+    f = Path(workspace) / "build" / "rea" / f"review-{board_id}.json"
+    if not f.exists():
+        return "missing"
+    try:
+        d = json.loads(f.read_text())
+    except ValueError:
+        return "missing"
+    return "current" if d.get("design_digest") == design_digest(project) else "stale"
+
+
 async def run_review(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
                      timeout_s: float = 2400, attempts: int = 2) -> dict:
     """Run the review; a hosted failure of the check itself (no findings, check ERROR) is retried once."""
@@ -80,7 +103,7 @@ async def _run_review_once(workspace: Path, project, board_id: str, checks: str 
     build.mkdir(parents=True, exist_ok=True)
     out_dir = build / f"validate-{board_id}"
     context = [str(p) for p in (workspace / "rea" / "spec.yaml", workspace / "inputs" / "prompt.md") if p.exists()]
-    summary: dict = {"board": board_id, "checks": checks}
+    summary: dict = {"board": board_id, "checks": checks, "design_digest": design_digest(project)}
     with tempfile.TemporaryDirectory(prefix=f"rea-review-{board_id}-") as td:
         snap = _copy_board(project, Path(td))
         cmd = ["copper-pilot", "validate", str(snap), "--only", checks, "--gate", "full", "--out", str(out_dir)]

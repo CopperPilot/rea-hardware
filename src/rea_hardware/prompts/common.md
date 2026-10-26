@@ -14,6 +14,9 @@
   (`spec.locked` gate): product, features, fab, electrical, board, bom and purchased never change;
   envelope/enclosure/assembly may change only with a one-line reason per field in `rea/spec_changes.yaml`. Fix the design. If the spec itself is
   impossible, write the problem to `rea/blockers.md` and stop.
+- `build/rea/review-*.json` and `build/rea/validate-*` are the pipeline's design-review record. Never move,
+  edit or delete them: a missing review does not pass. The pipeline re-reviews any board whose record is
+  missing or older than its design before the final gates, and logs it. Fix the findings instead.
 - Never kill processes you did not start (no `pkill`/`killall`/`kill` by name): the build orchestrator runs
   on this machine. If one of your own commands hangs, run it with `timeout <seconds>` instead.
 - Edit KiCad files with KiCad-aware tools (your KiCad tools, kicad-cli, the pcbnew Python API, or a real
