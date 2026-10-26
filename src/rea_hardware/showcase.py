@@ -41,7 +41,11 @@ def make(workspace: str | Path, dest: str | Path, title: str | None = None) -> P
     ws, dest = Path(workspace).resolve(), Path(dest).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "inputs").mkdir(exist_ok=True)
-    spec = load_spec(ws)
+    from . import system as S
+
+    is_system = not (ws / "rea" / "spec.yaml").exists() and (ws / S.SYSTEM_PATH).exists()
+    spec = None if is_system else load_spec(ws)
+    sys_ = S.load_system(ws) if is_system else None
     prompt = (ws / "inputs" / "prompt.md").read_text().strip()
     inputs = sorted(p for p in (ws / "inputs").iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"))
     for p in inputs:
@@ -59,7 +63,7 @@ def make(workspace: str | Path, dest: str | Path, title: str | None = None) -> P
     video = ws / "docs" / "build-video.mp4"
     gif = None
     if video.exists():
-        shutil.copy(video, dest / "build-video.mp4")
+        _copy_video(video, dest / "build-video.mp4")
         gif = _gif(video, dest / "build-video.gif")
     runs = sorted(p for p in (ws / "rea" / "runs").glob("2*") if (p / "metrics.json").exists())
     metrics = json.loads((runs[-1] / "metrics.json").read_text()) if runs else {}
@@ -72,7 +76,8 @@ def make(workspace: str | Path, dest: str | Path, title: str | None = None) -> P
     if (ws / "rea" / "fidelity.json").exists():
         fid = json.loads((ws / "rea" / "fidelity.json").read_text())
     stages = metrics.get("stages", {})
-    lines = [f"# {title or spec.product.name}", "", f"> {prompt}", "", "## Inputs", ""]
+    product = sys_.product if sys_ is not None else spec.product
+    lines = [f"# {title or product.name}", "", f"> {prompt}", "", "## Inputs", ""]
     lines += [" ".join(f"![{p.stem}](inputs/{p.stem}.jpg)" for p in inputs), ""]
     if (dest / "compare-iso.jpg").exists() or (dest / "compare-front.jpg").exists():
         lines += ["## Input vs build", ""]
@@ -111,6 +116,12 @@ def make(workspace: str | Path, dest: str | Path, title: str | None = None) -> P
     if fid:
         lines.append(f"- Independent fidelity judge: **{fid.get('overall_score')}/10** (form {fid.get('form_score')}); "
                      f"top differences: " + "; ".join(fid.get("top_differences", [])[:3]))
+    if sys_ is not None:
+        lines += _system_section(ws, dest, sys_)
+        (dest / "README.md").write_text("\n".join(lines) + "\n")
+        (dest / "run.json").write_text(json.dumps({"metrics": metrics, "gates": gates, "fidelity": fid}, indent=1,
+                                                  default=str))
+        return dest
     lines += ["", "## Design summary", "", f"- {spec.product.summary}",
               f"- MCU: {spec.electrical.mcu}", f"- Power: {spec.electrical.power}",
               f"- Board: {spec.board.width_mm} x {spec.board.height_mm} mm, {spec.fab.layers} layers, {spec.fab.profile}",
@@ -120,3 +131,56 @@ def make(workspace: str | Path, dest: str | Path, title: str | None = None) -> P
     (dest / "README.md").write_text("\n".join(lines) + "\n")
     (dest / "run.json").write_text(json.dumps({"metrics": metrics, "gates": gates, "fidelity": fid}, indent=1, default=str))
     return dest
+
+
+def _system_section(ws: Path, dest: Path, sys_) -> list[str]:
+    """Per-module verdicts, judge scores and renders, plus the power tree and the inter-module cables."""
+    from . import system as S
+
+    res = S.module_results(ws, sys_)
+    (dest / "modules").mkdir(exist_ok=True)
+    out = ["", "## Modules", "", "| Module | Verdict | Judge | Gates | Render |", "|---|---|---|---|---|"]
+    shots = []
+    for m in sys_.modules:
+        r = res.get(m.id, {})
+        img = ""
+        if m.kind == "build":
+            for name in ("render-iso", "render-actuators"):
+                src = ws / "modules" / m.id / "docs" / f"{name}.png"
+                if src.exists():
+                    im = Image.open(src).convert("RGB")
+                    im.thumbnail((900, 900))
+                    im.save(dest / "modules" / f"{m.id}-{name}.jpg", quality=85)
+            if (dest / "modules" / f"{m.id}-render-iso.jpg").exists():
+                img = f"![{m.id}](modules/{m.id}-render-iso.jpg)"
+            if (dest / "modules" / f"{m.id}-render-actuators.jpg").exists():
+                shots.append((m.name, f"modules/{m.id}-render-actuators.jpg"))
+        out.append(f"| **{m.name}** (`{m.id}`, {m.kind}) | {r.get('verdict', 'n/a')} | {r.get('fidelity', '')} | "
+                   f"{r.get('counts', '')} | {img} |")
+    if shots:
+        out += ["", "**Actuators per module** (checked against the KiCad 3D model of each part):", ""]
+        for name, path in shots:
+            out += [f"*{name}*", "", f"![]({path})", ""]
+    out += ["", "## Power and cables", "", f"- Source: {sys_.power.source}"]
+    for rail in sys_.power.rails:
+        out.append(f"- {rail.name}: {rail.voltage_v} V up to {rail.max_current_a} A, {rail.from_module} -> "
+                   f"{', '.join(rail.to_modules)}")
+    for c in getattr(sys_, "cables", []):
+        out.append(f"- Cable `{c.id}`: {c.kind}, {c.a.module} -> {c.b.module}, {c.length_mm / 1000:.1f} m")
+    return out
+
+
+MAX_VIDEO_BYTES = 10_000_000
+
+
+def _copy_video(src: Path, dst: Path) -> None:
+    """Copy the build video, re-encoding it (720p, CRF 30) if it is too large to commit."""
+    import subprocess
+
+    if src.stat().st_size <= MAX_VIDEO_BYTES:
+        shutil.copy(src, dst)
+        return
+    r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-vf", "scale=1280:-2", "-c:v", "libx264",
+                        "-crf", "30", "-preset", "slow", "-pix_fmt", "yuv420p", "-an", str(dst)], check=False)
+    if r.returncode != 0:
+        shutil.copy(src, dst)

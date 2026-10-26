@@ -901,3 +901,13 @@ data. Laptop i5 was stopped because its locked spec carries the complex design.
 | Standing electrical rules: programming-port pins free; status outputs pulled to the reader's rail | watch i9 review P0s |
 
 **Laptop i6 starts on v26.**
+
+### compact-desktop-i7 (pipeline v23): system judge 8/10, final FAIL on system.modules (computer)
+
+- mouse PASS (judge 9), keyboard PASS (judge 8), PSU bought.
+- computer FAIL: 3 open review P0s after the fix turns. Its mechanical design also has a 248/266 mm thumbwheel
+  and eject rod and an SD socket 270 mm behind its slot. v26 now fails both (actuator length cap 40 mm, port
+  reach by slot name), so i8 runs on v26.
+- Showcased as the best desktop so far, labelled with its partial status (docs/showcase/compact-desktop).
+  The showcase now handles a system workspace (module table, power tree, cables) and re-encodes build videos
+  over 10 MB.
