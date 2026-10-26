@@ -977,3 +977,6 @@ Laptop i7 (v28) scope: native 4-lane DSI with a backlight boost, a 3S pack into 
 26 V-rated charger, and no external 3V3 LDO. Every v27 power and display rule held. The reference CM5 part was
 installed into `hardware/`. One slip: the spec's decisions put GPIO_VREF on "J1 pin 75". The table has pin 78;
 scope wrote the number before the table existed. v29 tells the electrical agent the table wins.
+- **v28 bug (mine):** the reference-part hook called `Recorder.event(stage, kind, dict)` instead of `**dict`. Laptop
+  i7 and the desktop i10 computer module crashed right after scope. The fake-ACP test product has no CM5, so it
+  never hit the hook; a regression test now covers it. Both resume on v29 from their passing scope (`--resume`).

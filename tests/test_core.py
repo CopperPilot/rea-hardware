@@ -569,3 +569,16 @@ def test_reference_install_tables_and_pins(tmp_path):
     refs._ensure_table(tmp_path / "fp-lib-table", "fp", "${KIPRJMOD}/rea_refs.pretty")
     t = (tmp_path / "fp-lib-table").read_text()
     assert '(name "Custom")' in t and '(name "rea_refs")' in t and t.count("(") == t.count(")")
+
+
+def test_reference_parts_are_installed_and_logged_after_scope(tmp_path, monkeypatch):
+    from rea_hardware import pipeline, refs
+
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text("product: {summary: CM5 laptop}\nsub_boards: [{id: audio}]\n")
+    monkeypatch.setattr(refs, "install", lambda name, proj: {"symbol": "rea_refs:X", "pinout": str(proj)})
+    rec = pipeline.Recorder.__new__(pipeline.Recorder)
+    rec.t0, rec.run_dir = 0.0, tmp_path
+    out = pipeline._install_refs(rec, tmp_path)
+    assert [(r["board"], r["ref"]) for r in out] == [("main", "cm5")]
+    assert '"kind": "reference_part"' in (tmp_path / "events.jsonl").read_text()

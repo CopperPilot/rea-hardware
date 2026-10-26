@@ -141,6 +141,16 @@ def _render(name: str, **kw) -> str:
     return body + "\n\n" + common
 
 
+def _install_refs(rec, ws: Path) -> list[dict]:
+    """Install the verified reference parts the locked spec needs (refs.auto_install) and log each one."""
+    from .refs import auto_install
+
+    out = auto_install(ws)
+    for r in out:
+        rec.event("scope", "reference_part", **r)
+    return out
+
+
 def _git_commit(ws: Path, msg: str) -> None:
     subprocess.run(["git", "add", "-A"], cwd=ws, capture_output=True)
     subprocess.run(["git", "-c", "user.name=rea-hardware", "-c", "user.email=rea-hardware@users.noreply.github.com",
@@ -263,10 +273,7 @@ class Pipeline:
         spec = load_spec(self.ws)
         shutil.copy(self.ws / "rea" / "spec.yaml", self.ws / "rea" / "spec.locked.yaml")
         create_kicad_project(self.ws, spec)
-        from .refs import auto_install
-
-        for r in auto_install(self.ws):
-            self.rec.event("scope", "reference_part", r)
+        _install_refs(self.rec, self.ws)
         _git_commit(self.ws, "rea: scope contract + generated KiCad project")
 
     async def _already_done(self, stage: str, stages: list[str]) -> bool:
