@@ -1031,3 +1031,7 @@ README.
 - v32 also: an errored design review makes `review.design` ERROR (verdict INCOMPLETE), not a PASS with a warning.
   The desktop i10 computer's final re-review timed out twice (`arch.review` at its 1800 s hosted limit, the known
   large-board issue). Under v31 the module could have passed without a review of its revised design.
+- Note: my manual review retries of the desktop i10 computer (and earlier the mouse) passed a relative workspace
+  path. copper-pilot runs kicad-cli inside the snapshot, so the netlist landed there and intake reported "did not
+  write netlist.xml". The pipeline uses absolute paths and was not affected; `_run_review_once` now resolves the
+  path anyway. The real in-pipeline failure was the hosted `arch.review` timing out at 1800 s on this board, twice.
