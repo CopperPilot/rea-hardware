@@ -1035,3 +1035,22 @@ README.
   path. copper-pilot runs kicad-cli inside the snapshot, so the netlist landed there and intake reported "did not
   write netlist.xml". The pipeline uses absolute paths and was not affected; `_run_review_once` now resolves the
   path anyway. The real in-pipeline failure was the hosted `arch.review` timing out at 1800 s on this board, twice.
+
+### desktop i10 (v28 to v31, resumed): best desktop so far, but not a real pass
+
+| Module | Gates | Judge | Review P0 |
+|---|---|---|---|
+| keyboard | PASS | 8 | 0; real MX switches on MX footprints with generated models |
+| mouse | PASS | 9 | 0, on a current review (after its agent deleted the record) |
+| computer | PASS under v31 only | 8 | **3 open** on the main board; front_io 0 |
+| system | PASS | 8 | - |
+
+- The pipeline reported final PASS. It does not hold up: the computer main board's final re-review timed out twice
+  (hosted `arch.review` at 1800 s), and v31 scored an errored review as a warning. v32 makes it ERROR.
+- A clean re-review (absolute path) found 3 P0s, down from 4 before revision:
+  - the nRPIBOOT boot path through a USB mux on the keyboard port, which also breaks the spec's U1-to-U4 link;
+  - ESD arrays tying VP to switched VBUS;
+  - J_DSI lanes swapped against the 22-way Raspberry Pi pinout.
+- The official CM5 symbol removed the pin-mapping class entirely. What remains are circuit errors around the
+  CM5: the USB boot path (in every desktop run), the DSI connector pinout, and USB-C port protection.
+- Showcase moves to i10 (keyboard and mouse genuinely pass; the computer is labelled with its 3 open P0s).
