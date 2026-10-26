@@ -104,7 +104,9 @@ async def run_review(workspace: Path, project, board_id: str, checks: str = DEFA
 
 async def _run_review_once(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
                            timeout_s: float = 2400) -> dict:
-    workspace = Path(workspace)
+    # absolute: copper-pilot runs kicad-cli from inside the snapshot, so a relative --out lands the netlist there
+    # and intake reports "did not write netlist.xml"
+    workspace = Path(workspace).resolve()
     build = workspace / "build" / "rea"
     build.mkdir(parents=True, exist_ok=True)
     out_dir = build / f"validate-{board_id}"
