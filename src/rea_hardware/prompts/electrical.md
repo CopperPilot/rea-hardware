@@ -21,6 +21,12 @@ Standing rules (the datasheet review flags these again and again):
   `kicad.refs` fails them. The CM5 drives MIPI DSI and HDMI only. Pin numbers written in `rea/spec.yaml`
   were guessed before the table was installed: the table wins (laptop i7's spec put GPIO_VREF on pin 75;
   it is pin 78).
+- Rate every part for the net it sits on, from its datasheet: a capacitor's voltage rating is at least 1.5x the
+  highest voltage on that net (a 20 V PD input needs 35 V parts); a connector's per-contact current, times the
+  contacts you give a rail, covers that rail's peak current, and an FFC/board-to-board link carries ground
+  returns alongside its power and fast signals; a MOSFET's |V_GS| stays inside its absolute maximum at the
+  highest input (clamp the gate with a Zener and a divider when the rail exceeds it). List these checks in the
+  board README.
 - Every part sits on a footprint that can take that exact part: same package, pinout and mounting. Never swap
   in a footprint because it has a 3D model. Keyswitches go on `Button_Switch_Keyboard` footprints (an MX-style
   switch on `SW_Cherry_MX_1.00u_PCB`); KiCad ships no 3D model for those, so generate one with

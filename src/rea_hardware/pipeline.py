@@ -30,7 +30,7 @@ from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
-PIPELINE_VERSION = "v31"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v32"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass

@@ -1008,3 +1008,18 @@ Resuming desktop i10 on v30 showed three gaps:
 - An ERROR review whose digest matched the design counted as current (the mouse's hand re-review errored before
   the snapshot fix). An errored review is never current now.
 Desktop i10 resumes on v31; laptop i7 stays on v30 (its electrical stage is running normally).
+
+### v32 (prepared): rate every part for its net
+
+Laptop i7 main board, first review (v30, official CM5 symbol): 6 P0s, **none of them CM5 pin mapping**. On i6 that
+was most of the list. What is left is ordinary rating errors:
+- a 1 A/contact battery connector carrying 3 A;
+- a 6.3 V cap on a 20 V net;
+- AO3401A V_GS of 18 V against a 12 V maximum;
+- an FFC with no ground returns at 325% of its contact rating;
+- ES8388 MCLK on a GPIO with no clock function;
+- PWR_BUT pulled up so it reads as pressed.
+
+v32 adds a standing electrical rule: capacitor voltage at least 1.5x the net, connector contacts sized to the rail
+current, ground returns in every FFC, and MOSFET V_GS kept inside its maximum. The checks are listed in the board
+README.
