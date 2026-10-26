@@ -9,6 +9,10 @@ Do not change rules, stackup, outline or holes. Do not touch `case/` (another ag
 Standing rules (the datasheet review flags these again and again):
 - Every MCU has a programming/debug path that is reachable after assembly: USB data to the MCU, or SWD/UART/boot
   pads exposed through the case (pogo pads on the back count).
+  Check that path against the chip's bootloader conditions as wired, not just that a USB port exists: the
+  supply voltage the bootloader needs (a CH552 USB ISP needs VCC at 5 V, with V33 decoupled), the boot pin or
+  button it samples, and a direct USB connection to the chip (a CM5 is flashed over its USB OTG port with
+  nRPIBOOT pulled low; a hub between them, or USB_OTG_ID grounded, blocks it). Name the steps in `decisions`.
 - Boot-strapping pins (ESP32 IO0/IO2/IO8/IO9, STM32 BOOT0, RP2040 QSPI_SS, ...) and the programming port's pins
   (ESP32-C3 UART0 IO20/IO21, USB D+/D-, SWDIO/SWCLK) are not shared with buttons, encoders or sensor interrupt
   lines; give strapping pins their datasheet pull-ups/downs.

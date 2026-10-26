@@ -925,3 +925,7 @@ come from the architecture locked at scope, not from the schematic work:
 
 v27 adds a scope rule: check every hop of the power path and the display interface against datasheet limits,
 and write each check in `decisions`. v26 runs continue on their frozen venv.
+- v27 also: the electrical rule for a programming path now asks for the bootloader conditions as wired (supply
+  voltage, boot pin, a direct USB link). Desktop i8's last P0s were a CH552G on 3.3 V (no USB ISP) and a CM5
+  whose rpiboot path ran through a hub with USB_OTG_ID grounded.
+- Render: the actuator sheet shows at most 9 actuators (keyboard i8 produced a 58-tile, 14000 px sheet).
