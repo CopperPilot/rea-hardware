@@ -902,3 +902,41 @@ def test_cable_wires_classed_ground_power_signal():
     assert [net_class(n) for n in ("GND", "GND_RET", "AGND", "+5V_SYS", "RAIL_5P0", "VBUS_PD", "+3V3", "SD_CLK",
                                    "PD_CC1", "I2C_SDA")] == \
         ["gnd", "gnd", "gnd", "power", "power", "power", "power", "signal", "signal", "signal"]
+
+
+def test_review_keeps_best_design(tmp_path, monkeypatch):
+    """A fix round that adds P0s is undone: the board goes back to the design its best review saw."""
+    import json as _json
+    from types import SimpleNamespace
+
+    from rea_hardware import kicad, pipeline
+
+    hw = tmp_path / "hardware"
+    hw.mkdir()
+    for n in ("b.kicad_pro", "b.kicad_sch", "b.kicad_pcb"):
+        (hw / n).write_text("v1 " + n)
+    proj = SimpleNamespace(pro=hw / "b.kicad_pro", sch=hw / "b.kicad_sch", pcb=hw / "b.kicad_pcb")
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: {"main": proj})
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a, **k: None)
+    events = []
+    p = object.__new__(pipeline.Pipeline)
+    p.ws = tmp_path
+    p.rec = SimpleNamespace(event=lambda *a, **k: events.append(k))
+    spec = SimpleNamespace(product=SimpleNamespace(slug="b"), sub_boards=[])
+    rv = tmp_path / "build" / "rea" / "review-main.json"
+    best: dict = {}
+    p._snapshot_best("main", hw, (1, 2), {"verdict": "FAIL", "p0": 1, "p1": 2}, best)
+    (hw / "b.kicad_sch").write_text("v2 worse")
+    p._snapshot_best("main", hw, (2, 0), {"verdict": "FAIL", "p0": 2}, best)  # worse: not kept
+    rv.write_text(_json.dumps({"verdict": "FAIL", "p0": 2, "p1": 0}))
+    p._restore_best("electrical", "main", spec, best)
+    assert (hw / "b.kicad_sch").read_text() == "v1 b.kicad_sch"
+    saved = _json.loads(rv.read_text())
+    assert saved["p0"] == 1 and saved["restored_best"] and events[-1]["best_p0_p1"] == [1, 2]
+
+    # The last review is the best: nothing is restored.
+    (hw / "b.kicad_sch").write_text("v3 better")
+    rv.write_text(_json.dumps({"verdict": "PASS", "p0": 0, "p1": 0}))
+    p._snapshot_best("main", hw, (0, 0), {"verdict": "PASS", "p0": 0}, best)
+    p._restore_best("electrical", "main", spec, best)
+    assert (hw / "b.kicad_sch").read_text() == "v3 better"

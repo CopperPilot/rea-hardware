@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v44"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v45"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 @dataclass
@@ -334,20 +334,77 @@ class Pipeline:
 
     async def _review_board(self, stage: str, sess: AgentSession, bid: str, rep: dict, spec) -> None:
         """Datasheet-level review of a board that already passes its gates; P0/P1 findings go back to its agent."""
-        import shutil as _sh
+        if not self.cfg.review or rep.get("verdict") == "FAIL" or not shutil.which("copper-pilot"):
+            return
+        multi = bool(spec.sub_boards)
+        best: dict = {}
+        try:
+            await self._review_rounds(stage, sess, bid, spec, multi, best)
+        finally:
+            self._restore_best(stage, bid, spec, best)
 
+    def _design_files(self, proj_dir: Path) -> list[Path]:
+        """The files a board agent edits: its KiCad files, project libraries and lib tables (not other boards')."""
+        out = [f for f in proj_dir.iterdir() if f.is_file() and (f.suffix in (".kicad_sch", ".kicad_pcb", ".kicad_pro",
+                                                                              ".kicad_sym") or f.name.endswith("lib-table"))]
+        out += [d for d in proj_dir.iterdir() if d.is_dir() and (d.suffix in (".pretty", ".3dshapes") or d.name == "3d")]
+        return out
+
+    def _snapshot_best(self, bid: str, proj_dir: Path, score: tuple, summary: dict, best: dict) -> None:
+        """Keep the design with the fewest open review findings so far (a fix round can make it worse: desktop
+        i15's mouse went 1 -> 2 P0s, laptop i9's usb_left 0 -> 2)."""
+        if best and score >= best["score"]:
+            return
+        snap = self.ws / "build" / "rea" / f"best-{bid}"
+        if snap.exists():
+            shutil.rmtree(snap)
+        snap.mkdir(parents=True)
+        for f in self._design_files(proj_dir):
+            (shutil.copytree if f.is_dir() else shutil.copy2)(f, snap / f.name)
+        best.update(score=score, summary=dict(summary), dir=proj_dir, snap=snap)
+
+    def _restore_best(self, stage: str, bid: str, spec, best: dict) -> None:
+        from . import kicad
+        from .review import design_digest
+
+        if not best:
+            return
+        projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        rv = self.ws / "build" / "rea" / f"review-{bid}.json"
+        try:
+            now = json.loads(rv.read_text())
+        except (OSError, ValueError):
+            return
+        now_score = (int(now.get("p0") or 0) + int(now.get("ungrounded_p0") or 0), int(now.get("p1") or 0))
+        if now.get("verdict") != "ERROR" and now_score <= best["score"]:
+            return
+        for f in best["snap"].iterdir():
+            dst = best["dir"] / f.name
+            if dst.is_dir():
+                shutil.rmtree(dst)
+            (shutil.copytree if f.is_dir() else shutil.copy2)(f, dst)
+        summary = dict(best["summary"])
+        if bid in projects:
+            summary["design_digest"] = design_digest(projects[bid])
+        summary["restored_best"] = True
+        rv.write_text(json.dumps(summary, indent=1, default=str))
+        self.rec.event(stage, "restored_best", board=bid, best_p0_p1=list(best["score"]), last_p0_p1=list(now_score))
+        _git_commit(self.ws, f"rea: {bid} restored to its best reviewed design")
+
+    async def _review_rounds(self, stage: str, sess: AgentSession, bid: str, spec, multi: bool, best: dict) -> None:
         from . import kicad
         from .review import fix_prompt, open_items, run_review
 
-        if not self.cfg.review or rep.get("verdict") == "FAIL" or not _sh.which("copper-pilot"):
-            return
-        multi = bool(spec.sub_boards)
         for k in range(self.cfg.review_rounds + 1):
             projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
             if bid not in projects:
                 return
             t0 = time.time()
             summary = await run_review(self.ws, projects[bid], bid)
+            if summary.get("verdict") != "ERROR":
+                score = (int(summary.get("p0") or 0) + int(summary.get("ungrounded_p0") or 0),
+                         int(summary.get("p1") or 0))
+                self._snapshot_best(bid, projects[bid].pro.parent, score, summary, best)
             self.rec.event(stage, "review", round=k, verdict=summary.get("verdict"), p0=summary.get("p0"),
                            p1=summary.get("p1"), seconds=round(time.time() - t0, 1))
             self.rec.stage(stage).setdefault("reviews", []).append(
