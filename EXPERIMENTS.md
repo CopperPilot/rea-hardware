@@ -1243,3 +1243,8 @@ The probe gives the same connector model mirror-image results when it is reverse
 
 **Showcase corrections:** retro handheld i2 (USB-C backwards), laptop i7 (squashed models, backwards USB-C) and
 desktop i12 (computer ports facing up) do not meet v40. Watch i9 still passes (models clean; contacts exempt).
+- copper-pilot-cli pulled to `9c6ff9e`, which includes #32 (recent-projects race), #33 (stalled turns), #35 (long-answer
+  truncation) and #37 (stream byte budget). rea's ACP handshake lock and 1 s settle delay are removed. Three
+  concurrent copper-pilot sessions started with no retries. Desktop i13 (v38) was stopped in its judge revise round.
+  Under v40 its computer fails (squashed models, SD socket sideways) and its mouse fails (backwards USB-C). Desktop
+  i14 and laptop i8 start fresh on v40.
