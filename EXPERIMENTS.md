@@ -1614,3 +1614,15 @@ so no one-board product could finish PASS.
 - They are counted as `sibling_findings`.
 
 **Test:** `test_sibling_board_findings_are_not_sent_to_the_fix_agent`.
+
+### Band i7: the v42 run is stopped at 10.6 h and resumed on v50 (`--resume`)
+
+**What happened on v42:**
+- Electrical design: the first turn ran 5.7 h (688 tool calls).
+- First review: 3 P0 / 3 P1.
+- Fixes: the first fix turn hit the 45-min cap. The retry had no cap (pre-v44 client) and ran 3.4 h (467 tool calls)
+  before ending in the generic CopperPilot error.
+
+**Resumed on v50** (log `runs/smart-band-i7-resume.log`). Neither stage resume-skipped. The v42 band never faced
+the v43-v50 gates (real LCSC parts, antenna, key dims, actuator facing, retention), so both stages are reworking
+against them, now with turn caps and keep-best.
