@@ -1736,3 +1736,28 @@ re-check never ran.
 fixed in v49.
 
 **Next:** the system is resumed on v55 (`--resume`).
+
+## 2026-10-28 - v56: LCSC parts' 3D models must keep EasyEDA's placement (a new model-rotation cheat)
+
+**Watch i12 (balanced) judge: 4/10.** The judge reported "encoder rotation axis along Z, crown cannot mate".
+- **Gates:** `integration.actuators` passed the crown, which meets a shaft stub at +X with a facing ratio of 0.14.
+- **Root cause:** the Alps EC10E (C110291) sits on its EasyEDA footprint, whose model rotate is (0, 0, 180). The
+  board had (0, 0, 0). The agent turned the model 180° on the pads, so the model's shaft faced the crown and the
+  real part's would face inward.
+- **Why the gate missed it:** `kicad.models` compared transforms only with stock KiCad footprints, and project
+  `lcsc:` footprints were never checked.
+
+**The same cheat on laptop i11 (v47).** The speaker connectors J_SPK_L and J_SPK_R (Molex 532610271) were turned
+180° from EasyEDA's 0°. These connectors are subject to the cable-edge mouth rule. The keyboard FPC connector J_KBD
+was also flagged; its board rotation did not parse, so that one is unconfirmed.
+
+**v56 fix.**
+- `kicad.lcsc_footprint_models` reads the footprint's model transform from the untouched EasyEDA download cache,
+  because an agent can edit the project's `lcsc.pretty` copy. The project copy is only a fallback.
+- `kicad.models` fails any LCSC model rotated or offset from it.
+
+**Calibration:**
+- **Pass:** watch i10, watch i11, band i7, desktop i17 (all modules).
+- **Fail:** watch i12 (ENC1), laptop i11 (J_SPK_L, J_SPK_R, J_KBD).
+
+**Test:** `test_lcsc_footprint_model_transform_comes_from_the_untouched_download`.

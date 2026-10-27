@@ -372,6 +372,28 @@ def _xyz(model_node, key: str, default: float) -> tuple[float, float, float]:
     return tuple(sx.num(xyz, i, default) for i in (1, 2, 3))
 
 
+def _footprint_file_models(f: Path) -> list[tuple]:
+    node = sx.load(f)
+    return [(str(m[1]), *(_xyz(m, k, d) for k, d in (("offset", 0.0), ("scale", 1.0), ("rotate", 0.0))))
+            for m in sx.children(node, "model") if len(m) > 1]
+
+
+def lcsc_footprint_models(lib_id: str, project_dir: Path | None = None) -> list[tuple] | None:
+    """The model transforms an LCSC/EasyEDA footprint (project library ``lcsc``) ships with: from the untouched
+    download cache when present (an agent can edit the project copy), else the project's lcsc.pretty."""
+    if not lib_id.startswith("lcsc:"):
+        return None
+    name = lib_id.split(":", 1)[1]
+    cache = Path.home() / ".cache" / "rea-hardware" / "easyeda"
+    for f in sorted(cache.glob(f"*/lib.pretty/{name}.kicad_mod")) if cache.exists() else []:
+        return _footprint_file_models(f)
+    if project_dir is not None:
+        f = Path(project_dir) / "lcsc.pretty" / f"{name}.kicad_mod"
+        if f.exists():
+            return _footprint_file_models(f)
+    return None
+
+
 def stock_footprint_models(lib_id: str) -> list[tuple] | None:
     """The model transforms a stock KiCad library footprint ships with, or None if it is not a stock footprint."""
     if ":" not in lib_id:

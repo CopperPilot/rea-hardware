@@ -1048,3 +1048,22 @@ def test_mpn_mismatch_catches_a_different_active_part():
     assert mpn_mismatch("C4", "CL21B475KAFNNNE", "CL21A475KAQNNNE") is None  # passives: the value check covers them
     assert mpn_mismatch("U2", "100nF", "CL05B104KO5NNNC") is None  # a value, not a part number
     assert mpn_mismatch("J1", "Conn_01x04", "B4B-PH-K-S") is None
+
+
+def test_lcsc_footprint_model_transform_comes_from_the_untouched_download(tmp_path, monkeypatch):
+    """Watch i12 turned its EC10E encoder model 0 deg where the EasyEDA footprint sets 180 deg, so the model's shaft
+    faced the crown and the real part's would not. kicad.models now checks LCSC footprints against the cached
+    download (an agent can edit the project copy)."""
+    from rea_hardware import kicad
+
+    lib = tmp_path / ".cache" / "rea-hardware" / "easyeda" / "C110291" / "lib.pretty"
+    lib.mkdir(parents=True)
+    (lib / "ENC.kicad_mod").write_text('(footprint "ENC" (model "x/ENC.step" (offset (xyz 0 0 0)) '
+                                      '(scale (xyz 1 1 1)) (rotate (xyz 0 0 180))))')
+    proj = tmp_path / "proj" / "lcsc.pretty"
+    proj.mkdir(parents=True)
+    (proj / "ENC.kicad_mod").write_text('(footprint "ENC" (model "x/ENC.step" (rotate (xyz 0 0 0))))')  # edited copy
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    models = kicad.lcsc_footprint_models("lcsc:ENC", tmp_path / "proj")
+    assert models and tuple(models[0][3]) == (0, 0, 180)
+    assert kicad.lcsc_footprint_models("Resistor_SMD:R_0603", tmp_path / "proj") is None

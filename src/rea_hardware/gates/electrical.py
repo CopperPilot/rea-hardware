@@ -282,7 +282,7 @@ def _models(ctx: Context, res, bid: str, proj) -> None:
             if any(abs(v - 1.0) > 1e-3 for v in scale):
                 tampered.append(f"{fp.ref}: {Path(path).name} scaled {list(scale)}")
                 continue
-            stock = kicad.stock_footprint_models(fp.lib_id)
+            stock = kicad.stock_footprint_models(fp.lib_id) or kicad.lcsc_footprint_models(fp.lib_id, proj.pcb.parent)
             ref_x = next((x for x in stock or [] if Path(x[0]).stem == Path(path).stem), None)
             if ref_x and (any(abs(a - b) > 0.01 for a, b in zip(off, ref_x[1], strict=True))
                           or any(abs(a - b) > 0.5 for a, b in zip(rot, ref_x[3], strict=True))):
