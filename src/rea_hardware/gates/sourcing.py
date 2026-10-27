@@ -80,6 +80,36 @@ def value_mismatch(ref: str, value: str, description: str) -> str | None:
     return None
 
 
+_PASSIVE = {"R", "C", "L", "FB", "F", "TP", "MH", "H", "JP", "NT"}
+
+
+def _pn(s: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (s or "").upper())
+
+
+def _looks_like_pn(s: str) -> bool:
+    n = _pn(s)
+    return (len(n) >= 5 and bool(re.search(r"[A-Z]", n)) and bool(re.search(r"\d", n))
+            and not re.search(r"\d+X\d+", n) and parse_value(s, "F") is None and parse_value(s, "H") is None)
+
+
+def mpn_mismatch(ref: str, drawn: str, ordered: str) -> str | None:
+    """An active part drawn as one part number and ordered as another (desktop i17: CH224K drawn, CH224A ordered;
+    a mouse drew a PAW3395 sensor and ordered a PMW3901 or a pin header). Suffix variants of one part pass."""
+    kind = "".join(c for c in ref.split(":")[-1] if c.isalpha()).upper()
+    if kind in _PASSIVE or not _looks_like_pn(drawn) or not ordered:
+        return None
+    a, b = _pn(drawn), _pn(ordered)
+    if a in b or b in a:
+        return None
+    k = 0
+    while k < min(len(a), len(b)) and a[k] == b[k]:
+        k += 1
+    if k >= max(6, int(0.8 * min(len(a), len(b)))):
+        return None
+    return f"{ref}: drawn as {drawn} but the ordered LCSC part is {ordered}"
+
+
 def class_mismatch(description: str, footprint: str) -> str | None:
     """The class a part's catalogue description names when its footprint cannot take that class, else None."""
     d, f = description.lower(), footprint.lower().replace(" ", "")
@@ -109,6 +139,7 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
     by_code: dict[str, list[str]] = {}
     fp_of: dict[str, str] = {}
     values: dict[str, str] = {}
+    drawn_pn: dict[str, str] = {}
     for s in symbols:
         code = lcsc_of(s.fields)
         if not code:
@@ -118,6 +149,9 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
         by_code.setdefault(code.upper(), []).append(s.ref)
         fp_of[s.ref] = s.fields.get("Footprint", "")
         values[s.ref] = s.value or ""
+        if "rea_refs" not in (s.lib_id or ""):  # reference-library modules (CM5) are bought, not their socket
+            drawn_pn[s.ref] = (s.fields.get("MPN") or s.fields.get("Manufacturer_Part_Number")
+                               or (s.value if s.ref.split(":")[-1].startswith("U") else ""))
     try:
         spec = ctx.spec()
         for p in spec.purchased:
@@ -151,6 +185,9 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
             mism = value_mismatch(r, values.get(r, ""), info.description)
             if mism:
                 res.error(mism, r, "order the part with the drawn value, or fix the value")
+            mism = mpn_mismatch(r, drawn_pn.get(r, ""), info.mpn)
+            if mism:
+                res.error(mism, r, "order the part the schematic is designed for (its LCSC code), or redraw it")
         wrong = {}
         for r in refs:
             cls = fp_of.get(r) and class_mismatch(info.description, fp_of[r])

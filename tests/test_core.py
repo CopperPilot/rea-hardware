@@ -1035,3 +1035,16 @@ def test_sibling_board_findings_are_not_sent_to_the_fix_agent():
         {"severity": "P0", "title": "real fault", "grounded": True},
         {"severity": "P0", "title": "unverified fault", "grounded": False}]}
     assert [f["title"] for f in open_items(summary)] == ["real fault", "unverified fault"]
+
+
+def test_mpn_mismatch_catches_a_different_active_part():
+    from rea_hardware.gates.sourcing import mpn_mismatch
+
+    assert mpn_mismatch("U_PD1", "CH224K", "CH224A")  # desktop i17
+    assert mpn_mismatch("U4", "PAW3205DB-TJ3T", "IC-8P")  # desktop i12 mouse ordered a DIP-8 socket
+    assert mpn_mismatch("mouse:U3", "PAW3395DM-T6QU", "PMW3901MB-TXQT")
+    assert mpn_mismatch("U1", "ESP32-C3-WROOM-02", "ESP32-C3-WROOM-02-N4") is None  # ordering suffix
+    assert mpn_mismatch("U5", "TPS7A0218DBVR", "TPS7A0218DBVR") is None
+    assert mpn_mismatch("C4", "CL21B475KAFNNNE", "CL21A475KAQNNNE") is None  # passives: the value check covers them
+    assert mpn_mismatch("U2", "100nF", "CL05B104KO5NNNC") is None  # a value, not a part number
+    assert mpn_mismatch("J1", "Conn_01x04", "B4B-PH-K-S") is None

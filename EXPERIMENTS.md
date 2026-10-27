@@ -1642,3 +1642,30 @@ bound the damage. The lever on speed is reasoning time per turn.
 - watch i12, `--effort balanced`.
 
 **Compare:** wall clock per stage, gate verdicts, review P0/P1, judge score, and v47+ gate results.
+
+## 2026-10-27 - v51: an active part must be ordered as the part it is drawn as
+
+**Trigger.** The desktop i17 main-board review found U_PD1 drawn as a CH224K but ordered as LCSC C42459160, a
+CH224A. `sourcing.bom` checked R/C/L values (v44) and part class, but never the part number of an active part.
+
+**`mpn_mismatch`.** For every non-passive part (not R/C/L/FB/F/TP/MH), the drawn part number is compared with the
+ordered part's LCSC MPN, ignoring punctuation.
+- **Drawn part number:** the MPN field, or the Value of a U part when it looks like a part number.
+- **Allowed:** an ordering suffix or a one-letter variant on a long shared prefix.
+- **Skipped:** reference-library modules such as the CM5, whose LCSC code is its board connector.
+
+**Calibration on every past build's cached LCSC data.** Exactly 5 hits, all real:
+- desktop i17 U_PD1: CH224K drawn, CH224A ordered;
+- desktop i7 and i8 mice: PAA5100/PAW3395 drawn, PMW3901 drone flow sensor ordered;
+- desktop i5 mouse: PAW3395 drawn, a 2x8 pin header ordered;
+- desktop i12 mouse, **in the showcase as passing**: PAW3205 drawn, C5289485 ordered, which is a DIP-8 IC socket. It
+  does not even fit the footprint.
+
+No false positives:
+- passive variants are left to the value check;
+- an MPN field holding "100nF" is a value, not a part number;
+- generic KiCad names such as Conn_01x04 are skipped.
+
+**Showcase.** The desktop showcase is corrected: only the keyboard passes everything.
+
+**Test:** `test_mpn_mismatch_catches_a_different_active_part`.

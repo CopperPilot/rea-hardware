@@ -13,6 +13,8 @@ It should boot a full desktop OS, so use a Raspberry Pi Compute Module 5 as the 
 
 > **Correction (v40, 2026-10-27):** the computer's four rear USB-C receptacles and its SD socket **face up along the board, not out through the rear wall**, so no plug can enter. v40's `integration.mating` fails them. The keyboard and mouse pass v40's checks.
 
+> **Correction (v51, 2026-10-27):** the mouse's optical sensor U4 is drawn as a PixArt PAW3205DB-TJ3T, but the LCSC code on it and in the spec (C5289485) is a **DIP-8 IC socket**. Its 7.62 mm rows do not fit the sensor's staggered 12.34 mm footprint. A board ordered from this BOM has no sensor. v51's `sourcing.bom` now compares each active part's drawn part number with the ordered one and fails this. So the mouse does not pass, and the keyboard is the only module that passes everything.
+
 ## Inputs
 
 ![front](inputs/front.jpg) ![three_quarter_dark](inputs/three_quarter_dark.jpg) ![three_quarter_light](inputs/three_quarter_light.jpg)
