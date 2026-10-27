@@ -4,7 +4,7 @@ images: front, rear, iso, exploded). Hinged products (laptops, flip covers) are 
 use pose for front/rear/iso and closed for the exploded view. Side views (left/right) show edge ports;
 `actuators` shows each button/crown next to the part it works (shells hidden): a button that cannot reach its
 switch, or a crown not on its encoder's shaft, is a requirement failure owned by electrical (part choice or
-placement) or mechanical (stem/plunger). `inside` hides the shells to show the boards, bought modules and every cable (connector to connector). Judge visual and functional fidelity only; ignore colour,
+placement) or mechanical (stem/plunger). `ports` looks in through each port's case opening: you must see the connector's mouth (the USB-C oval and its tongue, a card slot, a jack hole) facing you; a flat back shell or a side means the connector is backwards or sideways on its board, which makes the feature `wrong`. `inside` hides the shells to show the boards, bought modules and every cable (connector to connector). Judge visual and functional fidelity only; ignore colour,
 material, logos and photo lighting.
 
 The user asked for:

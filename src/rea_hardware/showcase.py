@@ -54,7 +54,7 @@ def make(workspace: str | Path, dest: str | Path, title: str | None = None) -> P
         im.save(dest / "inputs" / (p.stem + ".jpg"), quality=85)
     for name in ("compare-front.png", "compare-iso.png", "compare-rear.png", "render-front.png", "render-rear.png",
                  "render-iso.png", "render-exploded.png", "render-left.png", "render-right.png", "render-inside.png",
-                 "render-inside-under.png", "render-actuators.png"):
+                 "render-inside-under.png", "render-actuators.png", "render-ports.png"):
         src = ws / "docs" / name
         if src.exists():
             im = Image.open(src).convert("RGB")

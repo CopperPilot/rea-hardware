@@ -653,3 +653,35 @@ def test_a_wheel_must_be_round_about_the_axis_it_turns_on():
     edge_on.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0]))
     assert abs(float(mech.symmetry_axis(edge_on) @ [0, 0, 1])) < 0.1  # now round about Y
     assert mech.symmetry_axis(trimesh.creation.box([10, 6, 2])) is None
+
+
+def _receptacle(mouth_axis):
+    """A 9 x 7 x 3.2 mm shell with a 7 x 6 x 2.4 mm cavity open towards ``mouth_axis`` (+-x/+-y)."""
+    shell = trimesh.creation.box([9, 7, 3.2])
+    ax = np.asarray(mouth_axis, float)
+    cavity = trimesh.creation.box([7 if ax[0] == 0 else 8, 6 if ax[1] == 0 else 8, 2.4])
+    cavity.apply_translation(ax * 1.5)
+    return shell.difference(cavity)
+
+
+def test_connector_mouth_direction_from_its_model():
+    pytest.importorskip("manifold3d")
+    for ax in ([1, 0, 0], [0, -1, 0]):
+        mouth, _ = mech.mouth_direction(_receptacle(ax))
+        assert mouth is not None and float(mouth @ np.asarray(ax, float)) > 0.9, (ax, mouth)
+    solid, _ = mech.mouth_direction(trimesh.creation.box([9, 7, 3.2]))
+    assert solid is None  # a simplified model with no mouth cannot be checked
+
+
+def test_squashed_3d_model_is_caught(tmp_path):
+    from rea_hardware import kicad
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (version 20240108) (generator "t")\n'
+                   ' (footprint "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal" (layer "F.Cu")'
+                   ' (at 10 10) (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS"))'
+                   ' (model "${KICAD9_3DMODEL_DIR}/Connector_USB.3dshapes/X.step"'
+                   ' (offset (xyz 0 0 0)) (scale (xyz 1 1 0.22)) (rotate (xyz 0 0 0)))))\n')
+    fp = kicad.load_board(pcb).by_ref()["J1"]
+    _, off, scale, rot = fp.model_xforms[0]
+    assert scale == (1.0, 1.0, 0.22) and off == (0.0, 0.0, 0.0)

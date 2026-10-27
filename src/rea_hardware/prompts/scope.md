@@ -60,7 +60,11 @@ reaches. A laptop or a handheld is ONE product (with
    receptacle on an edge is about 9 mm along the edge and 3.5 mm through the thickness, because its mouth lies
    parallel to the PCB it is soldered to (the `mech.openings` gate checks this). Every port's connector must sit
    right behind its opening (`integration.ports`: within 4 mm): put the board at that wall, or the port on a
-   daughter board there (with a cable to the main board).
+   daughter board there (with a cable to the main board). Its **mouth must face out through the opening**
+   (`integration.mating` probes the real 3D model: a USB-C, card slot or jack rotated 180 deg on its board fails).
+   For each port, write in the placement's `notes` which way its mouth faces in board coordinates, and set
+   `rot_deg` so that it points at the board edge behind the opening. Each board's mounting holes need a case boss
+   under them, with a pilot hole for the screw.
 5. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
    **Keep the power architecture simple**: one integrated chip with a manufacturer reference design (a USB-PD
    charger, a PMIC) beats a discrete stage of controllers, MOSFET switches and level shifters - every extra part

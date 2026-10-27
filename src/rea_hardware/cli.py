@@ -220,6 +220,24 @@ def cmd_measure(a) -> int:
     return 0
 
 
+def cmd_mouth(a) -> int:
+    from . import mech
+    from .spec import load_spec
+
+    ws = Path(a.workspace)
+    spec = load_spec(ws)
+    part = "pcba" if a.board == "main" else f"pcba:{a.board}"
+    mesh = mech.component_mesh(ws, spec, part, a.ref, ws / "build" / "rea")
+    if mesh is None:
+        print(f"{a.ref}: no 3D model on {part}")
+        return 2
+    mouth, scores = mech.mouth_direction(mesh)
+    print(json.dumps({"ref": a.ref, "board": a.board, "mouth_faces_world": None if mouth is None else
+                      [round(float(x), 2) for x in mouth], "cavity_by_ray": {str(k): round(v, 2)
+                      for k, v in scores.items()}}, indent=1))
+    return 0
+
+
 def cmd_ref(a) -> int:
     from .refs import REFS, install
 
@@ -386,6 +404,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-height", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_footprint)
+
+    s = sub.add_parser("mouth", help="which way a placed connector's mouth faces (from its 3D model)")
+    s.add_argument("workspace")
+    s.add_argument("ref")
+    s.add_argument("--board", default="main", help="sub-board id (default: main board)")
+    s.set_defaults(fn=cmd_mouth)
 
     s = sub.add_parser("ref", help="install a verified reference part (symbol, footprint, 3D model, pinout)")
     s.add_argument("name", help="e.g. cm5")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from pathlib import Path
 
 from .. import kicad
 from ..refs import DETECT
@@ -269,7 +270,26 @@ def _models(ctx: Context, res, bid: str, proj) -> None:
             continue
         if not any(kicad.resolve_model_path(m, proj.pcb.parent) for m in fp.models):
             unresolved.append(f"{fp.ref}:{fp.models[0]}")
-    res.metrics.update(footprints=len(board.footprints), missing=len(missing), unresolved=len(unresolved))
+    # The model must be the real part at its real size and place: an agent squashing a USB-C to 22 % height (desktop
+    # i13) or a CM5 socket to 12 % (laptop i7) makes every collision, port and actuator check measure a fiction.
+    tampered = []
+    for fp in board.footprints:
+        for path, off, scale, rot in getattr(fp, "model_xforms", []):
+            if any(abs(v - 1.0) > 1e-3 for v in scale):
+                tampered.append(f"{fp.ref}: {Path(path).name} scaled {list(scale)}")
+                continue
+            stock = kicad.stock_footprint_models(fp.lib_id)
+            ref_x = next((x for x in stock or [] if Path(x[0]).stem == Path(path).stem), None)
+            if ref_x and (any(abs(a - b) > 0.01 for a, b in zip(off, ref_x[1], strict=True))
+                          or any(abs(a - b) > 0.5 for a, b in zip(rot, ref_x[3], strict=True))):
+                tampered.append(f"{fp.ref}: {Path(path).name} moved/rotated away from the library's placement "
+                                f"(offset {list(off)} vs {list(ref_x[1])}, rotate {list(rot)} vs {list(ref_x[3])})")
+    if tampered:
+        res.error(f"{len(tampered)} 3D models were resized or moved: {tampered[:6]}", "",
+                  "restore each model's scale to 1 and the library's offset/rotation; if the real part does not fit, "
+                  "change the part or the enclosure, never the model")
+    res.metrics.update(footprints=len(board.footprints), missing=len(missing), unresolved=len(unresolved),
+                       tampered=len(tampered))
     if missing:
         res.error(f"{len(missing)} footprints without a 3D model: {missing[:15]}",
                   fix="assign stock KiCad models or add a project model")

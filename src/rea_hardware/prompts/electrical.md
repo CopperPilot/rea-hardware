@@ -34,6 +34,12 @@ Standing rules (the datasheet review flags these again and again):
   controller.
 - MIPI DSI/CSI on a CM5 carrier uses the Raspberry Pi 22-way FFC pinout, which is in `pinout-cm5.md` (read from
   Raspberry Pi's IO board). No pin carries 5 V: pin 22 is +3.3 V, and every third pin is GND.
+- Never change a 3D model's scale, offset or rotation on a footprint: the model is the real part, and every
+  mechanical gate measures it (`kicad.models` fails a squashed or moved model). If the real part does not fit,
+  change the part or ask for the enclosure to change.
+- Rotate each connector so its mouth faces where its plug, card or cable comes from: out through the case
+  opening for a port, along the cable route for an FFC/FPC. Check it with `rea-hw mouth . <ref>` (and
+  `--board <id>` for a sub-board); `integration.mating` fails a backwards connector.
 - Every part sits on a footprint that can take that exact part: same package, pinout and mounting. Never swap
   in a footprint because it has a 3D model. Keyswitches go on `Button_Switch_Keyboard` footprints (an MX-style
   switch on `SW_Cherry_MX_1.00u_PCB`); KiCad ships no 3D model for those, so generate one with

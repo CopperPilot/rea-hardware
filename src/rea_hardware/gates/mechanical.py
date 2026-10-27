@@ -432,6 +432,124 @@ def ports_gate(ctx: Context, res: GateResult) -> None:
     res.metrics["ports_tested"] = tested
 
 
+INTERNAL_CONNECTOR_KINDS = ("ffc", "fpc")
+SCREW_SUPPORT_MM = 1.0  # case material this close to the board around a hole holds it
+
+
+@gate("integration.mating", "integration",
+      "Every connector faces what mates with it, and every mounting hole sits on a boss (checked on the 3D models)")
+def mating_gate(ctx: Context, res: GateResult) -> None:
+    """Direction, not just proximity (laptop i7: both USB-C mouths faced into their daughter board and passed
+    integration.ports, which only measured distance). Ports: the model's mouth faces the case opening. FFC/FPC
+    cable ends: the mouth faces the cable's route. Mounting holes: case material supports the board there."""
+    spec = ctx.spec()
+    boards = [("pcba", spec.board)] + [(f"pcba:{sb.id}", sb) for sb in spec.sub_boards]
+    checked = 0
+    for f in spec.fidelity.must_match:
+        takes = f.kind in ("port", "slot", "card", "card_slot") or (
+            "pcb" in f.implement and f.kind not in ("button", "switch", "led", "display", "sensor")
+            and any(w in f.name.lower() for w in ("slot", "socket", "card", "jack", "port")))
+        flat = any(w in f.name.lower() for w in ("contact", "pogo", "pad", "magnetic", "spring"))
+        if not takes or flat or f.view not in mech.VIEW_AXES or f.implement == "none":
+            continue  # charging contacts and pogo pads have no mouth
+        origin, inward = mech.feature_ray(spec, f, 0.0)
+        inward = np.asarray(inward, float)
+        refs = [(pid, pl.ref) for pid, bs in boards for pl in bs.placement if getattr(pl, "feature", None) == f.id]
+        near = []
+        for pid, ref in refs:
+            m = mech.component_mesh(ctx.workspace, spec, pid, ref, ctx.build)
+            if m is not None:
+                near.append((float(np.linalg.norm(m.centroid - np.asarray(origin))), pid, ref, m))
+        if not near:
+            continue
+        _, pid, ref, mesh = min(near, key=lambda x: x[0])
+        checked += 1
+        mouth, scores = mech.mouth_direction(mesh)
+        res.metrics[f.id] = {"ref": f"{pid}/{ref}", "cavity_by_ray": {str(k): round(v, 2) for k, v in scores.items()}}
+        if mouth is None:
+            res.error(f"port {f.id} ({f.name}): the 3D model of {ref} shows no mouth on any side, so which way it "
+                      "faces cannot be checked", f.id,
+                      "use the manufacturer's 3D model of the connector (with its opening modelled)")
+            continue
+        facing = float(mouth @ -inward)
+        res.metrics[f.id]["facing"] = round(facing, 2)
+        if facing < 0.9:
+            res.error(f"port {f.id} ({f.name}): {ref}'s mouth faces {np.round(mouth, 2).tolist()}, but the case "
+                      f"opening is towards {np.round(-inward, 2).tolist()}; a plug cannot enter", f.id,
+                      f"rotate {ref} on its board so its mouth points out through the opening (often 180 deg), "
+                      "and keep it at the board edge")
+    conns = mech.Connectors(ctx.workspace, spec) if spec.cables else None
+    for c in spec.cables:
+        if c.kind not in INTERNAL_CONNECTOR_KINDS:
+            continue
+        for end in (c.a, c.b):
+            if not end.part.startswith("pcba") or not end.connector:
+                continue
+            m = mech.component_mesh(ctx.workspace, spec, end.part, end.connector, ctx.build)
+            if m is None:
+                continue
+            mouth, _ = mech.mouth_direction(m)
+            if mouth is None:
+                res.warn(f"cable {c.id}: {end.connector}'s model shows no mouth; cable entry direction not checked")
+                continue
+            try:
+                pts = mech.cable_points(conns, spec, c, 0.0)
+            except Exception:  # noqa: BLE001 - an unresolvable end is integration.cables' job to report
+                continue
+            if pts is None or len(pts) < 2:
+                continue
+            first = np.asarray(pts[1] if end is c.a else pts[-2], float)
+            start = np.asarray(pts[0] if end is c.a else pts[-1], float)
+            way = first - start
+            if np.linalg.norm(way) < 1e-6:
+                continue
+            # A flat cable leaves along its board and may then bend: compare in the board's plane only, and fail
+            # only a connector that opens directly away from its cable (routes are coarse).
+            bs = next((b for p2, b in boards if p2 == end.part), spec.board)
+            normal = (np.eye(4) if bs is spec.board else mech.board_transform(bs))[:3, :3] @ np.array([0.0, 0, 1])
+            flat_way = way - (way @ normal) * normal
+            if np.linalg.norm(flat_way) < 0.3 * np.linalg.norm(way):
+                continue  # the route leaves straight off the board: no in-plane direction to compare
+            checked += 1
+            cos = float(mouth @ (flat_way / np.linalg.norm(flat_way)))
+            msg = (f"cable {c.id}: {end.connector}'s opening faces {np.round(mouth, 2).tolist()} but its cable runs "
+                   f"towards {np.round(flat_way / np.linalg.norm(flat_way), 2).tolist()} along the board")
+            if cos < -0.5:
+                res.error(msg, c.id, f"rotate {end.connector} so its cable opening faces the route (or re-route)")
+            elif cos < 0.3:
+                res.warn(msg)
+    scene, _ = mech.load_scene(ctx.workspace, spec, ctx.build)
+    case = [p.mesh for p in scene.values() if p.kind == "enclosure" and p.role not in ("strap", "window")]
+    queries = [trimesh.proximity.ProximityQuery(m) for m in case]
+    for pid, bs in boards:
+        for hole in bs.mounting_holes:
+            top, n = mech.hole_world(spec, bs, hole)
+            bottom = top - n * float(spec.fab.thickness_mm or 1.6)
+            u = np.cross(n, [0.0, 0, 1]) if abs(n[2]) < 0.9 else np.cross(n, [1.0, 0, 0])
+            u /= np.linalg.norm(u)
+            v = np.cross(n, u)
+            r = hole.drill_mm / 2 + 1.0  # the boss face under the screw head / around the hole
+            ring = [r * (np.cos(a) * u + np.sin(a) * v) for a in np.linspace(0, 2 * np.pi, 12, endpoint=False)]
+            held, pilot_blocked = False, False
+            for face, out in ((bottom, -n), (top, n)):
+                pts = np.array([face + out * 0.3 + d for d in ring])
+                inside = max(int((q.signed_distance(pts) > 0).sum()) for q in queries) if queries else 0
+                if inside >= 4:
+                    held = True
+                    centre = np.array([face + out * 0.3])
+                    pilot_blocked = any(float(q.signed_distance(centre)[0]) > 0 for q in queries)
+                    break
+            checked += 1
+            where = f"{pid} mounting hole at ({hole.x_mm}, {hole.y_mm})"
+            if not held:
+                res.error(f"{where}: no case boss within {SCREW_SUPPORT_MM} mm of the board around it; a screw "
+                          "there holds nothing", pid, "add a boss/standoff in the case under each mounting hole "
+                          "(cad.standoff), with a pilot hole for the screw")
+            elif pilot_blocked:
+                res.warn(f"{where}: the boss under it is solid on the hole's axis (no pilot hole for the screw)")
+    res.metrics["checked"] = checked
+
+
 # Radio parts with an antenna on the part itself (module PCB antenna or a chip antenna). "U"/"IPEX" variants use an
 # external antenna and are skipped.
 _ANTENNA_PARTS = ("WROOM", "MINI-1", "ESP32-C3-MINI", "ESP32-S3-MINI", "NRF52", "NINA-B", "BGM", "MGM", "ANT", "CHIP ANTENNA")

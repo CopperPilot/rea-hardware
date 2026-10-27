@@ -362,6 +362,9 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
     act = actuator_stills(workspace, spec, out_dir)
     if act:
         paths.append(act)
+    ports = port_stills(workspace, spec, out_dir)
+    if ports:
+        paths.append(ports)
     paths += comparisons(workspace, spec, out_dir)
     return paths
 
@@ -434,6 +437,43 @@ def _sample_actuators(views: list, n: int = MAX_ACTUATOR_TILES) -> list:
     picked = [push[round(i * (len(push) - 1) / max(k - 1, 1))] for i in range(k)] if k > 0 and push else []
     keep = {id(v) for v in special + picked}
     return [v for v in views if id(v) in keep]
+
+
+def port_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
+    """One view per port, looking in through its case opening (the case drawn half see-through): a connector that
+    faces the wrong way shows its back shell instead of its mouth (laptop i7, desktop i13 mouse)."""
+    from PIL import Image, ImageDraw
+
+    from . import mech
+
+    feats = [f for f in spec.fidelity.must_match if f.kind in ("port", "slot", "card", "card_slot")
+             and f.view in mech.VIEW_AXES and f.implement != "none"][:MAX_ACTUATOR_TILES]
+    if not feats:
+        return None
+    st = Stage(workspace, spec, workspace / "build" / "rea", size=(700, 700))
+    tiles = []
+    try:
+        st.xray(True, 0.25)
+        for f in feats:
+            origin, inward = mech.feature_ray(spec, f, 0.0)
+            o, d = np.asarray(origin, float), np.asarray(inward, float)
+            up = st.up if abs(float(d @ st.up)) < 0.9 else -st.front
+            st.plotter.camera_position = [tuple(o - d * 45), tuple(o + d * 6), tuple(up)]
+            st.plotter.camera.view_angle = 30
+            img = Image.fromarray(st.snap())
+            ImageDraw.Draw(img).text((10, 10), f"{f.id}: looking in through the opening", fill="black")
+            tiles.append(img)
+        st.xray(False)
+    finally:
+        st.close()
+    cols = min(3, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    canvas = Image.new("RGB", (700 * cols, 700 * rows), "white")
+    for i, t in enumerate(tiles):
+        canvas.paste(t, ((i % cols) * 700, (i // cols) * 700))
+    path = out_dir / "render-ports.png"
+    canvas.save(path)
+    return path
 
 
 def actuator_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:

@@ -1190,3 +1190,56 @@ needs `rea-hw ref cm5 <dir>` first to write the lock.
   shape. **v39:** a rotating case part must be rotationally symmetric about the axis it turns on (principal
   inertia axis within ~25 degrees; non-symmetric parts are skipped). The mechanical agent had already fixed the
   wheel in the judge revise round (shape alignment 1.0). Card-slot mouth direction is not gated yet.
+
+## 2026-10-27 - v40: connector direction and model integrity (owner feedback: USB-C facing into the board)
+
+**Owner report:** laptop i7's left daughter board has both USB-C receptacles with their mouths facing into the
+board.
+
+**Root cause:**
+1. No gate checked direction. `integration.ports` asked only whether some of the connector is within 4 mm of the
+   opening, and a connector turned 180 degrees still has its back shell at the wall. `mech.openings` compared only
+   the opening's long side with the PCB plane.
+2. Footprint orientation is implicit. Each KiCad connector footprint has its own mouth direction, agents set
+   `rot_deg` by guesswork, and the spec had no notion of mating direction.
+3. The design review (netlist and schematic) and the judge (small renders) catch it only sometimes.
+
+**Found while measuring it: 3D models squashed to make parts fit.** Agents had set model `scale` on footprints:
+- desktop i13: CM5 sockets at 45%, USB-C at 22%, boot switch at 31%;
+- laptop i7: CM5 sockets at 12%, plus an FFC and SOT-23s;
+- laptop i5: CM5 sockets at 22 x 6.5 x 0.15;
+- desktop i3: test points.
+
+`kicad.models` passed (the models exist), but every mechanical gate then measured parts that are not their real
+size.
+
+**Measured with a ray probe on the real 3D models** (the share of rays that enter a cavity from each side):
+
+| Run | Instance |
+|---|---|
+| laptop i7 | USB-C J1 and J2 backwards (0.02 toward the opening, 0.65 away) |
+| desktop i13 | mouse USB-C backwards (confirmed by render); SD socket sideways |
+| desktop i12 | computer: 4 rear USB-C plus the SD socket facing up along the board, not out the rear wall |
+| retro handheld i2 | USB-C backwards (showcased PASS since v5; confirmed by render) |
+| desktop i8 | keyboard USB-C backwards (the review caught it once) |
+| watch i4 | wrong-facing USB-C (owner) |
+
+The probe gives the same connector model mirror-image results when it is reversed, so the signal is clean.
+
+**v40 (owner scope: ports, internal connectors and screws; an unverifiable port model fails, internal ones warn):**
+- `kicad.models` fails any model whose scale is not 1, or whose offset or rotation differs from the stock library
+  footprint's.
+- New gate `integration.mating`:
+  - a port connector's 3D model must show its mouth facing the case opening (or the gate fails as unverifiable);
+  - an FFC/FPC connector's opening must not face directly away from its cable along its board (ambiguous cases
+    warn);
+  - every mounting hole needs case material within 1 mm around it (a boss); a solid boss axis warns "no pilot
+    hole". Charging contacts and pogo pads are exempt.
+- `rea-hw mouth <ws> <ref> [--board id]` prints a placed connector's mouth direction, for agents to check.
+- Render `render-ports.png` looks in through each opening, and the judge prompt explains how to read it.
+- Rules: scope notes each port's mouth direction; electrical never changes a model's scale, offset or rotation,
+  and rotates connectors toward their plug or cable.
+- Tests: mouth direction on synthetic receptacles (and a solid block is unverifiable); model scale parsing.
+
+**Showcase corrections:** retro handheld i2 (USB-C backwards), laptop i7 (squashed models, backwards USB-C) and
+desktop i12 (computer ports facing up) do not meet v40. Watch i9 still passes (models clean; contacts exempt).

@@ -725,3 +725,50 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
             probs.append(f"{act.target.ref or act.target.part} looks along {np.round(axis, 2).tolist()} but the "
                          f"{feat.name} is off that axis")
     return ActuatorResult(act.id, not probs, probs, m)
+
+
+# ----------------------------------------------------------------------------------------------- mating direction
+_AXES6 = [np.array(v, float) for v in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))]
+MOUTH_DEPTH_MM = 1.5  # a ray that travels this far past the connector's outer face entered a cavity (a mouth)
+MOUTH_MIN_FRACTION = 0.15  # share of rays that must enter for the side to count as the mouth
+
+
+def cavity_fraction(mesh: trimesh.Trimesh, travel: np.ndarray, n: int = 21) -> float:
+    """Share of a grid of parallel rays, fired along ``travel`` at the connector's facing side, that go more than
+    MOUTH_DEPTH_MM past its outer face: high on the side its mouth/slot/socket opens to, ~0 on solid sides."""
+    t = np.asarray(travel, float)
+    t = t / (np.linalg.norm(t) or 1)
+    a = np.cross(t, [0.0, 0, 1])
+    a = a if np.linalg.norm(a) > 0.1 else np.cross(t, [1.0, 0, 0])
+    a /= np.linalg.norm(a)
+    b = np.cross(t, a)
+    v = mesh.vertices - mesh.centroid
+    ea, eb, et = v @ a, v @ b, v @ t
+    start = mesh.centroid + t * (et.min() - 3.0)
+    grid = [start + a * s + b * u for s in np.linspace(ea.min() * 0.9, ea.max() * 0.9, n)
+            for u in np.linspace(eb.min() * 0.9, eb.max() * 0.9, n)]
+    pts = np.array(grid)
+    loc, ri, _ = mesh.ray.intersects_location(pts, np.tile(t, (len(pts), 1)), multiple_hits=False)
+    if len(ri) == 0:
+        return 0.0
+    depth = np.linalg.norm(loc - pts[ri], axis=1) - 3.0
+    return float(np.mean(depth > MOUTH_DEPTH_MM))
+
+
+def mouth_direction(mesh: trimesh.Trimesh) -> tuple[np.ndarray | None, dict]:
+    """The world direction a connector's mouth faces (outward, where a plug/card/cable comes from), from its 3D
+    model, or None when no side shows a cavity (a simplified or wrong model)."""
+    scores = {tuple(int(x) for x in ax): cavity_fraction(mesh, ax) for ax in _AXES6}
+    best = max(scores, key=scores.get)
+    if scores[best] < MOUTH_MIN_FRACTION:
+        return None, scores
+    return -np.array(best, float), scores  # rays travelling +X entered it: the mouth faces -X
+
+
+def hole_world(spec: Spec, board, hole) -> tuple[np.ndarray, np.ndarray]:
+    """A mounting hole's centre on the board's top face and the board normal, in the world frame."""
+    tf = np.eye(4) if board is spec.board else board_transform(board)
+    t = float(spec.fab.thickness_mm or 1.6)
+    p = tf @ np.array([hole.x_mm, -hole.y_mm, t, 1.0])
+    n = tf[:3, :3] @ np.array([0.0, 0, 1])
+    return p[:3], n / np.linalg.norm(n)

@@ -140,6 +140,8 @@ class Footprint:
     layer: str
     fields: dict[str, str] = field(default_factory=dict)
     models: list[str] = field(default_factory=list)
+    # (path, offset xyz, scale xyz, rotate xyz) for each model, as placed on the board
+    model_xforms: list[tuple] = field(default_factory=list)
     attrs: list[str] = field(default_factory=list)
     pads: int = 0
 
@@ -211,6 +213,8 @@ def load_board(pcb: str | Path) -> Board:
         if sx.child(fp, "dnp") is not None and sx.value(sx.child(fp, "dnp")) in ("yes", None):
             attrs.append("dnp")
         models = [str(m[1]) for m in sx.children(fp, "model") if len(m) > 1]
+        xforms = [(str(m[1]), *(_xyz(m, k, d) for k, d in (("offset", 0.0), ("scale", 1.0), ("rotate", 0.0))))
+                  for m in sx.children(fp, "model") if len(m) > 1]
         fps.append(
             Footprint(
                 ref=ref,
@@ -222,6 +226,7 @@ def load_board(pcb: str | Path) -> Board:
                 layer=str(sx.value(sx.child(fp, "layer"), 1, "F.Cu")),
                 fields=fields,
                 models=models,
+                model_xforms=xforms,
                 attrs=attrs,
                 pads=sum(1 for _ in sx.children(fp, "pad")),
             )
@@ -356,4 +361,26 @@ def resolve_model_path(model: str, project_dir: Path) -> Path | None:
     for alt in (p.with_suffix(".step"), p.with_suffix(".wrl"), p.with_suffix(".stp")):
         if alt.exists():
             return alt
+    return None
+
+
+def _xyz(model_node, key: str, default: float) -> tuple[float, float, float]:
+    node = sx.child(model_node, key)
+    xyz = sx.child(node, "xyz") if node is not None else None
+    if xyz is None:
+        return (default, default, default)
+    return tuple(sx.num(xyz, i, default) for i in (1, 2, 3))
+
+
+def stock_footprint_models(lib_id: str) -> list[tuple] | None:
+    """The model transforms a stock KiCad library footprint ships with, or None if it is not a stock footprint."""
+    if ":" not in lib_id:
+        return None
+    lib, name = lib_id.split(":", 1)
+    for root in ("/usr/share/kicad/footprints", "/Applications/KiCad/KiCad.app/Contents/SharedSupport/footprints"):
+        f = Path(root) / f"{lib}.pretty" / f"{name}.kicad_mod"
+        if f.exists():
+            node = sx.load(f)
+            return [(str(m[1]), *(_xyz(m, k, d) for k, d in (("offset", 0.0), ("scale", 1.0), ("rotate", 0.0))))
+                    for m in sx.children(node, "model") if len(m) > 1]
     return None
