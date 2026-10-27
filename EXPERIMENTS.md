@@ -1679,3 +1679,16 @@ and hosted CopperPilot rejected it: "A turn is already running".
 **v52 fix.**
 - The nudge has the fix-turn cap (`REVIEW_TURN_S`).
 - Any error before the re-check opens a fresh session, as the fix-turn error path already does.
+
+### The generic "CopperPilot ran into an error": root cause and fix (copper-pilot PR #39)
+
+**Root cause.** The copper-pilot thread matched our 6 failed sessions against the hosted event log.
+- **5 of 6:** each failed after exactly 300 s of "Planning next moves" heartbeats. That is the hosted 300 s cap on a
+  single model call.
+- **The CLI's part:** it treated this failure as the end of the turn, so the work was lost.
+
+**Fix, merged as PR #39.**
+- The failure is retried inside the turn: resume from the partial transcript, 4 attempts with backoff.
+- When retries run out, the error names the elapsed time and the model.
+
+**Not yet installed.** Pull `~/Projects/copper-pilot-cli` after the current builds finish, then re-run.
