@@ -766,3 +766,119 @@ def test_band_contract_puck_first_frame_slides_charger_last():
     assert any("last" in p for p in _band_problems(spec_with(["shell", "pcba", "frame", "charger", "band"])))
     assert any("slide over the puck" in p for p in _band_problems(
         spec_with(["shell", "pcba", "frame", "band", "charger"], direction=(0, 0, 1))))
+
+
+def _button_in_wall(barb_overlap: float, held_by: str = "snap"):
+    """A 2 mm wall (z 0..2) with a 3 mm hole; a button pushed in along -z with a barb ring just behind the wall."""
+    from rea_hardware.mech import ScenePart
+    from rea_hardware.spec import AssemblyStep
+
+    wall = trimesh.creation.box([20, 20, 2])
+    wall.apply_translation([0, 0, 1])
+    wall = wall.difference(trimesh.creation.cylinder(radius=1.5, height=10))
+    stem = trimesh.creation.cylinder(radius=1.45, height=6)
+    stem.apply_translation([0, 0, 1.5])  # z -1.5..4.5: through the wall
+    cap = trimesh.creation.cylinder(radius=2.5, height=1)
+    cap.apply_translation([0, 0, 2.5])  # sits on the outer face (z 2..3)
+    parts_ = [stem, cap]
+    if barb_overlap > 0:
+        barb = trimesh.creation.cylinder(radius=1.5 + barb_overlap, height=0.6)
+        barb.apply_translation([0, 0, -0.35])  # just behind the wall's inner face (z -0.65..-0.05)
+        parts_.append(barb)
+    button = trimesh.boolean.union(parts_)
+    spec = SimpleNamespace(purchased=[], assembly=[
+        AssemblyStep(part="case", held_by="base"),
+        AssemblyStep(part="button", direction=[0, 0, -1], travel_mm=10, held_by=held_by, held_with=["case"])])
+    return spec, {"case": ScenePart("case", "enclosure", wall), "button": ScenePart("button", "enclosure", button)}
+
+
+def test_a_button_must_be_held_by_something_real():
+    spec, parts = _button_in_wall(0.0)
+    assert any("falls out" in p for p, _ in mech.check_retention(spec, parts))  # slid in, nothing holds it
+    spec, parts = _button_in_wall(0.3)
+    assert mech.check_retention(spec, parts) == []  # a 0.3 mm barb clicks in behind the wall
+    spec, parts = _button_in_wall(1.2)
+    assert any("too much to push in" in p for p, _ in mech.check_retention(spec, parts))
+    spec, parts = _button_in_wall(0.0, held_by=None)
+    assert any("say what holds it" in p for p, _ in mech.check_retention(spec, parts))
+    spec, parts = _button_in_wall(0.0, held_by="clip")
+    assert any("no bought clip" in p for p, _ in mech.check_retention(spec, parts))
+
+
+def _pcb_with_esp32(tmp_path, x: float, y: float, rot: float) -> Path:
+    lib = Path("/usr/share/kicad/footprints/RF_Module.pretty/ESP32-C3-WROOM-02.kicad_mod")
+    if not lib.exists():
+        pytest.skip("KiCad footprint library not installed")
+    fp = lib.read_text().replace('(footprint "ESP32-C3-WROOM-02"',
+                                 f'(footprint "RF_Module:ESP32-C3-WROOM-02"\n(layer "F.Cu")(at {x} {y} {rot})\n'
+                                 '(property "Reference" "U1" (at 0 0 0)(layer "F.SilkS"))', 1)
+    cap = ('(footprint "Capacitor_SMD:C_0603_1608Metric" (layer "F.Cu") (at 20 10) '
+           '(property "Reference" "C1" (at 0 0 0) (layer "F.SilkS")) '
+           '(fp_rect (start -1.5 -0.8) (end 1.5 0.8) (layer "F.CrtYd") (stroke (width 0.05) (type solid))) '
+           '(pad "1" smd rect (at -0.8 0) (size 0.9 1) (layers "F.Cu")) (pad "2" smd rect (at 0.8 0) (size 0.9 1) '
+           '(layers "F.Cu")))')
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(f'(kicad_pcb (version 20240108) (generator "t") (general (thickness 1.6))\n{fp}\n{cap}\n'
+                   '(gr_rect (start 0 0) (end 40 45) (layer "Edge.Cuts") (stroke (width 0.1) (type solid))))\n')
+    return pcb
+
+
+def test_printed_antenna_must_sit_at_the_board_edge(tmp_path):
+    from rea_hardware.gates.electrical import _antenna
+
+    class R:
+        def __init__(self):
+            self.errors, self.metrics = [], {}
+
+        def error(self, msg, *a):
+            self.errors.append(msg)
+
+    middle = R()
+    _antenna(middle, SimpleNamespace(pcb=_pcb_with_esp32(tmp_path, 20, 22, 0)))
+    assert any("inside the board edge" in e for e in middle.errors)
+    edge = R()  # the antenna end is 18.4 mm from the module origin (local -y): at y = 18.4 it sits on the top edge
+    (tmp_path / "e").mkdir()
+    _antenna(edge, SimpleNamespace(pcb=_pcb_with_esp32(tmp_path / "e", 20, 18.4, 0)))
+    assert not any("inside the board edge" in e for e in edge.errors)
+    assert any("C1" in e for e in edge.errors)  # the capacitor at (20, 10) sits in its keep-out
+
+
+def _fp(pads):
+    """A footprint node from [(number, x, y)] pads."""
+    body = " ".join(f'(pad "{n}" smd rect (at {x} {y}) (size 0.6 0.6) (layers "F.Cu"))' for n, x, y in pads)
+    return sexpr.parse(f'(footprint "t" {body})')
+
+
+def test_a_part_must_sit_on_its_own_footprint():
+    from rea_hardware.lcsc_parts import same_part_footprint
+
+    kicad_sot23 = _fp([("1", -0.94, 0.95), ("2", -0.94, -0.95), ("3", 0.94, 0)])
+    easyeda_sot23 = _fp([("1", 1.15, 0.95), ("2", 1.15, -0.95), ("3", -1.15, 0)])  # mirrored, wider land pattern
+    assert same_part_footprint(kicad_sot23, easyeda_sot23)[0]
+    tab_as_2 = _fp([("1", -2.3, 3.15), ("2", 0, 3.15), ("3", 2.3, 3.15), ("2", 0, -3.15)])  # SOT-223 TabPin2
+    tab_as_4 = _fp([("1", -2.3, 3.15), ("2", 0, 3.15), ("3", 2.3, 3.15), ("4", 0, -3.15)])
+    assert same_part_footprint(tab_as_2, tab_as_4)[0]
+    encoder_3 = _fp([("A", -2.5, 0), ("C", 0, 0), ("B", 2.5, 0)])
+    encoder_5 = _fp([("1", -2.5, 0), ("2", 0, 0), ("3", 2.5, 0), ("4", -1.25, 6), ("5", 1.25, 6)])
+    assert not same_part_footprint(encoder_3, encoder_5)[0]  # watch i9: another encoder's footprint
+    pogo_254 = _fp([("1", 0, 0), ("2", 2.54, 0)])
+    socket_100 = _fp([("1", 0, 0), ("2", 1.0, 0)])
+    assert not same_part_footprint(socket_100, pogo_254)[0]  # watch i9: a 2.54 mm pogo on a 1 mm socket
+
+
+def test_key_dimensions_are_measured_on_the_meshes():
+    from rea_hardware.mech import ScenePart
+
+    case = trimesh.creation.box([44, 49, 11])
+    case.apply_translation([0, 0, 5.5])  # z 0..11: a box body
+    dome = trimesh.creation.cylinder(radius=8, height=3)
+    dome.apply_translation([0, 0, -1.5])  # z -3..0: a sensor dome under the middle
+    glass = trimesh.creation.box([40, 45, 1])
+    glass.apply_translation([0, 0, 11.5])  # 2 mm of case showing round it
+    spec = SimpleNamespace(view=SimpleNamespace(front=[0, 0, 1], up=[0, 1, 0]))
+    got = mech.measure_key_dims(spec, {"case": ScenePart("case", "enclosure", case, role="shell"),
+                                       "dome": ScenePart("dome", "enclosure", dome, role="shell"),
+                                       "glass": ScenePart("glass", "enclosure", glass, role="window")})
+    assert got["bezel"] == pytest.approx(2.0, abs=0.01)
+    assert got["edge_thickness"] == pytest.approx(11.0, abs=0.01)  # 1.5 mm in from the outline: case only
+    assert got["center_thickness"] == pytest.approx(15.0, abs=0.01)  # plus the dome

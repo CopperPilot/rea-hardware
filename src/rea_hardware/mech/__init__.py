@@ -243,8 +243,18 @@ def sweep_assembly(parts: dict[str, ScenePart], spec: Spec, step_mm: float = SWE
                 hit, names = installed.in_collision_single(part.mesh, transform=tf, return_names=True)
                 if not hit:
                     continue
+                snap_ok = set()
+                if getattr(step, "held_by", None) == "snap" and set(names) & set(step.held_with):
+                    # a snap barb flexes past the part it snaps into: allow up to SNAP_MAX_MM interference
+                    _, data = installed.in_collision_single(part.mesh, transform=tf, return_data=True)
+                    for c in data:
+                        nm = next(iter(c.names - {"__external"}), "")
+                        if nm in step.held_with and float(c.depth) <= SNAP_MAX_MM:
+                            snap_ok.add(nm)
                 for name in names:
                     if name in step.may_touch and s <= 0.3:
+                        continue
+                    if name in snap_ok:
                         continue
                     first_hit.setdefault(name, s)
             for name, s in first_hit.items():
@@ -884,4 +894,165 @@ def check_band(spec: Spec, parts: dict[str, ScenePart], metrics: dict | None = N
         if float(n_s @ (body.centroid - skin)) < 0:
             out.append((f"the sensor window {b.sensor_feature} faces away from the wrist (out of the band's loop)",
                         b.sensor_feature))
+    return out
+
+
+# ----------------------------------------------------------------------------------------------- retention
+SNAP_MIN_MM, SNAP_MAX_MM = 0.05, 0.6  # a barb must catch, yet flex past when pushed in
+PRESS_MIN_MM, PRESS_MAX_MM = 0.02, 0.10
+BOND_LEDGE_MM = 1.0  # adhesive needs this much ledge all round
+CONTACT_MM = 0.25
+
+
+def _depth_out(mesh: trimesh.Trimesh, d: np.ndarray, others: list[tuple[str, trimesh.Trimesh]], reach: float,
+               step: float = 0.2) -> dict[str, float]:
+    """Deepest contact with each of ``others`` while ``mesh`` is pulled back out along -d up to ``reach`` mm."""
+    if not others:
+        return {}
+    mgr = trimesh.collision.CollisionManager()
+    for name, m in others:
+        mgr.add_object(name, m)
+    worst: dict[str, float] = {}
+    s = step
+    while s <= reach + 1e-9:
+        tf = np.eye(4)
+        tf[:3, 3] = -d * s
+        hit, data = mgr.in_collision_single(mesh, transform=tf, return_data=True)
+        if hit:
+            for c in data:
+                nm = next(iter(c.names - {"__external"}), "")
+                worst[nm] = max(worst.get(nm, 0.0), float(c.depth))
+        s += step
+    return worst
+
+
+def check_retention(spec: Spec, parts: dict[str, ScenePart], metrics: dict | None = None) -> list[tuple[str, str]]:
+    """[(problem, part)] for what holds each assembled part in place (owner: a button slid into a hole after the
+    case closed was held by nothing). Checked on the meshes, per the step's `held_by`."""
+    metrics = {} if metrics is None else metrics
+    out: list[tuple[str, str]] = []
+    order = [s for s in spec.assembly if s.part in parts]
+    purchased = {p.id for p in spec.purchased}
+    for i, step in enumerate(order):
+        part = parts[step.part]
+        how = step.held_by
+        d = np.asarray(step.direction, float)
+        d = d / (np.linalg.norm(d) or 1)
+        earlier = [(s.part, parts[s.part].mesh) for s in order[:i]]
+        later = [(s.part, parts[s.part].mesh) for s in order[i + 1:]]
+        reach = max(min(step.travel_mm, 15.0), 3.0)
+        if how is None:
+            out.append((f"{step.part}: say what holds it in place (`held_by`: captured, snap, clip, screw, adhesive, "
+                        "press_fit, solder...)", step.part))
+            continue
+        metrics[step.part] = {"held_by": how}
+        if how == "base":
+            if i:
+                out.append((f"{step.part}: only the first part can be the base; what holds this one?", step.part))
+            continue
+        if how in ("solder", "strap_lock"):
+            continue
+        if how in ("clip", "screw", "adhesive"):
+            bought = [h for h in step.held_with if h in purchased]
+            if how != "adhesive" and not bought:
+                out.append((f"{step.part}: held by a {how}, but no bought {how} is listed in held_with (add it to "
+                            "`purchased` with its part number/URL, and an assembly step)", step.part))
+                continue
+        if how == "captured" or how in ("clip", "screw"):
+            blockers = later if how == "captured" else [(n, m) for n, m in later if n in step.held_with]
+            hit = _depth_out(part.mesh, d, blockers, reach)
+            metrics[step.part]["blocked_by"] = sorted(hit)
+            if not hit:
+                what = "a part installed after it" if how == "captured" else f"its {how} ({', '.join(step.held_with)})"
+                out.append((f"{step.part}: nothing stops it coming back out along {np.round(-d, 2).tolist()}; "
+                            f"declared {how}, but {what} does not block its way out", step.part))
+        elif how == "snap":
+            targets = [(n, m) for n, m in earlier if n in step.held_with] or earlier
+            hit = _depth_out(part.mesh, d, targets, 3.0, step=0.1)
+            depth = max(hit.values(), default=0.0)
+            metrics[step.part]["snap_engagement_mm"] = round(depth, 2)
+            if depth < SNAP_MIN_MM:
+                out.append((f"{step.part}: declared snap, but no barb catches when it is pulled back out: it falls "
+                            f"out (add a barb/lip that overlaps the wall behind the hole by {SNAP_MIN_MM}-"
+                            f"{SNAP_MAX_MM} mm on flexible fingers)", step.part))
+            elif depth > SNAP_MAX_MM:
+                out.append((f"{step.part}: its snap barb overlaps {depth:.2f} mm: too much to push in (max "
+                            f"{SNAP_MAX_MM} mm)", step.part))
+        elif how == "press_fit":
+            targets = [(n, m) for n, m in earlier if n in step.held_with]
+            mgr = trimesh.collision.CollisionManager()
+            for n, m in targets:
+                mgr.add_object(n, m)
+            hit, data = mgr.in_collision_single(part.mesh, return_data=True) if targets else (False, [])
+            depth = max((float(c.depth) for c in data), default=0.0) if hit else 0.0
+            metrics[step.part]["interference_mm"] = round(depth, 3)
+            if not (PRESS_MIN_MM <= depth <= PRESS_MAX_MM):
+                out.append((f"{step.part}: press fit needs {PRESS_MIN_MM}-{PRESS_MAX_MM} mm interference with "
+                            f"{', '.join(step.held_with) or '?'} when seated; it has {depth:.3f} mm", step.part))
+        elif how == "adhesive":
+            # bonded to what held_with names (a display glued to the cover glass that comes later), else to any
+            # neighbour; a purchased PSA in held_with is the tape itself, not a surface
+            named = [(n, mm) for n, mm in earlier + later if n in step.held_with]
+            pool = named or earlier + later
+            seat = trimesh.util.concatenate([mm for _, mm in pool]) if pool else None
+            if seat is None:
+                out.append((f"{step.part}: adhesive, but there is nothing to bond to", step.part))
+                continue
+            pts, _ = trimesh.sample.sample_surface(part.mesh, 3000, seed=1)
+            _, dist, _ = trimesh.proximity.closest_point(seat, pts)
+            area = float(part.mesh.area) * float(np.mean(dist < CONTACT_MM))
+            e = sorted(part.mesh.extents)[-2:]
+            need = 2 * (e[0] + e[1]) * BOND_LEDGE_MM
+            metrics[step.part]["bond_area_mm2"] = round(area, 1)
+            if area < need:
+                out.append((f"{step.part}: bonded with adhesive, but only {area:.0f} mm2 of it touches what it is "
+                            f"glued to (needs a {BOND_LEDGE_MM:.0f} mm ledge all round, about {need:.0f} mm2)",
+                            step.part))
+    return out
+
+
+# ----------------------------------------------------------------------------------------------- key dimensions
+EDGE_INSET_MM = 1.5
+
+
+def measure_key_dims(spec: Spec, parts: dict[str, ScenePart]) -> dict[str, float]:
+    """Proportions of the assembled product (straps and other off-body parts left out), in the product's view:
+    overall width/height/depth, front bezel (case showing round the front window), and the body's thickness just
+    inside its outline (edge) and at its centre."""
+    front = np.asarray(spec.view.front, float)
+    up = np.asarray(spec.view.up, float)
+    right = np.cross(up, front)
+    body = [p for p in parts.values() if p.role not in ("strap",) and p.kind != "pcba" and p.mesh is not None
+            and getattr(p, "proxy", False) is False]
+    if not body:
+        return {}
+    mesh = trimesh.util.concatenate([p.mesh for p in body])
+    v = mesh.vertices
+    out = {"overall_width": float(np.ptp(v @ right)), "overall_height": float(np.ptp(v @ up)),
+           "overall_depth": float(np.ptp(v @ front))}
+    windows = [p for p in body if p.role == "window" and float(np.ptp(p.mesh.vertices @ front)) < 4.0]
+    if windows:
+        w = max(windows, key=lambda p: float(np.ptp(p.mesh.vertices @ right) * np.ptp(p.mesh.vertices @ up)))
+        wv = w.mesh.vertices
+        out["bezel"] = float(min(np.ptp(v @ right) - np.ptp(wv @ right), np.ptp(v @ up) - np.ptp(wv @ up)) / 2)
+    cu, cv = float((v @ right).mean()), float((v @ up).mean())
+    hu, hv = float(np.ptp(v @ right)) / 2, float(np.ptp(v @ up)) / 2
+    top = float((v @ front).max()) + 5
+
+    def depth_at(u: float, w_: float) -> float | None:
+        o = right * u + up * w_ + front * top
+        loc, _, _ = mesh.ray.intersects_location([o], [-front], multiple_hits=True)
+        if len(loc) < 2:
+            return None
+        z = loc @ front
+        return float(z.max() - z.min())
+
+    edges = [depth_at(cu + s * (hu - EDGE_INSET_MM), cv) for s in (-1, 1)]
+    edges += [depth_at(cu, cv + s * (hv - EDGE_INSET_MM)) for s in (-1, 1)]
+    edges = [e for e in edges if e is not None]
+    if edges:
+        out["edge_thickness"] = float(np.median(edges))
+    centre = depth_at(cu, cv)
+    if centre is not None:
+        out["center_thickness"] = centre
     return out

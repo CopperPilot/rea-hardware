@@ -200,6 +200,36 @@ reaches. A laptop or a handheld is ONE product (with
    display, camera) is its own group on purchased torque hinges (`articulations[].hinge_parts`).
    Feature `view` names world faces: front +Z, rear -Z, top +Y, bottom -Y, left -X, right +X. For a laptop
    lying keyboard-up with the hinge at +Y, the left-edge ports are `view: left`, the front lip is `bottom`.
+8f. **Every part is a real LCSC part with its real library entry.** For each part, run `rea-hw lcsc-part <C-number>
+   --into hardware` (or `--into hardware/<sub-board id>`). It installs the part's own symbol, footprint and 3D
+   model from its LCSC/EasyEDA entry as library `lcsc`. A stock KiCad footprint is fine only if its pads are the
+   part's (`kicad.parts` compares them). Never draw a placeholder box model, and never put a part on another part's
+   footprint (watch i9: an Alps EC10E encoder on a Bourns PEC09 footprint with a 12-face box; a 2.54 mm pogo
+   connector on a 1 mm pin socket). Check the real part fits the stack: its true height is in its model.
+8g. **Key proportions** in `fidelity.dimensions` (`fidelity.dims` measures them on the assembled meshes): the
+   overall width, height and depth from the published spec; for a product with a front window, the `bezel` (case
+   showing round the glass); and the `edge_thickness` (1.5 mm in from the outline) and `center_thickness`.
+   Measure them on the photos (`rea-hw measure`) and cite the source. Model the cover glass at its real size (on a
+   watch it covers almost the whole front inside a thin rim, with a printed black border round the active area),
+   not at the display's active area.
+8h. **What holds every part in place.** Each assembly step has `held_by` (`integration.retention` checks it on the
+   meshes):
+   - `base`: the first part only;
+   - `captured`: a later part blocks its way out;
+   - `snap`: a barb on flexible fingers clicks behind the wall it passes through, overlapping it by 0.1-0.4 mm.
+     This is the usual way for side buttons pushed in from outside, which then cannot be pulled out;
+   - `clip` or `screw`: a bought E-clip or screw, listed in `purchased` with its URL and in `held_with`, with its
+     own assembly step. The case needs bosses for screws;
+   - `adhesive`: a bought die-cut PSA in `held_with`, on a ledge of at least 1 mm all round. Cover glass and
+     displays are usually bonded like this;
+   - `press_fit`: 0.02-0.1 mm interference;
+   - `solder`, or `strap_lock` for a band's latch.
+
+   Put parts in an order that can really be built: a clip fitted from inside needs the back still open; nothing
+   may pass through a part already in place.
+8i. **Radio modules with a printed antenna** (ESP32 WROOM/MINI, nRF modules): the antenna end of the module sits at
+   (or over) a board edge, with no parts within 5 mm of the antenna (`board.antenna`), and faces the case's RF
+   window.
 9. Record defaults you chose for anything ambiguous in `decisions` (nobody will answer questions).
 
 Then run `$rhw gates . --stage scope` and fix until it passes. Do not read rea_hardware's source code;

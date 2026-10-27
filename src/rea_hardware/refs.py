@@ -91,12 +91,13 @@ def symbol_pins(symbol_text: str) -> list[tuple[str, str, str]]:
     return sorted(set(out), key=lambda p: (int(p[0]) if p[0].isdigit() else 10**6, p[0]))
 
 
-def _ensure_table(path: Path, kind: str, uri: str) -> None:
+def _ensure_table(path: Path, kind: str, uri: str, name: str = LIB) -> None:
     head = "sym_lib_table" if kind == "sym" else "fp_lib_table"
-    entry = f'  (lib (name "{LIB}")(type "KiCad")(uri "{uri}")(options "")(descr "rea verified reference parts"))'
+    descr = "rea verified reference parts" if name == LIB else "parts from their LCSC/EasyEDA library entry"
+    entry = f'  (lib (name "{name}")(type "KiCad")(uri "{uri}")(options "")(descr "{descr}"))'
     if path.exists():
         text = path.read_text()
-        if f'(name "{LIB}")' in text:
+        if f'(name "{name}")' in text:
             return
         text = text.rstrip()
         text = text[:text.rfind(")")] + entry + "\n)\n"

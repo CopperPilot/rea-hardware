@@ -1330,3 +1330,52 @@ second.
 - Tests: ring passes; open C and flat strap fail; contract order and slide direction; the invented port on the
   rear now fails.
 - Smart band i7 starts on v42.
+
+## 2026-10-27 - v43: real parts, what holds things together, antenna placement, key proportions (owner feedback on watch i9)
+
+| Owner observation | What the build actually had | Caught before? |
+|---|---|---|
+| Bezels too thick | Window 33.7 x 39.9 mm on a 44 x 49 mm case (sized to the LCD active area): bezel measured at 4.55 mm. The reference glass covers almost the whole front inside a thin rim. | No: the judge called it "thin-bezel"; no gate measured it. |
+| Too thick | Overall 44 x 49 x 14.4 mm matches the published spec. The profile is a straight-sided box (edge thickness 10.8 mm, centre 14.35 mm) where the reference has a lower side and a domed back. | No: the envelope only caps size, and the judge called it a close match. |
+| Buttons slid in from outside after the case closed | Held by nothing: no barb, clip, glue or interference. The back was already closed, so no clip could be fitted. | No: collisions prove fit, never retention. |
+| Glass on top of the top case | The order is right (bonded from the front), but nothing declared or checked the bond. | No. |
+| ESP32 antenna mid-board | The ESP32-C3-WROOM-02 antenna ends 8.5 mm inside the board edge, with 8 capacitors within 5 mm. | No: integration.rf only checked for surrounding metal. |
+| Crown encoder a cuboid | The Alps EC10E (C398938, 5 pads, really 10.6 mm tall) sat on a Bourns PEC09 3-pad footprint with a 12-face box model (11 x 7 x 3.4 mm). Also a 2.54 mm pogo connector on a 1 mm socket footprint, and a Maxim OLGA-14 box. | No: kicad.models checked only that a model exists. The crown actuator checks ran against a box. |
+
+**Owner decisions:**
+- every part takes its symbol, footprint and 3D model from its LCSC/EasyEDA entry;
+- side buttons clip in from outside (snap or bought clip) and cannot be pulled out;
+- the agent chooses the retention method and the review must catch a bad choice;
+- missing or impossible retention fails the build.
+
+**v43:**
+- `rea_hardware.lcsc_parts` and `rea-hw lcsc-part <C#> --into <dir>`: runs `easyeda2kicad` (AGPL-3.0; external via
+  uvx, cached in ~/.cache/rea-hardware/easyeda) and installs lib `lcsc` (symbol, footprint, STEP).
+- Gate `kicad.parts`:
+  - every footprint's pins must match its LCSC part's footprint, by pin number, else by pad positions; land
+    patterns may differ (tolerance 0.35 mm or 10% of span);
+  - project-local models with 24 faces or fewer are placeholders.
+
+  Watch i9 fails it (encoder, pogo connector, two boxes). The keyboard and mouse pass (after calibrating: an MX
+  post as an unnumbered pad, a SOT-23 land pattern, a SOT-223 tab numbered 2 or 4, an ESP32 paste-split EP).
+- Spec `held_by`/`held_with` on every assembly step, and gate `integration.retention` (`mech.check_retention`):
+  - captured: a later part blocks removal;
+  - snap: barb engagement 0.05-0.6 mm (the sweep lets the barb flex past);
+  - clip/screw: a bought part listed in held_with that blocks removal;
+  - adhesive: contact area >= a 1 mm ledge all round (bonded to held_with, or any neighbour);
+  - press fit: 0.02-0.1 mm.
+
+  On watch i9 with plausible declarations: the buttons fall out (no barb), the top shell's screw is not listed, the
+  sensor window floats, and the battery barely touches anything. The cover glass bond (1062 mm2) and the display
+  bond to the glass (1024 mm2) pass.
+- Gate `board.antenna`: a module with a printed antenna (footprint "Antenna" text or "onboard antenna") must have
+  its antenna end within 1 mm of (or over) a board edge, with no parts within 5 mm of the antenna third. Watch i9
+  fails it.
+- Spec `fidelity.dimensions` and gate `fidelity.dims` (`mech.measure_key_dims`): overall size, bezel, edge and
+  centre thickness on the assembled meshes, against researched or measured values.
+- Prompts: scope rules 8f-8i, electrical (lcsc-part, antenna), mechanical (how snap fingers, ledges and bosses are
+  modelled), and the watch prompt (glass to a thin rim, clip-in buttons, domed profile, low-profile parts).
+- Tests: retention (no barb fails, a 0.3 mm barb passes, 1.2 mm is too tight, undeclared, missing clip); antenna
+  (mid-board fails; at the edge passes but flags a capacitor in the keep-out); footprint match (SOT-23 and SOT-223
+  variants pass; wrong encoder and wrong-pitch pogo fail); key dims on a synthetic case.
+- Watch i10 starts on v43.

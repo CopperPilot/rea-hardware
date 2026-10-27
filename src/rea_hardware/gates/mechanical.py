@@ -620,6 +620,38 @@ def band_gate(ctx: Context, res: GateResult) -> None:
                           f"{b.charger_contacts}; its pins must touch them", b.charger)
 
 
+@gate("integration.retention", "integration",
+      "Every assembled part is held in place by something real (snap, clip, screw, adhesive, press fit, captured)")
+def retention_gate(ctx: Context, res: GateResult) -> None:
+    """Owner feedback (watch i9): buttons slid into their holes after the case closed, held by nothing. Each step
+    declares `held_by`; the meshes must show it (a barb that catches, a part that blocks, a ledge to bond to)."""
+    spec = ctx.spec()
+    parts, _ = mech.load_scene(ctx.workspace, spec, ctx.build)
+    for msg, where in mech.check_retention(spec, parts, res.metrics):
+        res.error(msg, where, "choose how it is held and model it: snap fingers with a barb behind the wall, a "
+                              "bought clip/screw, a bonded ledge, or a later part that traps it")
+
+
+@gate("fidelity.dims", "mechanical", "Key proportions (bezel, edge and centre thickness, overall size) match the reference")
+def dims_gate(ctx: Context, res: GateResult) -> None:
+    """Measured on the assembled meshes against `fidelity.dimensions` (from the published spec or the photos)."""
+    spec = ctx.spec()
+    if not spec.fidelity.dimensions:
+        res.warn("no key dimensions in fidelity.dimensions: bezel and profile are not checked against the reference")
+        return
+    parts, _ = mech.load_scene(ctx.workspace, spec, ctx.build)
+    got = mech.measure_key_dims(spec, parts)
+    res.metrics.update({k: round(v, 2) for k, v in got.items()})
+    for kd in spec.fidelity.dimensions:
+        have = got.get(kd.kind)
+        if have is None:
+            res.warn(f"{kd.name}: could not measure {kd.kind} (no front window / no body under the ray)")
+            continue
+        if abs(have - kd.value_mm) > kd.tol_mm:
+            res.error(f"{kd.name}: {have:.1f} mm, the reference is {kd.value_mm} mm (+/-{kd.tol_mm}; {kd.source})",
+                      kd.kind, "reshape the case to the reference's proportions")
+
+
 # Radio parts with an antenna on the part itself (module PCB antenna or a chip antenna). "U"/"IPEX" variants use an
 # external antenna and are skipped.
 _ANTENNA_PARTS = ("WROOM", "MINI-1", "ESP32-C3-MINI", "ESP32-S3-MINI", "NRF52", "NINA-B", "BGM", "MGM", "ANT", "CHIP ANTENNA")

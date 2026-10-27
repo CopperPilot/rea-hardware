@@ -62,6 +62,13 @@ Requirements:
   wrist. Give it a woven texture (`grooves`) and its real colour, opaque. `integration.band` puts a wrist cylinder
   under the sensor window: the band and puck must not cut into it, and the band must come within 8 mm of it all
   the way round. The charger is a separate part whose pins land on the puck's contacts.
+- Model how each part is held, as the spec's `held_by` says (`integration.retention` checks it):
+  - a snap button has 2-4 flexible fingers (slots in its stem) with a barb that sits just behind the wall's inner
+    face, 0.1-0.4 mm bigger than the hole. Pushed in from outside, the fingers flex and click; pulled, the barb
+    catches;
+  - a bonded part sits on a ledge at least 1 mm wide all round;
+  - a screwed part has a boss with a pilot hole under each screw;
+  - a captured part is trapped by the part assembled after it.
 - Orientation sanity: the front of the product faces +Z. A wrist strap wraps *behind* the body (towards -Z)
   around the wrist, joining the body's two ends along its long axis; it must not cover any port or opening.
 

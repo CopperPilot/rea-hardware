@@ -43,6 +43,11 @@ Standing rules (the datasheet review flags these again and again):
 - Cable connectors (FFC/FPC, JST-style wire-to-board) go at the board edge (within 3 mm), opening out over the
   edge, with no parts in the strip between them and the edge. Bottom-side parts are fine: they are placed and
   filmed from the bottom.
+- Install every part from its LCSC entry: `rea-hw lcsc-part <C-number> --into <project dir>` gives the real
+  symbol, footprint and 3D model (lib `lcsc`). Use them unless a stock KiCad footprint has identical pads.
+  `kicad.parts` fails a footprint whose pads differ from the part's, and any placeholder box model.
+- A module with a printed antenna goes at a board edge, antenna end on (or over) the edge, with nothing within
+  5 mm of the antenna (`board.antenna`).
 - Every part sits on a footprint that can take that exact part: same package, pinout and mounting. Never swap
   in a footprint because it has a 3D model. Keyswitches go on `Button_Switch_Keyboard` footprints (an MX-style
   switch on `SW_Cherry_MX_1.00u_PCB`); KiCad ships no 3D model for those, so generate one with

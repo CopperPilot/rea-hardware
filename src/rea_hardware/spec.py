@@ -57,10 +57,21 @@ class Envelope(_M):
     front_origin_world_mm: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
 
 
+class KeyDimension(_M):
+    """A proportion the build must match, measured on the assembled meshes by `fidelity.dims` (owner feedback,
+    watch i9: bezels too thick and a boxy side profile that no gate measured)."""
+    name: str
+    kind: Literal["overall_width", "overall_height", "overall_depth", "bezel", "edge_thickness", "center_thickness"]
+    value_mm: float
+    tol_mm: float = 0.75
+    source: str = ""  # where the number comes from (published spec, measured on which photo)
+
+
 class Fidelity(_M):
     must_match: list[Feature]
     out_of_scope: list[str] = Field(default_factory=list)
     brand_marks_excluded: list[str] = Field(default_factory=list)
+    dimensions: list[KeyDimension] = Field(default_factory=list)
 
 
 class Product(_M):
@@ -217,6 +228,13 @@ class AssemblyStep(_M):
     travel_mm: float = 30.0
     may_touch: list[str] = Field(default_factory=list)  # parts it may rest against when seated
     note: str = ""
+    # What keeps it there once it is in (`mech.retention` checks it on the meshes). base: the first part;
+    # captured: a later part blocks its way out; snap: a barb clicks behind the part it snaps into (in held_with);
+    # clip/screw: a bought clip or screw (in held_with) blocks it; adhesive: a bonded ledge (PSA in held_with);
+    # press_fit: a small interference with held_with; solder: soldered to a board; strap_lock: a band's latch.
+    held_by: Literal["base", "captured", "snap", "clip", "screw", "adhesive", "press_fit", "solder",
+                     "strap_lock"] | None = None
+    held_with: list[str] = Field(default_factory=list)
 
 
 class Articulation(_M):

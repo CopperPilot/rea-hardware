@@ -220,6 +220,19 @@ def cmd_measure(a) -> int:
     return 0
 
 
+def cmd_lcsc_part(a) -> int:
+    from .lcsc_parts import install
+
+    rc = 0
+    for code in a.codes:
+        try:
+            print(json.dumps(install(code, a.into)))
+        except RuntimeError as e:
+            print(str(e))
+            rc = 2
+    return rc
+
+
 def cmd_mouth(a) -> int:
     from . import mech
     from .spec import load_spec
@@ -410,6 +423,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("ref")
     s.add_argument("--board", default="main", help="sub-board id (default: main board)")
     s.set_defaults(fn=cmd_mouth)
+
+    s = sub.add_parser("lcsc-part", help="install an LCSC part's real symbol, footprint and 3D model (EasyEDA)")
+    s.add_argument("codes", nargs="+", help="LCSC part numbers, e.g. C398938")
+    s.add_argument("--into", default="hardware", help="KiCad project directory (default: hardware)")
+    s.set_defaults(fn=cmd_lcsc_part)
 
     s = sub.add_parser("ref", help="install a verified reference part (symbol, footprint, 3D model, pinout)")
     s.add_argument("name", help="e.g. cm5")

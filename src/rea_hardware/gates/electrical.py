@@ -6,7 +6,10 @@ import math
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
+
 from .. import kicad
+from .. import sexpr as sx
 from ..refs import DETECT
 from . import Context, GateResult, Skip, gate
 
@@ -327,6 +330,199 @@ def _refs(res, bid: str, proj) -> None:
                           f"both connectors; pin table in pinout-{name}.md)")
             elif s.fields.get("Footprint", "") != fp:
                 res.error(f"{s.ref} uses footprint {s.fields.get('Footprint')}; the verified one is {fp}", s.ref)
+
+
+ANTENNA_EDGE_MM = 1.0  # the printed antenna's end sits at (or over) the board edge
+ANTENNA_KEEPOUT_MM = 5.0  # no other part this close to the antenna region, across and in front of it
+
+
+def _fp_local_geometry(fp_node) -> tuple[np.ndarray, list[np.ndarray], np.ndarray | None, str]:
+    """(pad centres, courtyard points, 'Antenna' text position, description) of a footprint, in its own frame."""
+    pads = [np.array([sx.num(sx.child(pd, "at"), 1), sx.num(sx.child(pd, "at"), 2)])
+            for pd in sx.children(fp_node, "pad") if sx.child(pd, "at") is not None]
+    court: list[np.ndarray] = []
+    for kind in ("fp_line", "fp_rect", "fp_poly"):
+        for g in sx.children(fp_node, kind):
+            if str(sx.value(sx.child(g, "layer"), 1, "")) not in ("F.CrtYd", "B.CrtYd"):
+                continue
+            for key in ("start", "end"):
+                n = sx.child(g, key)
+                if n is not None:
+                    court.append(np.array([sx.num(n, 1), sx.num(n, 2)]))
+            pts = sx.child(g, "pts")
+            if pts is not None:
+                court += [np.array([sx.num(x, 1), sx.num(x, 2)]) for x in sx.children(pts, "xy")]
+    ant = None
+    for t in list(sx.children(fp_node, "fp_text")) + list(sx.children(fp_node, "property")):
+        if "antenna" in str(sx.value(t, 2, "")).lower() and sx.child(t, "at") is not None:
+            ant = np.array([sx.num(sx.child(t, "at"), 1), sx.num(sx.child(t, "at"), 2)])
+    descr = str(sx.value(sx.child(fp_node, "descr"), 1, ""))
+    return np.array(pads) if pads else np.zeros((0, 2)), court, ant, descr
+
+
+@gate("board.antenna", "electrical", "A module's printed antenna sits at the board edge with nothing around it")
+def antenna_gate(ctx: Context, res: GateResult) -> None:
+    """Owner feedback (watch i9): an ESP32 module sat mid-board with parts round its antenna. Espressif's layout
+    guide puts the antenna over (or at) the board edge with a copper/part keep-out; integration.rf only checked for
+    metal around it."""
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _antenna(r, proj))
+
+
+def _antenna(res, proj) -> None:
+    root = sx.load(proj.pcb)
+    board = kicad.load_board(proj.pcb)
+    x0, y0, x1, y1 = board.outline_bbox
+    fps = {f.ref: f for f in board.footprints}
+    boxes: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    modules = []
+    for node in sx.children(root, "footprint"):
+        ref = sx.prop(node, "Reference") or ""
+        f = fps.get(ref)
+        if f is None:
+            continue
+        pads, court, ant, descr = _fp_local_geometry(node)
+        rot = np.radians(-f.rot)  # KiCad: y down, rotation counter-clockwise on screen
+        R = np.array([[np.cos(rot), -np.sin(rot)], [np.sin(rot), np.cos(rot)]])
+        flip = np.array([-1.0, 1.0]) if f.side == "bottom" else np.array([1.0, 1.0])
+        to_board = lambda q, R=R, f=f, flip=flip: (R @ (np.asarray(q) * flip)) + np.array([f.x, f.y])  # noqa: E731
+        pts = [to_board(q) for q in (court or list(pads))]
+        if pts:
+            boxes[ref] = (np.min(pts, axis=0), np.max(pts, axis=0))
+        printed = ant is not None or "onboard antenna" in descr.lower() or "pcb antenna" in descr.lower()
+        external = any(k in f.lib_id.upper() for k in ("-U", "WROOM-02U", "UE", "U.KICAD"))
+        if printed and not external and len(pads) and court:
+            centroid = to_board(pads.mean(axis=0))
+            tip = to_board(ant) if ant is not None else to_board(np.mean(court, axis=0))
+            d = tip - centroid
+            if np.linalg.norm(d) > 1e-6:
+                modules.append((ref, d / np.linalg.norm(d), [to_board(q) for q in court]))
+    for ref, d, court in modules:
+        far = max(court, key=lambda q: float(q @ d))  # the antenna end of the module
+        edge = (x1 if d[0] > 0.7 else x0 if d[0] < -0.7 else None, y1 if d[1] > 0.7 else y0 if d[1] < -0.7 else None)
+        lim = edge[0] if edge[0] is not None else edge[1]
+        res.metrics[ref] = {"antenna_dir": [round(float(v), 2) for v in d]}
+        if lim is None:
+            res.error(f"{ref}: its antenna points diagonally into the board; turn the module so the antenna faces a "
+                      "board edge", ref)
+            continue
+        axis = 0 if edge[0] is not None else 1
+        gap = (lim - far[axis]) * (1 if d[axis] > 0 else -1)
+        res.metrics[ref]["antenna_to_edge_mm"] = round(float(gap), 1)
+        if gap > ANTENNA_EDGE_MM:
+            res.error(f"{ref}: its printed antenna ends {gap:.1f} mm inside the board edge; put the antenna end at "
+                      f"(or over) the edge, per the module's layout guide", ref,
+                      "move/rotate the module so its antenna end sits on the board edge with nothing in front of it")
+        # the antenna third of the module (toward its tip), grown by the keep-out on every side
+        region_lo, region_hi = np.min(court, axis=0), np.max(court, axis=0)
+        span = float(region_hi[axis] - region_lo[axis])
+        if d[axis] > 0:
+            region_lo[axis] = far[axis] - span * 0.3
+        else:
+            region_hi[axis] = far[axis] + span * 0.3
+        region_lo = region_lo - ANTENNA_KEEPOUT_MM
+        region_hi = region_hi + ANTENNA_KEEPOUT_MM
+        crowd = [o for o, (blo, bhi) in boxes.items() if o != ref
+                 and np.all(bhi > region_lo) and np.all(blo < region_hi)]
+        if crowd:
+            res.error(f"{ref}: parts within {ANTENNA_KEEPOUT_MM:.0f} mm of its antenna: {', '.join(sorted(crowd)[:8])}",
+                      ref, "clear the antenna keep-out (no parts, no copper under or beside the antenna)")
+
+
+PLACEHOLDER_FACES = 24  # a 3D model this simple is a box someone drew, not the part
+_NO_PART_PREFIXES = ("TP", "H", "MH", "FID", "LOGO", "G", "NT", "REF")
+
+
+def _mesh_faces(path: Path) -> int | None:
+    """Triangle count of a STEP model (cached on its content hash), or None if it cannot be read."""
+    import hashlib
+
+    from ..mechfab import to_step  # noqa: F401 - the cad extra provides OCP
+    try:
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
+        from OCP.STEPControl import STEPControl_Reader
+        from OCP.StlAPI import StlAPI_Writer
+    except ImportError:
+        return None
+    import tempfile
+
+    import trimesh
+
+    key = hashlib.sha1(path.read_bytes()).hexdigest()[:16]
+    cache = Path.home() / ".cache" / "rea-hardware" / "model-faces" / key
+    if cache.exists():
+        return int(cache.read_text())
+    r = STEPControl_Reader()
+    if r.ReadFile(str(path)) != 1:
+        return None
+    r.TransferRoots()
+    shape = r.OneShape()
+    BRepMesh_IncrementalMesh(shape, 0.2)
+    with tempfile.TemporaryDirectory() as td:
+        stl = Path(td) / "m.stl"
+        StlAPI_Writer().Write(shape, str(stl))
+        n = len(trimesh.load(stl, force="mesh").faces)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(str(n))
+    return n
+
+
+@gate("kicad.parts", "electrical",
+      "Every part sits on the footprint of that exact LCSC part, with its real 3D model (no placeholders)")
+def parts_gate(ctx: Context, res: GateResult) -> None:
+    """Owner rule: every part has an LCSC number and its real symbol, footprint and 3D model. Watch i9's crown
+    encoder (C398938, 5 pads) sat on another encoder's 3-pad footprint with a 12-face box for a model."""
+    if ctx.offline:
+        raise Skip("offline: LCSC footprints cannot be fetched")
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _parts(r, proj))
+
+
+def _parts(res, proj) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .. import lcsc_parts
+    from ..refs import LIB as REFS_LIB
+    from .sourcing import lcsc_of
+
+    root = sx.load(proj.pcb)
+    nodes = []
+    for node in sx.children(root, "footprint"):
+        ref = sx.prop(node, "Reference") or ""
+        lib_id = str(sx.value(node, 1, ""))
+        head = "".join(c for c in ref if c.isalpha()).upper()
+        if not ref or head in _NO_PART_PREFIXES or lib_id.startswith(f"{REFS_LIB}:"):
+            continue
+        fields = {str(p[1]): str(p[2]) for p in sx.children(node, "property") if len(p) > 2}
+        nodes.append((ref, lib_id, lcsc_of(fields), node))
+    codes = sorted({c.upper() for _, _, c, _ in nodes if c})
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        files = dict(zip(codes, pool.map(lcsc_parts.footprint_file, codes), strict=True))
+    unreachable = [c for c, f in files.items() if f is None]
+    if unreachable:
+        res.warn(f"could not fetch the EasyEDA footprints of {', '.join(unreachable[:8])}: footprints not compared")
+    wrong, boxes = [], []
+    for ref, lib_id, code, node in nodes:
+        f = files.get((code or "").upper())
+        if f is not None and not lib_id.startswith(f"{lcsc_parts.LIB}:"):
+            ok, dist = lcsc_parts.same_part_footprint(node, sx.load(f))
+            if not ok:
+                wrong.append(f"{ref} ({code}) on {lib_id}")
+        for m in sx.children(node, "model"):
+            path = kicad.resolve_model_path(str(m[1]), proj.pcb.parent)
+            if path is None or path.suffix.lower() not in (".step", ".stp"):
+                continue
+            inside = proj.pcb.parent.resolve() in path.resolve().parents
+            if inside and path.parent.name not in (f"{lcsc_parts.LIB}.3dshapes", f"{REFS_LIB}.3dshapes"):
+                faces = _mesh_faces(path)
+                if faces is not None and faces <= PLACEHOLDER_FACES:
+                    boxes.append(f"{ref}: {path.name} ({faces} faces)")
+    res.metrics.update(parts=len(nodes), lcsc_codes=len(codes), wrong_footprint=len(wrong), placeholders=len(boxes))
+    if wrong:
+        res.error(f"{len(wrong)} parts sit on a footprint that is not theirs (pads differ from the LCSC part's): "
+                  f"{wrong[:6]}", "", "use the part's own footprint: `rea-hw lcsc-part <C-number>` installs its "
+                  "symbol, footprint and 3D model as lib `lcsc`")
+    if boxes:
+        res.error(f"{len(boxes)} 3D models are placeholder boxes, not the part: {boxes[:6]}", "",
+                  "use the part's real model (`rea-hw lcsc-part <C-number>`)")
 
 
 @gate("review.design", "review", "Datasheet-level design review (CopperPilot validate): no P0 findings")
