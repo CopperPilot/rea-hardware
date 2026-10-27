@@ -1283,3 +1283,5 @@ desktop i12 (computer ports facing up) do not meet v40. Watch i9 still passes (m
   - harness: one ~1 mm insulated conductor per pin (1.3 mm on power leads); 2-wire leads are a red/black
     twisted pair (one turn per 25 mm), larger bundles run side by side; a crimp housing on each end;
   - each wire is a continuous swept tube (smooth shading, no ribs).
+- The watch i9 showcase video was re-rendered with v41 (bottom-side parts land from below). Laptop i8 and desktop
+  i14 (v40, ~40 min in) were stopped; laptop i9 and desktop i15 start fresh on v41.
