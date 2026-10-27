@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -306,6 +307,21 @@ class Decision(_M):
     reason: str = ""
 
 
+class Band(_M):
+    """A wrist band: a module (puck) that slides into a holder frame, and a loop band closed round the wrist
+    (owner feedback on smart band i6: no loop, no frame, puck not first). Checked by `integration.band`."""
+    band_part: str  # enclosure part id of the band, modelled closed round a ``wrist_mm`` wrist
+    holder: str = ""  # enclosure part id of the clasp frame the module slides into
+    module_parts: list[str] = Field(default_factory=list)  # the puck: shells, pcba, battery... assembled first
+    slide_direction: list[float] = Field(default_factory=list)  # world direction the frame slides over the puck
+    closure: Literal["hook", "magnetic", "buckle", "pin"] = "hook"
+    wrist_mm: float = 165.0  # wrist circumference the band is modelled at
+    adjust_mm: list[float] = Field(default_factory=lambda: [140.0, 200.0])  # wrists the band closes on
+    sensor_feature: str = ""  # feature id of the sensor window that must face the wrist
+    charger: str = ""  # purchased part id of a slide-on charger (optional)
+    charger_contacts: str = ""  # pcba refdes of the puck's charging contacts the charger mates with
+
+
 class Spec(_M):
     schema_version: Literal["rea-hardware/spec/v1"] = "rea-hardware/spec/v1"
     product: Product
@@ -325,6 +341,7 @@ class Spec(_M):
     cables: list[Cable] = Field(default_factory=list)
     actuators: list[Actuator] = Field(default_factory=list)
     view: View = Field(default_factory=View)
+    band: Band | None = None
     decisions: list[Decision] = Field(default_factory=list)
 
     def part_ids(self) -> set[str]:
@@ -473,13 +490,18 @@ def semantic_problems(spec: Spec) -> list[str]:
             problems.append(f"actuator {a.id}: {a.kind} needs range_mm from the sensor datasheet")
     problems += _placement_alignment(spec)
     for f in spec.fidelity.must_match:
-        if (f.source == "default" and f.kind in ("port", "button", "switch", "led") and f.implement != "none"
-                and f.view not in ("rear", "bottom", "any")):
-            problems.append(f"feature {f.id} ({f.name}) is not in the photos or the request (source: default) but sits "
-                            f"on the {f.view} face; copy how the reference does it, or put it on the rear/bottom")
+        # A port, button or switch nobody asked for is invented, on any face (smart band i6: a USB-C on its
+        # bottom edge and a pairing button the reference does not have). LEDs may still default to rear/bottom.
+        invented = f.source == "default" and f.implement != "none" and (
+            f.kind in ("port", "button", "switch") or (f.kind == "led" and f.view not in ("rear", "bottom", "any")))
+        if invented:
+            problems.append(f"feature {f.id} ({f.name}) is not in the photos or the request (source: default): a "
+                            f"{f.kind} the reference does not have is invented; copy how the reference does it "
+                            "(contacts, a slide-on charger, taps read by the IMU...) or cite research for it")
     missing = ids - seen
     if missing:
         problems.append(f"parts never assembled: {sorted(missing)}")
+    problems += _band_problems(spec)
     feature_ids = {f.id for f in spec.fidelity.must_match}
     for bid, bs, _ in spec.boards():
         for p in bs.placement:
@@ -596,4 +618,42 @@ def _placement_alignment(spec: Spec) -> list[str]:
                         " (side-view u runs towards -Y)" if f.view in ("left", "right") else "")
                 out.append(f"[{bid}] {pl.ref} is {off:.0f} mm across the face from its feature {f.id} ({f.view} view)"
                            f"{hint}: move the placement or the feature so they line up")
+    return out
+
+
+def _band_problems(spec: Spec) -> list[str]:
+    """The band contract: parts exist, the puck is assembled first, the frame slides over it, the charger goes last."""
+    b = spec.band
+    if b is None:
+        return []
+    out = []
+    ids = spec.part_ids()
+    for pid in [b.band_part, b.holder, b.charger, *b.module_parts]:
+        if pid and pid not in ids:
+            out.append(f"band: part {pid} does not exist")
+    if b.sensor_feature and b.sensor_feature not in {f.id for f in spec.fidelity.must_match}:
+        out.append(f"band: sensor_feature {b.sensor_feature} is not a feature")
+    if len(b.adjust_mm) != 2 or not (b.adjust_mm[0] <= b.wrist_mm <= b.adjust_mm[1]):
+        out.append("band: adjust_mm must be [min, max] wrist circumference and include wrist_mm")
+    order = [s.part for s in spec.assembly]
+    pos = {p: i for i, p in enumerate(order)}
+    last_module = max((pos[p] for p in b.module_parts if p in pos), default=-1)
+    for later in (b.holder, b.band_part):
+        if later and later in pos and pos[later] < last_module:
+            out.append(f"band: {later} is assembled before the puck is complete; build the puck first "
+                       f"({', '.join(b.module_parts)}), then the frame, then the band")
+    if b.holder and b.band_part and b.holder in pos and b.band_part in pos and pos[b.band_part] < pos[b.holder]:
+        out.append("band: the band is attached before the clasp frame it hangs on")
+    if b.charger and b.charger in pos and pos[b.charger] != len(order) - 1:
+        out.append(f"band: the charger {b.charger} slides on last (after the band is on the wrist)")
+    if b.holder and len(b.slide_direction) == 3 and any(b.slide_direction):
+        step = next((s for s in spec.assembly if s.part == b.holder), None)
+        if step and step.direction:
+            d = np.asarray(step.direction, float)
+            v = np.asarray(b.slide_direction, float)
+            if abs(float(d @ v)) < 0.9 * np.linalg.norm(d) * np.linalg.norm(v):
+                out.append(f"band: the frame {b.holder} must slide over the puck along slide_direction {b.slide_direction}"
+                           f" (its assembly direction is {step.direction})")
+    elif b.holder:
+        out.append("band: slide_direction (the way the frame slides over the puck) is required")
     return out

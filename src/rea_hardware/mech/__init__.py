@@ -801,3 +801,87 @@ def mouth_confident(scores: dict) -> bool:
     """A probe reading is trusted only when one side clearly stands out (thin FFC bodies often do not)."""
     v = sorted(scores.values(), reverse=True)
     return bool(v) and v[0] >= 0.5 and (len(v) < 2 or v[0] - v[1] >= 0.25)
+
+
+# ----------------------------------------------------------------------------------------------- wrist band
+WRIST_GAP_MM = 0.5  # sensor window to skin
+BAND_STANDOFF_MM = 8.0  # a closed band comes within this of the wrist all the way round
+
+
+def band_wrist(spec: Spec, parts: dict[str, ScenePart]) -> tuple[np.ndarray, np.ndarray, float, np.ndarray] | None:
+    """(centre, axis, radius, sensor normal) of a wrist model for ``spec.band``: a cylinder of the band's modelled
+    circumference under the sensor window, along the band's width (its direction of least spread)."""
+    b = spec.band
+    band = parts.get(b.band_part) if b else None
+    if band is None:
+        return None
+    v = band.mesh.vertices - band.mesh.vertices.mean(axis=0)
+    axis = np.linalg.svd(v, full_matrices=False)[2][2]  # least spread: across the band's width
+    axis /= np.linalg.norm(axis)
+    r = b.wrist_mm / (2 * math.pi)
+    feat = next((f for f in spec.fidelity.must_match if f.id == b.sensor_feature), None)
+    if feat is not None and feat.view in VIEW_AXES:
+        origin, inward = feature_ray(spec, feat, 0.0)
+        n = -np.asarray(inward, float)  # the window looks out of the product: towards the wrist
+        point = np.asarray(origin, float)
+    else:  # no sensor to anchor on: centre the wrist in the band's loop
+        centre = band.mesh.vertices.mean(axis=0)
+        n = np.cross(axis, [1.0, 0, 0] if abs(axis[0]) < 0.9 else [0.0, 1, 0])
+        return centre, axis, r, n / np.linalg.norm(n)
+    n = n - (n @ axis) * axis
+    n /= np.linalg.norm(n) or 1
+    centre = point + n * (r + WRIST_GAP_MM)
+    return centre, axis, r, n
+
+
+def check_band(spec: Spec, parts: dict[str, ScenePart], metrics: dict | None = None) -> list[tuple[str, str]]:
+    """[(problem, where)] for ``spec.band`` on the scene meshes: one closed loop; round a wrist of the modelled size
+    it neither cuts in (> 0.8 mm) nor stands off (> BAND_STANDOFF_MM in any of 36 directions); the sensor window
+    faces into the loop."""
+    metrics = {} if metrics is None else metrics
+    b = spec.band
+    band = parts.get(b.band_part) if b else None
+    if band is None:
+        return [(f"band part {b.band_part if b else '?'} has no mesh", "band")]
+    out = []
+    body = max(band.mesh.split(only_watertight=False), key=lambda mm: len(mm.faces))
+    genus = (2 - body.euler_number) / 2 if body.is_watertight else None
+    metrics["band_genus"] = genus
+    if genus is None or genus < 1:
+        out.append((f"the band {b.band_part} is not one closed loop (genus {genus}); model it closed round a "
+                    f"{b.wrist_mm:.0f} mm wrist, its free end hooked onto the frame", b.band_part))
+    fit = band_wrist(spec, parts)
+    if fit is None:
+        return out
+    centre, axis, r, n_s = fit
+    width = float(np.ptp((body.vertices - centre) @ axis))
+    wrist = trimesh.creation.cylinder(radius=r, height=max(width, 10.0) * 1.2, sections=96)
+    wrist.apply_transform(trimesh.geometry.align_vectors([0, 0, 1], axis))
+    wrist.apply_translation(centre)
+    worn = [p for p in [b.band_part, b.holder, *b.module_parts] if p and p in parts and parts[p].mesh is not None]
+    mgr = trimesh.collision.CollisionManager()
+    mgr.add_object("wrist", wrist)
+    for pid in worn:
+        hit, data = mgr.in_collision_single(parts[pid].mesh, return_data=True)
+        depth = max((float(c.depth) for c in data), default=0.0) if hit else 0.0
+        if depth > 0.8:
+            out.append((f"{pid} cuts {depth:.1f} mm into a {b.wrist_mm:.0f} mm wrist", pid))
+    meshes = trimesh.util.concatenate([parts[p].mesh for p in worn])
+    w = np.cross(axis, n_s)
+    gaps = []
+    for a in np.linspace(0, 2 * np.pi, 36, endpoint=False):
+        d = math.cos(a) * n_s + math.sin(a) * w
+        loc, _, _ = meshes.ray.intersects_location([centre], [d], multiple_hits=False)
+        gaps.append(float(np.linalg.norm(loc[0] - centre)) - r if len(loc) else float("inf"))
+    worst = max(gaps)
+    metrics["band_standoff_mm"] = None if worst == float("inf") else round(worst, 1)
+    if worst > BAND_STANDOFF_MM:
+        miss = sum(1 for g in gaps if g > BAND_STANDOFF_MM)
+        out.append((f"round a {b.wrist_mm:.0f} mm wrist the band leaves {miss} of 36 directions open or more than "
+                    f"{BAND_STANDOFF_MM:.0f} mm off the skin; it must wrap all the way round and close", b.band_part))
+    if b.sensor_feature:
+        skin = centre - n_s * (r + WRIST_GAP_MM)
+        if float(n_s @ (body.centroid - skin)) < 0:
+            out.append((f"the sensor window {b.sensor_feature} faces away from the wrist (out of the band's loop)",
+                        b.sensor_feature))
+    return out

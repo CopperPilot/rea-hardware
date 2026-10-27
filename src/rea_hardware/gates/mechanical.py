@@ -8,7 +8,7 @@ import numpy as np
 import trimesh
 
 from .. import mech
-from . import Context, GateResult, gate
+from . import Context, GateResult, NotApplicable, gate
 
 
 def _scene(ctx: Context, res: GateResult, require_pcba: bool):
@@ -588,6 +588,36 @@ def mating_gate(ctx: Context, res: GateResult) -> None:
             elif pilot_blocked:
                 res.warn(f"{where}: the boss under it is solid on the hole's axis (no pilot hole for the screw)")
     res.metrics["checked"] = checked
+
+
+@gate("integration.band", "integration",
+      "A wrist band closes round the wrist, its sensor faces the wrist, and a slide-on charger meets its contacts")
+def band_gate(ctx: Context, res: GateResult) -> None:
+    """Owner feedback on smart band i6 (no loop, no frame, invented port). Geometry, on the real meshes: the band
+    is one closed loop; round a wrist of the modelled size it neither cuts in nor stands off; the sensor window
+    faces into the loop; the charger touches the puck's charging contacts."""
+    spec = ctx.spec()
+    b = spec.band
+    if b is None:
+        raise NotApplicable("not a wrist band")
+    parts, _ = mech.load_scene(ctx.workspace, spec, ctx.build)
+    band = parts.get(b.band_part)
+    if band is None:
+        res.error(f"band part {b.band_part} has no mesh")
+        return
+    for msg, where in mech.check_band(spec, parts, res.metrics):
+        res.error(msg, where)
+    if b.charger and b.charger_contacts:
+        charger = parts.get(b.charger)
+        pads = mech.component_mesh(ctx.workspace, spec, "pcba", b.charger_contacts, ctx.build)
+        if charger is None or pads is None:
+            res.error(f"charger {b.charger} or contacts {b.charger_contacts} has no mesh", b.charger)
+        else:
+            d = float(mech._manager("c", charger.mesh).min_distance_single(pads))
+            res.metrics["charger_contact_gap_mm"] = round(d, 2)
+            if d > 0.5:
+                res.error(f"the slid-on charger {b.charger} stops {d:.1f} mm from the charging contacts "
+                          f"{b.charger_contacts}; its pins must touch them", b.charger)
 
 
 # Radio parts with an antenna on the part itself (module PCB antenna or a chip antenna). "U"/"IPEX" variants use an

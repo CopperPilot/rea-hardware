@@ -355,6 +355,9 @@ def test_invented_visible_features_and_sideways_ports_are_rejected(tmp_path):
     assert "runs through the PCB's plane" in mech.port_against_board(Spec.model_validate(spec), Spec.model_validate(spec).fidelity.must_match[-1])
     usb.update(view="rear", size_mm=[9, 3.5])
     s2 = Spec.model_validate(spec)
+    assert "F9" in " ".join(semantic_problems(s2))  # an invented port is invented on the rear too (smart band i6)
+    usb.update(source="research")
+    s2 = Spec.model_validate(spec)
     assert "source: default" not in " ".join(semantic_problems(s2))
     assert mech.port_against_board(s2, s2.fidelity.must_match[-1]) is None
 
@@ -718,3 +721,48 @@ def test_cables_are_drawn_at_physical_size():
     for m in wires:
         ring = m.vertices[:10]  # the first ring of the swept tube
         assert 0.4 < float(np.linalg.norm(ring - ring.mean(0), axis=1).mean()) < 0.7  # ~1 mm wire, not a 3 mm tube
+
+
+def _band_scene(kind: str, wrist_mm: float = 165.0):
+    """A band round a wrist along X: a closed ring (pass), an open C (fail), or a flat strap (fail)."""
+    from rea_hardware.mech import ScenePart
+    from rea_hardware.spec import Band
+
+    r = wrist_mm / (2 * math.pi)
+    ring = trimesh.creation.annulus(r_min=r + 0.3, r_max=r + 2.3, height=24)
+    ring.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [0, 1, 0]))  # axis along X
+    if kind == "open":
+        cut = trimesh.creation.box([30, 2 * r + 10, r + 10])
+        cut.apply_translation([0, 0, -(r + 5) / 2 - r / 2])
+        ring = ring.difference(cut)
+    if kind == "flat":
+        ring = trimesh.creation.box([24, 40, 2])
+    spec = SimpleNamespace(band=Band(band_part="band", wrist_mm=wrist_mm), fidelity=SimpleNamespace(must_match=[]))
+    return spec, {"band": ScenePart("band", "enclosure", ring, role="strap")}
+
+
+def test_a_band_must_close_round_the_wrist():
+    spec, parts = _band_scene("ring")
+    assert mech.check_band(spec, parts) == []
+    spec, parts = _band_scene("flat")
+    assert any("not one closed loop" in p for p, _ in mech.check_band(spec, parts))
+    spec, parts = _band_scene("open")
+    probs = " ".join(p for p, _ in mech.check_band(spec, parts))
+    assert "not one closed loop" in probs and "wrap all the way round" in probs
+
+
+def test_band_contract_puck_first_frame_slides_charger_last():
+    from rea_hardware.spec import _band_problems
+
+    def spec_with(order, direction=(1, 0, 0), slide=(1, 0, 0)):
+        steps = [SimpleNamespace(part=p, direction=list(direction) if p == "frame" else None) for p in order]
+        b = SimpleNamespace(band_part="band", holder="frame", charger="charger", module_parts=["shell", "pcba"],
+                            sensor_feature="", wrist_mm=165.0, adjust_mm=[140.0, 200.0], slide_direction=list(slide))
+        return SimpleNamespace(band=b, assembly=steps, fidelity=SimpleNamespace(must_match=[]),
+                               part_ids=lambda: {"band", "frame", "charger", "shell", "pcba"})
+
+    assert _band_problems(spec_with(["shell", "pcba", "frame", "band", "charger"])) == []
+    assert any("before the puck" in p for p in _band_problems(spec_with(["frame", "shell", "pcba", "band", "charger"])))
+    assert any("last" in p for p in _band_problems(spec_with(["shell", "pcba", "frame", "charger", "band"])))
+    assert any("slide over the puck" in p for p in _band_problems(
+        spec_with(["shell", "pcba", "frame", "band", "charger"], direction=(0, 0, 1))))

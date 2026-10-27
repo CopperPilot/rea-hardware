@@ -1285,3 +1285,48 @@ desktop i12 (computer ports facing up) do not meet v40. Watch i9 still passes (m
   - each wire is a continuous swept tube (smooth shading, no ribs).
 - The watch i9 showcase video was re-rendered with v41 (bottom-side parts land from below). Laptop i8 and desktop
   i14 (v40, ~40 min in) were stopped; laptop i9 and desktop i15 start fresh on v41.
+
+## 2026-10-27 - v42: the smart band is a puck, a clasp frame and a loop band (owner feedback on band i6)
+
+**Owner:** the render does not look like the reference and is too wide. It is a WHOOP. Use its dimensions, and
+learn from a how-to video how the band is worn. The build should go puck first, then the band round it, with tests.
+
+**Studied:** the owner's video (53.5 s), downloaded and transcribed with whisper-ctranslate2, plus one frame per
+second.
+- The puck slides out of a rigid clasp frame on the band.
+- The band is a woven loop. "Pull up on this top strap and it unbuckles itself", "slide the band on... sensors
+  facing your wrist", "reattach this loop by lifting it up... it attaches itself".
+- A charger slides onto the puck while it is worn.
+
+**Dimensions** (third-party spec sites; no WHOOP-published sheet found): 5.0 = 34.7 x 24 x 10.6 mm;
+4.0 = 35.97 x 25 x 10.1 mm. The reference photo is the 5th generation (mark on the clasp below the sensor).
+
+**Root cause (i6):**
+1. The prompt gave no identity or size. Scope used the 4th-gen 25 mm width plus an assumed frame and woven cap,
+   making a 28 x 36 x 11.4 mm envelope (too wide).
+2. The band was one `strap` part (a 35%-opaque leaf). There was no loop, no frame for the puck, no hook, and the
+   build ran case first.
+3. A USB-C and a pairing button were invented (source: default). The rear/bottom exemption let the port through.
+4. No gate knew what a band is (the strap gates are for a watch's lugs).
+
+**v42 (owner choices: 5th gen; contacts plus a slide-on charger, modelled; wrists 140-200 mm, video at 165 mm):**
+- New prompt: reference identity and size, puck/frame/band, hook closure, contacts plus charger, and order. The
+  brand is already denylisted for outputs.
+- Spec `band:` section: band_part, holder, module_parts, slide_direction, closure, wrist_mm, adjust_mm,
+  sensor_feature, charger, charger_contacts. Semantic checks:
+  - the puck is assembled first, then the frame, then the band, with the charger last;
+  - the frame slides along `slide_direction`.
+- Invented ports, buttons and switches are rejected on any face (only LEDs keep the rear/bottom exemption).
+- New gate `integration.band` (`mech.check_band`), on the meshes:
+  - the band is one closed loop (genus 1);
+  - a wrist cylinder of `wrist_mm` under the sensor window: nothing cuts in more than 0.8 mm, and the band comes
+    within 8 mm of it in all 36 directions;
+  - the sensor faces into the loop;
+  - the slid-on charger touches the puck's contacts.
+
+  Band i6 fails it: the wrist runs through the puck, 21 of 36 directions are open, and the sensor faces away.
+- Video: the band is opaque, and its chapter shows a wrist and the band wrapping round it from the frame, then
+  closing. The wrist is hidden after assembly.
+- Tests: ring passes; open C and flat strap fail; contract order and slide direction; the invented port on the
+  rear now fails.
+- Smart band i7 starts on v42.

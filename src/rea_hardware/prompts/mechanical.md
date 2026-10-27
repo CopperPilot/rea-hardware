@@ -56,6 +56,12 @@ Requirements:
   with their connector bars, buckle and keeper loop - not a closed ring. Each lug has a channel that captures the
   band's connector bar (a slot with an undercut, open only along the slide axis): `mech.assembly` nudges the band
   1 mm across the slide axis and it must hit the case every way, or it is not held.
+- A loop band (`band:` in the spec): build the puck as its own closed body, the clasp frame as a rigid frame
+  with rails it slides along (`slide_direction`), and the band as one closed `cad.loop` round a `band.wrist_mm`
+  wrist (circumference -> radius = C / 2 pi, plus a few mm for the knit), passing through the frame and under the
+  wrist. Give it a woven texture (`grooves`) and its real colour, opaque. `integration.band` puts a wrist cylinder
+  under the sensor window: the band and puck must not cut into it, and the band must come within 8 mm of it all
+  the way round. The charger is a separate part whose pins land on the puck's contacts.
 - Orientation sanity: the front of the product faces +Z. A wrist strap wraps *behind* the body (towards -Z)
   around the wrist, joining the body's two ends along its long axis; it must not cover any port or opening.
 

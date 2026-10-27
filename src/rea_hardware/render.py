@@ -196,7 +196,8 @@ class Stage:
                 continue
             color = _hex(p.color) if p.color.startswith("#") else (0.3, 0.3, 0.32)
             # Straps are drawn translucent so the body (and a wearable's sensor face) stays visible.
-            opacity = 0.55 if p.role == "window" else (0.35 if p.role == "strap" else 1.0)
+            worn_band = self.spec.band is not None and pid == self.spec.band.band_part
+            opacity = 0.55 if p.role == "window" else (0.35 if p.role == "strap" and not worn_band else 1.0)
             self.actors[pid] = [self._add(p.mesh, color, opacity)]
             if p.decor is not None:  # legends etc. move and pose with their part
                 self.actors[pid].append(self._add(p.decor, _hex(p.decor_color)))
@@ -575,6 +576,49 @@ def _board_list(workspace: Path, spec: Spec) -> list[tuple[str, object, np.ndarr
     return out
 
 
+SKIN_COLOR = "#d7a98c"
+
+
+def _wrap_band(st, spec, part, writer, fps: int, title) -> bool:
+    """The band chapter of a wrist band: a wrist appears under the puck and the band wraps round it from the frame
+    (both ways) until it closes, as it is worn (owner reference video). False if no wrist fit is possible."""
+    fit = mech.band_wrist(spec, st.parts)
+    if fit is None:
+        return False
+    centre, axis, r, n_s = fit
+    mesh = part.mesh
+    width = float(np.ptp((mesh.vertices - centre) @ axis))
+    wrist = trimesh.creation.cylinder(radius=r - 0.2, height=max(width, 10.0) * 3.0, sections=96)
+    wrist.apply_transform(trimesh.geometry.align_vectors([0, 0, 1], axis))
+    wrist.apply_translation(centre)
+    st.wrist_actor = st._add(wrist, _hex(SKIN_COLOR), opacity=0.35)
+    w = np.cross(axis, n_s)
+    v = mesh.triangles_center - centre
+    ang = np.abs(np.arctan2(v @ w, v @ -n_s))  # 0 under the puck, pi on the far side of the wrist
+    lo, hi = wrist.bounds
+    lo, hi = np.minimum(lo, mesh.bounds[0]), np.maximum(hi, mesh.bounds[1])
+    title(f"band - wraps round a {spec.band.wrist_mm:.0f} mm wrist and hooks itself back onto the frame")
+    for a in st.actors.get(part.id, []):
+        a.SetVisibility(False)
+    tmp = None
+    n = int(1.8 * fps)
+    for k in range(n + 1):
+        t = _ease(k / max(n, 1))
+        mask = ang <= np.pi * t + 1e-6
+        if tmp is not None:
+            st.plotter.remove_actor(tmp)
+            tmp = None
+        if mask.any():
+            sub = mesh.submesh([np.nonzero(mask)[0]], append=True)
+            tmp = st._add(sub, _hex(part.color))
+        st.frame(lo, hi, 35.0, 20.0, margin=1.4)
+        writer.append_data(st.snap())
+    if tmp is not None:
+        st.plotter.remove_actor(tmp)
+    st.place(part.id, (0.0, 0.0, 0.0), True)
+    return True
+
+
 def _board_camera(st, lo, hi, face: np.ndarray, sweep: float) -> None:
     """Look at a board from the face being populated, ~35 deg off its normal, slowly swinging round."""
     lo, hi = np.asarray(lo, float), np.asarray(hi, float)
@@ -667,6 +711,11 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                 lo, hi = part.mesh.bounds
             else:
                 lo, hi = st.center - st.radius, st.center + st.radius
+            if spec.band is not None and step.part == spec.band.band_part and part is not None:
+                if _wrap_band(st, spec, part, writer, fps, title):
+                    installed.append(step.part)
+                    frames(int(hold_s * fps))
+                    continue
             if part is not None and part.role == "strap":
                 # A band slides into its lugs: frame where band and body meet (the lug), not the whole band loop.
                 body = [p.mesh.bounds for p in st.parts.values() if p.kind == "enclosure" and p.role == "shell"]
@@ -719,6 +768,8 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                     st.cable(c.id, 0.0)
 
         # ---- 3. finished product (hinged products open into their use pose first)
+        if getattr(st, "wrist_actor", None) is not None:  # the wrist was for the band chapter only
+            st.wrist_actor.SetVisibility(False)
         title("assembled - every part collision-checked seated and along its insertion path")
         # Press test: every button pushes its real travel onto its switch, every crown turns on its shaft.
         for a, body, tgt, inward in _actuator_views(st, workspace, spec):

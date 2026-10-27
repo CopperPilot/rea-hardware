@@ -152,6 +152,20 @@ reaches. A laptop or a handheld is ONE product (with
    slide sideways into their lug channels, so the strap's assembly step moves along the channel axis (e.g.
    `direction: [1, 0, 0]` for lugs on the top and bottom edges), never in through the front or back; the
    `mech.assembly` gate rejects a strap that does.
+8a2. **Loop bands with a module (puck)** (a screenless fitness band and the like): fill `band:` (the
+   `integration.band` gate checks it on the meshes):
+   - `module_parts`: the puck (its shells, `pcba`, battery), assembled first;
+   - `holder`: the clasp frame the puck slides into; its assembly step moves along `slide_direction` (along the
+     band's length);
+   - `band_part`: the band, modelled as one closed loop round a `wrist_mm` (default 165 mm) wrist with
+     `rea_hardware.cad.loop`, passing through the frame and closing under the wrist; `closure` is how the free
+     end reattaches (`hook` for a self-closing knit band); `adjust_mm` is the wrist range it closes on;
+   - `sensor_feature`: the window that faces the wrist;
+   - `charger` and `charger_contacts`: a slide-on charger (a purchased part, assembled last) and the pcba refdes
+     of the contacts it mates with.
+
+   Order: puck, then frame, then band, then charger. No ports or buttons the reference does not have (charging
+   contacts and IMU taps instead).
 8b. **Hinged products** (laptop lid, flip cover, folding stand, clamshell): model every part CLOSED (the
    envelope, collision and opening gates check that pose) and declare each moving group in `articulations`
    (`parts` that move together, `pivot_mm` on the hinge axis and `axis` in the world frame, `open_deg` of the
