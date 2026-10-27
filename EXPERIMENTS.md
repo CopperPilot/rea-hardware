@@ -1174,3 +1174,19 @@ needs `rea-hw ref cm5 <dir>` first to write the lock.
   count (that review now counts ~4.4 MB). It reaches rea when ~/Projects/copper-pilot-cli is pulled. Per the owner,
   that happens after the running builds finish (desktop i13). Then rea's handshake lock and settle delay come out,
   and the laptop i7 main board is re-reviewed. The 3600 s reviewer timeout stays (that review takes about 43 min).
+
+### desktop i13 (v38): first CM5 board with zero P0s on a completed review
+
+- Computer main board: first review **2 P0** (the best first review of any CM5 board: i8 7, i9 6, i10 6, i12 4),
+  then **0 P0**. front_io: 1 -> 1 -> **0**. Keyboard PASS 9/10 and mouse PASS 9/10, both on clean reviews.
+- The two first-review P0s were new kinds: the CM5_3V3 budget (1.5 A planned against the PMIC's 600 mA) and an
+  undersized backlight boost. None of the earlier repeat classes came back (boot path, pin mapping, DSI pinout,
+  USB-C Rp/Rd, backlight path).
+- Judge on the computer: **6/10**. Two problems:
+  - a flat brightness wheel mounted edge-on to its encoder's shaft;
+  - an SD slot that looks onto the socket's top while the card mouth faces sideways behind the wall.
+
+  The actuator gate missed the first: it checked the declared axis, the coaxial offset and a free spin, but not the
+  shape. **v39:** a rotating case part must be rotationally symmetric about the axis it turns on (principal
+  inertia axis within ~25 degrees; non-symmetric parts are skipped). The mechanical agent had already fixed the
+  wheel in the judge revise round (shape alignment 1.0). Card-slot mouth direction is not gated yet.

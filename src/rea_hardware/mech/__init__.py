@@ -598,6 +598,24 @@ class ActuatorResult:
     metrics: dict
 
 
+def symmetry_axis(mesh: trimesh.Trimesh, tol: float = 0.15) -> np.ndarray | None:
+    """Unit axis a roughly rotationally symmetric body (wheel, knob, crown) is round about, or None if it is not
+    symmetric: two principal moments within ``tol`` of each other, the third one distinct."""
+    try:
+        comps = np.asarray(mesh.principal_inertia_components, float)
+        vecs = np.asarray(mesh.principal_inertia_vectors, float)
+    except Exception:  # noqa: BLE001 - open or degenerate mesh: no opinion
+        return None
+    if comps.shape != (3,) or not np.all(np.isfinite(comps)) or comps.max() <= 0:
+        return None
+    for i in range(3):
+        a, b = [comps[j] for j in range(3) if j != i]
+        if abs(a - b) <= tol * max(a, b) and abs(comps[i] - (a + b) / 2) > tol * max(a, b):
+            v = vecs[i]
+            return v / (np.linalg.norm(v) or 1)
+    return None
+
+
 def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act, build: Path,
                    target_mesh: trimesh.Trimesh | None = None) -> ActuatorResult:
     """Does the case part physically work its electrical part? Push/slide: aligned with the element's axis, a gap
@@ -661,6 +679,14 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
         if cos < 0.96:
             probs.append(f"the {feat.name} turns about {np.round(inward, 2).tolist()} but the {act.target.ref or act.target.part} "
                          f"shaft axis is {np.round(axis, 2).tolist()}")
+        # The part itself must be round about the axis it turns on: a disc mounted edge-on to its encoder shaft
+        # spins free in a sweep and passes everything else (desktop i13's brightness wheel; the judge caught it).
+        sym = symmetry_axis(body)
+        if sym is not None:
+            m["shape_alignment"] = round(abs(float(sym @ inward)), 3)
+            if abs(float(sym @ inward)) < 0.9:
+                probs.append(f"the {feat.name} is round about {np.round(sym, 2).tolist()}, not about the axis it turns "
+                             f"on {np.round(inward, 2).tolist()}: mount the wheel on the shaft, facing along it")
         c = target_mesh.centroid - origin
         off = float(np.linalg.norm(c - (c @ inward) * inward))
         m["coaxial_offset_mm"] = round(off, 2)

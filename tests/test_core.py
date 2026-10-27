@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
@@ -643,3 +644,12 @@ def test_reference_library_holds_only_installed_symbols(tmp_path):
     assert any("CH224K" in m for m in refs.library_problems(tmp_path))
     (tmp_path / "rea_refs.kicad_sym").write_text(f"(kicad_symbol_lib\\n  {sym.replace('A', 'B')}\\n)\\n")
     assert any("edited" in m for m in refs.library_problems(tmp_path))
+
+
+def test_a_wheel_must_be_round_about_the_axis_it_turns_on():
+    disc = trimesh.creation.cylinder(radius=8, height=3)  # round about Z
+    assert abs(float(mech.symmetry_axis(disc) @ [0, 0, 1])) > 0.99
+    edge_on = disc.copy()
+    edge_on.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0]))
+    assert abs(float(mech.symmetry_axis(edge_on) @ [0, 0, 1])) < 0.1  # now round about Y
+    assert mech.symmetry_axis(trimesh.creation.box([10, 6, 2])) is None
