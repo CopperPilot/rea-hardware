@@ -762,8 +762,8 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
 
 
 # ----------------------------------------------------------------------------------------- actuator facing side
-ACTUATOR_FACE_DEPTH_MM = 0.3  # the slice of the switch nearest its button
-ACTUATOR_FACE_MAX = 0.55  # that slice's outline / the switch's whole outline: a plunger, stem or shaft is small
+ACTUATOR_FACE_DEPTH_MM = 0.1  # the outermost slice of the switch towards its button (its tip)
+ACTUATOR_FACE_MAX = 0.6  # that slice's outline / the switch's whole outline: a plunger, stem or shaft tip is small
 
 
 def _outline_area(pts2: np.ndarray) -> float:
@@ -776,9 +776,10 @@ def _outline_area(pts2: np.ndarray) -> float:
 
 
 def facing_ratio(mesh: trimesh.Trimesh, toward: np.ndarray, depth: float = ACTUATOR_FACE_DEPTH_MM) -> float:
-    """How much of a switch's side facing ``toward`` stands outermost: the outline of the slice within ``depth`` of
-    its outer face, over the outline of the whole part (both seen along ``toward``). A plunger, stem or shaft
-    facing that way is ~0.05-0.4; a flat side wall ~0.7-1.0. Calibrated on 14 controls (watch i8-i10, desktop i15)."""
+    """How much of a switch's side facing ``toward`` is its outermost tip: the outline of the slice within ``depth``
+    of its outer face, over the outline of the whole part (both seen along ``toward``). Calibrated on 72 controls
+    plus watch i10 before and after its fix: plungers, stems and shafts (rounded or narrow tips) 0.05-0.48; flat side
+    walls 0.67-1.0. A 0.3 mm slice could not tell a wide side-switch bar (0.70) from a stepped wall (0.68-0.71)."""
     d = np.asarray(toward, float)
     d = d / (np.linalg.norm(d) or 1)
     a = np.cross(d, [0.0, 0, 1])

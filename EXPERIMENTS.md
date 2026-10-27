@@ -1518,3 +1518,28 @@ earlier or cap. Results so far:
 - boot cap on the side of a top-pushed switch;
 - two-piece brightness wheel;
 - USB-C blocker hand-off ended by one errored turn.
+
+## 2026-10-27 - v47: the actuator-facing check reads the switch's tip (0.1 mm), not a 0.3 mm slice
+
+**What went wrong.** After its second judge round, watch i10 put real side-actuated switches in, each with a wide
+rounded actuator bar facing its button. The v46 check failed them: 0.70 of the outline, against a 0.55 limit.
+
+**Why.** A 0.3 mm slice cannot tell a wide actuator bar (0.70) from the stepped side walls of the original wrong
+switches (0.67-0.71).
+
+**v47 check.** The outermost 0.1 mm (the tip) separates them:
+
+| Controls | Tip ratio |
+|---|---|
+| Rounded or narrow actuator tips | 0.05-0.48 |
+| Flat walls | 0.67-1.0 |
+
+The threshold is 0.6. Calibrated on the earlier set plus watch i10's pre-revision geometry, taken from the run's
+git history:
+- **Fails:** pre-revision crown and both buttons; desktop i15 boot cap; watch i9 placeholder encoder.
+- **Passes:** post-revision watch, 59 keyboard switches, mouse, watch i8 and i9 buttons.
+
+The desktop i15 wheel now passes this check, but the orphan-piece rule still fails it.
+
+**Runs.** Laptop i10 and desktop i16 had started 20 min earlier on the frozen v46. They were stopped in scope and
+restarted as laptop i11 and desktop i17 on v47.
