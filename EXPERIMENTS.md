@@ -1626,3 +1626,19 @@ so no one-board product could finish PASS.
 **Resumed on v50** (log `runs/smart-band-i7-resume.log`). Neither stage resume-skipped. The v42 band never faced
 the v43-v50 gates (real LCSC parts, antenna, key dims, actuator facing, retention), so both stages are reworking
 against them, now with turn caps and keep-best.
+
+## 2026-10-27 - Where the time goes: 93% is model reasoning, not tools
+
+**Measurement.** Every ACP session log so far: 325 sessions, 378 h of wall time. Only 26 h (7%) was spent inside
+tool calls (KiCad, gates, scripts). The other 93% was the hosted model thinking and writing.
+
+**Example.** One laptop i11 main-board fix session ran 122 min with 9 min in tools.
+
+**Effort setting.** Every session ran at effort `intelligence`; `balanced` has never been tried. Turn caps only
+bound the damage. The lever on speed is reasoning time per turn.
+
+**A/B on v50, same prompt, started together:**
+- watch i11, `--effort intelligence`;
+- watch i12, `--effort balanced`.
+
+**Compare:** wall clock per stage, gate verdicts, review P0/P1, judge score, and v47+ gate results.
