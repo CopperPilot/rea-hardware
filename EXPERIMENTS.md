@@ -1398,3 +1398,23 @@ Desktop i15's computer main board went from 2 to 3 review P0s. Two of them are d
   review fix turns were capped at 45 min, but gate-fix turns had only the 30-min idle watchdog. Now: first design
   turn 90 min, gate-fix turns 45 min, and every other turn a 90-min default in the ACP client. A turn that hits
   its cap counts as an error, so the loop continues in a fresh session with the work on disk.
+
+### v45: keep the best reviewed design per board
+
+Fix rounds sometimes made a board worse, and the pipeline kept the worse one. Two cases: laptop i9 `usb_left` went
+from 0 P0 to 2 P0, and a desktop i15 peripheral went from 1 P0 to 2 P0 in the judge re-review.
+
+**What v45 does:**
+- After each review of a board, the pipeline scores it as (P0 + ungrounded P0, P1).
+- When a review beats every earlier one, the board's design files are snapshotted to `build/rea/best-<board>/`:
+  KiCad files, project libraries, lib tables and 3D models.
+- When the review loop ends with a worse score, or with an errored review, that snapshot is restored. The pipeline
+  also:
+  - rewrites `review-<board>.json` with the best summary, its digest refreshed and marked `restored_best`;
+  - logs a `restored_best` event;
+  - commits the result.
+
+**Scope:** this runs only in the electrical stage, before integration, so a restore cannot break the fit between
+board and case.
+
+**Test:** `test_review_keeps_best_design`.
