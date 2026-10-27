@@ -606,6 +606,7 @@ class ActuatorResult:
     ok: bool
     problems: list[str]
     metrics: dict
+    body_index: int | None = None  # which body of the case part works the target
 
 
 def symmetry_axis(mesh: trimesh.Trimesh, tol: float = 0.15) -> np.ndarray | None:
@@ -647,6 +648,8 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
     # The moving body is the case part's body nearest the target (one STL may hold several buttons); it moves
     # inward through the face the feature is on. Feature coordinates are not trusted for position.
     body = _nearest_body(case, target_mesh.centroid)
+    bodies = case.bodies or [case.mesh]
+    body_index = next((i for i, b in enumerate(bodies) if b is body), None)
     origin = body.centroid
     if feat.view in VIEW_AXES:
         _, inward = feature_ray(spec, feat, 0.0)
@@ -755,7 +758,7 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
         if dist > 1e-6 and abs(float(axis @ (d / dist))) < 0.9:
             probs.append(f"{act.target.ref or act.target.part} looks along {np.round(axis, 2).tolist()} but the "
                          f"{feat.name} is off that axis")
-    return ActuatorResult(act.id, not probs, probs, m)
+    return ActuatorResult(act.id, not probs, probs, m, body_index)
 
 
 # ----------------------------------------------------------------------------------------- actuator facing side

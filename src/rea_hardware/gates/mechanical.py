@@ -378,12 +378,25 @@ def actuators_gate(ctx: Context, res: GateResult) -> None:
         return
     parts = _scene(ctx, res, require_pcba=False)
     report = []
+    used: dict[str, set[int]] = {}
     for a in spec.actuators:
         r = mech.check_actuator(ctx.workspace, spec, parts, a, ctx.build)
         report.append(r.__dict__)
         res.metrics[a.id] = r.metrics
         for p in r.problems:
             res.error(f"actuator {a.id} ({a.kind}): {p}", a.id)
+        if r.body_index is not None:
+            used.setdefault(a.case_part, set()).add(r.body_index)
+    # Every separate piece of a control part must be the piece that works some switch. Desktop i15's brightness
+    # wheel was two cylinders 48 mm apart: the hidden one sat on the trimmer (and passed), the one at the opening
+    # turned nothing.
+    for pid, idx in used.items():
+        bodies = parts[pid].bodies or [parts[pid].mesh]
+        for i, b in enumerate(bodies):
+            if i not in idx and len(b.faces) >= 4:
+                res.error(f"{pid}: a separate piece at {np.round(b.centroid, 1).tolist()} ({b.volume:.0f} mm^3) is not "
+                          "connected to the piece that works its switch, so it moves nothing: make the control one "
+                          "solid from the opening to the switch (or put that piece in its own part)", pid)
     (ctx.build / "actuators.json").write_text(json.dumps(report, indent=1, default=float))
     res.evidence.append(str((ctx.build / "actuators.json").relative_to(ctx.workspace)))
 

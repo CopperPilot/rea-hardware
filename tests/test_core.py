@@ -971,3 +971,21 @@ def test_button_must_meet_its_switch_on_the_plunger_side():
     cube = trimesh.creation.box(extents=[3, 3, 3])  # a placeholder model: nothing to press anywhere
     assert mech.is_featureless(cube) and not mech.is_featureless(sw)
     assert any("placeholder" in p for p in check(2.6, cube).problems)
+
+
+def test_actuator_reports_which_piece_works_the_switch():
+    """Desktop i15's wheel was two pieces 48 mm apart; the gate flags the piece no switch is worked by."""
+    from types import SimpleNamespace as N
+
+    near = trimesh.creation.cylinder(radius=3, height=2)
+    far = trimesh.creation.cylinder(radius=3, height=2)
+    far.apply_translation([0, 0, 48])
+    case = mech.ScenePart("wheel", "enclosure", trimesh.util.concatenate([far, near]), "button")
+    case.bodies = [far, near]
+    shaft = trimesh.creation.cylinder(radius=1, height=3)
+    shaft.apply_translation([0, 0, -2.5])
+    spec = N(fidelity=N(must_match=[N(id="F1", name="wheel", view="any", center_mm=None)]))
+    act = N(id="A1", feature="F1", case_part="wheel", target=N(part="pot", ref=""), kind="magnetic",
+            element_axis=[0, 0, 1], travel_mm=0.2, range_mm=10)
+    r = mech.check_actuator(Path("."), spec, {"wheel": case}, act, Path("."), target_mesh=shaft)
+    assert r.body_index == 1  # the near piece; piece 0 (at the opening) works nothing

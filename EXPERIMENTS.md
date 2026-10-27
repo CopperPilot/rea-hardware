@@ -1477,3 +1477,21 @@ gates already passed, so the hand-off ended with nothing done. Integration ended
 - Each turn is given the failing integration gates and judged by them.
 - A fresh session is used after the first attempt.
 - After each board fix, there is one case-agent pass.
+
+### v46 (cont.): a control is one piece
+
+**Desktop i15 computer judge:** 3/10. The brightness wheel part was two disconnected cylinders 48 mm apart:
+- one at the front opening, which turns nothing;
+- one hidden on the trimmer, which the actuator check measured and passed.
+
+**New rule in `integration.actuators`:** every separate piece of a control part must be the piece nearest some
+switch.
+
+**Calibration:**
+- 19 control parts, including the 58-cap keyboard part, pass.
+- The only orphan found is this wheel's front piece.
+
+**Full gate on copies of four builds:**
+- **Fails:** desktop (boot cap, wheel model, orphan piece), watch i10 (crown, two buttons), watch i9 (placeholder
+  encoder).
+- **Passes:** keyboard.
