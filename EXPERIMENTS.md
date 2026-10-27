@@ -1598,3 +1598,19 @@ so no one-board product could finish PASS.
 **Fix:** it now passes as not applicable.
 
 **Test:** `test_cable_pinout_is_not_applicable_without_board_cables`.
+
+### v50: a review finding about a sibling board is not sent to the fix agent
+
+**Laptop i11, main-board review:** 5 P0, plus "audio_board and sensor_board are missing from the design files".
+- **What the filter did:** the sibling filter correctly marked that finding ungrounded.
+- **What still went wrong:**
+  - it still counted in `ungrounded_p0`, which keeps review rounds going;
+  - it went to the fix agent as an "unverified" P0, which invites it to put the daughter boards' parts on the main
+    board.
+
+**v50:**
+- Sibling findings are tagged `sibling`.
+- They are left out of `ungrounded_p0` and `open_items`.
+- They are counted as `sibling_findings`.
+
+**Test:** `test_sibling_board_findings_are_not_sent_to_the_fix_agent`.

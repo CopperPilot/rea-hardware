@@ -1025,3 +1025,13 @@ def test_cable_pinout_is_not_applicable_without_board_cables(tmp_path):
     (tmp_path / "rea").mkdir()
     (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(d))
     assert run_gate(Context(tmp_path), "board.cable_pinout").status == "PASS"
+
+
+def test_sibling_board_findings_are_not_sent_to_the_fix_agent():
+    from rea_hardware.review import open_items
+
+    summary = {"findings": [
+        {"severity": "P0", "title": "audio_board is missing", "grounded": False, "sibling": "audio_board"},
+        {"severity": "P0", "title": "real fault", "grounded": True},
+        {"severity": "P0", "title": "unverified fault", "grounded": False}]}
+    assert [f["title"] for f in open_items(summary)] == ["real fault", "unverified fault"]

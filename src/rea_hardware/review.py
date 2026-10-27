@@ -205,22 +205,26 @@ def summarize(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHE
                 if row["grounded"] and other:
                     # each board is reviewed alone: "the front sub-board is missing" is not a finding about this board
                     row["grounded"] = False
+                    row["sibling"] = other
                     row["note"] = f"refers to board '{other}', which is a separate project in this workspace"
                 findings.append(row)
         sev = [f["severity"] for f in findings if f["grounded"]]
-        loose = [f["severity"] for f in findings if not f["grounded"]]
+        # A finding about a sibling board is not this board's to fix (laptop i11: "audio_board and sensor_board are
+        # missing" went to the main board's fix agent as an unverified P0 and kept the review rounds going).
+        loose = [f["severity"] for f in findings if not f["grounded"] and not f.get("sibling")]
         verdict = report.get("verdict")
         if sev.count("P0") and verdict != "FAIL":
             verdict = "FAIL"  # blocking findings, whatever copper-pilot's grounding concluded
         summary.update(verdict=verdict, p0=sev.count("P0"), p1=sev.count("P1"), p2=sev.count("P2"),
                        ungrounded_p0=loose.count("P0"), ungrounded_p1=loose.count("P1"),
+                       sibling_findings=sum(1 for f in findings if f.get("sibling")),
                        regrounded=sum(1 for f in findings if f.get("regrounded")),
                        findings=findings, report=str(runs[-1].with_name("REPORT.md").relative_to(workspace)))
     return summary
 
 
 def open_items(summary: dict) -> list[dict]:
-    items = [f for f in summary.get("findings", []) if f["severity"] in ("P0", "P1")]
+    items = [f for f in summary.get("findings", []) if f["severity"] in ("P0", "P1") and not f.get("sibling")]
     items.sort(key=lambda f: (not f.get("grounded", True), f["severity"]))
     return items
 
