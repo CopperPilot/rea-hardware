@@ -1669,3 +1669,13 @@ No false positives:
 **Showcase.** The desktop showcase is corrected: only the keyboard passes everything.
 
 **Test:** `test_mpn_mismatch_catches_a_different_active_part`.
+
+### v52: never reuse a session after a failed nudge turn
+
+**Band i7 resume (v50).** A review-fix batch left the design unchanged, so the pipeline sent its "make the changes
+now" nudge on the same session. That turn ran out its time. The re-check prompt was then sent to the same session
+and hosted CopperPilot rejected it: "A turn is already running".
+
+**v52 fix.**
+- The nudge has the fix-turn cap (`REVIEW_TURN_S`).
+- Any error before the re-check opens a fresh session, as the fix-turn error path already does.

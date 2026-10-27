@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v51"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v52"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
 
@@ -441,8 +441,13 @@ class Pipeline:
                     # The turn did not touch the design: say so plainly and give it one more go.
                     self.rec.event(stage, "design_unchanged", round=k, batch=bi)
                     r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding "
-                                          "below still stands. Make the changes now.\n\n" + ask)
+                                          "below still stands. Make the changes now.\n\n" + ask, timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
+                if r.error:
+                    # the same rule as above: a failed turn may still be running server-side (band i7 resume: the
+                    # re-check prompt hit "A turn is already running" on the nudged session)
+                    self.rec.event(stage, "fresh_session", reason=r.error[:120])
+                    sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}-check")
                 await self.agent_loop(stage, sess, _render("fix", **self.kw(
                     report="Re-check after the design-review fixes.", gate_args="--stage electrical,sourcing")),
                     [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid if multi else None)
