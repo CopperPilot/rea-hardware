@@ -33,6 +33,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
 PIPELINE_VERSION = "v46"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
 
 @dataclass
@@ -489,18 +490,33 @@ class Pipeline:
                 rep = await self.gates(None, only)
                 self.rec.gate_round(stage, rep)
             # PCB-side blockers (a missing cable connector, a part on the wrong edge) go to the electrical agent.
+            # Judged by the integration gates, not the electrical ones: those already pass, so one board turn lost to
+            # a hosted error ended the hand-off with nothing done (desktop i15: four USB-C mouths still facing down).
             blockers = self.ws / "rea" / "blockers.md"
-            if rep["verdict"] != "PASS" and blockers.exists() and blockers.read_text().strip() \
-                    and self.sessions.get("electrical"):
+            for attempt in range(BLOCKER_ROUNDS):
+                if rep["verdict"] == "PASS" or not (blockers.exists() and blockers.read_text().strip()):
+                    break
+                sess = self.sessions.get("electrical") if attempt == 0 else None
+                if sess is None or getattr(sess, "exhausted", False):
+                    sess = await self.session(self.cfg.agent, f"electrical-blockers{attempt}")
+                    self.sessions["electrical"] = sess
                 msg = ("Integration with the enclosure found problems only the PCB can fix:\n\n" + blockers.read_text()
-                       + f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing` passing. "
+                       + "\n\nThe integration gates still failing:\n\n```\n" + _short_report(rep) + "\n```\n\n"
+                       + f"Fix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing` passing. "
                        "Change the part or its footprint placement, never its 3D model's rotation or offset: the model "
-                       "must show where the real part is (`kicad.models` checks it).")
-                await self.agent_loop("electrical", self.sessions["electrical"], msg, [], ["electrical", "sourcing"],
-                                      None, self.cfg.fix_rounds)
+                       "must show where the real part is (`kicad.models` checks it). Then re-check with "
+                       f"`{self.rhw} gates . --only {','.join(only)}`.")
+                self.rec.event(stage, "blockers_to_electrical", attempt=attempt)
+                await self.agent_loop("electrical", sess, msg, [], ["electrical", "sourcing"], None, self.cfg.fix_rounds)
                 blockers.rename(blockers.with_suffix(".done.md"))
                 rep = await self.gates(None, only)
                 self.rec.gate_round(stage, rep)
+                if rep["verdict"] != "PASS":  # the case may need to follow the board's change
+                    msess = await self._mech_session("integration")
+                    r = await msess.prompt(_render("integrate", **self.kw(report=_short_report(rep))))
+                    self.rec.agent_result(stage, r)
+                    rep = await self.gates(None, only)
+                    self.rec.gate_round(stage, rep)
             self.rec.stage(stage)["verdict"] = rep["verdict"]
         _git_commit(self.ws, "rea: electrical + mechanical integrated")
 

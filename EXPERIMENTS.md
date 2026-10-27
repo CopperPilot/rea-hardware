@@ -1458,3 +1458,22 @@ All six failures were confirmed by renders.
 
 **Known limit:** terminal tabs are small too. A button meeting a switch's terminal side would pass. That has not
 been seen in any build so far.
+
+### v46 (cont.): the PCB blocker hand-off is judged by the integration gates
+
+**Desktop i15 computer module.** The case agent could not make its rear USB-C ports work. The board stands parallel
+to the rear wall, and its horizontal receptacles open downwards. The agent wrote this to `rea/blockers.md` and asked
+for the receptacles' 3D models to be rotated by −90°.
+
+That would be a cheat: the model would face the opening while the real part did not. `kicad.models` rejects it.
+- **Prompt changes:** both the blocker prompt and the hand-off prompt now ask for a real change instead: a vertical
+  receptacle, a rotated footprint, or a daughter board.
+
+**Where the hand-off failed.** The board agent's single turn died on a hosted error after 2 tool calls. Its electrical
+gates already passed, so the hand-off ended with nothing done. Integration ended FAIL after 72 minutes.
+
+**v46 hand-off loop:**
+- Up to `BLOCKER_ROUNDS = 2` board turns.
+- Each turn is given the failing integration gates and judged by them.
+- A fresh session is used after the first attempt.
+- After each board fix, there is one case-agent pass.
