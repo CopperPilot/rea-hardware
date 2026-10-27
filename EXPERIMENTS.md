@@ -1543,3 +1543,32 @@ The desktop i15 wheel now passes this check, but the orphan-piece rule still fai
 
 **Runs.** Laptop i10 and desktop i16 had started 20 min earlier on the frozen v46. They were stopped in scope and
 restarted as laptop i11 and desktop i17 on v47.
+
+### Watch i10 (v43): PASS. The showcase is replaced (was i9 v24)
+
+**Result:** all gates pass, judge 8/10, 341 min.
+
+| Stage | Time | Agent turns |
+|---|---|---|
+| Scope | 38 min | |
+| Electrical | 205 min | 9 |
+| Mechanical | 52 min | |
+| Integration | 1 min | |
+| Judge | 93 min | 3 rounds |
+
+Re-checked on a copy with the v47 gates: 32 pass, 3 warn (DRC silk, review P1s, the display FPC model's direction
+not readable), 0 fail.
+
+**The owner's i9 feedback, all closed and measured:**
+- bezel 1.8 mm (was 4.55);
+- edge 9.6 mm, centre 14.2 mm;
+- snap barbs 0.3 mm on both buttons;
+- glass bond 315 mm²;
+- antenna at the edge;
+- a real GT-EVA01AA-L1 encoder;
+- 0 placeholders or wrong footprints among 50 parts.
+
+**Missed by gates, caught by the judge:** the switches were pressed on their sides. It took two judge rounds,
+about 1.3 h. v46/v47 now gate it.
+
+**Open:** 6 review P1s, listed in the showcase. The PR #1 table and a correctness-vs-time table are updated.

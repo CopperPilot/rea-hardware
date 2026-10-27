@@ -1,11 +1,11 @@
 {
  "metrics": {
-  "pipeline": "v24",
-  "label": "i9-v24",
-  "started": "2026-10-26T01:34:49",
+  "pipeline": "v43",
+  "label": "i10-v43",
+  "started": "2026-10-27T11:47:35",
   "config": {
-   "workspace": "rugged-smartwatch-i9",
-   "prompt": "Build a rugged smartwatch like the one in these photos. It should fit the same standard watch bands, have\nthe same buttons, crown and display size, and track heart rate.\n\nDecisions already made:\n- Bands: a bought standard 49 mm ocean-style band (model it from the listing drawing, without logos); our case\n  provides lug channels that fit its connector bars, and the band slides sideways into them.\n- Charging like the reference: from the back (charging contacts for a bought magnetic charging cable). No port\n  or opening on the sides other than what the photos show.\n- Crown: a small side-mounted rotary encoder whose shaft points out through a sealed bore in the case wall; the\n  crown is a cap pressed onto that shaft. The side button and the action button press side-actuated switches at\n  the board edge through plungers.\n- Display: the same size as the reference, about 1.9 inch diagonal, nearly edge to edge with a thin bezel.\n",
+   "workspace": "rugged-smartwatch-i10",
+   "prompt": "Build a rugged smartwatch like the one in these photos. It should fit the same standard watch bands, have\nthe same buttons, crown and display size, and track heart rate.\n\nDecisions already made:\n- Bands: a bought standard 49 mm ocean-style band (model it from the listing drawing, without logos); our case\n  provides lug channels that fit its connector bars, and the band slides sideways into them.\n- Charging like the reference: from the back (charging contacts for a bought magnetic charging cable). No port\n  or opening on the sides other than what the photos show.\n- Crown: a small side-mounted rotary encoder whose shaft points out through a sealed bore in the case wall; the\n  crown is a cap pressed onto that shaft. The side button and the action button press side-actuated switches at\n  the board edge through plungers.\n- Display: the same size as the reference, about 1.9 inch diagonal. The flat cover glass covers almost the whole\n  front inside a thin raised metal rim (about 1.5-2 mm of case showing), with a printed black border round the\n  active area. It is bonded onto a ledge in the case (adhesive).\n- Buttons: the side button and the action button are pushed in from outside and clip in (snap fingers or a bought\n  E-clip), so they cannot be pulled back out. The crown cap presses onto the encoder shaft through a sealed bore.\n- Profile: match the reference's side profile, with a lower case side and a domed sensor back rather than a\n  straight-sided box. Use low-profile parts so the real stack fits.\n",
    "agent": "copper-pilot",
    "mech_agent": null,
    "judge_agent": null,
@@ -20,7 +20,7 @@
    "video": true,
    "echo": false,
    "stop_after": null,
-   "label": "i9-v24",
+   "label": "i10-v43",
    "brand_denylist": [
     "apple",
     "apple watch",
@@ -41,117 +41,124 @@
    "scope": {
     "rounds": [
      {
-      "t": 1197.6,
+      "t": 2286.9,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
      }
     ],
     "agent_turns": 1,
-    "tool_calls": 84,
-    "tokens": 78341,
+    "tool_calls": 103,
+    "tokens": 772660,
     "start_s": 0.0,
-    "agent_seconds": 1194.6,
+    "agent_seconds": 2285.3,
     "effort": "intelligence",
     "verdict": "PASS",
-    "seconds": 1197.6
+    "seconds": 2286.9
    },
    "electrical": {
     "rounds": [
      {
-      "t": 2451.7,
+      "t": 3956.0,
+      "verdict": "FAIL",
+      "failing": [
+       "kicad.drc"
+      ],
+      "errors": 7
+     },
+     {
+      "t": 5221.1,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
      },
      {
-      "t": 4473.4,
+      "t": 10185.4,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
      },
      {
-      "t": 7048.7,
+      "t": 13421.9,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
      },
      {
-      "t": 7664.1,
+      "t": 15520.0,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
      },
      {
-      "t": 9867.0,
-      "verdict": "PASS",
-      "failing": [],
-      "errors": 0
-     },
-     {
-      "t": 11660.6,
-      "verdict": "PASS",
-      "failing": [],
-      "errors": 0
-     },
-     {
-      "t": 12623.5,
+      "t": 20007.9,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
      }
     ],
-    "agent_turns": 13,
-    "tool_calls": 428,
-    "tokens": 5926063,
-    "start_s": 1197.6,
-    "agent_seconds": 9999.0,
+    "agent_turns": 9,
+    "tool_calls": 554,
+    "tokens": 3101445,
+    "start_s": 2287.4,
+    "agent_seconds": 12775.9,
     "effort": "intelligence",
+    "errors": [
+     "CopperPilot ran into an error. {\"details\": \"CopperPilot ran into an error.\"}",
+     "timeout",
+     "CopperPilot ran into an error. {\"details\": \"CopperPilot ran into an error.\"}"
+    ],
     "verdict": "PASS",
     "reviews": [
      {
       "verdict": "FAIL",
-      "p0": 3,
-      "p1": 4,
-      "p2": 1
-     },
-     {
-      "verdict": "FAIL",
       "p0": 2,
-      "p1": 5,
-      "p2": 1
+      "p1": 3,
+      "p2": 3
      },
      {
       "verdict": "FAIL",
       "p0": 0,
-      "p1": 5,
-      "p2": 2
+      "p1": 6,
+      "p2": 3
      }
     ],
-    "seconds": 12120.2
+    "seconds": 12303.1
    },
    "mechanical": {
     "rounds": [
      {
-      "t": 3287.8,
+      "t": 5384.2,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     },
+     {
+      "t": 17775.3,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     },
+     {
+      "t": 19227.4,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
      }
     ],
-    "agent_turns": 1,
-    "tool_calls": 84,
-    "tokens": 676367,
-    "start_s": 1197.6,
-    "agent_seconds": 2081.0,
+    "agent_turns": 3,
+    "tool_calls": 300,
+    "tokens": 1808387,
+    "start_s": 2287.4,
+    "agent_seconds": 6978.6,
     "effort": "intelligence",
     "verdict": "PASS",
-    "seconds": 2090.2
+    "seconds": 3096.9
    },
    "integration": {
     "rounds": [
      {
-      "t": 13326.6,
+      "t": 14648.4,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
@@ -160,44 +167,74 @@
     "agent_turns": 0,
     "tool_calls": 0,
     "tokens": 0,
-    "start_s": 13317.9,
+    "start_s": 14590.5,
     "verdict": "PASS",
-    "seconds": 8.7
+    "seconds": 57.9
    },
    "package": {
     "rounds": [],
     "agent_turns": 0,
     "tool_calls": 0,
     "tokens": 0,
-    "start_s": 13326.7,
-    "seconds": 36.5
+    "start_s": 14648.6,
+    "seconds": 82.6
    },
    "judge": {
     "rounds": [
      {
-      "t": 13576.0,
+      "t": 14979.4,
+      "verdict": "FAIL",
+      "failing": [
+       "fidelity.judge"
+      ],
+      "errors": 5
+     },
+     {
+      "t": 17819.4,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     },
+     {
+      "t": 18093.7,
+      "verdict": "FAIL",
+      "failing": [
+       "fidelity.judge"
+      ],
+      "errors": 5
+     },
+     {
+      "t": 20051.3,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     },
+     {
+      "t": 20336.7,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
      }
     ],
-    "agent_turns": 1,
-    "tool_calls": 15,
-    "tokens": 52220,
-    "start_s": 13363.2,
-    "agent_seconds": 210.4,
+    "agent_turns": 3,
+    "tool_calls": 55,
+    "tokens": 232186,
+    "start_s": 14731.1,
+    "agent_seconds": 662.1,
     "effort": "intelligence",
     "scores": [
+     5,
+     5,
      8
     ],
     "score": 8,
     "verdict": "PASS",
-    "seconds": 212.7
+    "seconds": 5605.6
    },
    "final": {
     "rounds": [
      {
-      "t": 13594.4,
+      "t": 20399.8,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
@@ -206,29 +243,29 @@
     "agent_turns": 0,
     "tool_calls": 0,
     "tokens": 0,
-    "start_s": 13576.0,
+    "start_s": 20336.7,
     "verdict": "PASS",
     "counts": {
-     "PASS": 25,
+     "PASS": 32,
      "WARN": 3,
      "FAIL": 0,
      "ERROR": 0,
      "SKIP": 0
     },
     "pytest": [
-     "28 passed in 19.19s"
+     "35 passed in 61.59s (0:01:01)"
     ],
-    "seconds": 38.1
+    "seconds": 125.1
    }
   },
   "status": "pass",
-  "elapsed_s": 13615.8,
-  "finished": "2026-10-26T05:21:44"
+  "elapsed_s": 20463.7,
+  "finished": "2026-10-27T17:28:38"
  },
  "gates": {
   "verdict": "PASS",
   "counts": {
-   "PASS": 25,
+   "PASS": 32,
    "WARN": 3,
    "FAIL": 0,
    "ERROR": 0,
@@ -238,21 +275,28 @@
    "spec.valid": "PASS",
    "inputs.present": "PASS",
    "brand.clean": "PASS",
-   "sourcing.bom": "WARN",
+   "sourcing.bom": "PASS",
    "kicad.erc": "PASS",
    "kicad.drc": "WARN",
    "kicad.rules": "PASS",
    "board.contract": "PASS",
    "kicad.models": "PASS",
+   "kicad.refs": "PASS",
+   "board.antenna": "PASS",
+   "kicad.parts": "PASS",
    "review.design": "WARN",
    "mech.meshes": "PASS",
    "mech.openings": "PASS",
    "mech.assembly": "PASS",
    "mech.dfm": "PASS",
+   "fidelity.dims": "PASS",
    "integration.assembly": "PASS",
    "integration.cables": "PASS",
    "integration.actuators": "PASS",
    "integration.ports": "PASS",
+   "integration.mating": "WARN",
+   "integration.band": "PASS",
+   "integration.retention": "PASS",
    "integration.rf": "PASS",
    "fab.package": "PASS",
    "video.build": "PASS",
@@ -268,7 +312,7 @@
  "fidelity": {
   "overall_score": 8,
   "form_score": 8,
-  "feature_score": 8,
+  "feature_score": 9,
   "requirements_score": 9,
   "threshold": 7,
   "requirements": [
@@ -276,37 +320,37 @@
     "id": "R1",
     "verdict": "met",
     "owner": "mechanical",
-    "note": "44.0 x 49.0 x 14.4 mm rounded-rectangular case with raised bezel lip, right-side crown guard, and stepped rear dome closely matches the target 49 mm rugged smartwatch proportions and silhouette."
+    "note": "The 44.0 x 49.0 x 14.4 mm case matches the reference proportions and side profile, featuring a raised front bezel lip, a lower ~9.8 mm mid-frame sidewall, and a protruding domed rear shell."
    },
    {
     "id": "R2",
     "verdict": "met",
     "owner": "mechanical",
-    "note": "Corrugated tubular ocean-style band with 35.0 mm lug bars slides sideways into top and bottom T-slot lug channels in the watch case."
+    "note": "Top and bottom horizontal lug channels in the mid-frame accept the lateral slide-in connector bars of the 49 mm corrugated ocean-style band with dual metal loops."
    },
    {
     "id": "R3",
     "verdict": "met",
-    "owner": "scope",
-    "note": "1.91-inch ST7789V LCD module (31.4 x 39.2 mm) behind a 31.0 x 38.0 mm front window provides a thin-bezel, nearly edge-to-edge display with its FPC ribbon mated to the PCB connector."
+    "owner": "mechanical",
+    "note": "Actuator views confirm the knurled crown cap couples onto the shaft of side-mounted rotary encoder SW1 through the right-wall bore, while the snap-retained side button and orange action button plungers engage side-actuated switches SW2 and SW3."
    },
    {
     "id": "R4",
     "verdict": "met",
-    "owner": "electrical",
-    "note": "Horizontal rotary encoder ENC1 on +X mates directly with the fluted crown cap, and side-actuated switches SW1 (+X) and SW2 (-X) align with the right side button and left orange action button plungers."
+    "owner": "mechanical",
+    "note": "The 1.92-inch display panel sits beneath a flat rounded-rectangular cover glass with a printed black border, bonded onto a recessed case ledge inside a thin ~1.8 mm raised titanium bezel rim."
    },
    {
     "id": "R5",
     "verdict": "met",
     "owner": "electrical",
-    "note": "Bottom-mounted MAX30102EFD+T optical PPG sensor U2 is centered behind the circular rear optical window F5."
+    "note": "Bottom-mounted MAX30102 optical PPG sensor U2 is centered directly behind the 14.0 mm circular rear optical window with an unobstructed optical path."
    },
    {
     "id": "R6",
     "verdict": "met",
     "owner": "electrical",
-    "note": "Bottom-mounted 2-pin gold pogo receptacle J1 is exposed through the dedicated rear opening F6 with no extra ports on the case sides."
+    "note": "Rear port view confirms the 2-pin gold charging contact connector J3 faces outward through the rear dome opening with no unrequested openings on the case sides."
    }
   ],
   "features": [
@@ -314,44 +358,43 @@
     "id": "F1",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "31.0 x 38.0 mm rounded-rectangular front crystal window over the 1.91-inch display matches the thin-bezel front appearance, with only narrow internal clearance slivers visible along the left and right edges."
+    "note": "Flat front cover glass with printed black border and 1.92-inch active display window sits flush inside the thin raised titanium rim."
    },
    {
     "id": "F2",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Fluted rotary crown sits in the upper recess of the right-side crown guard with a front access cutout and engages rotary encoder ENC1."
+    "note": "Knurled rotary crown with orange accent ring sits in the upper-right crown guard and mates directly with rotary encoder SW1's shaft."
    },
    {
     "id": "F3",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Vertical oval side button sits in the lower right crown guard below the crown and contacts side switch SW1."
+    "note": "Pill-shaped side button sits flush in the lower right crown guard and actuates side-mounted tactile switch SW2 via its internal plunger."
    },
    {
     "id": "F4",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Oval orange action button on the left side actuates SW2, though the left case wall includes a raised guard boss instead of the flush side profile in the reference."
+    "note": "Pill-shaped orange action button is positioned on the left case wall and its internal snap-retained plunger presses side-actuated switch SW3."
    },
    {
     "id": "F5",
     "verdict": "ok",
-    "owner": "mechanical",
-    "note": "Central circular translucent sensor window in the rear dome aligns directly over the MAX30102 optical heart-rate sensor U2."
+    "owner": "electrical",
+    "note": "Centered circular rear sensor window in the domed bottom shell provides a clear view of the MAX30102 optical heart-rate sensor U2."
    },
    {
     "id": "F6",
     "verdict": "ok",
-    "owner": "mechanical",
-    "note": "Dedicated rear cutout below the optical window exposes the 2-pin pogo charging contacts J1 without adding any side ports."
+    "owner": "electrical",
+    "note": "Two gold-plated charging contacts (J3) face directly outward through a dedicated cutout in the rear dome below the optical window."
    }
   ],
   "top_differences": [
-   "Left case wall features a raised rectangular guard boss around the orange action button rather than the flush curved side wall with speaker perforations shown in the reference photos.",
-   "Rear case back uses a stepped rounded-square dome with a discrete lower cutout for the 2-pin pogo charging receptacle instead of a smooth circular ceramic dome with flush concentric charging rings and corner fasteners.",
-   "Front view shows narrow gaps along the left and right inner edges of the display window where the edges of the internal switches and orange button cap are slightly visible.",
-   "Ocean-style band buckle hardware is simplified into rectangular keeper blocks instead of rounded tubular metal loops."
+   "The left side wall and crown guard omit the small speaker grille perforations, microphone holes, and rear band-release buttons seen on the reference enclosure.",
+   "The rear dome adds a small rectangular cutout below the optical sensor window to expose the requested 2-pin magnetic charging contacts, whereas the reference uses seamless inductive charging.",
+   "The crown guard blend into the mid-frame and the outer edge scallops of the ocean band are slightly more geometric than the sculpted contours in the reference photos."
   ]
  }
 }
