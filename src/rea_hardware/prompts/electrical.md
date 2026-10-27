@@ -82,7 +82,7 @@ Deliver, in this order:
    same pitch; harness: a rated wire-to-board header), and faces the way the cable leaves.
    Every part named as an `actuators` target goes exactly where its button, crown or window is: at the board
    edge behind a side button (side-actuated, actuator facing out), under a top button, encoder shaft pointing
-   out through the wall on the crown's axis. Use the exact part the spec names (its axis is in the spec). Route everything (FreeRouting is fine), pour/refill zones.
+   out through the wall on the crown's axis. Use the exact part the spec names (its axis is in the spec). Set its rotation from its datasheet drawing so the plunger/shaft faces the control: `integration.actuators` measures the side of the 3D model the button meets and fails a flat wall (watch i10: all three controls were turned 90-180 deg and pressed the switch bodies). Route everything (FreeRouting is fine), pour/refill zones.
    Check: `$rhw gates . --stage electrical,sourcing$board_flag` until every gate passes (ERC 0 errors, DRC with schematic
    parity 0/0/0, rules, board contract, 3D models, sourcing).
 3. Reply with a summary and the final gate output.

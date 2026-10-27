@@ -1418,3 +1418,43 @@ from 0 P0 to 2 P0, and a desktop i15 peripheral went from 1 P0 to 2 P0 in the ju
 board and case.
 
 **Test:** `test_review_keeps_best_design`.
+
+## 2026-10-27 - v46: a control must meet its switch on the plunger side, measured on the 3D model
+
+The watch i10 judge scored the watch 5/10. The crown and both side buttons press the flat walls of their switches:
+- the side-actuated switches' plungers face away from the buttons;
+- the encoder's rotor faces up while the crown comes in from the side.
+
+`integration.actuators` had passed all three. **Root cause:** the gate compared the button's motion with
+`element_axis`, which the agent declares in the spec. It never looked at the switch's model. This is the same class
+of miss as the backwards USB-C in v40.
+
+The same blind spot also passed the desktop i15 boot button: its cap sits beside a top-pushed switch (B3U-1000P) and
+presses its side.
+
+**v46 check:**
+- **Push direction:** taken from the real geometry, from the switch to the button body.
+- **Facing ratio:** on the switch's 3D model, the slice within 0.3 mm of the side facing the button is compared with
+  the switch's whole outline (`facing_ratio`). A plunger, stem or shaft is small; a wall is not. Above 0.55 fails,
+  unless a rotate target shows a bore there.
+- **Featureless models:** a model with no protrusion on any side is reported as a placeholder.
+- **Declared axis:** a declared axis that disagrees with where the button actually sits also fails.
+
+**Calibration on 72 real controls:**
+
+| Control | Facing ratio | Result |
+|---|---|---|
+| 59 MX keys | 0.06 | pass |
+| Mouse and keyboard tact switches | 0.10 | pass |
+| Watch i8 and i9 side switches | 0.33–0.40 | pass |
+| Watch i8 encoder shaft | 0.12 | pass |
+| Watch i10 crown | 0.76 | fail |
+| Watch i10 side buttons | 0.68 | fail |
+| Desktop i15 boot cap | 0.71 | fail |
+| Watch i9 placeholder encoder | 1.0 | fail |
+| Desktop i15 thumbwheel on a flat-topped model | 0.93 | fail |
+
+All six failures were confirmed by renders.
+
+**Known limit:** terminal tabs are small too. A button meeting a switch's terminal side would pass. That has not
+been seen in any build so far.

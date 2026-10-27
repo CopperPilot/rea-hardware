@@ -655,6 +655,27 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
         inward = np.asarray(act.element_axis, float)
     axis = np.asarray(act.element_axis, float)
     axis = axis / (np.linalg.norm(axis) or 1)
+    # Measured, not declared: the control must meet its switch on the switch's plunger/stem/shaft side. Watch i10's
+    # crown met its encoder's flat side wall and both side buttons the walls of their switches; desktop i15's boot
+    # cap sat beside a top-pushed switch. Each declared an element_axis matching the motion, so the gate passed.
+    if act.kind in ("push", "rotate") and act.target.part.startswith("pcba") and act.target.ref:
+        toward = _snap(body.centroid - target_mesh.centroid)
+        ratio = facing_ratio(target_mesh, toward)
+        m["facing_ratio"] = round(ratio, 2)
+        m["meets_switch_from"] = toward.astype(int).tolist()
+        bore = act.kind == "rotate" and cavity_fraction(target_mesh, -toward) >= MOUTH_MIN_FRACTION
+        if ratio > ACTUATOR_FACE_MAX and not bore:
+            where = ("its 3D model shows no plunger, stem or shaft on any side (a placeholder: use the part's real "
+                     "model)" if is_featureless(target_mesh) else "check its datasheet drawing for the actuator side")
+            what = "shaft or bore" if act.kind == "rotate" else "plunger"
+            probs.append(f"the {feat.name} meets {act.target.ref} from {toward.astype(int).tolist()}, on a flat side "
+                         f"of its 3D model (not its {what}): {where}. Rotate/flip {act.target.ref} so its {what} faces "
+                         f"the {feat.name}, or use a part actuated from that side (side-actuated switch, side-shaft "
+                         "encoder)")
+        elif abs(float(axis @ toward)) < 0.9:
+            probs.append(f"element_axis {np.round(axis, 2).tolist()} says {act.target.ref} is worked along that axis, "
+                         f"but the {feat.name} sits on its {toward.astype(int).tolist()} side: fix the placement or "
+                         "the axis so they agree")
     tgt = _manager("target", target_mesh)
     gap_rest = 0.0 if tgt.in_collision_single(body) else float(tgt.min_distance_single(body))
     m["gap_rest_mm"] = round(gap_rest, 3)
@@ -735,6 +756,50 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
             probs.append(f"{act.target.ref or act.target.part} looks along {np.round(axis, 2).tolist()} but the "
                          f"{feat.name} is off that axis")
     return ActuatorResult(act.id, not probs, probs, m)
+
+
+# ----------------------------------------------------------------------------------------- actuator facing side
+ACTUATOR_FACE_DEPTH_MM = 0.3  # the slice of the switch nearest its button
+ACTUATOR_FACE_MAX = 0.55  # that slice's outline / the switch's whole outline: a plunger, stem or shaft is small
+
+
+def _outline_area(pts2: np.ndarray) -> float:
+    from scipy.spatial import ConvexHull
+
+    try:
+        return float(ConvexHull(pts2).volume)
+    except Exception:
+        return 0.0
+
+
+def facing_ratio(mesh: trimesh.Trimesh, toward: np.ndarray, depth: float = ACTUATOR_FACE_DEPTH_MM) -> float:
+    """How much of a switch's side facing ``toward`` stands outermost: the outline of the slice within ``depth`` of
+    its outer face, over the outline of the whole part (both seen along ``toward``). A plunger, stem or shaft
+    facing that way is ~0.05-0.4; a flat side wall ~0.7-1.0. Calibrated on 14 controls (watch i8-i10, desktop i15)."""
+    d = np.asarray(toward, float)
+    d = d / (np.linalg.norm(d) or 1)
+    a = np.cross(d, [0.0, 0, 1])
+    a = a if np.linalg.norm(a) > 0.1 else np.cross(d, [1.0, 0, 0])
+    a /= np.linalg.norm(a)
+    b = np.cross(d, a)
+    pts, _ = trimesh.sample.sample_surface(mesh, 30000, seed=0)
+    e = pts @ d
+    sl = pts[e > e.max() - depth]
+    whole = _outline_area(np.c_[pts @ a, pts @ b])
+    return _outline_area(np.c_[sl @ a, sl @ b]) / whole if whole > 1e-9 else 1.0
+
+
+def is_featureless(mesh: trimesh.Trimesh) -> bool:
+    """No side of the model has anything standing out (a box placeholder). Which small feature is the plunger cannot
+    be told from the mesh alone: terminal tabs are small too, so only this case is reported."""
+    return all(facing_ratio(mesh, ax) > ACTUATOR_FACE_MAX for ax in _AXES6)
+
+
+def _snap(v: np.ndarray) -> np.ndarray:
+    out = np.zeros(3)
+    i = int(np.argmax(np.abs(v)))
+    out[i] = 1.0 if v[i] >= 0 else -1.0
+    return out
 
 
 # ----------------------------------------------------------------------------------------------- mating direction

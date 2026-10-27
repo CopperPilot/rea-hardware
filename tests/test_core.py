@@ -940,3 +940,34 @@ def test_review_keeps_best_design(tmp_path, monkeypatch):
     p._snapshot_best("main", hw, (0, 0), {"verdict": "PASS", "p0": 0}, best)
     p._restore_best("electrical", "main", spec, best)
     assert (hw / "b.kicad_sch").read_text() == "v3 better"
+
+
+def test_button_must_meet_its_switch_on_the_plunger_side():
+    """Watch i10: a side button pressed the flat wall of its switch, whose plunger faced away; the declared
+    element_axis matched the motion, so the old check passed. The side it meets is measured on the 3D model."""
+    from types import SimpleNamespace as N
+
+    def switch():
+        body = trimesh.creation.box(extents=[2.5, 3.0, 1.6])
+        plunger = trimesh.creation.box(extents=[0.6, 1.2, 0.8])
+        plunger.apply_translation([-1.55, 0, 0])  # the plunger is on the -X side
+        return trimesh.util.concatenate([body, plunger])
+
+    def check(button_x, target):
+        btn = trimesh.creation.box(extents=[2.0, 2.0, 1.2])
+        btn.apply_translation([button_x, 0, 0])
+        parts = {"btn": mech.ScenePart("btn", "enclosure", btn, "button")}
+        spec = N(fidelity=N(must_match=[N(id="F1", name="side button", view="any", center_mm=None)]))
+        act = N(id="A1", feature="F1", case_part="btn", target=N(part="pcba", ref="SW1"), kind="push",
+                element_axis=[1, 0, 0], travel_mm=0.2, range_mm=0)
+        return mech.check_actuator(Path("."), spec, parts, act, Path("."), target_mesh=target)
+
+    sw = switch()
+    assert mech.facing_ratio(sw, [-1, 0, 0]) < 0.5 and mech.facing_ratio(sw, [1, 0, 0]) > 0.9
+    wrong = check(2.3, sw)  # the button is on the +X side: a flat wall
+    assert any("flat side" in p for p in wrong.problems), wrong.problems
+    right = check(-2.9, sw)  # on the plunger
+    assert not any("flat side" in p for p in right.problems), right.problems
+    cube = trimesh.creation.box(extents=[3, 3, 3])  # a placeholder model: nothing to press anywhere
+    assert mech.is_featureless(cube) and not mech.is_featureless(sw)
+    assert any("placeholder" in p for p in check(2.6, cube).problems)
