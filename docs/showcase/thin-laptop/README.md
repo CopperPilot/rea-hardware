@@ -29,6 +29,9 @@ Decisions already made:
 > 64 MB client stream cap at 2601 s (reported upstream). Its last completed review had **3 open P0s**, so this is
 > not a full pass. The audio and USB-C boards have no open P0s.
 
+
+> **Correction (v40, 2026-10-27):** the owner spotted both USB-C receptacles on the left daughter board **facing into the board**. Measuring it also showed the CM5 sockets and some parts with **3D models squashed to 12% height**, so the collision and fit results above were measured on parts that are not their real size. Both fail v40 (`integration.mating`, `kicad.models`).
+
 ## Inputs
 
 ![board_in_hand](inputs/board_in_hand.jpg) ![keyboard_top](inputs/keyboard_top.jpg) ![logic_board](inputs/logic_board.jpg) ![open_side](inputs/open_side.jpg) ![teardown_exploded](inputs/teardown_exploded.jpg) ![teardown_shells](inputs/teardown_shells.jpg)

@@ -3,6 +3,9 @@
 > Build me a handheld retro game console like the one in these photos. It should run simple 2D games
 and charge over USB-C.
 
+
+> **Correction (v40, 2026-10-27):** this run passed every gate of its time (v5), but its USB-C receptacle is mounted **backwards** (mouth facing into the device). The v40 `integration.mating` gate, which probes the connector's 3D model from the case opening, fails it. It is kept as a record, not as a passing design.
+
 ## Inputs
 
 ![front](inputs/front.jpg) ![front_and_rear](inputs/front_and_rear.jpg) ![front_in_hand](inputs/front_in_hand.jpg) ![rear](inputs/rear.jpg)

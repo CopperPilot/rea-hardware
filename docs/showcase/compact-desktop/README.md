@@ -10,6 +10,9 @@ It should boot a full desktop OS, so use a Raspberry Pi Compute Module 5 as the 
 > socket part. Its CM5 boot path, CM5 pin mapping and 22-way DSI pinout, which failed in earlier runs, are all
 > correct here.
 
+
+> **Correction (v40, 2026-10-27):** the computer's four rear USB-C receptacles and its SD socket **face up along the board, not out through the rear wall**, so no plug can enter. v40's `integration.mating` fails them. The keyboard and mouse pass v40's checks.
+
 ## Inputs
 
 ![front](inputs/front.jpg) ![three_quarter_dark](inputs/three_quarter_dark.jpg) ![three_quarter_light](inputs/three_quarter_light.jpg)
