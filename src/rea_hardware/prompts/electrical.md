@@ -40,6 +40,9 @@ Standing rules (the datasheet review flags these again and again):
 - Rotate each connector so its mouth faces where its plug, card or cable comes from: out through the case
   opening for a port, along the cable route for an FFC/FPC. Check it with `rea-hw mouth . <ref>` (and
   `--board <id>` for a sub-board); `integration.mating` fails a backwards connector.
+- Cable connectors (FFC/FPC, JST-style wire-to-board) go at the board edge (within 3 mm), opening out over the
+  edge, with no parts in the strip between them and the edge. Bottom-side parts are fine: they are placed and
+  filmed from the bottom.
 - Every part sits on a footprint that can take that exact part: same package, pinout and mounting. Never swap
   in a footprint because it has a 3D model. Keyswitches go on `Button_Switch_Keyboard` footprints (an MX-style
   switch on `SW_Cherry_MX_1.00u_PCB`); KiCad ships no 3D model for those, so generate one with

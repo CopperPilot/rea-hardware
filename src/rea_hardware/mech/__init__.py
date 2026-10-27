@@ -772,3 +772,32 @@ def hole_world(spec: Spec, board, hole) -> tuple[np.ndarray, np.ndarray]:
     p = tf @ np.array([hole.x_mm, -hole.y_mm, t, 1.0])
     n = tf[:3, :3] @ np.array([0.0, 0, 1])
     return p[:3], n / np.linalg.norm(n)
+
+
+def board_components_mesh(workspace: Path, spec: Spec, part: str, build: Path) -> trimesh.Trimesh | None:
+    """Every component on one board (no board body), in the world frame; cached on the PCB hash."""
+    bid = "main" if part == "pcba" else part.split(":", 1)[1]
+    projects = kicad.find_projects(workspace, spec.product.slug, [b.id for b in spec.sub_boards])
+    if bid not in projects:
+        return None
+    pcb = projects[bid].pcb
+    out = build / f"comps-{bid}-{_file_digest(pcb)}.stl"
+    if not out.exists():
+        for old in build.glob(f"comps-{bid}-*.stl"):
+            old.unlink(missing_ok=True)
+        try:
+            kicad.run_cli("pcb", "export", "stl", "-f", "-o", str(out), "--no-board-body", "--subst-models", str(pcb))
+        except kicad.KiCadError:
+            return None
+    if not out.exists() or out.stat().st_size < 200:
+        return None
+    mesh = _as_mesh(trimesh.load(out, force="mesh"))
+    if bid != "main":
+        mesh.apply_transform(board_transform(next(b for b in spec.sub_boards if b.id == bid)))
+    return mesh
+
+
+def mouth_confident(scores: dict) -> bool:
+    """A probe reading is trusted only when one side clearly stands out (thin FFC bodies often do not)."""
+    v = sorted(scores.values(), reverse=True)
+    return bool(v) and v[0] >= 0.5 and (len(v) < 2 or v[0] - v[1] >= 0.25)

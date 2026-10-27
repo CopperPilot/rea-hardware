@@ -432,7 +432,9 @@ def ports_gate(ctx: Context, res: GateResult) -> None:
     res.metrics["ports_tested"] = tested
 
 
-INTERNAL_CONNECTOR_KINDS = ("ffc", "fpc")
+CABLE_CONNECTOR_KINDS = ("ffc", "fpc", "harness")
+CABLE_EDGE_MM = 3.0  # a cable connector sits within this of a board edge (owner rule)
+VERTICAL_CLEAR_MM = 10.0
 SCREW_SUPPORT_MM = 1.0  # case material this close to the board around a hole holds it
 
 
@@ -478,46 +480,84 @@ def mating_gate(ctx: Context, res: GateResult) -> None:
                       f"opening is towards {np.round(-inward, 2).tolist()}; a plug cannot enter", f.id,
                       f"rotate {ref} on its board so its mouth points out through the opening (often 180 deg), "
                       "and keep it at the board edge")
-    conns = mech.Connectors(ctx.workspace, spec) if spec.cables else None
+    # Cable connectors (FFC/FPC and wire-to-board): at a board edge, facing out over it, nothing in between
+    # (owner rule, 2026-10-27: a laptop FFC sat mid-board facing inward behind other parts). Vertical/top-entry
+    # connectors may sit anywhere with nothing above them.
+    comps: dict[str, trimesh.Trimesh | None] = {}
+    seen: set[tuple[str, str]] = set()
     for c in spec.cables:
-        if c.kind not in INTERNAL_CONNECTOR_KINDS:
+        if c.kind not in CABLE_CONNECTOR_KINDS:
             continue
         for end in (c.a, c.b):
-            if not end.part.startswith("pcba") or not end.connector:
+            key = (end.part, end.connector)
+            if not end.part.startswith("pcba") or not end.connector or key in seen:
                 continue
+            seen.add(key)
             m = mech.component_mesh(ctx.workspace, spec, end.part, end.connector, ctx.build)
             if m is None:
                 continue
-            mouth, _ = mech.mouth_direction(m)
-            if mouth is None:
-                res.warn(f"cable {c.id}: {end.connector}'s model shows no mouth; cable entry direction not checked")
+            bs = next((b for p2, b in boards if p2 == end.part), None)
+            if bs is None:
                 continue
-            try:
-                pts = mech.cable_points(conns, spec, c, 0.0)
-            except Exception:  # noqa: BLE001 - an unresolvable end is integration.cables' job to report
-                continue
-            if pts is None or len(pts) < 2:
-                continue
-            first = np.asarray(pts[1] if end is c.a else pts[-2], float)
-            start = np.asarray(pts[0] if end is c.a else pts[-1], float)
-            way = first - start
-            if np.linalg.norm(way) < 1e-6:
-                continue
-            # A flat cable leaves along its board and may then bend: compare in the board's plane only, and fail
-            # only a connector that opens directly away from its cable (routes are coarse).
-            bs = next((b for p2, b in boards if p2 == end.part), spec.board)
-            normal = (np.eye(4) if bs is spec.board else mech.board_transform(bs))[:3, :3] @ np.array([0.0, 0, 1])
-            flat_way = way - (way @ normal) * normal
-            if np.linalg.norm(flat_way) < 0.3 * np.linalg.norm(way):
-                continue  # the route leaves straight off the board: no in-plane direction to compare
+            tf = np.eye(4) if bs is spec.board else mech.board_transform(bs)
+            inv = np.linalg.inv(tf)
+            local = m.copy()
+            local.apply_transform(inv)
+            (x0, y0, z0), (x1, y1, z1) = local.bounds
+            W, H, T = bs.width_mm, bs.height_mm, float(spec.fab.thickness_mm or 1.6)
+            top = (z0 + z1) / 2 > T / 2
+            mouth, scores = mech.mouth_direction(local)
+            sure = mouth is not None and mech.mouth_confident(scores)
             checked += 1
-            cos = float(mouth @ (flat_way / np.linalg.norm(flat_way)))
-            msg = (f"cable {c.id}: {end.connector}'s opening faces {np.round(mouth, 2).tolist()} but its cable runs "
-                   f"towards {np.round(flat_way / np.linalg.norm(flat_way), 2).tolist()} along the board")
-            if cos < -0.5:
-                res.error(msg, c.id, f"rotate {end.connector} so its cable opening faces the route (or re-route)")
-            elif cos < 0.3:
-                res.warn(msg)
+            where = f"cable {c.id}: {end.connector} on {end.part}"
+            if end.part not in comps:
+                cm = mech.board_components_mesh(ctx.workspace, spec, end.part, ctx.build)
+                if cm is not None:
+                    cm.apply_transform(inv)
+                comps[end.part] = cm
+            others = comps[end.part]
+            if sure and abs(float(mouth[2])) > 0.7:  # vertical: the cable comes straight off the board
+                if others is not None:
+                    zs = z1 + 0.3 if top else z0 - 0.3
+                    up = np.array([0.0, 0, 1 if top else -1])
+                    pts = np.array([[x, y, zs] for x in np.linspace(x0, x1, 7) for y in np.linspace(y0, y1, 5)])
+                    loc, ri, _ = others.ray.intersects_location(pts, np.tile(up, (len(pts), 1)),
+                                                                multiple_hits=False)
+                    if len(ri) and float(np.min(np.linalg.norm(loc - pts[ri], axis=1))) < VERTICAL_CLEAR_MM:
+                        res.error(f"{where}: a vertical connector needs {VERTICAL_CLEAR_MM:.0f} mm clear above it "
+                                  "for the cable; a part sits over it", c.id)
+                continue
+            edges = {"left": (x0, np.array([-1.0, 0, 0])), "right": (W - x1, np.array([1.0, 0, 0])),
+                     "top": (-y1, np.array([0.0, 1, 0])), "bottom": (H + y0, np.array([0.0, -1, 0]))}
+            name, (dist, out_dir) = min(edges.items(), key=lambda kv: kv[1][0])
+            res.metrics[f"{c.id}:{end.connector}"] = {"edge": name, "edge_mm": round(float(dist), 1),
+                                                      "mouth_sure": sure}
+            if dist > CABLE_EDGE_MM:
+                res.error(f"{where} is {dist:.1f} mm from the nearest board edge ({name}); a cable connector sits "
+                          f"at the edge (within {CABLE_EDGE_MM:.0f} mm), facing out", c.id,
+                          f"move {end.connector} to the {name} edge with its opening facing outward, or use a "
+                          "vertical (top-entry) connector with nothing above it")
+            if sure and float(mouth @ out_dir) < 0.7:
+                res.error(f"{where} opens towards {np.round(mouth, 2).tolist()}, not out over the {name} edge "
+                          f"{out_dir.tolist()}", c.id, f"rotate {end.connector} so its opening faces the edge")
+            elif not sure:
+                res.warn(f"{where}: its model does not show which way it opens; check it faces the {name} edge "
+                         "(render-ports / the PCB chapter)")
+            if others is not None and dist > 0.2:
+                # nothing on the board between the connector and its edge
+                a = np.array([0.0, 1, 0]) if abs(out_dir[0]) > 0 else np.array([1.0, 0, 0])
+                span = (y0, y1) if a[1] else (x0, x1)
+                face = {"left": x0, "right": x1, "top": y1, "bottom": y0}[name]
+                zs = (z0 + z1) / 2
+                pts = []
+                for q in np.linspace(span[0] + 0.3, span[1] - 0.3, 7):
+                    pt = np.array([face, q, zs]) if a[1] else np.array([q, face, zs])
+                    pts.append(pt + out_dir * 0.15)
+                pts = np.array(pts)
+                loc, ri, _ = others.ray.intersects_location(pts, np.tile(out_dir, (len(pts), 1)), multiple_hits=False)
+                if len(ri) and float(np.min(np.linalg.norm(loc - pts[ri], axis=1))) < dist - 0.2:
+                    res.error(f"{where}: other parts sit between it and the {name} edge; the cable cannot get in",
+                              c.id, "clear the strip between the connector and the board edge")
     scene, _ = mech.load_scene(ctx.workspace, spec, ctx.build)
     case = [p.mesh for p in scene.values() if p.kind == "enclosure" and p.role not in ("strap", "window")]
     queries = [trimesh.proximity.ProximityQuery(m) for m in case]

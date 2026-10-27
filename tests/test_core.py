@@ -685,3 +685,36 @@ def test_squashed_3d_model_is_caught(tmp_path):
     fp = kicad.load_board(pcb).by_ref()["J1"]
     _, off, scale, rot = fp.model_xforms[0]
     assert scale == (1.0, 1.0, 0.22) and off == (0.0, 0.0, 0.0)
+
+
+def test_bottom_side_parts_land_from_below_along_the_board_normal():
+    from rea_hardware import render
+
+    up = np.eye(4)
+    assert np.allclose(render.placement_offset(up, "top", 18.0), [0, 0, 18.0])
+    assert np.allclose(render.placement_offset(up, "bottom", 18.0), [0, 0, -18.0])
+    vertical = trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0])  # board standing up, normal -Y
+    off = render.placement_offset(vertical, "top", 18.0)
+    assert abs(off[2]) < 1e-6 and abs(abs(off[1]) - 18.0) < 1e-6  # along the board normal, not world Z
+
+
+def test_cables_are_drawn_at_physical_size():
+    from rea_hardware import render
+    from rea_hardware.spec import Cable, CableEnd
+
+    pts = np.array([[0, 0, 0], [20, 0, 0], [20, 0, 0], [40, 10, 0], [60, 10, 15]], float)  # a repeated point
+    smooth = render.smooth_path(pts)
+    assert np.all(np.linalg.norm(np.diff(smooth, axis=0), axis=1) > 1e-6)
+    end = CableEnd(part="pcba", connector="J1")
+    ffc = render.cable_meshes(pts, Cable(id="disp_ffc", kind="ffc", a=end, b=end, pins=30, pitch_mm=0.5))
+    corners = ffc[0][0].vertices.reshape(-1, 4, 3)  # four corners per cross-section
+    thickness = np.linalg.norm(corners[:, 0] - corners[:, 3], axis=1)
+    width = np.linalg.norm(corners[:, 0] - corners[:, 1], axis=1)
+    assert np.allclose(thickness, render.FFC_THICKNESS_MM, atol=1e-6) and np.allclose(width, 30 * 0.5 + 1.0)
+    assert len(ffc) == 3  # the strip + two stiffeners
+    harness = render.cable_meshes(pts, Cable(id="spk_harness", kind="harness", a=end, b=end, pins=4, pitch_mm=0))
+    wires = [m for m, c, _ in harness if c != render.HOUSING_COLOR]
+    assert len(wires) == 4  # one conductor per pin
+    for m in wires:
+        ring = m.vertices[:10]  # the first ring of the swept tube
+        assert 0.4 < float(np.linalg.norm(ring - ring.mean(0), axis=1).mean()) < 0.7  # ~1 mm wire, not a 3 mm tube

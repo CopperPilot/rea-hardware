@@ -117,13 +117,16 @@ def _glb_meshes(path: Path, world: np.ndarray | None) -> list[tuple[trimesh.Trim
 def board_build_stages(project, build: Path, tag: str, world: np.ndarray | None) -> list[tuple[str, list]]:
     """Bare board, then component groups, each exported by kicad-cli (cached on the PCB hash)."""
     board = kicad.load_board(project.pcb)
-    refs = [f.ref for f in board.footprints if f.ref and not f.ref.startswith("#") and f.models]
-    buckets: dict[str, list[str]] = {name: [] for name, _ in GROUPS}
-    for ref in refs:
-        head = "".join(c for c in ref if c.isalpha()).upper()
+    fps = [f for f in board.footprints if f.ref and not f.ref.startswith("#") and f.models]
+    sides = [sd for sd in ("top", "bottom") if any(f.side == sd for f in fps)]
+    # Each group is split by board side: top parts land on the top face, bottom parts on the bottom face
+    # (owner feedback: bottom parts used to fly in from the top, through the board).
+    buckets: dict[tuple[str, str], list[str]] = {(name, sd): [] for sd in sides for name, _ in GROUPS}
+    for f in fps:
+        head = "".join(c for c in f.ref if c.isalpha()).upper()
         for name, prefixes in GROUPS:
             if not prefixes or head in prefixes:
-                buckets[name].append(ref)
+                buckets[(name, f.side)].append(f.ref)
                 break
     digest = mech._file_digest(project.pcb)
     stages = []
@@ -132,18 +135,32 @@ def board_build_stages(project, build: Path, tag: str, world: np.ndarray | None)
         kicad.run_cli("pcb", "export", "glb", "-f", "-o", str(bare), "--board-only", str(project.pcb))
     if bare.exists():
         stages.append((f"bare {board.size[0]:.0f} x {board.size[1]:.0f} mm, {len(board.copper_layers)}-layer PCB",
-                       _glb_meshes(bare, world)))
-    for i, (name, _) in enumerate(GROUPS):
-        group = buckets[name]
-        if not group:
-            continue
-        out = build / f"stage-{tag}-{digest}-g{i}.glb"
-        if not out.exists():
-            kicad.run_cli("pcb", "export", "glb", "-f", "-o", str(out), "--no-board-body", "--subst-models",
-                          "--component-filter", ",".join(group), str(project.pcb))
-        if out.exists():
-            stages.append((f"{name} ({len(group)})", _glb_meshes(out, world)))
+                       _glb_meshes(bare, world), "top"))
+    for sd in sides:
+        for i, (name, _) in enumerate(GROUPS):
+            group = buckets[(name, sd)]
+            if not group:
+                continue
+            out = build / f"stage-{tag}-{digest}-{sd}-g{i}.glb"
+            if not out.exists():
+                kicad.run_cli("pcb", "export", "glb", "-f", "-o", str(out), "--no-board-body", "--subst-models",
+                              "--component-filter", ",".join(group), str(project.pcb))
+            if out.exists():
+                where = "" if sides == ["top"] else f"{sd} side: "
+                stages.append((f"{where}{name} ({len(group)})", _glb_meshes(out, world), sd))
     return stages
+
+
+def board_normal(world: np.ndarray | None) -> np.ndarray:
+    """The board's top-face normal in the world frame."""
+    n = (np.eye(3) if world is None else np.asarray(world)[:3, :3]) @ np.array([0.0, 0, 1])
+    return n / np.linalg.norm(n)
+
+
+def placement_offset(world: np.ndarray | None, side: str, lift: float) -> np.ndarray:
+    """Where a component group starts before it lands: ``lift`` mm off its own face, along the board normal
+    (outward from the top face for top parts, from the bottom face for bottom parts), never through the board."""
+    return board_normal(world) * (lift if side == "top" else -lift)
 
 
 class Stage:
@@ -185,7 +202,7 @@ class Stage:
                 self.actors[pid].append(self._add(p.decor, _hex(p.decor_color)))
         self.parts = parts
         self.conns = mech.Connectors(workspace, spec)
-        self.cable_actors: dict[str, object] = {}
+        self.cable_actors: dict[str, list] = {}
         self.cable_shown: set[str] = set()
         up = np.asarray(spec.view.up, float)
         fr = np.asarray(spec.view.front, float)
@@ -214,7 +231,8 @@ class Stage:
         """(Re)draw one cable for an articulation pose; ``drawn`` < 1 shows only the first part (draw-on)."""
         c = next(c for c in self.spec.cables if c.id == cable_id)
         if cable_id in self.cable_actors:
-            self.plotter.remove_actor(self.cable_actors.pop(cable_id))
+            for a in self.cable_actors.pop(cable_id):
+                self.plotter.remove_actor(a)
         if c.kind == "direct":
             return None
         try:
@@ -223,11 +241,10 @@ class Stage:
             return None
         if drawn < 1.0:
             pts = pts[: max(2, int(len(pts) * drawn))]
-        mesh = mech.cable_mesh(pts, c.width(), flat=c.kind in ("ffc", "fpc"))
-        if mesh is None:
+        pieces = cable_meshes(pts, c)
+        if not pieces:
             return None
-        color = {"ffc": "#d9d9d6", "fpc": "#c8782a", "harness": "#b0302a", "coax": "#303030"}[c.kind]
-        self.cable_actors[cable_id] = self._add(mesh, _hex(color))
+        self.cable_actors[cable_id] = [self._add(m, _hex(col), opacity=op) for m, col, op in pieces]
         self.cable_shown.add(cable_id)
         return pts
 
@@ -346,7 +363,8 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
         for pid in shells:
             st.place(pid, visible=True)
         for cid in list(st.cable_actors):
-            st.plotter.remove_actor(st.cable_actors.pop(cid))
+            for a in st.cable_actors.pop(cid):
+                st.plotter.remove_actor(a)
         st.cable_shown.clear()
     st.pose(0.0)
     # Exploded view along each part's insertion direction.
@@ -557,6 +575,22 @@ def _board_list(workspace: Path, spec: Spec) -> list[tuple[str, object, np.ndarr
     return out
 
 
+def _board_camera(st, lo, hi, face: np.ndarray, sweep: float) -> None:
+    """Look at a board from the face being populated, ~35 deg off its normal, slowly swinging round."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    c = (lo + hi) / 2
+    r = max(float(np.linalg.norm(hi - lo)) / 2, 5.0)
+    u = np.cross(face, [0.0, 0, 1]) if abs(face[2]) < 0.9 else np.cross(face, [1.0, 0, 0])
+    u /= np.linalg.norm(u)
+    v = np.cross(face, u)
+    a = math.radians(20 + 25 * sweep)
+    d = face * math.cos(math.radians(35)) + math.sin(math.radians(35)) * (math.cos(a) * v + math.sin(a) * u)
+    d /= np.linalg.norm(d)
+    up = st.up if abs(float(d @ st.up)) < 0.9 else -st.front
+    st.plotter.camera_position = [tuple(c + d * r / math.tan(math.radians(15)) * 1.15), tuple(c), tuple(up)]
+    st.plotter.camera.view_angle = 30
+
+
 def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s: float = 1.6, hold_s: float = 0.4,
                 orbit_s: float = 6.0, size=(W, H)) -> Path:
     """Chaptered build film:
@@ -596,23 +630,24 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                 stages = []
             if not stages:
                 continue
-            actors = [(lbl, st.add_meshes(m)) for lbl, m in stages]
-            lo = np.min([m.bounds[0] for _, ms in stages for m, _ in ms], axis=0)
-            hi = np.max([m.bounds[1] for _, ms in stages for m, _ in ms], axis=0)
-            n_parts = sum(int("".join(c for c in lbl.split("(")[-1] if c.isdigit()) or 0) for lbl, _ in stages[1:])
-            for k, (lbl, acts) in enumerate(actors):
+            actors = [(lbl, st.add_meshes(m), sd) for lbl, m, sd in stages]
+            lo = np.min([m.bounds[0] for _, ms, _ in stages for m, _ in ms], axis=0)
+            hi = np.max([m.bounds[1] for _, ms, _ in stages for m, _ in ms], axis=0)
+            n_parts = sum(int("".join(c for c in lbl.split("(")[-1] if c.isdigit()) or 0) for lbl, _, _ in stages[1:])
+            normal = board_normal(world)
+            for k, (lbl, acts, sd) in enumerate(actors):
                 title(f"{label}: {lbl}" if k else f"{label}: {lbl}  ({n_parts} parts)")
-                lift = 0.0 if k == 0 else 18.0
+                off = np.zeros(3) if k == 0 else placement_offset(world, sd, 18.0)
                 n = int((0.9 if k == 0 else 1.0) * fps)
                 for i in range(n + 1):
                     t = _ease(i / max(n, 1))
                     for a in acts:
                         a.SetVisibility(True)
-                        a.SetPosition(0, 0, lift * (1 - t))
-                    st.frame(lo, hi, 20 + 25 * (k + t) / len(actors), 35)
+                        a.SetPosition(*(off * (1 - t)))
+                    _board_camera(st, lo, hi, normal if sd == "top" else -normal, (k + t) / len(actors))
                     writer.append_data(st.snap())
                 frames(int(0.3 * fps))
-            for _, acts in actors:
+            for _, acts, _ in actors:
                 for a in acts:
                     a.SetVisibility(False)
 
@@ -934,3 +969,194 @@ def system_render(workspace: Path, sys_, fps: int = 30, size=(W, H)) -> dict:
         writer.close()
         st.close()
     return {"segment": str(seg)}
+
+
+# ------------------------------------------------------------------------------------------------- cable geometry
+# Real sizes and colours (owner feedback: one 3 mm orange tube per harness looked like a cartoon).
+FFC_THICKNESS_MM = 0.12
+FFC_STIFFENER_MM = (5.0, 0.3)  # length at each end, thickness
+FFC_COLOR, FFC_STIFFENER_COLOR = "#e9dfc4", "#2f62b5"
+WIRE_DIAMETER_MM = 1.0  # ~26 AWG with insulation; power leads 1.3 mm (~22 AWG)
+WIRE_COLORS = ("#c62f2f", "#1c1c1c", "#e8e8e3", "#9a9a96", "#3f6fa8", "#c9a93a", "#4f8a5f", "#7a5a9a")
+HOUSING_COLOR = "#f1ede2"
+COAX_DIAMETER_MM, COAX_COLOR = 1.13, "#3a3a3a"
+
+
+def smooth_path(pts: np.ndarray, iterations: int = 4) -> np.ndarray:
+    """Chaikin corner cutting: rounded bends through the route's waypoints, endpoints kept (no sharp kinks)."""
+    p = np.asarray(pts, float)
+    if len(p) > 1:  # repeated waypoints make zero-length segments (undefined tangent: the strip fanned out)
+        keep = np.r_[True, np.linalg.norm(np.diff(p, axis=0), axis=1) > 1e-6]
+        p = p[keep]
+    for _ in range(iterations):
+        if len(p) < 3:
+            break
+        q = [p[0]]
+        for a, b in zip(p[:-1], p[1:], strict=True):
+            q += [0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b]
+        q.append(p[-1])
+        p = np.array(q)
+    return p
+
+
+def _frames(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Tangent and two normals along a path, parallel-transported (no twisting)."""
+    t = np.gradient(p, axis=0)
+    t /= np.linalg.norm(t, axis=1, keepdims=True) + 1e-12
+    ref = np.array([0.0, 0, 1]) if abs(t[0][2]) < 0.9 else np.array([0.0, 1, 0])
+    n = [np.cross(ref, t[0])]
+    n[0] /= np.linalg.norm(n[0])
+    for i in range(1, len(p)):
+        v = n[-1] - (n[-1] @ t[i]) * t[i]
+        k = np.linalg.norm(v)
+        n.append(v / k if k > 1e-6 else n[-1])
+    n = np.array(n)
+    return t, n, np.cross(t, n)
+
+
+def tube_mesh(p: np.ndarray, radius: float, sections: int = 10) -> trimesh.Trimesh | None:
+    """One continuous swept tube (shared rings, end caps): smooth-shaded, no per-segment ribs."""
+    if len(p) < 2:
+        return None
+    _, n, b = _frames(p)
+    ang = np.linspace(0, 2 * np.pi, sections, endpoint=False)
+    ring = np.cos(ang)[None, :, None] * n[:, None, :] + np.sin(ang)[None, :, None] * b[:, None, :]
+    verts = (p[:, None, :] + radius * ring).reshape(-1, 3)
+    faces = []
+    for i in range(len(p) - 1):
+        for j in range(sections):
+            a, c = i * sections + j, i * sections + (j + 1) % sections
+            faces += [[a, c, a + sections], [c, c + sections, a + sections]]
+    m = len(verts)
+    verts = np.vstack([verts, p[0], p[-1]])
+    for j in range(sections):
+        faces.append([m, (j + 1) % sections, j])
+        last = (len(p) - 1) * sections
+        faces.append([m + 1, last + j, last + (j + 1) % sections])
+    return trimesh.Trimesh(verts, np.array(faces), process=False)
+
+
+def cable_width_axis(p: np.ndarray) -> np.ndarray:
+    """One width axis for a whole flat cable, across its overall run (a ribbon cannot twist)."""
+    run = np.asarray(p[-1], float) - np.asarray(p[0], float)
+    if np.linalg.norm(run) < 1e-6:
+        run = np.asarray(p[1], float) - np.asarray(p[0], float)
+    run /= np.linalg.norm(run) or 1
+    for ref in (np.array([0.0, 0, 1]), np.array([0.0, 1, 0]), np.array([1.0, 0, 0])):
+        a = np.cross(ref, run)
+        if np.linalg.norm(a) > 0.3:
+            return a / np.linalg.norm(a)
+    return np.array([1.0, 0, 0])
+
+
+def _width_axes(p: np.ndarray, axis: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Tangent, width and thickness directions for a flat cable: the width stays on one fixed axis (a ribbon
+    bends but cannot twist; parallel transport let it fan round at vertical runs)."""
+    t = np.gradient(p, axis=0)
+    t /= np.linalg.norm(t, axis=1, keepdims=True) + 1e-12
+    axis = cable_width_axis(p) if axis is None else axis
+    up = np.array([0.0, 0, 1])
+    n = []
+    for ti in t:
+        # lie flat: width across the route and level (turns in the plane bend the strip like a laid-down FFC);
+        # on vertical runs (rising over a hinge) keep the width the strip already had, so it never fans out
+        v = np.cross(up, ti)
+        if np.linalg.norm(v) < 0.35:
+            prev = n[-1] if n else axis
+            v = prev - (prev @ ti) * ti
+        v /= np.linalg.norm(v) or 1
+        if n and float(v @ n[-1]) < 0:
+            v = -v  # no flips
+        n.append(v)
+    n = np.array(n)
+    return t, n, np.cross(t, n)
+
+
+def ribbon_mesh(p: np.ndarray, width: float, thickness: float,
+                axis: np.ndarray | None = None) -> trimesh.Trimesh | None:
+    """A continuous flat strip along a path (FFC/FPC), bending without twisting."""
+    if len(p) < 2:
+        return None
+    t, n, b = _width_axes(p, axis)
+    # lay the strip's width across the route, in the plane of the first bend (parallel-transported)
+    w, h = width / 2, thickness / 2
+    corners = [(-w, -h), (w, -h), (w, h), (-w, h)]
+    verts = np.array([pt + cx * n[i] + cy * b[i] for i, pt in enumerate(p) for cx, cy in corners])
+    faces = []
+    for i in range(len(p) - 1):
+        for j in range(4):
+            a, c = i * 4 + j, i * 4 + (j + 1) % 4
+            faces += [[a, c, a + 4], [c, c + 4, a + 4]]
+    faces += [[0, 2, 1], [0, 3, 2]]
+    k = (len(p) - 1) * 4
+    faces += [[k, k + 1, k + 2], [k, k + 2, k + 3]]
+    return trimesh.Trimesh(verts, np.array(faces), process=False)
+
+
+def _cut(p: np.ndarray, length: float, from_end: bool) -> np.ndarray:
+    """The first (or last) ``length`` mm of a path."""
+    q = p[::-1] if from_end else p
+    d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
+    k = max(2, int(np.searchsorted(d, length)) + 1)
+    return q[:k]
+
+
+def cable_meshes(pts: np.ndarray, cable) -> list[tuple[trimesh.Trimesh, str, float]]:
+    """(mesh, colour, opacity) pieces for one cable at physical size: an FFC as a 0.12 mm translucent strip with
+    blue stiffeners, a harness as one ~1 mm insulated wire per conductor (red/black power, lightly twisted) with a
+    plug housing at each end, coax as a thin dark lead."""
+    p = smooth_path(np.asarray(pts, float))
+    if len(p) < 2:
+        return []
+    if cable.kind in ("ffc", "fpc"):
+        width = (cable.pins * cable.pitch_mm + 1.0) if cable.pins else cable.width()
+        axis = cable_width_axis(p)
+        out = [(ribbon_mesh(p, width, FFC_THICKNESS_MM, axis), FFC_COLOR if cable.kind == "ffc" else "#c98a3a",
+                0.95)]
+        for end in (False, True):
+            # a stiffener is a rigid tab: a straight piece along the cable's first direction at that end
+            seg = _cut(p, FFC_STIFFENER_MM[0], end)
+            tdir = seg[-1] - seg[0]
+            tdir /= np.linalg.norm(tdir) or 1
+            straight = np.array([seg[0] + tdir * x for x in np.linspace(0, FFC_STIFFENER_MM[0], 4)])
+            out.append((ribbon_mesh(straight, width, FFC_STIFFENER_MM[1], axis), FFC_STIFFENER_COLOR, 1.0))
+        return [(m, c, o) for m, c, o in out if m is not None]
+    if cable.kind == "coax":
+        m = tube_mesh(p, COAX_DIAMETER_MM / 2)
+        return [(m, COAX_COLOR, 1.0)] if m is not None else []
+    n_w = max(1, int(cable.pins or 2))
+    power = any(k in (cable.id + " " + cable.note).lower() for k in ("batt", "power", "pwr", "vbus"))
+    d = 1.3 if power else WIRE_DIAMETER_MM
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+    out = []
+    if n_w == 2:  # a gently twisted pair (one turn every 25 mm), red and black
+        _, nrm, bin_ = _frames(p)
+        for k in range(2):
+            phase = np.pi * k + 2 * np.pi * s / 25.0
+            off = (d / 2) * (np.cos(phase)[:, None] * nrm + np.sin(phase)[:, None] * bin_)
+            m = tube_mesh(p + off, d / 2 * 0.97)
+            if m is not None:
+                out.append((m, ("#c62f2f", "#1c1c1c")[k], 1.0))
+    else:  # wires laid side by side, as they leave a crimp housing
+        _, wdir, _ = _width_axes(p, cable_width_axis(p))
+        for k in range(n_w):
+            off = (k - (n_w - 1) / 2) * d * 1.02
+            m = tube_mesh(p + off * wdir, d / 2 * 0.97)
+            if m is not None:
+                out.append((m, WIRE_COLORS[k % len(WIRE_COLORS)], 1.0))
+    r = d * n_w / 2
+    # a plug housing on each end (it mates with the board's header)
+    for end in (False, True):
+        seg = _cut(p, 4.0, end)
+        tdir = seg[1] - seg[0]
+        tdir /= np.linalg.norm(tdir) or 1
+        w = max(2 * r + d, 2.0 * n_w) + 1.0
+        box = trimesh.creation.box([4.0, w, d + 2.0])
+        tf = np.eye(4)
+        yv = np.cross([0.0, 0, 1] if abs(tdir[2]) < 0.9 else [0.0, 1, 0], tdir)
+        yv /= np.linalg.norm(yv)
+        tf[:3, 0], tf[:3, 1], tf[:3, 2] = tdir, yv, np.cross(tdir, yv)
+        tf[:3, 3] = seg[0] + tdir * 2.0
+        box.apply_transform(tf)
+        out.append((box, HOUSING_COLOR, 1.0))
+    return out

@@ -1248,3 +1248,38 @@ desktop i12 (computer ports facing up) do not meet v40. Watch i9 still passes (m
   concurrent copper-pilot sessions started with no retries. Desktop i13 (v38) was stopped in its judge revise round.
   Under v40 its computer fails (squashed models, SD socket sideways) and its mouse fails (backwards USB-C). Desktop
   i14 and laptop i8 start fresh on v40.
+
+## 2026-10-27 - v41: owner feedback on the build video (parts through the board, inward FFC, cartoon wires)
+
+**1. Parts flying through the PCB.**
+- Cause: the PCB chapter moved every component group 18 mm along world Z (`SetPosition(0, 0, lift)`), whatever the
+  side and whatever the board's orientation. KiCad exported each group with top and bottom parts mixed.
+- Measured: bottom-side parts started above the board and passed through it on desktop i13's main (5 parts) and
+  front_io (11), and on watch i9 (72 of 78 parts are on the bottom). On an upright board, world Z runs along its
+  face, so parts slid in sideways (owner screenshot).
+- Fix: groups are exported per side. Top parts land along +normal and bottom parts along -normal (from below), and
+  the camera looks at the face being populated (`placement_offset`, `_board_camera`). Checked on a re-rendered
+  watch i9 video.
+
+**2. FFC facing into the board.**
+- Cause: v40 compared an FFC's opening only with its cable route, and failed only a direct reversal. Nothing
+  required a cable connector at a board edge with a clear path. The mouth probe is unreliable on thin FFC bodies
+  (the stock FH12 is ambiguous on every side).
+- Owner rule: cable connectors (FFC/FPC and wire-to-board) sit within 3 mm of a board edge, open out over it, with
+  nothing between. Vertical connectors need 10 mm clear above. It fails the build.
+- Implemented in `integration.mating` from board-local geometry (edge distance, a corridor ray test against the
+  board's other components) plus the mouth probe only when its reading is clear (`mouth_confident`); otherwise the
+  direction warns.
+- Laptop i7 fails it (main-board FFC J6 10 mm in, with parts between; speaker connectors 7 mm in; USB-C board
+  harness headers 3.3 mm in). Desktop i13 fails it (DSI and front_io FFCs 10-18 mm in). Watch i9 and the keyboard
+  pass.
+
+**3. Cartoon wires.**
+- Cause: every harness was one 3 mm `#b0302a` tube built from 1 mm cylinder pieces (the ribbed look). FFCs were
+  opaque gray straps, and routes kinked at every waypoint.
+- Fix (owner choice: physically accurate):
+  - routes are smoothed (Chaikin, with duplicate waypoints removed);
+  - FFC: a 0.12 mm translucent strip, kept flat (no twisting or fanning), with straight blue stiffener tabs;
+  - harness: one ~1 mm insulated conductor per pin (1.3 mm on power leads); 2-wire leads are a red/black
+    twisted pair (one turn per 25 mm), larger bundles run side by side; a crimp housing on each end;
+  - each wire is a continuous swept tube (smooth shading, no ribs).
