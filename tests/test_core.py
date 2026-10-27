@@ -882,3 +882,23 @@ def test_key_dimensions_are_measured_on_the_meshes():
     assert got["bezel"] == pytest.approx(2.0, abs=0.01)
     assert got["edge_thickness"] == pytest.approx(11.0, abs=0.01)  # 1.5 mm in from the outline: case only
     assert got["center_thickness"] == pytest.approx(15.0, abs=0.01)  # plus the dome
+
+
+def test_drawn_value_must_match_the_ordered_part():
+    from rea_hardware.gates.sourcing import parse_value, value_mismatch
+
+    assert [parse_value(t, "R") for t in ("4R7", "4k7", "2", "200k", "0603WAF200KT5E 200KΩ ±1%")] == \
+        [4.7, 4700.0, 2.0, 200000.0, 200000.0]
+    assert parse_value("10uF 25V X5R 0603", "F") == pytest.approx(10e-6)
+    assert value_mismatch("R30", "2", "200KΩ ±1% 100mW Thick Film Resistor 0603")  # desktop i15
+    assert value_mismatch("R1", "10k", "10KΩ ±1% 100mW 0603") is None
+    assert value_mismatch("C3", "100nF", "1uF ±10% 25V X5R 0402")
+    assert value_mismatch("U1", "ESP32", "anything") is None
+
+
+def test_cable_wires_classed_ground_power_signal():
+    from rea_hardware.gates.electrical import net_class
+
+    assert [net_class(n) for n in ("GND", "GND_RET", "AGND", "+5V_SYS", "RAIL_5P0", "VBUS_PD", "+3V3", "SD_CLK",
+                                   "PD_CC1", "I2C_SDA")] == \
+        ["gnd", "gnd", "gnd", "power", "power", "power", "power", "signal", "signal", "signal"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -523,6 +524,79 @@ def _parts(res, proj) -> None:
     if boxes:
         res.error(f"{len(boxes)} 3D models are placeholder boxes, not the part: {boxes[:6]}", "",
                   "use the part's real model (`rea-hw lcsc-part <C-number>`)")
+
+
+def net_class(name: str) -> str:
+    """gnd / power / signal, from a net name (boards name the same rail differently: GND_RET, RAIL_5P0, +5V_SYS)."""
+    n = name.upper()
+    if re.search(r"GND|VSS|GROUND", n):
+        return "gnd"
+    if re.search(r"VBUS|VBAT|VSYS|VCC|VDD|VIN|RAIL|PWR|POWER|\d+V\d*|V\d+P?\d*|3V3|1V8|5V", n):
+        return "power"
+    return "signal"
+
+
+def _norm_net(name: str) -> str:
+    n = (name or "").split("/")[-1].strip().upper()
+    return "" if n.startswith(("NET-(", "UNCONNECTED")) else n
+
+
+def connector_nets(pcb: Path, ref: str) -> dict[str, str]:
+    """Pad number -> net name (hierarchical path dropped) of one footprint on a PCB."""
+    root = sx.load(pcb)
+    for node in sx.children(root, "footprint"):
+        if (sx.prop(node, "Reference") or "") != ref:
+            continue
+        out = {}
+        for pd in sx.children(node, "pad"):
+            num = str(sx.value(pd, 1, "")).strip()
+            net = sx.child(pd, "net")
+            if num.isdigit() and net is not None:
+                out[num] = _norm_net(str(sx.value(net, 2, sx.value(net, 1, ""))))
+        return out
+    return {}
+
+
+@gate("board.cable_pinout", "electrical", "Both ends of each board-to-board cable carry the same signal on each wire")
+def cable_pinout_gate(ctx: Context, res: GateResult) -> None:
+    """Desktop i15: the front FFC's two connectors (J8 / J101) disagreed pin for pin, and gated a power rail. Each
+    conductor of a cable must meet the same net at both ends (straight through, or reversed for a flipped FFC)."""
+    spec = ctx.spec()
+    projects = kicad.find_projects(ctx.workspace, spec.product.slug, [b.id for b in spec.sub_boards])
+    cables = [c for c in spec.cables if c.kind in ("ffc", "fpc", "harness")
+              and c.a.part.startswith("pcba") and c.b.part.startswith("pcba")]
+    if not cables:
+        raise Skip("no board-to-board cables")
+    for c in cables:
+        ends = []
+        for e in (c.a, c.b):
+            bid = "main" if e.part == "pcba" else e.part.split(":", 1)[1]
+            ends.append(connector_nets(projects[bid].pcb, e.connector) if bid in projects else {})
+        a, b = ends
+        if not a or not b:
+            res.warn(f"cable {c.id}: connector nets not found on both boards ({c.a.connector}, {c.b.connector})")
+            continue
+        n = max(max(map(int, a)), max(map(int, b)))
+        best = None
+        for flip in (False, True):
+            pairs = [(str(i), str(n + 1 - i if flip else i)) for i in range(1, n + 1)]
+            named = [(p, q, a.get(p, ""), b.get(q, "")) for p, q in pairs if a.get(p) and b.get(q)]
+            bad = [(p, q, x, y) for p, q, x, y in named if x != y]
+            if best is None or len(bad) < len(best[1]):
+                best = (flip, bad, len(named))
+        flip, bad, named = best
+        res.metrics[c.id] = {"reversed": flip, "pins_compared": named, "mismatched": len(bad)}
+        ground = [f"pin {p}: {x} meets {y}" for p, q, x, y in bad if (net_class(x) == "gnd") != (net_class(y) == "gnd")]
+        mixed = [f"pin {p}: {x} / {y}" for p, q, x, y in bad if net_class(x) != net_class(y)
+                 and (net_class(x) == "gnd") == (net_class(y) == "gnd")]
+        renamed = [f"pin {p}: {x} / {y}" for p, q, x, y in bad if net_class(x) == net_class(y)]
+        if ground:
+            res.error(f"cable {c.id} ({c.a.connector} <-> {c.b.connector}): ground meets a non-ground net: "
+                      f"{ground[:5]}", c.id, "give both connectors the same pin order (or mirror it for a flipped FFC)")
+        if mixed:
+            res.warn(f"cable {c.id}: a power wire meets a signal: {mixed[:4]}")
+        if renamed and not ground:
+            res.info(f"cable {c.id}: {len(renamed)} wires are named differently at the two ends: {renamed[:3]}")
 
 
 @gate("review.design", "review", "Datasheet-level design review (CopperPilot validate): no P0 findings")

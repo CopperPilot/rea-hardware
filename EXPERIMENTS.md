@@ -1379,3 +1379,18 @@ second.
   (mid-board fails; at the edge passes but flags a capacitor in the keep-out); footprint match (SOT-23 and SOT-223
   variants pass; wrong encoder and wrong-pitch pogo fail); key dims on a synthetic case.
 - Watch i10 starts on v43.
+
+### v44 (prepared): cable pinouts across boards, drawn value = ordered value
+
+Desktop i15's computer main board went from 2 to 3 review P0s. Two of them are deterministic:
+- **R30 drawn as 2 Ohm, ordered as 200 kOhm (C22977).** `sourcing.bom` now parses R/C/L values from the symbol
+  and from the LCSC description (4R7, 4k7, 200KOhm, 10uF; part-number digits ignored) and fails a mismatch over
+  5% (R) or 20% (C/L).
+- **Front FFC J8 <-> J101 pinouts disagree.** New gate `board.cable_pinout` reads pad nets from both boards' PCBs
+  and compares each wire, straight or reversed:
+  - ground meeting a non-ground net fails;
+  - a power/signal mix warns;
+  - renames (GND_RET/GND, RAIL_5P0/+5V_SYS) are notes.
+
+  Desktop i15 fails it (SD_CLK and SD_DAT1 meet GND). Laptop i9 fails it (PD_CC1/CC2 meet GND across the USB-C
+  FFC). Laptop i7 shows only renames.

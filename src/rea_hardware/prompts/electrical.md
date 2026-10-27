@@ -48,6 +48,10 @@ Standing rules (the datasheet review flags these again and again):
   `kicad.parts` fails a footprint whose pads differ from the part's, and any placeholder box model.
 - A module with a printed antenna goes at a board edge, antenna end on (or over) the edge, with nothing within
   5 mm of the antenna (`board.antenna`).
+- Each board-to-board cable carries the same net on each wire at both ends (straight, or mirrored for a flipped
+  FFC). Draw both connectors' pin tables together. `board.cable_pinout` fails a ground wire that meets a signal.
+- The value you draw is the value you order: `sourcing.bom` compares each R/C/L value with its LCSC part's
+  description (desktop i15: a 2 R sense resistor ordered as 200 k).
 - Every part sits on a footprint that can take that exact part: same package, pinout and mounting. Never swap
   in a footprint because it has a 3D model. Keyswitches go on `Button_Switch_Keyboard` footprints (an MX-style
   switch on `SW_Cherry_MX_1.00u_PCB`); KiCad ships no 3D model for those, so generate one with

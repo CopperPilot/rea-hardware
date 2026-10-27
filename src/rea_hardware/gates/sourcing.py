@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
@@ -39,6 +40,46 @@ PART_CLASSES = (
 )
 
 
+_SI = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "": 1.0}
+
+
+def parse_value(text: str, unit: str) -> float | None:
+    """A component value from a symbol value or catalogue text: '2', '2R', '4R7', '200k', '200KΩ', '100nF', '4.7uH'.
+    ``unit`` is 'R', 'F' or 'H'. In catalogue text only a number written with its unit counts (part numbers such as
+    0603WAF200KT5E contain digits too)."""
+    t = (text or "").replace("Ω", "R").replace("ohms", "R").replace("ohm", "R").replace("Ohm", "R")
+    short = len(t.split()) <= 1 and len(t) <= 8  # a symbol value, not a description
+    if unit == "R":
+        m = re.search(r"(?<![\w.])(\d+(?:\.\d+)?)\s?([kKMG]?)R(?![a-zA-Z0-9])", t)
+        if m:
+            return float(m.group(1)) * _SI[m.group(2)]
+        if short:
+            m = re.fullmatch(r"(\d+)([RkKMG])(\d+)", t)  # 4R7, 4k7
+            if m:
+                return float(f"{m.group(1)}.{m.group(3)}") * (_SI[m.group(2)] if m.group(2) != "R" else 1.0)
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)([kKMG]?)", t)
+            if m:
+                return float(m.group(1)) * _SI[m.group(2)]
+        return None
+    m = re.search(r"(?<![\w.])(\d+(?:\.\d+)?)\s?([pnuµmkM]?)" + unit + r"(?![a-zA-Z])", t)
+    return float(m.group(1)) * _SI[m.group(2)] if m else None
+
+
+def value_mismatch(ref: str, value: str, description: str) -> str | None:
+    """The drawn value against the ordered part's (watch/desktop i15: a 2 R sense resistor ordered as 200 kR)."""
+    kind = "".join(c for c in ref.split(":")[-1] if c.isalpha()).upper()
+    unit = {"R": "R", "C": "F", "L": "H"}.get(kind)
+    if unit is None:
+        return None
+    a, b = parse_value(value, unit), parse_value(description, unit)
+    if a is None or b is None or a <= 0 or b <= 0:
+        return None
+    tol = 0.05 if unit == "R" else 0.2
+    if abs(a - b) / max(a, b) > tol:
+        return f"{ref}: drawn as {value} but the ordered part is {description[:60]}"
+    return None
+
+
 def class_mismatch(description: str, footprint: str) -> str | None:
     """The class a part's catalogue description names when its footprint cannot take that class, else None."""
     d, f = description.lower(), footprint.lower().replace(" ", "")
@@ -67,6 +108,7 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
         raise Skip("no schematic symbols")
     by_code: dict[str, list[str]] = {}
     fp_of: dict[str, str] = {}
+    values: dict[str, str] = {}
     for s in symbols:
         code = lcsc_of(s.fields)
         if not code:
@@ -75,6 +117,7 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
             continue
         by_code.setdefault(code.upper(), []).append(s.ref)
         fp_of[s.ref] = s.fields.get("Footprint", "")
+        values[s.ref] = s.value or ""
     try:
         spec = ctx.spec()
         for p in spec.purchased:
@@ -102,6 +145,12 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
             res.error(f"{code} does not exist in the JLCPCB/LCSC catalog (used by {', '.join(refs[:6])})",
                       ",".join(refs[:6]), "pick a real part: rea-hw parts search \"<value> <package>\"")
             continue
+        for r in refs:
+            if r.startswith("purchased:"):
+                continue
+            mism = value_mismatch(r, values.get(r, ""), info.description)
+            if mism:
+                res.error(mism, r, "order the part with the drawn value, or fix the value")
         wrong = {}
         for r in refs:
             cls = fp_of.get(r) and class_mismatch(info.description, fp_of[r])
