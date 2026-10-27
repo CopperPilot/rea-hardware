@@ -493,7 +493,9 @@ class Pipeline:
             if rep["verdict"] != "PASS" and blockers.exists() and blockers.read_text().strip() \
                     and self.sessions.get("electrical"):
                 msg = ("Integration with the enclosure found problems only the PCB can fix:\n\n" + blockers.read_text()
-                       + f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing` passing.")
+                       + f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing` passing. "
+                       "Change the part or its footprint placement, never its 3D model's rotation or offset: the model "
+                       "must show where the real part is (`kicad.models` checks it).")
                 await self.agent_loop("electrical", self.sessions["electrical"], msg, [], ["electrical", "sourcing"],
                                       None, self.cfg.fix_rounds)
                 blockers.rename(blockers.with_suffix(".done.md"))
