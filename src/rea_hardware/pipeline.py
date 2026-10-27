@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v53"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v54"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
 
@@ -435,7 +435,7 @@ class Pipeline:
                     self.rec.event(stage, "fresh_session", reason=r.error[:120])
                     sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}")
                     r = await sess.prompt("You are continuing an interrupted design-review fix; the files on disk hold "
-                                          "the work so far.\n\n" + ask)
+                                          "the work so far.\n\n" + ask, timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
                 if _design_digest(projects[bid]) == before:
                     # The turn did not touch the design: say so plainly and give it one more go.

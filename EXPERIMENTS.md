@@ -1714,3 +1714,11 @@ and hosted CopperPilot rejected it: "A turn is already running".
 | Desktop i17 computer | fails all 5 ports; the `--board main` run shows 4, without the SD slot on `front_ui` |
 | Watch i10 | not applicable (charging contacts only) |
 | Keyboard, mouse, laptop i11, retro i6 | pass |
+
+### v54: the review-fix retry gets the fix-turn cap too
+
+**Band i7 resume (v50).** A review-fix turn failed, and its retry in a fresh session took the client default (90
+min). It ran 83 min (157 tool calls) before the hosted error.
+
+**v54 fix.** The retry is capped at `REVIEW_TURN_S` (45 min), like the first attempt. Design-scale turns
+(integration, judge, rescope) keep the 90-min default.
