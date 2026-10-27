@@ -1722,3 +1722,17 @@ min). It ran 83 min (157 tool calls) before the hosted error.
 
 **v54 fix.** The retry is capped at `REVIEW_TURN_S` (45 min), like the first attempt. Design-scale turns
 (integration, judge, rescope) keep the 90-min default.
+
+### v55: the blocker hand-off tolerates the board agent clearing `blockers.md` itself
+
+**Desktop i17 (v47) computer: crash at 11.5 h.** In the v46 hand-off loop, the board agent fixed all five ports
+(`board.port_facing` passes now) and then deleted `rea/blockers.md` itself. The pipeline's
+`blockers.rename(...done.md)` raised FileNotFoundError, the module ended in `error`, and the integration
+re-check never ran.
+
+**Fix:** the file is renamed only if it still exists, using replace.
+
+**Also:** keyboard and mouse show `fail` in the system summary only because of the v44 `board.cable_pinout` SKIP,
+fixed in v49.
+
+**Next:** the system is resumed on v55 (`--resume`).
