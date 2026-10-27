@@ -63,7 +63,10 @@ reaches. A laptop or a handheld is ONE product (with
    daughter board there (with a cable to the main board). Its **mouth must face out through the opening**
    (`integration.mating` probes the real 3D model: a USB-C, card slot or jack rotated 180 deg on its board fails).
    For each port, write in the placement's `notes` which way its mouth faces in board coordinates, and set
-   `rot_deg` so that it points at the board edge behind the opening. Each board's mounting holes need a case boss
+   `rot_deg` so that it points at the board edge behind the opening. If a board stands **parallel to the wall** a
+   port is on (its face towards the opening, e.g. a vertical main board against a rear panel), a right-angle
+   receptacle on it opens sideways along the wall: use a vertical (top-entry) receptacle there, or a daughter
+   board at that wall (`board.port_facing` checks this while the board is designed). Each board's mounting holes need a case boss
    under them, with a pilot hole for the screw.
    **Cable connectors** (FFC/FPC and wire-to-board: battery, speaker, fan, daughter-board links) sit at a board
    edge (within 3 mm), with their opening facing out over that edge and nothing on the board between them and it.

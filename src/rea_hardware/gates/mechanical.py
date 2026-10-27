@@ -451,14 +451,13 @@ VERTICAL_CLEAR_MM = 10.0
 SCREW_SUPPORT_MM = 1.0  # case material this close to the board around a hole holds it
 
 
-@gate("integration.mating", "integration",
-      "Every connector faces what mates with it, and every mounting hole sits on a boss (checked on the 3D models)")
-def mating_gate(ctx: Context, res: GateResult) -> None:
-    """Direction, not just proximity (laptop i7: both USB-C mouths faced into their daughter board and passed
-    integration.ports, which only measured distance). Ports: the model's mouth faces the case opening. FFC/FPC
-    cable ends: the mouth faces the cable's route. Mounting holes: case material supports the board there."""
+def port_facing(ctx: Context, res: GateResult, board: str | None = None) -> int:
+    """Each user-facing port's connector, on its 3D model, opens towards its case opening. Needs only the spec and
+    the board, so it also runs in the board stage (board.port_facing). Returns how many ports were checked."""
     spec = ctx.spec()
     boards = [("pcba", spec.board)] + [(f"pcba:{sb.id}", sb) for sb in spec.sub_boards]
+    if board:
+        boards = [(pid, b) for pid, b in boards if (pid == "pcba" and board == "main") or pid == f"pcba:{board}"]
     checked = 0
     for f in spec.fidelity.must_match:
         takes = f.kind in ("port", "slot", "card", "card_slot") or (
@@ -489,10 +488,30 @@ def mating_gate(ctx: Context, res: GateResult) -> None:
         facing = float(mouth @ -inward)
         res.metrics[f.id]["facing"] = round(facing, 2)
         if facing < 0.9:
+            bs = next((b for p2, b in boards if p2 == pid), spec.board)
+            tf = np.eye(4) if bs is spec.board else mech.board_transform(bs)
+            normal = tf[:3, :3] @ np.array([0.0, 0, 1])
+            if abs(float(normal @ -inward)) > 0.9:
+                fix = (f"the opening faces straight out of this board's face, so no rotation of a right-angle part "
+                       f"can work: use a vertical (top-entry) receptacle for {ref}, or put the port on a small "
+                       "daughter board standing at that wall")
+            else:
+                fix = (f"rotate {ref} on its board so its mouth points out through the opening (often 180 deg), "
+                       "and keep it at the board edge")
             res.error(f"port {f.id} ({f.name}): {ref}'s mouth faces {np.round(mouth, 2).tolist()}, but the case "
-                      f"opening is towards {np.round(-inward, 2).tolist()}; a plug cannot enter", f.id,
-                      f"rotate {ref} on its board so its mouth points out through the opening (often 180 deg), "
-                      "and keep it at the board edge")
+                      f"opening is towards {np.round(-inward, 2).tolist()}; a plug cannot enter", f.id, fix)
+    return checked
+
+
+@gate("integration.mating", "integration",
+      "Every connector faces what mates with it, and every mounting hole sits on a boss (checked on the 3D models)")
+def mating_gate(ctx: Context, res: GateResult) -> None:
+    """Direction, not just proximity (laptop i7: both USB-C mouths faced into their daughter board and passed
+    integration.ports, which only measured distance). Ports: the model's mouth faces the case opening. FFC/FPC
+    cable ends: the mouth faces the cable's route. Mounting holes: case material supports the board there."""
+    spec = ctx.spec()
+    boards = [("pcba", spec.board)] + [(f"pcba:{sb.id}", sb) for sb in spec.sub_boards]
+    checked = port_facing(ctx, res)
     # Cable connectors (FFC/FPC and wire-to-board): at a board edge, facing out over it, nothing in between
     # (owner rule, 2026-10-27: a laptop FFC sat mid-board facing inward behind other parts). Vertical/top-entry
     # connectors may sit anywhere with nothing above them.
@@ -753,3 +772,12 @@ def rf_gate(ctx: Context, res: GateResult) -> None:
         if not open_dirs:
             res.error(f"{ref} ({mpn}) antenna is sealed inside metal on every side; give it an RF-transparent window "
                       "(ceramic/sapphire/plastic back or an antenna slot) or use an external-antenna variant", ref)
+
+
+@gate("board.port_facing", "electrical", "Every user-facing port's connector opens towards its case opening (3D model)")
+def port_facing_gate(ctx: Context, res: GateResult) -> None:
+    """The port half of integration.mating, run while the board is designed. Desktop i15 and i17 both learnt only at
+    integration, 9 h in, that their rear USB-C receptacles opened downwards: the CM5 board stood parallel to the
+    rear wall with horizontal receptacles. It needs no case: the board, its placement and the wall are in the spec."""
+    if not port_facing(ctx, res, ctx.board_filter):
+        raise NotApplicable("no user-facing port connectors on this board")

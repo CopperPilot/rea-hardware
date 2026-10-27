@@ -1692,3 +1692,25 @@ and hosted CopperPilot rejected it: "A turn is already running".
 - When retries run out, the error names the elapsed time and the model.
 
 **Not yet installed.** Pull `~/Projects/copper-pilot-cli` after the current builds finish, then re-run.
+
+## 2026-10-28 - v53: port direction is checked while the board is designed (`board.port_facing`)
+
+**Desktop i17 (v47).** The same defect as desktop i15, found by `integration.mating` only at integration, 9.3 h in:
+- the CM5 main board stands parallel to the rear wall, so its four right-angle USB-C receptacles open downwards;
+- the front SD slot on `front_ui` opens sideways for the same reason.
+
+**v53 fix.**
+- **Board-stage gate:** the port half of `integration.mating` (`port_facing`) needs only the spec, the board and the
+  connector models, not the case. It is now also an electrical-stage gate (`board.port_facing`), scoped by
+  `--board`.
+- **Fix hint:** when the opening points along the board's normal, it says no rotation can work and asks for a
+  vertical (top-entry) receptacle or a daughter board at that wall.
+- **Scope prompt:** plans vertical receptacles for boards parallel to a port wall.
+
+**Checked on live and past builds:**
+
+| Build | Result |
+|---|---|
+| Desktop i17 computer | fails all 5 ports; the `--board main` run shows 4, without the SD slot on `front_ui` |
+| Watch i10 | not applicable (charging contacts only) |
+| Keyboard, mouse, laptop i11, retro i6 | pass |
