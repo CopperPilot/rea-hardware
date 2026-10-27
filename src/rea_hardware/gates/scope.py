@@ -107,6 +107,10 @@ def brand_clean(ctx: Context, res: GateResult) -> None:
 # Paths of the spec that no later phase may change: they are what the photos and the electrical design
 # were measured/built against. Everything else may change only with a reason in rea/spec_changes.yaml.
 PROTECTED = ("product", "fidelity.must_match", "fab", "electrical", "board", "bom", "purchased")
+# Spec sections the mechanical agent owns. A board agent's own check (stages electrical/sourcing) only warns on an
+# unexplained change there: desktop i17's case agent switched both shells to MJF mid-turn, and the front_ui board
+# agent - running in parallel - was told to fix it (it could only revert the case agent's work).
+MECH_OWNED = ("enclosure", "assembly", "band", "fidelity", "actuators")
 
 
 def _flatten(d, prefix=""):
@@ -138,11 +142,16 @@ def spec_locked(ctx: Context, res: GateResult) -> None:
     reasons = yaml.safe_load(reasons_p.read_text()) if reasons_p.exists() else {}
     reasons = reasons or {}
     res.metrics["changed_keys"] = len(changed)
+    board_only = bool(ctx.stages) and set(ctx.stages) <= {"electrical", "sourcing"}
     for k in changed:
         top = k.split("[")[0]
         if any(top == p or top.startswith(p + ".") or k.startswith(p) for p in PROTECTED):
             res.error(f"protected spec field changed after scope: {k}: {before.get(k)!r} -> {after.get(k)!r}", k,
                       "restore it; the photos/PCB were built against it. If it is truly impossible, write rea/blockers.md")
         elif not any(k.startswith(str(r)) for r in reasons):
-            res.error(f"spec field changed without a reason: {k}", k,
-                      "add `<field>: <why>` to rea/spec_changes.yaml, or restore the value")
+            if board_only and top.split(".")[0] in MECH_OWNED:
+                res.warn(f"spec field changed without a reason: {k} (owned by the mechanical agent; its gates and "
+                         "the final gates check it - leave it alone)", k)
+            else:
+                res.error(f"spec field changed without a reason: {k}", k,
+                          "add `<field>: <why>` to rea/spec_changes.yaml, or restore the value")

@@ -69,6 +69,7 @@ class Context:
     workspace: Path
     offline: bool = False
     board_filter: str | None = None
+    stages: tuple[str, ...] = ()  # the stages this run was asked for (empty: all)
     _spec: Spec | None = None
     _spec_problems: list[str] | None = None
     cache: dict = field(default_factory=dict)
@@ -194,7 +195,7 @@ def select(stages: list[str] | None = None, only: list[str] | None = None) -> li
 
 def run_gates(workspace: str | Path, stages: list[str] | None = None, only: list[str] | None = None,
               offline: bool = False, write: bool = True, board: str | None = None) -> dict:
-    ctx = Context(Path(workspace).resolve(), offline=offline, board_filter=board)
+    ctx = Context(Path(workspace).resolve(), offline=offline, board_filter=board, stages=tuple(stages or ()))
     results = [run_gate(ctx, gid) for gid in select(stages, only)]
     verdict = "PASS"
     if any(r.status in ("FAIL", "ERROR") for r in results):

@@ -989,3 +989,27 @@ def test_actuator_reports_which_piece_works_the_switch():
             element_axis=[0, 0, 1], travel_mm=0.2, range_mm=10)
     r = mech.check_actuator(Path("."), spec, {"wheel": case}, act, Path("."), target_mesh=shaft)
     assert r.body_index == 1  # the near piece; piece 0 (at the opening) works nothing
+
+
+def test_spec_locked_board_run_only_warns_on_case_owned_fields(tmp_path):
+    """A board agent is not told to fix the case agent's (still unexplained) mid-turn spec edit; the case agent's
+    own gates and the final gates still fail it. Board-owned fields fail everywhere."""
+    from rea_hardware.gates import Context, GateResult
+    from rea_hardware.gates.scope import spec_locked
+
+    (tmp_path / "rea").mkdir()
+    base = {"enclosure": {"parts": [{"id": "shell", "process": "fdm"}]}, "cables": [{"id": "c1", "length_mm": 50}]}
+    (tmp_path / "rea" / "spec.locked.yaml").write_text(yaml.safe_dump(base))
+    edited = {"enclosure": {"parts": [{"id": "shell", "process": "mjf"}]}, "cables": [{"id": "c1", "length_mm": 50}]}
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(edited))
+
+    def run(stages):
+        res = GateResult("spec.locked", "release", "t")
+        spec_locked(Context(tmp_path, stages=stages), res)
+        return {f.severity for f in res.findings}
+
+    assert "error" not in run(("electrical", "sourcing")) and "warning" in run(("electrical", "sourcing"))
+    assert "error" in run(("mechanical",)) and "error" in run(())
+    edited["cables"][0]["length_mm"] = 80  # board-side field: still an error for the board agent
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(edited))
+    assert "error" in run(("electrical", "sourcing"))

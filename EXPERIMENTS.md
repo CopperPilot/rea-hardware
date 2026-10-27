@@ -1572,3 +1572,17 @@ not readable), 0 fail.
 about 1.3 h. v46/v47 now gate it.
 
 **Open:** 6 review P1s, listed in the showcase. The PR #1 table and a correctness-vs-time table are updated.
+
+## 2026-10-27 - v48: a board agent is not told to fix the case agent's spec edits
+
+**Desktop i17 (v47).** Its case agent switched both shells from FDM to MJF mid-turn, before logging a reason.
+`front_ui` was being built in parallel, and its board agent's own gate run failed on `spec.locked`. That sends the
+board agent a "fix" it can only make by reverting the case agent's work.
+
+**v48 scope rule.** When `spec.locked` runs with only the electrical/sourcing stages, an unexplained change in a
+case-owned section is a warning that names the owner. Case-owned sections are enclosure, assembly, band, fidelity
+and actuators.
+- The mechanical-stage gates and the final gates still fail it.
+- Board-side fields, including cables, fail everywhere.
+
+**Test:** `test_spec_locked_board_run_only_warns_on_case_owned_fields`.
