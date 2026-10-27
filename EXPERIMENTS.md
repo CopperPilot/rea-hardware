@@ -1586,3 +1586,15 @@ and actuators.
 - Board-side fields, including cables, fail everywhere.
 
 **Test:** `test_spec_locked_board_run_only_warns_on_case_owned_fields`.
+
+### v49: board.cable_pinout is "not applicable" without board-to-board cables
+
+**Bug:** `board.cable_pinout` (added in v44) raised SKIP on one-board products. A SKIP makes the verdict INCOMPLETE,
+so no one-board product could finish PASS.
+- **Desktop i17 keyboard (v47):** final INCOMPLETE. Results: 34 pass, 1 warn, 0 fail, and the only skip is this
+  gate. Its real result is a pass.
+- **Watch i10:** its v47 re-check showed the same skip.
+
+**Fix:** it now passes as not applicable.
+
+**Test:** `test_cable_pinout_is_not_applicable_without_board_cables`.

@@ -1013,3 +1013,15 @@ def test_spec_locked_board_run_only_warns_on_case_owned_fields(tmp_path):
     edited["cables"][0]["length_mm"] = 80  # board-side field: still an error for the board agent
     (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(edited))
     assert "error" in run(("electrical", "sourcing"))
+
+
+def test_cable_pinout_is_not_applicable_without_board_cables(tmp_path):
+    """A one-board product has no board-to-board cables: the gate passes as not applicable, it does not SKIP
+    (a SKIP makes the final verdict INCOMPLETE; desktop i17's keyboard and watch i10 under v47)."""
+    from rea_hardware.gates import Context, run_gate
+
+    d = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    d["cables"] = []
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(d))
+    assert run_gate(Context(tmp_path), "board.cable_pinout").status == "PASS"

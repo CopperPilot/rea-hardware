@@ -12,7 +12,7 @@ import numpy as np
 from .. import kicad
 from .. import sexpr as sx
 from ..refs import DETECT
-from . import Context, GateResult, Skip, gate
+from . import Context, GateResult, NotApplicable, Skip, gate
 
 # DRC/ERC checks that may never be silenced (set to "ignore") without an approved exception.
 PROTECTED_SEVERITIES = {
@@ -566,7 +566,7 @@ def cable_pinout_gate(ctx: Context, res: GateResult) -> None:
     cables = [c for c in spec.cables if c.kind in ("ffc", "fpc", "harness")
               and c.a.part.startswith("pcba") and c.b.part.startswith("pcba")]
     if not cables:
-        raise Skip("no board-to-board cables")
+        raise NotApplicable("no board-to-board cables")
     for c in cables:
         ends = []
         for e in (c.a, c.b):
