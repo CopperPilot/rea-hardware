@@ -30,6 +30,8 @@ from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
+FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
+DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
 PIPELINE_VERSION = "v44"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
@@ -213,7 +215,7 @@ class Pipeline:
     async def agent_loop(self, stage: str, sess: AgentSession, first_prompt: str, images: list[Path],
                          stages: list[str] | None, only: list[str] | None, rounds: int,
                          board: str | None = None) -> dict:
-        r = await sess.prompt(first_prompt, images=images)
+        r = await sess.prompt(first_prompt, images=images, timeout_s=DESIGN_TURN_S)
         self.rec.agent_result(stage, r)
         if stage == "scope" and (self.ws / "rea" / "system.yaml").exists():
             # The scope agent decided this product is a system of separately built modules.
@@ -240,7 +242,7 @@ class Pipeline:
                     self.sessions[stage] = sess
                 fix = (f"You are continuing an interrupted {stage} phase; the files on disk hold the work so far. "
                        f"The original brief follows, then the current gate failures.\n\n{first_prompt}\n\n---\n\n{fix}")
-            r = await sess.prompt(fix)
+            r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
             report = await self.gates(stages, only, board)
             self.rec.gate_round(stage, report)

@@ -28,6 +28,7 @@ from acp.schema import (
 from .agents import AgentSpec, resolve_agent
 
 STDIO_LIMIT = 64 * 1024 * 1024
+DEFAULT_TURN_S = 90 * 60  # no turn runs unbounded (an uncapped turn ran 100 min on laptop i9)
 # Sessions start concurrently: copper-pilot fixed its recent-projects state race (copper-pilot-cli PR #32), so
 # the handshake lock and settle delay rea used to serialise starts are gone.
 
@@ -356,7 +357,8 @@ class AgentSession:
             if done:
                 return task.result()
             now = time.monotonic()
-            if timeout_s and now - start > timeout_s:
+            limit = timeout_s or DEFAULT_TURN_S
+            if now - start > limit:
                 raise asyncio.TimeoutError
             if now - self.recorder.last_activity > self.idle_timeout_s:
                 raise asyncio.TimeoutError

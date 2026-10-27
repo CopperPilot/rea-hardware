@@ -1394,3 +1394,7 @@ Desktop i15's computer main board went from 2 to 3 review P0s. Two of them are d
 
   Desktop i15 fails it (SD_CLK and SD_DAT1 meet GND). Laptop i9 fails it (PD_CC1/CC2 meet GND across the USB-C
   FFC). Laptop i7 shows only renames.
+- v44 also caps every agent turn. Laptop i9's main board ran one gate-fix turn for 6000 s (100 min, 323 tool calls):
+  review fix turns were capped at 45 min, but gate-fix turns had only the 30-min idle watchdog. Now: first design
+  turn 90 min, gate-fix turns 45 min, and every other turn a 90-min default in the ACP client. A turn that hits
+  its cap counts as an error, so the loop continues in a fresh session with the work on disk.
