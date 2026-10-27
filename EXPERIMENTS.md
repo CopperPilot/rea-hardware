@@ -1495,3 +1495,26 @@ switch.
 - **Fails:** desktop (boot cap, wheel model, orphan piece), watch i10 (crown, two buttons), watch i9 (placeholder
   encoder).
 - **Passes:** keyboard.
+
+### Laptop i9 and desktop i15 (v41): stopped; laptop i10 and desktop i16 start on v46
+
+Both runs were stopped at about 10 h. Their remaining work was uncapped agent turns on defects that v44-v46 catch
+earlier or cap. Results so far:
+
+| Module | Scope | Electrical | Mechanical | Integration | Judge | Final | Review P0 / P1 |
+|---|---|---|---|---|---|---|---|
+| Desktop i15 keyboard | 12 min | 35 min | 27 min | PASS (21 s) | PASS | **PASS** | 0 / 3 |
+| Desktop i15 mouse | 12 min | 4.0 h | 9 min | PASS | PASS (2.0 h of revisions) | FAIL (review.design) | 1 / 2 |
+| Desktop i15 computer | 20 min | 5.7 h | 24 min | FAIL (72 min): 4 USB-C mouths face down | 3/10 (stopped in revise) | - | main 1 / 4, front_io 0 / 3 |
+| Laptop i9 | | 10 h and still in electrical: one main-board review-fix turn ran 3.8 h (552 tool calls) | | | | | usb_left 2 / 2 |
+
+**Where the time went:**
+- **Uncapped fix turns.** v41 predates the v44 turn caps (design 90 min, fix 45 min). Band i7 (v42) spent 5.7 h and
+  688 tool calls in its first electrical turn.
+- **Review rounds re-opening.** Fix rounds that made boards worse (v45 now keeps the best design) and judge
+  re-reviews on stale designs.
+
+**Correctness defects the judge found that the gates passed, now gated in v46:**
+- boot cap on the side of a top-pushed switch;
+- two-piece brightness wheel;
+- USB-C blocker hand-off ended by one errored turn.
