@@ -1963,3 +1963,16 @@ fails.
 - **Pass:** watch i8, watch i10 (and post-fix), watch i12, keyboard.
 
 **Test:** `test_wheel_must_sit_on_the_encoders_shaft`.
+
+### All running builds moved to the current gates (v62 `--resume`)
+
+Laptop i11 (v57), desktop i17 (v55) and watch i11 (v50) were stopped and resumed on v62. Their old-version runs
+kept heading for passes that the current gates reject:
+- desktop: SD model turned 90°, and the wheel off the encoder shaft;
+- watch i11: crown on the encoder's terminals;
+- laptop: open P0s.
+
+`--resume` keeps all work on disk and re-runs only stages whose gates fail on v62. Band i7 stays on v61, whose only
+difference from v62 is the actuator rules; the band has no actuators.
+
+**Logs:** `runs/*-resume2.log`, `runs/rugged-smartwatch-i11-resume.log`.
