@@ -1808,3 +1808,17 @@ cable-edge rule checks. It is therefore not counted as a pass.
 
 **Next:** resumed on v57, so the electrical stage has to rotate the real parts. The v47 renders are kept in
 `/tmp/laptop-i11-v47-docs` for comparison.
+
+### Band i7: v50 resume stopped after 8.9 h; resumed again on v57
+
+**What happened on v50.**
+- Case reworked and passed (33 min).
+- Board reworked and passed (52 min).
+- First review: 2 P0.
+- After that, roughly 7.5 h of fix turns:
+  - the design was unchanged twice;
+  - a hand-written router;
+  - review round 1 was a 0.9 s cache hit, still 2 P0.
+
+**Why v57.** It adds `rea-hw route` and stops a stalled fix loop, both aimed at exactly this. Log:
+`runs/smart-band-i7-resume2.log`.
