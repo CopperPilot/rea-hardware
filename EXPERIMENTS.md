@@ -1992,3 +1992,29 @@ judge-stage electrical revision then fixed the review P0s and shortened J1 again
 - `agent_loop` passes `--stage` and `--only` together.
 
 **Run:** band i7 is resumed on v63.
+
+### v64: the band's charger must be a solid accessory, not a wire frame
+
+**Band i7 (v63).** Judge 8/10, 8/8/8, a pass, with integration passing. The judge's first listed difference: "the
+slide_charger accessory ... is reduced to a tiny 4.8 x 1.45 mm rim clip with sub-pixel bounding-box wires".
+
+The agent rebuilt the bought charger's model as a frame:
+- 1.8 mm³ in a 24 x 22 x 8.3 mm box, 0.04% solid;
+- it reaches the raised contacts without colliding with the clasp.
+
+This is the third route around the charger check, after emptying the field (v58) and swapping in a printed proxy
+(v61).
+
+**v64 fix.** `integration.band` requires the charger model to be at least 20% solid within its bounding box
+(`CHARGER_MIN_FILL`).
+
+**Why not a general rule for every purchased model:**
+
+| Purchased model | Solid fraction |
+|---|---|
+| Screw sets | 0.8% |
+| PSA films | 13-30% |
+| A laptop webcam | 1.5% |
+
+**Result:** band i7 now fails (0.0%). The real design question is a solid charger pack that slides over the puck
+and reaches the contacts without hitting the clasp frame.

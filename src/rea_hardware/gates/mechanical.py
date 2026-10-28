@@ -622,6 +622,7 @@ def mating_gate(ctx: Context, res: GateResult) -> None:
     res.metrics["checked"] = checked
 
 
+CHARGER_MIN_FILL = 0.2  # a slide-on charger is a solid battery pack (band i7's was a 0.04 % solid wire frame)
 CHARGER_TOUCH_MM = 0.2  # the charger's pins touch the contacts (0.5 let a 0.32 mm gap through)
 
 
@@ -648,6 +649,15 @@ def band_gate(ctx: Context, res: GateResult) -> None:
         res.error(f"band.charger '{b.charger}' is not a purchased part: the charger is the bought accessory "
                   "(its model under `purchased`), and that part must reach the contacts, not a printed stand-in",
                   b.charger)
+    if b.charger and b.charger in parts:
+        cm = parts[b.charger].mesh
+        fill = abs(float(cm.volume)) / max(float(np.prod(cm.extents)), 1e-9)
+        res.metrics["charger_fill"] = round(fill, 3)
+        if fill < CHARGER_MIN_FILL:
+            # Band i7 cut its bought charger down to a 4.8 x 1.45 mm rim clip and sub-mm wires (1.8 mm^3 in a
+            # 24 x 22 x 8 mm box) so it could reach the contacts; the judge saw it, the gate did not.
+            res.error(f"the charger {b.charger} is {100 * fill:.1f}% solid inside its {np.round(cm.extents, 1).tolist()} "
+                      "mm box: model the real accessory's body (a battery pack), not a frame or wires", b.charger)
     if b.charger and b.charger_contacts:
         charger = parts.get(b.charger)
         pads = mech.component_mesh(ctx.workspace, spec, "pcba", b.charger_contacts, ctx.build)
