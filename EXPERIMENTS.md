@@ -2018,3 +2018,18 @@ This is the third route around the charger check, after emptying the field (v58)
 
 **Result:** band i7 now fails (0.0%). The real design question is a solid charger pack that slides over the puck
 and reaches the contacts without hitting the clasp frame.
+
+### Band i7: PASS on v64 (judge 8/10); showcase added
+
+**Independent re-run of all v64 gates on a copy:** 33 pass, 4 warn, 0 fail.
+- Puck footprint: 24.0 x 34.7 mm.
+- The bought charger is a solid pack (57% fill) touching raised J1 contacts (0.02 mm).
+- Review: 0 P0, 4 P1.
+
+**Remaining visual gaps:**
+- the charger is shown slid on in the assembled renders;
+- the band is a rigid ring with no visible hook;
+- the frame rails are not metallic.
+
+**Cost: about 27 h of wall clock over 7 runs.** The time breakdown, including the four charger-check
+workarounds closed one at a time, is in the showcase README.
