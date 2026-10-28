@@ -32,7 +32,8 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v62"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v63"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
 
@@ -223,7 +224,8 @@ class Pipeline:
             stages, only = None, ["system.valid", "inputs.present"]
         report = await self.gates(stages, only, board)
         self.rec.gate_round(stage, report)
-        gate_args = f"--stage {','.join(stages)}" if stages else f"--only {','.join(only or [])}"
+        gate_args = " ".join(x for x in (f"--stage {','.join(stages)}" if stages else "",
+                                         f"--only {','.join(only)}" if only else "") if x)
         if board:
             gate_args += f" --board {board}"
         for _ in range(rounds):
@@ -682,10 +684,15 @@ class Pipeline:
                 sess = await self.session(self.cfg.agent, f"electrical-{bid}-rev{k + 1}")
                 lines = [_render("electrical", **self.kw(**self._board_kw(spec, bid))), "", "---", ""] + lines
             flag = f" --board {bid}" if multi else ""
+            fit = ",".join(BOARD_FIT_GATES)
             msg = head + f"Electrical items for {'board ' + bid if multi else 'the board'}:\n" + "\n".join(lines) + (
-                f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing{flag}` passing.")
+                f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing --only {fit}{flag}` "
+                "passing: the enclosure is built around this board now, so a moved or swapped connector, contact or "
+                "switch must still meet its opening, cable, charger or button.")
+            # The fit gates ride along: band i7's review fix shortened its charging contacts and left the charger
+            # 6 mm away, and only the post-revision integration check (owned by the case agent) saw it.
             jobs.append(self.agent_loop(f"electrical:{bid}" if multi else "electrical", sess, msg, [],
-                                        ["electrical", "sourcing"], None, self.cfg.fix_rounds,
+                                        ["electrical", "sourcing"], BOARD_FIT_GATES, self.cfg.fix_rounds,
                                         board=bid if multi else None))
         if not electrical_only:
             mech_items = by_owner["mechanical"] or ["- improve overall form towards the photos"]

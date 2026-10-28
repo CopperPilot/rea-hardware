@@ -1976,3 +1976,19 @@ kept heading for passes that the current gates reject:
 difference from v62 is the actuator rules; the band has no actuators.
 
 **Logs:** `runs/*-resume2.log`, `runs/rugged-smartwatch-i11-resume.log`.
+
+### v63: judge-stage board fixes keep the board-side fit gates passing
+
+**Band i7 (v61).** Integration passed: the bought charger reached raised J1 contacts, at a 0.02 mm gap. The
+judge-stage electrical revision then fixed the review P0s and shortened J1 again. The charger was left 6.1 mm away.
+- That revision ran only `--stage electrical,sourcing`.
+- The post-revision integration check gave its one repair prompt to the case agent, which cannot fix a board-side
+  change.
+
+**v63 fix.**
+- The judge-stage electrical fix loop also runs the board-side fit gates (`BOARD_FIT_GATES`):
+  `integration.ports`, `integration.mating`, `integration.actuators` and `integration.band`.
+- The prompt says the enclosure is built around the board now.
+- `agent_loop` passes `--stage` and `--only` together.
+
+**Run:** band i7 is resumed on v63.
