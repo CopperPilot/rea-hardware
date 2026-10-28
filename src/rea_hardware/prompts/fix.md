@@ -5,3 +5,5 @@ the rules, tests, spec dimensions of purchased parts, or fab profile), then re-r
 ```
 $report
 ```
+
+If a change needs re-routing, run `$rhw route <board>.kicad_pcb` (FreeRouting) and finish its few leftovers by hand.

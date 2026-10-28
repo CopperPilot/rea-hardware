@@ -233,6 +233,21 @@ def cmd_lcsc_part(a) -> int:
     return rc
 
 
+def cmd_route(a) -> int:
+    from .route import route
+
+    try:
+        out = route(a.pcb, passes=a.passes, clear=a.clear)
+    except RuntimeError as e:
+        print(str(e))
+        return 2
+    print(json.dumps({k: v for k, v in out.items() if k != "log"}))
+    if out.get("unrouted"):
+        print(f"{out['unrouted']} connections are still unrouted: route those by hand (or move parts and run "
+              "again), then run the gates (DRC with zone refill)")
+    return 0
+
+
 def cmd_mouth(a) -> int:
     from . import mech
     from .spec import load_spec
@@ -428,6 +443,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("codes", nargs="+", help="LCSC part numbers, e.g. C398938")
     s.add_argument("--into", default="hardware", help="KiCad project directory (default: hardware)")
     s.set_defaults(fn=cmd_lcsc_part)
+
+    s = sub.add_parser("route", help="autoroute a KiCad board with FreeRouting (keeps existing tracks)")
+    s.add_argument("pcb", help="the .kicad_pcb file")
+    s.add_argument("--passes", type=int, default=30, help="FreeRouting auto-router passes (default 30)")
+    s.add_argument("--clear", action="store_true", help="rip up every track and via first")
+    s.set_defaults(fn=cmd_route)
 
     s = sub.add_parser("ref", help="install a verified reference part (symbol, footprint, 3D model, pinout)")
     s.add_argument("name", help="e.g. cm5")

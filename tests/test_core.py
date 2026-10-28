@@ -1067,3 +1067,11 @@ def test_lcsc_footprint_model_transform_comes_from_the_untouched_download(tmp_pa
     models = kicad.lcsc_footprint_models("lcsc:ENC", tmp_path / "proj")
     assert models and tuple(models[0][3]) == (0, 0, 180)
     assert kicad.lcsc_footprint_models("Resistor_SMD:R_0603", tmp_path / "proj") is None
+
+
+def test_route_reads_freerouting_result():
+    from rea_hardware.route import unrouted
+
+    log = ("Auto-routing stage completed: started with 98 unrouted nets, completed in 61.88 seconds, final score: "
+           "793.55 (24 unrouted and 0 violations), using 60.58 ...")
+    assert unrouted(log) == 24 and unrouted("nothing") is None

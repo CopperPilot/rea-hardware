@@ -1761,3 +1761,29 @@ was also flagged; its board rotation did not parse, so that one is unconfirmed.
 - **Fail:** watch i12 (ENC1), laptop i11 (J_SPK_L, J_SPK_R, J_KBD).
 
 **Test:** `test_lcsc_footprint_model_transform_comes_from_the_untouched_download`.
+
+## 2026-10-28 - v57: an autorouter for the agents (`rea-hw route`), and a stalled review-fix loop stops
+
+**Band i7 resume (v50): 6.4 h, about 600 tool calls, and no edit reached `hardware/`.** The board agent worked in
+CopperPilot's staging copy and could not get the changed board routed. It hand-wrote a breadth-first router in
+Python (213 `python -c` calls in one turn).
+- The pipeline's "design unchanged" nudge fired twice.
+- The round-1 review was skipped as a cache hit (0.9 s), because the design digest had not changed.
+- Neither FreeRouting nor any router integration was installed, so every agent improvises when a dense board needs
+  re-routing.
+
+**v57 changes:**
+- **`rea-hw route <pcb> [--clear] [--passes N]`** (`rea_hardware.route`):
+  - Pipeline: KiCad DSN export, FreeRouting 2.5.0 headless, SES import, using KiCad 10's
+    `ExportSpecctraDSN`/`ImportSpecctraSES` in KiCad's Python.
+  - Before export, each net class's via and track are raised to the board's own minimums. Band i7's default via
+    0.6/0.3 against its 0.18 mm ring rule gave 65 annular violations.
+  - FreeRouting (GPL-3.0) and a Temurin 25 JRE are fetched once into `~/.cache/rea-hardware` with pinned SHA-256
+    and run as external programs. Its native CLI build crashes (a GraalVM serialization error), and the jar needs
+    Java 25.
+- **Result on the band board, all tracks ripped up:** 75 of 98 nets routed in 62 s, 0 FreeRouting violations, 0
+  parity errors. KiCad DRC is left with 6 dangling vias at the unrouted leftovers, two 0.075 mm neck-downs, and one
+  via 0.28 mm from the edge (0.3 mm rule). The agent finishes the 23 leftovers.
+- **Prompts:** electrical and fix use `rea-hw route`; never hand-write a router.
+- **Pipeline:** if a review-fix batch leaves the design unchanged after the nudge too, the board's review loop stops
+  (`fix_stalled`). The findings stay open and fail `review.design` at the end, instead of burning hours.
