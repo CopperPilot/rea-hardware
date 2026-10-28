@@ -2082,3 +2082,20 @@ loop directly.
 
 **Watch showcase.** It stays on run i10, which passes the current v65 gates (34 pass, 3 warn, 0 fail). Run i11 also
 passes v62.
+
+### v66: the turn cap holds even when the agent ignores cancel
+
+**Desktop i17 (v62).** The integration turn passed its 90-min cap and was still running at 2 h, with tool calls
+still flowing.
+
+**Root cause.** On timeout, `AgentSession.prompt` awaited `cancel()`. That call had no time limit, and the hosted
+service did not answer while its turn kept working. So the cap stopped nothing. The same mechanism likely explains
+earlier over-cap turns.
+
+**v66 fix.**
+- The cancel is abandoned after `CANCEL_WAIT_S` (20 s) and logged as `cancel_unanswered`.
+- The prompt task is cancelled locally.
+- The turn returns "timeout"; callers already open a fresh session after a failed turn.
+- The watch loop polls at most at the limit.
+
+**Test:** `test_turn_cap_holds_when_the_agent_ignores_cancel` runs a fake agent that never answers prompt or cancel.

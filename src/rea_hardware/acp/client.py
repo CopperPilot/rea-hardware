@@ -28,6 +28,7 @@ from acp.schema import (
 from .agents import AgentSpec, resolve_agent
 
 STDIO_LIMIT = 64 * 1024 * 1024
+CANCEL_WAIT_S = 20  # a cancel that does not return in this time is abandoned; the caller opens a fresh session
 DEFAULT_TURN_S = 90 * 60  # no turn runs unbounded (an uncapped turn ran 100 min on laptop i9)
 # Sessions start concurrently: copper-pilot fixed its recent-projects state race (copper-pilot-cli PR #32), so
 # the handshake lock and settle delay rea used to serialise starts are gone.
@@ -336,6 +337,7 @@ class AgentSession:
                     self.exhausted = True  # this conversation cannot take another turn: callers must start a new one
                 break
             except asyncio.TimeoutError:
+                task.cancel()
                 await self.cancel()
                 result.error = "timeout"
                 result.stop_reason = "timeout"
@@ -353,7 +355,7 @@ class AgentSession:
     async def _watch(self, task: asyncio.Task, timeout_s: float | None):
         start = time.monotonic()
         while True:
-            done, _ = await asyncio.wait({task}, timeout=15)
+            done, _ = await asyncio.wait({task}, timeout=min(15.0, timeout_s or DEFAULT_TURN_S))
             if done:
                 return task.result()
             now = time.monotonic()
@@ -364,11 +366,13 @@ class AgentSession:
                 raise asyncio.TimeoutError
 
     async def cancel(self) -> None:
+        """Ask the agent to stop, but never wait on it for long: desktop i17's integration turn passed its 90-min cap
+        and ran on (2 h+) because the cancel request itself did not return while the hosted turn kept working."""
         if self._conn and self.session_id:
             try:
-                await self._conn.cancel(session_id=self.session_id)
-            except Exception:  # noqa: BLE001
-                pass
+                await asyncio.wait_for(self._conn.cancel(session_id=self.session_id), timeout=CANCEL_WAIT_S)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                self.recorder._log("cancel_unanswered", {"after_s": CANCEL_WAIT_S})
 
     async def __aexit__(self, *exc) -> None:
         if self._cm is not None:

@@ -1128,3 +1128,31 @@ def test_wheel_must_sit_on_the_encoders_shaft():
     assert mech.shaft_elsewhere(enc, np.array([0.0, -1, 0])) is None  # wheel on the shaft: fine
     small = trimesh.creation.box(extents=[4.0, 4.0, 3.0])  # a small encoder with no long shaft: rule stays quiet
     assert mech.shaft_elsewhere(small, np.array([1.0, 0, 0])) is None
+
+
+def test_turn_cap_holds_when_the_agent_ignores_cancel():
+    """Desktop i17's integration turn ran 2 h+ past its 90-min cap: the cancel request never returned."""
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    class Conn:
+        async def prompt(self, **_):
+            await asyncio.sleep(3600)
+
+        async def cancel(self, **_):
+            await asyncio.sleep(3600)  # never answers
+
+    s = object.__new__(cl.AgentSession)
+    logged = []
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(),
+                   _log=lambda k, d: logged.append(k))
+    cl.CANCEL_WAIT_S = 0.2
+    t0 = time.monotonic()
+    r = asyncio.run(s.prompt("hi", timeout_s=0.3))
+    assert r.error == "timeout" and time.monotonic() - t0 < 5 and "cancel_unanswered" in logged
