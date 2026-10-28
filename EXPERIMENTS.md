@@ -1936,3 +1936,30 @@ The bought `slide_charger` accessory still sits 5.6 mm from the contacts. The ga
 
 **Design note.** J1 sits on the PCB inside the puck (z 1.0-3.25 mm) under `puck_top`. A real fix exposes contacts
 at the surface (spring contacts or pads through the top) where the bought charger's pins land.
+
+### v62: a wheel must sit on its encoder's shaft (measured, not declared)
+
+**Desktop i17 (v55) computer judge: 5/10.** The judge found two problems.
+
+- **The SD slot opens upward.** The agent turned the SD-106M model 90° about X and moved it 5 mm. v56's
+  `kicad.models` fails this; the build runs v55, so its gates passed. This is a second real case confirming v56.
+- **The brightness wheel faces +Z, but the right-angle encoder's threaded shaft points -Y.**
+  `integration.actuators` passed it for three reasons:
+  - it trusted the declared `element_axis` (0, 0, -1);
+  - a small feature on the +Z side read as a tip (ratio 0.24);
+  - the encoder body is hollow from above (62% of rays go in), so it counted as a bore.
+
+**v62 fix (`shaft_elsewhere`).** This runs before the bore exception. For a rotating control, if another side of
+the part protrudes at least 3 mm and at least twice what faces the control, the shaft is elsewhere and the gate
+fails.
+
+| Encoder | Protrusion along the shaft | Facing the control |
+|---|---|---|
+| Desktop i17 | 18.2 mm (-Y) | 1.6 mm |
+| Watch encoders | at most 1.2 mm on any side, so the rule stays quiet | |
+
+**Calibration:**
+- **Fails:** desktop i17 wheel.
+- **Pass:** watch i8, watch i10 (and post-fix), watch i12, keyboard.
+
+**Test:** `test_wheel_must_sit_on_the_encoders_shaft`.

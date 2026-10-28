@@ -678,6 +678,13 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
                              f"not its {what}: rotate {act.target.ref} so its {what} faces the {feat.name}, or use "
                              "a part actuated from that side")
                 ratio = 0.0  # reported above; skip the flat-wall message
+        if act.kind == "rotate":  # before the bore exception: desktop i17's encoder body read as a bore from +Z
+            other = shaft_elsewhere(target_mesh, toward)
+            if other is not None:
+                probs.append(f"the {feat.name} sits on the {toward.astype(int).tolist()} side of {act.target.ref}, but "
+                             f"its shaft points {other.astype(int).tolist()} (measured on its 3D model): put the wheel "
+                             "on the shaft, coaxial with it, or use an encoder whose shaft points at the control")
+                ratio, bore = 0.0, True  # reported; skip the flat-wall message
         if ratio > ACTUATOR_FACE_MAX and not bore:
             where = ("its 3D model shows no plunger, stem or shaft on any side (a placeholder: use the part's real "
                      "model)" if is_featureless(target_mesh) else "check its datasheet drawing for the actuator side")
@@ -819,6 +826,38 @@ def tip_height(mesh: trimesh.Trimesh, toward: np.ndarray, up: np.ndarray,
     tip = pts[e > e.max() - depth]
     h = pts @ u
     return float((tip @ u).max() - h.min()) if len(tip) else 0.0
+
+
+SHAFT_MIN_MM = 3.0  # a protrusion this long, and twice what faces the control, is the part's shaft
+
+
+def proud_depth(mesh: trimesh.Trimesh, toward: np.ndarray, frac: float = 0.5) -> float:
+    """How far the part sticks out towards ``toward`` before its cross-section reaches ``frac`` of the whole part:
+    a shaft or threaded bushing is several mm, a boss or terminal a fraction of one."""
+    d = np.asarray(toward, float)
+    a = np.cross(d, [0.0, 0, 1])
+    a = a if np.linalg.norm(a) > 0.1 else np.cross(d, [1.0, 0, 0])
+    a /= np.linalg.norm(a)
+    b = np.cross(d, a)
+    pts, _ = trimesh.sample.sample_surface(mesh, 40000, seed=0)
+    e = pts @ d
+    full = _outline_area(np.c_[pts @ a, pts @ b])
+    for t in np.arange(0.2, float(np.ptp(e)) + 0.2, 0.2):
+        sl = pts[(e > e.max() - t) & (e <= e.max() - t + 0.4)]
+        if len(sl) > 3 and _outline_area(np.c_[sl @ a, sl @ b]) >= frac * full:
+            return float(t)
+    return float(np.ptp(e))
+
+
+def shaft_elsewhere(mesh: trimesh.Trimesh, toward: np.ndarray) -> np.ndarray | None:
+    """The side a part's long shaft points to, when that is not ``toward`` (desktop i17: the brightness wheel faced
+    +Z while its right-angle encoder's 18 mm shaft pointed -Y), else None."""
+    here = proud_depth(mesh, toward)
+    best = max(_AXES6, key=lambda ax: proud_depth(mesh, ax))
+    far = proud_depth(mesh, best)
+    if float(best @ np.asarray(toward, float)) < 0.9 and far >= SHAFT_MIN_MM and far >= 2 * here:
+        return best
+    return None
 
 
 def is_featureless(mesh: trimesh.Trimesh) -> bool:

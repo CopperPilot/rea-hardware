@@ -1113,3 +1113,18 @@ def test_side_control_must_not_meet_the_solder_terminals():
     shaft.apply_translation([-2.9, 0, 2.0])  # a real shaft at -X, mid-height
     enc2 = trimesh.util.concatenate([body, shaft])
     assert mech.tip_height(enc2, [-1, 0, 0], up) > mech.TERMINAL_HEIGHT_MM
+
+
+def test_wheel_must_sit_on_the_encoders_shaft():
+    """Desktop i17: the brightness wheel faced +Z while its right-angle encoder's long shaft pointed -Y."""
+    from rea_hardware import mech
+
+    body = trimesh.creation.box(extents=[6.0, 6.0, 5.0])
+    shaft = trimesh.creation.cylinder(radius=1.5, height=12.0)
+    shaft.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+    shaft.apply_translation([0, -9.0, 0])  # 12 mm shaft out of the -Y face
+    enc = trimesh.util.concatenate([body, shaft])
+    assert mech.shaft_elsewhere(enc, np.array([0.0, 0, 1])) is not None  # wheel on +Z: wrong
+    assert mech.shaft_elsewhere(enc, np.array([0.0, -1, 0])) is None  # wheel on the shaft: fine
+    small = trimesh.creation.box(extents=[4.0, 4.0, 3.0])  # a small encoder with no long shaft: rule stays quiet
+    assert mech.shaft_elsewhere(small, np.array([1.0, 0, 0])) is None
