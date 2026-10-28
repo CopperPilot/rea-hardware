@@ -1840,3 +1840,22 @@ one 0-P0 review is weaker evidence than it looks.
 
 **Candidate change, not yet built:** require two consecutive clean reviews before a board counts as clean. This
 costs about 15-20 min per board.
+
+### Effort A/B, balanced side: watch i12 (v50, `--effort balanced`) FAIL at 9.15 h
+
+**Final failures (12 errors across 6 gates):**
+- `review.design`: 2 P0.
+- `mech.assembly` and `integration.assembly`.
+- `integration.mating`.
+- `fidelity.judge`: 4-5/10 across rounds.
+- `brand.clean`: "Digital Crown" in a comment in `case/generate_case.py`.
+
+**Path through the run:**
+- **Electrical:** review P0s went 4 → 1 → 2. The 2-P0 round was rolled back by keep-best (v45, first live
+  restore).
+- **Mechanical:** failed after 2.9 h (3 collisions left). Watch i11, on intelligence, passed first time in 56 min.
+- **Integration:** 24 errors, then 11, then 0 after the first live v46 blocker hand-off.
+- **Judge (3.2 h):** about 4/10. The encoder model was turned 180° from EasyEDA's (the cheat v56 now gates), and
+  board/case edits kept breaking each other.
+
+**Comparison with intelligence:** watch i11 (intelligence) is still running. Its side is recorded when it finishes.
