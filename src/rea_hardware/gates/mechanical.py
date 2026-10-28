@@ -622,6 +622,9 @@ def mating_gate(ctx: Context, res: GateResult) -> None:
     res.metrics["checked"] = checked
 
 
+CHARGER_TOUCH_MM = 0.2  # the charger's pins touch the contacts (0.5 let a 0.32 mm gap through)
+
+
 @gate("integration.band", "integration",
       "A wrist band closes round the wrist, its sensor faces the wrist, and a slide-on charger meets its contacts")
 def band_gate(ctx: Context, res: GateResult) -> None:
@@ -639,6 +642,12 @@ def band_gate(ctx: Context, res: GateResult) -> None:
         return
     for msg, where in mech.check_band(spec, parts, res.metrics):
         res.error(msg, where)
+    if b.charger and b.charger not in {pp.id for pp in spec.purchased}:
+        # Band i7 pointed band.charger at a 4 x 5 mm printed "pogo clip" beside the contacts while the bought
+        # charger floated 5.6 mm away: the check measured a proxy. The charger is the bought accessory.
+        res.error(f"band.charger '{b.charger}' is not a purchased part: the charger is the bought accessory "
+                  "(its model under `purchased`), and that part must reach the contacts, not a printed stand-in",
+                  b.charger)
     if b.charger and b.charger_contacts:
         charger = parts.get(b.charger)
         pads = mech.component_mesh(ctx.workspace, spec, "pcba", b.charger_contacts, ctx.build)
@@ -647,7 +656,7 @@ def band_gate(ctx: Context, res: GateResult) -> None:
         else:
             d = float(mech._manager("c", charger.mesh).min_distance_single(pads))
             res.metrics["charger_contact_gap_mm"] = round(d, 2)
-            if d > 0.5:
+            if d > CHARGER_TOUCH_MM:
                 res.error(f"the slid-on charger {b.charger} stops {d:.1f} mm from the charging contacts "
                           f"{b.charger_contacts}; its pins must touch them", b.charger)
 

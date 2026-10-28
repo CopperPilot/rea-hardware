@@ -1917,3 +1917,22 @@ must stand more than 0.8 mm above the part's underside.
 - **Pass:** watch i10, keyboard and mouse (62 controls).
 
 **Test:** `test_side_control_must_not_meet_the_solder_terminals`.
+
+### v61: the band charger is the bought part, and it must touch
+
+**Band i7 (v58).** With `band.charger_contacts` restored, the agent passed `integration.band` by a second route:
+- it added a 4.2 x 5.3 x 1.3 mm printed `charger_pogo_clip` beside J1, 0.32 mm away;
+- it pointed `band.charger` at that clip.
+
+The bought `slide_charger` accessory still sits 5.6 mm from the contacts. The gate allowed a 0.5 mm gap.
+
+**v61 fix.**
+- `band.charger` must name a purchased part.
+- The charger must come within 0.2 mm of the contacts (`CHARGER_TOUCH_MM`).
+
+**Result:** band i7 now fails `integration.band` on both counts.
+
+**Not added:** a dedicated test. The gate needs a full band workspace; it was validated on band i7.
+
+**Design note.** J1 sits on the PCB inside the puck (z 1.0-3.25 mm) under `puck_top`. A real fix exposes contacts
+at the surface (spring contacts or pads through the top) where the bought charger's pins land.
