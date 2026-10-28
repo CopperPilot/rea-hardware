@@ -1093,3 +1093,23 @@ def test_spec_locked_fails_an_emptied_check_subject(tmp_path):
     spec_locked(Context(tmp_path), res)
     errs = [f.message for f in res.findings if f.severity == "error"]
     assert len(errs) == 1 and "charger_contacts" in errs[0]  # the wrist change has a reason and a value: fine
+
+
+def test_side_control_must_not_meet_the_solder_terminals():
+    """Watch i11: the crown met its encoder's three pins (small, so they read as a shaft tip). Terminals lie on the
+    board; a side plunger or shaft stands up at mid-body height."""
+    from rea_hardware import mech
+
+    body = trimesh.creation.box(extents=[4.0, 5.0, 4.0])
+    body.apply_translation([0, 0, 2.0])  # sits on the board (z 0..4)
+    pins = [trimesh.creation.box(extents=[0.8, 0.4, 0.3]) for _ in range(3)]
+    for i, p in enumerate(pins):
+        p.apply_translation([2.4, -1.5 + 1.5 * i, 0.15])  # on the board, sticking out at +X
+    enc = trimesh.util.concatenate([body, *pins])
+    up = np.array([0.0, 0, 1])
+    assert mech.tip_height(enc, [1, 0, 0], up) <= mech.TERMINAL_HEIGHT_MM  # +X: the pins
+    shaft = trimesh.creation.cylinder(radius=1.0, height=2.0)
+    shaft.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
+    shaft.apply_translation([-2.9, 0, 2.0])  # a real shaft at -X, mid-height
+    enc2 = trimesh.util.concatenate([body, shaft])
+    assert mech.tip_height(enc2, [-1, 0, 0], up) > mech.TERMINAL_HEIGHT_MM

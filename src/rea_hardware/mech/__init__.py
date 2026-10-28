@@ -667,6 +667,17 @@ def check_actuator(workspace: Path, spec: Spec, parts: dict[str, ScenePart], act
         m["facing_ratio"] = round(ratio, 2)
         m["meets_switch_from"] = toward.astype(int).tolist()
         bore = act.kind == "rotate" and cavity_fraction(target_mesh, -toward) >= MOUTH_MIN_FRACTION
+        up = _board_up(spec, act.target.part)
+        if not bore and abs(float(toward @ up)) < 0.5:  # pushed from the side: the tip must not be the terminals
+            th = tip_height(target_mesh, toward, up)
+            m["tip_height_mm"] = round(th, 2)
+            if th <= TERMINAL_HEIGHT_MM:
+                what = "shaft or bore" if act.kind == "rotate" else "plunger"
+                probs.append(f"the {feat.name} meets {act.target.ref} from {toward.astype(int).tolist()} on its "
+                             f"solder terminals (the outermost part on that side is {th:.2f} mm high, on the board), "
+                             f"not its {what}: rotate {act.target.ref} so its {what} faces the {feat.name}, or use "
+                             "a part actuated from that side")
+                ratio = 0.0  # reported above; skip the flat-wall message
         if ratio > ACTUATOR_FACE_MAX and not bore:
             where = ("its 3D model shows no plunger, stem or shaft on any side (a placeholder: use the part's real "
                      "model)" if is_featureless(target_mesh) else "check its datasheet drawing for the actuator side")
@@ -793,10 +804,38 @@ def facing_ratio(mesh: trimesh.Trimesh, toward: np.ndarray, depth: float = ACTUA
     return _outline_area(np.c_[sl @ a, sl @ b]) / whole if whole > 1e-9 else 1.0
 
 
+TERMINAL_HEIGHT_MM = 0.8  # a tip no higher than this above the part's underside is its solder terminals (pins 0.60, lowest real side plunger 1.10)
+
+
+def tip_height(mesh: trimesh.Trimesh, toward: np.ndarray, up: np.ndarray,
+               depth: float = ACTUATOR_FACE_DEPTH_MM) -> float:
+    """How high above the part's underside (along ``up``, the board normal) its outermost tip towards ``toward``
+    reaches. Side plungers and shafts sit at mid-body height; solder terminals lie on the board (watch i11: the
+    crown met its encoder's three pins, a 0.03 facing ratio that read as a shaft)."""
+    d = np.asarray(toward, float)
+    u = np.asarray(up, float)
+    pts, _ = trimesh.sample.sample_surface(mesh, 30000, seed=0)
+    e = pts @ d
+    tip = pts[e > e.max() - depth]
+    h = pts @ u
+    return float((tip @ u).max() - h.min()) if len(tip) else 0.0
+
+
 def is_featureless(mesh: trimesh.Trimesh) -> bool:
     """No side of the model has anything standing out (a box placeholder). Which small feature is the plunger cannot
     be told from the mesh alone: terminal tabs are small too, so only this case is reported."""
     return all(facing_ratio(mesh, ax) > ACTUATOR_FACE_MAX for ax in _AXES6)
+
+
+def _board_up(spec, part: str) -> np.ndarray:
+    """World normal of the board a PCBA part sits on (main board +Z)."""
+    if part.startswith("pcba:"):
+        bid = part.split(":", 1)[1]
+        sb = next((b for b in spec.sub_boards if b.id == bid), None)
+        if sb is not None:
+            n = board_transform(sb)[:3, :3] @ np.array([0.0, 0, 1])
+            return n / np.linalg.norm(n)
+    return np.array([0.0, 0, 1])
 
 
 def _snap(v: np.ndarray) -> np.ndarray:

@@ -1893,3 +1893,27 @@ the main board's review loop (`fix_stalled`). The board still had 1 open P0.
 
 **Fix:** a stall counts only when the nudge actually ran without error. An errored nudge goes to the fresh-session
 path, as v52 intended.
+
+### v60: a side control must not meet its switch's solder terminals
+
+**Watch i11 (intelligence, v50) judge: 6/10.** The crown met its GT-EVA01AA-L1 encoder on the three solder pins:
+- the rotor ring faces up (+Z);
+- `integration.actuators` read the pins' small tip as a shaft (facing ratio 0.03).
+
+This is the limitation logged in v46: terminals are small too.
+
+**v60 fix.** When a control meets its switch from the side (perpendicular to the board normal), the outermost tip
+must stand more than 0.8 mm above the part's underside.
+
+**Calibration:**
+
+| Case | Height of tip on the facing side |
+|---|---|
+| Terminals (watch i11 encoder pins) | 0.60 mm |
+| Real side plungers and shafts (watch i8-i12, desktop i15) | 1.10-4.75 mm |
+
+**Gate results:**
+- **Fails:** watch i11 only.
+- **Pass:** watch i10, keyboard and mouse (62 controls).
+
+**Test:** `test_side_control_must_not_meet_the_solder_terminals`.
