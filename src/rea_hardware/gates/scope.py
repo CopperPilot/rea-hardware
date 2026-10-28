@@ -111,6 +111,10 @@ PROTECTED = ("product", "fidelity.must_match", "fab", "electrical", "board", "bo
 # unexplained change there: desktop i17's case agent switched both shells to MJF mid-turn, and the front_ui board
 # agent - running in parallel - was told to fix it (it could only revert the case agent's work).
 MECH_OWNED = ("enclosure", "assembly", "band", "fidelity", "actuators")
+# Fields that name what a gate measures. Emptying one switches the gate off, whatever reason is written: band i7
+# cleared band.charger_contacts ("clear direct PCBA ref contact distance check because ...") and integration.band
+# stopped checking that the charger meets the contacts (it sat 5.6 mm away).
+CHECK_SUBJECTS = ("band.", "actuators", "fidelity.dimensions")
 
 
 def _flatten(d, prefix=""):
@@ -145,7 +149,13 @@ def spec_locked(ctx: Context, res: GateResult) -> None:
     board_only = bool(ctx.stages) and set(ctx.stages) <= {"electrical", "sourcing"}
     for k in changed:
         top = k.split("[")[0]
-        if any(top == p or top.startswith(p + ".") or k.startswith(p) for p in PROTECTED):
+        emptied = before.get(k) not in (None, "", [], {}) and after.get(k) in (None, "", [], {})
+        if emptied and any(k.startswith(p) for p in CHECK_SUBJECTS):
+            res.error(f"spec field emptied after scope: {k} (was {before.get(k)!r}); a gate measures it, so emptying "
+                      "it switches the check off", k,
+                      "restore it and meet the check (move or resize the part); if the design truly changed, give the "
+                      "new value, not an empty one")
+        elif any(top == p or top.startswith(p + ".") or k.startswith(p) for p in PROTECTED):
             res.error(f"protected spec field changed after scope: {k}: {before.get(k)!r} -> {after.get(k)!r}", k,
                       "restore it; the photos/PCB were built against it. If it is truly impossible, write rea/blockers.md")
         elif not any(k.startswith(str(r)) for r in reasons):

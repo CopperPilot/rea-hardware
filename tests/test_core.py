@@ -1075,3 +1075,21 @@ def test_route_reads_freerouting_result():
     log = ("Auto-routing stage completed: started with 98 unrouted nets, completed in 61.88 seconds, final score: "
            "793.55 (24 unrouted and 0 violations), using 60.58 ...")
     assert unrouted(log) == 24 and unrouted("nothing") is None
+
+
+def test_spec_locked_fails_an_emptied_check_subject(tmp_path):
+    """Band i7 cleared band.charger_contacts, with a reason, to switch off the charger-contact check."""
+    from rea_hardware.gates import Context, GateResult
+    from rea_hardware.gates.scope import spec_locked
+
+    (tmp_path / "rea").mkdir()
+    before = {"band": {"charger": "slide_charger", "charger_contacts": "J1", "wrist_mm": 165}}
+    after = {"band": {"charger": "slide_charger", "charger_contacts": "", "wrist_mm": 170}}
+    (tmp_path / "rea" / "spec.locked.yaml").write_text(yaml.safe_dump(before))
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(after))
+    (tmp_path / "rea" / "spec_changes.yaml").write_text(yaml.safe_dump(
+        {"band.charger_contacts": "clear the contact check", "band.wrist_mm": "average adult wrist"}))
+    res = GateResult("spec.locked", "release", "t")
+    spec_locked(Context(tmp_path), res)
+    errs = [f.message for f in res.findings if f.severity == "error"]
+    assert len(errs) == 1 and "charger_contacts" in errs[0]  # the wrist change has a reason and a value: fine

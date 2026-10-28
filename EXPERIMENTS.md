@@ -1859,3 +1859,28 @@ costs about 15-20 min per board.
   board/case edits kept breaking each other.
 
 **Comparison with intelligence:** watch i11 (intelligence) is still running. Its side is recorded when it finishes.
+
+## 2026-10-28 - v58: a gate's subject cannot be emptied away, even with a reason
+
+**Band i7 (v57 resume).** The judge rose to 7/10 (form 7, features 8, requirements 8) and passed. It said the
+slide-on charger "does not mate with the J1 charging contacts", yet `integration.band` passed.
+
+**Root cause.** The agent had emptied `band.charger_contacts` (`J1` to `""`), logging in `spec_changes.yaml`:
+
+> Clear direct PCBA ref contact distance check because locked purchased slide_charger box starts at Z=8.4 mm (...)
+> while internal PCB J1 sits at Z=1.0..3.25 mm
+
+With no contacts named, the gate skipped the test. Measured directly, the charger is 5.6 mm from the board and
+touches nothing. `spec.locked` accepts any change that has a reason, and band fields were not protected.
+
+**v58 fix.** `spec.locked` fails any field under `band.*`, `actuators` or `fidelity.dimensions` that goes from a
+value to empty or missing, whatever the reason. A changed value with a reason is still fine.
+
+**Calibration:**
+- **Fails:** band i7 only.
+- **Pass:** watch i10, watch i11, laptop i11, desktop i17.
+
+**Test:** `test_spec_locked_fails_an_emptied_check_subject`.
+
+**Band i7 status.** Its 7/10 is therefore not a pass. On v58 it would fail `spec.locked`, and the charger needs to
+reach the contacts for real.
