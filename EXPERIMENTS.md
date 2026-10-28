@@ -1787,3 +1787,24 @@ Python (213 `python -c` calls in one turn).
 - **Prompts:** electrical and fix use `rea-hw route`; never hand-write a router.
 - **Pipeline:** if a review-fix batch leaves the design unchanged after the nudge too, the board's review loop stops
   (`fix_stalled`). The findings stay open and fail `review.design` at the end, instead of burning hours.
+
+### Laptop i11 (v47): PASS on its own gates in 13 h, then resumed on v57
+
+**Result on v47:** status pass, judge 8/10. The main board's design review ended with 0 P0 after three review
+rounds and judge revisions.
+
+| Stage | Time |
+|---|---|
+| Scope | 25 min |
+| Electrical | 10 h (CM5 main board: 3 review rounds of 45-min capped fix turns) |
+| Mechanical | 2.1 h (two hosted errors) |
+| Integration | 3.5 min, first try |
+| Judge | 2.2 h (revisions closing the power-path P0s) |
+| Final | 8.5 min |
+
+**Re-checked with the v57 gates:** 32 pass, 4 warn, 1 FAIL. `kicad.models` fails because the speaker connectors
+J_SPK_L, J_SPK_R and the keyboard FPC J_KBD have models turned 180° from EasyEDA's. These are the parts the
+cable-edge rule checks. It is therefore not counted as a pass.
+
+**Next:** resumed on v57, so the electrical stage has to rotate the real parts. The v47 renders are kept in
+`/tmp/laptop-i11-v47-docs` for comparison.
