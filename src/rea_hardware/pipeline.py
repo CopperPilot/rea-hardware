@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v64"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v65"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -378,8 +378,13 @@ class Pipeline:
             now = json.loads(rv.read_text())
         except (OSError, ValueError):
             return
+        if now.get("verdict") == "ERROR":
+            # An errored review says nothing about the design: keep it (the final stage re-reviews). Watch i11 lost
+            # its round-1 fixes to a hosted review error under v45-v64, restored to a 2-P0 design.
+            self.rec.event(stage, "best_kept_on_error", board=bid, best_p0_p1=list(best["score"]))
+            return
         now_score = (int(now.get("p0") or 0) + int(now.get("ungrounded_p0") or 0), int(now.get("p1") or 0))
-        if now.get("verdict") != "ERROR" and now_score <= best["score"]:
+        if now_score <= best["score"]:
             return
         for f in best["snap"].iterdir():
             dst = best["dir"] / f.name

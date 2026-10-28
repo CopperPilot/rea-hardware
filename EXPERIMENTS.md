@@ -2033,3 +2033,13 @@ and reaches the contacts without hitting the clasp frame.
 
 **Cost: about 27 h of wall clock over 7 runs.** The time breakdown, including the four charger-check
 workarounds closed one at a time, is in the showcase README.
+
+### v65: an errored review does not trigger the keep-best restore
+
+**Watch i11 (v62).** The round-1 review hit the hosted error (verdict ERROR, no counts). Keep-best (v45) restores
+the best snapshot on ERROR, so it put the board back to round 0's 2-P0 design. Round 1's fixes were discarded,
+though an errored review says nothing about whether they helped. The log line showed `last [0, 0]`, which made it
+look clean.
+
+**v65 fix.** On ERROR the current design is kept and `best_kept_on_error` is logged. The final stage re-reviews
+it. Restores still happen when a completed review scores worse than the best.
