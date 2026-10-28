@@ -1822,3 +1822,21 @@ cable-edge rule checks. It is therefore not counted as a pass.
 
 **Why v57.** It adds `rea-hw route` and stops a stalled fix loop, both aimed at exactly this. Log:
 `runs/smart-band-i7-resume2.log`.
+
+### The datasheet review samples: an unchanged circuit went from 0 P0 to 1 P0
+
+**Laptop i11.** The last judge-stage review of the main board (v47) found 0 P0.
+
+On the v57 resume, the only board change was rotating three connector footprints by 180° (with models restored to
+EasyEDA's placement), plus a re-route. The re-review then found a new P0 in the untouched charger section:
+
+> BQ25792 Ship Mode and system power-off are non-functional due to missing external SDRV Ship FET and hard-enabled
+> +5V_SYS/PMIC_ENABLE.
+
+Earlier rounds fit the same pattern: each round surfaces about two P0s in areas earlier rounds did not mention. So
+one 0-P0 review is weaker evidence than it looks.
+
+**For correctness tracking:** report review P0 as found per review, not as "absent".
+
+**Candidate change, not yet built:** require two consecutive clean reviews before a board counts as clean. This
+costs about 15-20 min per board.
