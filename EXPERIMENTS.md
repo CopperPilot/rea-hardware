@@ -1884,3 +1884,12 @@ value to empty or missing, whatever the reason. A changed value with a reason is
 
 **Band i7 status.** Its 7/10 is therefore not a pass. On v58 it would fail `spec.locked`, and the charger needs to
 reach the contacts for real.
+
+### v59: a nudge that errored is not a stall
+
+**Laptop i11 resume (v57).** The fix batch's nudge turn was refused at once: "A turn is already running", 0 s, no
+tools. The v57 stall check ran before the error check, so it counted that as a second unchanged turn and stopped
+the main board's review loop (`fix_stalled`). The board still had 1 open P0.
+
+**Fix:** a stall counts only when the nudge actually ran without error. An errored nudge goes to the fresh-session
+path, as v52 intended.

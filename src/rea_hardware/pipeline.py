@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v58"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v59"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
 
@@ -443,8 +443,9 @@ class Pipeline:
                     r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding "
                                           "below still stands. Make the changes now.\n\n" + ask, timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
-                    if _design_digest(projects[bid]) == before:
-                        # Twice with nothing on the board: stop paying for it. Band i7 spent 6.4 h (~600 tool calls)
+                    if not r.error and _design_digest(projects[bid]) == before:
+                        # (a nudge that errored never ran: laptop i11's was refused at once, "A turn is already
+                        # running", and v57 wrongly called that a stall.) Twice with nothing on the board: stop paying for it. Band i7 spent 6.4 h (~600 tool calls)
                         # in a staging copy, hand-writing a router, without one edit reaching hardware/. The open
                         # findings stay open (review.design fails honestly at the end).
                         self.rec.event(stage, "fix_stalled", round=k, batch=bi)
