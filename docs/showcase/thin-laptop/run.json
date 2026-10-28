@@ -1,10 +1,10 @@
 {
  "metrics": {
-  "pipeline": "v37",
-  "label": "i7-v37",
-  "started": "2026-10-27T03:04:18",
+  "pipeline": "v62",
+  "label": "i11-v62-resume",
+  "started": "2026-10-28T12:00:12",
   "config": {
-   "workspace": "thin-laptop-i7",
+   "workspace": "thin-laptop-i11",
    "prompt": "Build a thin laptop like the one in these photos: aluminum chassis, clean keyboard, thin display, big\ntrackpad, similar dimensions. Use a Raspberry Pi Compute Module 5 as the brain; our main PCB is a small\ncarrier board that handles the module, keyboard, trackpad, USB-C charging and data, speakers, mic,\nheadphone jack, a lid sensor and a webcam above the display. Ports: 2 USB-C on the left, 1 headphone jack on\nthe right. Focus on battery life (standard LiPo packs fill the rest of the body). Daughter boards connect to\nthe main board with ribbon cables. Every part must be real and assemblable by JLCPCB.\n\nIt must open and close like a laptop: the lid carries the display and webcam on real torque hinges, and the\nbuild video must show it opening and closing. Show every ribbon cable and how it connects: display to the main\nboard through the hinge, keyboard and trackpad to the main board, daughter boards to the main board, and the\nbattery. The USB-C ports and headphone jack must be visible on the edges.\n\nDecisions already made:\n- Keyboard: a bought laptop keyboard module (scissor switches, printed legends, FPC tail into the carrier\n  board). Specify it in detail from a dimensioned drawing (outline, key layout, mounting tabs, tail position,\n  pin count and pitch) so the assembly and collision checks are real. Every key's legend must be readable.\n- Hinge: a pair of bought laptop torque hinges.\n- Battery: standard LiPo packs with their wire lead into a board connector (no ribbon needed there).\n- USB-C: the front-left port is the charging port (USB-C PD sink, about 45-65 W, using one integrated PD charger\n  chip with its reference design) and also carries data; the second left port is data plus 5 V out for\n  accessories. Both look identical on the edge.\n",
    "agent": "copper-pilot",
    "mech_agent": null,
@@ -20,7 +20,7 @@
    "video": true,
    "echo": false,
    "stop_after": null,
-   "label": "i7-v37",
+   "label": "i11-v62-resume",
    "brand_denylist": [
     "apple",
     "macbook",
@@ -49,7 +49,7 @@
     "tokens": 0,
     "start_s": 0.0,
     "verdict": "PASS",
-    "seconds": 1.5
+    "seconds": 3.4
    },
    "electrical": {
     "rounds": [],
@@ -68,7 +68,7 @@
    "integration": {
     "rounds": [
      {
-      "t": 41.3,
+      "t": 287.4,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
@@ -77,51 +77,128 @@
     "agent_turns": 0,
     "tool_calls": 0,
     "tokens": 0,
-    "start_s": 21.3,
+    "start_s": 88.8,
     "verdict": "PASS",
-    "seconds": 20.0
+    "seconds": 198.7
    },
    "package": {
     "rounds": [],
     "agent_turns": 0,
     "tool_calls": 0,
     "tokens": 0,
-    "start_s": 41.7,
-    "seconds": 152.2
+    "start_s": 288.2,
+    "seconds": 522.3
    },
    "judge": {
     "rounds": [
      {
-      "t": 3951.0,
+      "t": 2347.8,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     },
+     {
+      "t": 3775.6,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     },
+     {
+      "t": 6312.1,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     },
+     {
+      "t": 11175.0,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     },
+     {
+      "t": 12904.1,
       "verdict": "PASS",
       "failing": [],
       "errors": 0
      }
     ],
-    "agent_turns": 1,
-    "tool_calls": 22,
-    "tokens": 76528,
-    "start_s": 193.9,
-    "agent_seconds": 122.4,
+    "agent_turns": 3,
+    "tool_calls": 58,
+    "tokens": 273509,
+    "start_s": 810.5,
+    "agent_seconds": 618.9,
     "effort": "intelligence",
     "scores": [
+     8,
+     8,
      8
     ],
     "score": 8,
     "verdict": "PASS",
-    "seconds": 3757.1
+    "seconds": 12093.7
+   },
+   "electrical:main": {
+    "rounds": [
+     {
+      "t": 3538.9,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     },
+     {
+      "t": 10938.0,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     }
+    ],
+    "agent_turns": 2,
+    "tool_calls": 175,
+    "tokens": 2922146,
+    "agent_seconds": 5795.6,
+    "effort": "intelligence",
+    "verdict": "PASS"
+   },
+   "final": {
+    "rounds": [
+     {
+      "t": 14106.8,
+      "verdict": "FAIL",
+      "failing": [
+       "review.design"
+      ],
+      "errors": 1
+     }
+    ],
+    "agent_turns": 0,
+    "tool_calls": 0,
+    "tokens": 0,
+    "start_s": 12904.1,
+    "verdict": "FAIL",
+    "counts": {
+     "PASS": 32,
+     "WARN": 4,
+     "FAIL": 1,
+     "ERROR": 0,
+     "SKIP": 0
+    },
+    "pytest": [
+     "1 failed, 36 passed in 289.01s (0:04:49)"
+    ],
+    "seconds": 1492.0
    }
   },
-  "status": "running",
-  "elapsed_s": 3951.0
+  "status": "fail",
+  "elapsed_s": 14397.3,
+  "finished": "2026-10-28T16:00:09"
  },
  "gates": {
   "verdict": "FAIL",
   "counts": {
-   "PASS": 26,
-   "WARN": 2,
-   "FAIL": 0,
-   "ERROR": 1,
+   "PASS": 32,
+   "WARN": 4,
+   "FAIL": 1,
+   "ERROR": 0,
    "SKIP": 0
   },
   "results": {
@@ -132,18 +209,26 @@
    "kicad.erc": "PASS",
    "kicad.drc": "WARN",
    "kicad.rules": "PASS",
-   "board.contract": "PASS",
+   "board.contract": "WARN",
    "kicad.models": "PASS",
    "kicad.refs": "PASS",
-   "review.design": "ERROR",
+   "board.antenna": "PASS",
+   "kicad.parts": "PASS",
+   "board.cable_pinout": "PASS",
+   "board.port_facing": "PASS",
+   "review.design": "FAIL",
    "mech.meshes": "PASS",
    "mech.openings": "PASS",
    "mech.assembly": "PASS",
    "mech.dfm": "PASS",
+   "fidelity.dims": "PASS",
    "integration.assembly": "PASS",
    "integration.cables": "PASS",
    "integration.actuators": "PASS",
    "integration.ports": "PASS",
+   "integration.mating": "WARN",
+   "integration.band": "PASS",
+   "integration.retention": "PASS",
    "integration.rf": "PASS",
    "fab.package": "PASS",
    "video.build": "PASS",
@@ -159,7 +244,7 @@
  "fidelity": {
   "overall_score": 8,
   "form_score": 8,
-  "feature_score": 9,
+  "feature_score": 8,
   "requirements_score": 9,
   "threshold": 7,
   "requirements": [
@@ -167,123 +252,95 @@
     "id": "R1",
     "verdict": "met",
     "owner": "mechanical",
-    "note": "Closed CNC aluminum top, bottom, and lid shells match the 297.5 x 206.4 x 12.7 mm reference envelope and rounded unibody proportions."
+    "note": "297.5x206.4x12.7 mm aluminum chassis, 13-inch 16:10 display, 78-key scissor keyboard with readable legends, and 122x78 mm trackpad closely match the reference laptop proportions."
    },
    {
     "id": "R2",
     "verdict": "met",
     "owner": "electrical",
-    "note": "Raspberry Pi Compute Module 5 mounts via dual 100-pin DF40C board-to-board sockets onto the compact 150 x 46 mm 4-layer main carrier PCB."
+    "note": "Compact 160x42 mm 4-layer main carrier PCB mounts the CM5 on dual 100-pin Hirose DF40C mezzanines in the rear bay matching the reference board layout."
    },
    {
     "id": "R3",
     "verdict": "met",
     "owner": "mechanical",
-    "note": "Purchased 78-key US ANSI scissor-switch keyboard module sits in the top-shell well with legible printed legends on all keys and a 24-pin FPC tail to carrier J4."
+    "note": "Two identical left-edge USB-C receptacles (PD charging+data and 5V accessory+data) and the right-edge 3.5mm audio jack all face outward through their edge cutouts."
    },
    {
     "id": "R4",
     "verdict": "met",
-    "owner": "mechanical",
-    "note": "Large 120 x 76 x 2.0 mm capacitive glass trackpad module is centered in the palmrest and connects via a 10-pin 0.5 mm FFC ribbon to carrier J5."
+    "owner": "electrical",
+    "note": "240x62x5 mm 3S LiPo pack fills the central bay between the speakers and connects via a 6-wire harness to J_BAT on the carrier board."
    },
    {
     "id": "R5",
     "verdict": "met",
-    "owner": "mechanical",
-    "note": "13-inch thin IPS display panel and top-bezel 1080p webcam mount in the hinged lid on twin torque hinges (110 deg open pose) with FFC cables routed through the hinges."
+    "owner": "electrical",
+    "note": "Left/right stereo speakers, front sensor_board with MEMS mic and DRV5032 Hall lid sensor aligned to the lid magnet in render-actuators, and top-bezel webcam are all present."
    },
    {
     "id": "R6",
     "verdict": "met",
-    "owner": "electrical",
-    "note": "Left USB-C daughterboard presents two identical left-edge USB-C receptacles linked by a 12-pin signal FFC and dual 4-pin Molex Pico-Lock power harnesses to the carrier PD charger and 5V accessory switch."
-   },
-   {
-    "id": "R7",
-    "verdict": "met",
-    "owner": "electrical",
-    "note": "Right audio daughterboard mounts the horizontal 3.5 mm stereo headphone jack at the right edge opening and connects via a 6-pin FFC ribbon to the carrier ES8388 codec."
-   },
-   {
-    "id": "R8",
-    "verdict": "met",
-    "owner": "electrical",
-    "note": "Left and right speaker modules flank the palmrest bay with 2-pin harnesses into the carrier PAM8403DR-H Class-D amplifier, paired with an onboard GMI4015-2C-40db electret microphone."
-   },
-   {
-    "id": "R9",
-    "verdict": "met",
-    "owner": "electrical",
-    "note": "DRV5033FAQDBZR Hall-effect sensor U8 on the carrier PCB aligns directly with the lid magnet in the actuator verification view."
-   },
-   {
-    "id": "R10",
-    "verdict": "met",
-    "owner": "electrical",
-    "note": "Standard 246 x 62 x 5.0 mm 3S1P 55.5 Wh LiPo battery pack fills the central chassis bay and connects via a 6-pin 2.0 mm Molex Pico-Lock wire harness into carrier J9."
+    "owner": "mechanical",
+    "note": "Dual metal torque hinges articulate the lid and all 9 ribbon cables and wire harnesses (display, webcam, keyboard, trackpad, audio board, sensor board, speakers, and battery) are routed."
    }
   ],
   "features": [
    {
-    "id": "F1",
+    "id": "F_DISPLAY",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "13-inch thin-bezel IPS display active area matches the open front silhouette and narrow bezel proportions."
+    "note": "13.0-inch 16:10 IPS panel sits inside a slim dark bezel matching the reference lid proportions."
    },
    {
-    "id": "F2",
+    "id": "F_WEBCAM",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Top-bezel 1080p webcam window is centered above the display, rendered as a rectangular module cutout rather than a tiny circular lens hole."
+    "note": "1080p webcam module is centered in the top display bezel with a clear lens opening."
    },
    {
-    "id": "F3",
+    "id": "F_KEYBOARD",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "78-key scissor-switch keyboard module matches the US ANSI layout with crisp, readable legends on every keycap."
+    "note": "78-key scissor keyboard sits in a recessed top-deck well with readable legends on every key, though the bottom-right arrow keys use four full-height keys rather than half-height up/down keys."
    },
    {
-    "id": "F4",
+    "id": "F_TRACKPAD",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Large centered palmrest trackpad matches the reference proportions and placement below the keyboard."
+    "note": "Large centered glass trackpad in the palmrest matches the reference size and placement."
    },
    {
-    "id": "F5",
+    "id": "F_THUMB_NOTCH",
     "verdict": "ok",
     "owner": "mechanical",
-    "note": "Front-left USB-C PD charging and data port is cleanly aligned in the left-side chassis cutout."
+    "note": "Front-lip thumb recess is cleanly machined into the top deck below the trackpad."
    },
    {
-    "id": "F6",
-    "verdict": "ok",
-    "owner": "mechanical",
-    "note": "Rear-left USB-C data and 5V accessory port is identical in appearance and spacing to the front-left port on the left edge."
-   },
-   {
-    "id": "F7",
-    "verdict": "ok",
-    "owner": "mechanical",
-    "note": "Right-edge 3.5 mm stereo headphone jack is properly centered in the right-side circular opening."
-   },
-   {
-    "id": "F8",
-    "verdict": "ok",
-    "owner": "mechanical",
-    "note": "Front-lip thumb-open recess notch is centered on the front edge below the trackpad."
-   },
-   {
-    "id": "F9",
+    "id": "F_USBC_CHG",
     "verdict": "ok",
     "owner": "electrical",
-    "note": "Lid-close Hall-effect sensor U8 and its mating lid magnet are present and aligned."
+    "note": "Front-left USB-C receptacle oval opening and center tongue face straight out through the left chassis port cutout."
+   },
+   {
+    "id": "F_USBC_ACC",
+    "verdict": "ok",
+    "owner": "electrical",
+    "note": "Rear-left USB-C receptacle oval opening and center tongue face straight out and match the adjacent charging port."
+   },
+   {
+    "id": "F_AUDIO_JACK",
+    "verdict": "approximate",
+    "owner": "mechanical",
+    "note": "3.5mm jack bore and internal contacts face straight out on the right edge, but the chassis opening is an oversized rectangular slot exposing the PCB edge rather than a fitted round hole."
    }
   ],
   "top_differences": [
-   "Rear hinge cutout between the left and right torque hinges leaves a narrow gap exposing the internal carrier PCB edge in the rear view instead of a continuous closed hinge clutch cover.",
-   "Top-bezel webcam window is rendered as a wider rectangular module cutout at the top bezel edge rather than a small circular camera lens opening behind continuous bezel glass.",
-   "A tiny dark square artifact appears on the lower-center exterior back surface of the lid shell in the rear and exploded renders."
+   "The rear RF hinge cover (rf_hinge_cover) is much narrower than the inter-hinge span, leaving the main carrier PCB visible through the rear hinge slot in render-rear.png.",
+   "The right-edge headphone jack opening is a wide rectangular slot that exposes the audio_board PCB edge and rectangular jack body instead of a flush circular 3.5mm hole.",
+   "A small rectangular cutout for the lid magnet/sensor is visible as a white through-hole on the upper-left display bezel in the front and isometric renders.",
+   "The four arrow keys on the keyboard are rendered as equal full-height keys instead of the reference inverted-T layout with half-height up/down keys.",
+   "In the internal view, the webcam ribbon cable routes along the top and right outer edges of the display panel rather than inside a concealed bezel channel."
   ]
  }
 }

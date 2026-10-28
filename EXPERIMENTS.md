@@ -2043,3 +2043,15 @@ look clean.
 
 **v65 fix.** On ERROR the current design is kept and `best_kept_on_error` is logged. The final stage re-reviews
 it. Restores still happen when a completed review scores worse than the best.
+
+### Laptop i11 (v47 → v57 → v62): FAIL on one review P0; replaces i7 as the laptop showcase
+
+**Final v62 gates:** everything passes except `review.design`, which fails on one P0: a dead-battery / ship-mode
+USB-C start-up brownout (U3 EN tied to VSYS; U2 D+/D- floating). Judge 8/10.
+
+**Fixed against i7:**
+- the ports face out;
+- models are real and unrotated;
+- connectors are rotated for real.
+
+**Time:** about 20 h. The same power-path fault class kept coming back across review rounds.
