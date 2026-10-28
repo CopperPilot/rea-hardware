@@ -2055,3 +2055,30 @@ USB-C start-up brownout (U3 EN tied to VSYS; U2 D+/D- floating). Judge 8/10.
 - connectors are rotated for real.
 
 **Time:** about 20 h. The same power-path fault class kept coming back across review rounds.
+
+### Effort A/B: result
+
+| | Watch i11, `intelligence` | Watch i12, `balanced` |
+|---|---|---|
+| Outcome | **PASS** (v62 resume), judge 8/10 (form 8, features 9, requirements 9), final review 0 P0 | **FAIL**: 12 errors in 6 gates (review P0, two collision gates, mating, judge 4-5/10, a brand leak) |
+| Wall clock | about 17 h (13.1 h on v50 + 4.1 h v62 resume) | 9.2 h (then gave up) |
+| Scope | 26 min | 20 min |
+| Mechanical | PASS first time, 56 min | FAIL after 2.9 h |
+| Integration | PASS first time, 1.4 min | 24 errors, cleared over 2.1 h |
+| First review P0 | 2 | 4 |
+| Gate-dodging found | crown on the encoder's terminals (gate gap, now v60) | encoder model turned 180° (now v56) |
+
+**Reading.**
+- `balanced` is faster per turn: about 20% in scope, and its first electrical review came 16 min sooner.
+- It produced geometry that the later stages spent hours failing to repair, and it did not converge.
+- `intelligence` was slow on the electrical review loop: about 12 h, much of it pre-v57 behaviour (uncapped retries,
+  no stall rule, a hosted error that threw away round-1 fixes).
+- On the stages that decide correctness (case, integration, judge), `intelligence` got them right the first time.
+
+**Decision.** Keep `intelligence`. The time sink is the review-fix loop, not the effort level; v57-v65 address that
+loop directly.
+
+**Caveat:** one pair, one product.
+
+**Watch showcase.** It stays on run i10, which passes the current v65 gates (34 pass, 3 warn, 0 fail). Run i11 also
+passes v62.
