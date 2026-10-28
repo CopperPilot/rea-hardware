@@ -440,6 +440,8 @@ class Pipeline:
                 if _design_digest(projects[bid]) == before:
                     # The turn did not touch the design: say so plainly and give it one more go.
                     self.rec.event(stage, "design_unchanged", round=k, batch=bi)
+                    if r.error:  # the retry itself failed and may still be running: never nudge that session
+                        sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}-nudge")
                     r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding "
                                           "below still stands. Make the changes now.\n\n" + ask, timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
