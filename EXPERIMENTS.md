@@ -2153,3 +2153,10 @@ the owner's rough PCB spec.
 **Also this round:**
 - desktop i17 ended a full **PASS** on v62 (all three modules plus system);
 - copper-pilot PR #39 (in-turn retry of hosted failures) is now installed.
+
+### Desktop i17: full PASS; replaces the desktop showcase (was i12, partial)
+
+- **Result:** computer, keyboard, mouse and system all pass on v62. An independent v67 re-check on copies gave
+  0 failures.
+- **Judge:** 8/10 (computer), 9/10 (keyboard), 9/10 (mouse).
+- **Wall clock:** about 30.6 h across v47 → v55 → v62.
