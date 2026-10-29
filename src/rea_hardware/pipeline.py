@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v82"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v83"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -133,6 +133,14 @@ def _design_digest(project) -> str:
     from .review import design_digest
 
     return design_digest(project)
+
+
+def missing_runtime(video: bool = True) -> list[str]:
+    """Modules a build needs before it starts: OCP for STEP alignment and CAD export, pyvista/imageio for renders."""
+    import importlib.util
+
+    need = ["OCP"] + (["pyvista", "imageio", "imageio_ffmpeg"] if video else [])
+    return [m for m in need if importlib.util.find_spec(m) is None]
 
 
 def _work_digest(ws: Path) -> str:
@@ -829,6 +837,11 @@ class Pipeline:
     # --------------------------------------------------------------------------- run
     async def run(self) -> dict:
         cfg = self.cfg
+        missing = missing_runtime(cfg.video)
+        if missing:
+            # v69-v82's frozen venvs were built with `uv pip install .` (no extras): tablet i2's package step had no
+            # renders and no video, and the judge was skipped ("no renders"), 13 hours into the run.
+            raise RuntimeError(f"missing runtime modules {missing}: install rea-hardware with the [video,cad] extras")
         if not (cfg.resume and (self.ws / "rea" / "spec.yaml").exists()):
             init_workspace(self.ws, cfg.images, cfg.prompt, fab=cfg.fab, force=True)
         if cfg.brand_denylist:

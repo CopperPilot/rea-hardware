@@ -1511,3 +1511,15 @@ def test_every_agent_turn_in_the_pipeline_is_capped():
     assert len(calls) >= 10
     uncapped = [n.lineno for n in calls if not any(k.arg == "timeout_s" for k in n.keywords)]
     assert not uncapped, f"agent turns without timeout_s at pipeline.py lines {uncapped}"
+
+
+def test_build_preflight_names_missing_modules(monkeypatch):
+    """v69-v82 venvs had no pyvista/OCP: tablet i2 packaged with no renders or video, and its judge was skipped."""
+    import importlib.util
+
+    from rea_hardware import pipeline
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda m, *a: None if m in ("pyvista", "OCP") else real(m, *a))
+    assert pipeline.missing_runtime(video=True) == ["OCP", "pyvista"]
+    assert pipeline.missing_runtime(video=False) == ["OCP"]

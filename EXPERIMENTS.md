@@ -2504,3 +2504,23 @@ it is set, but these calls never set one.
 
 Tablet i2 runs v74, so its current turn stays uncapped; a capped turn would only have been cut and continued, since
 the agent is still making progress.
+
+### v83: my frozen venvs had no renderer (v69-v82)
+
+**What happened.** Since v69 I froze each venv with `uv pip install .`. v68 and earlier used `.[video,cad]`. So
+v69-v82 had neither pyvista nor OCP:
+- **Tablet i2 (v74):** 13.4 h in, its package step logged `render_error: No module named 'pyvista'`, wrote no
+  renders and no video, and the judge was skipped ("no renders").
+- **The model-placement check:** `kicad.models`' check of LCSC model placement caught the ImportError, cached
+  `None` per STEP hash, and passed silently.
+
+Checked afterwards with OCP, all 106 LCSC STEPs in laptop i12 (65) and tablet i2 (41) sit on their footprints; the
+models had been installed by an OCP-capable venv.
+
+**Repair.** The four extras packages went into v69-v82 in place, with the frozen rea_hardware code untouched.
+Tablet i2 was resumed on v74 to package properly.
+
+**v83 fixes.**
+- `Pipeline.run` refuses to start without OCP and the video modules (`missing_runtime`).
+- The model-placement check reports ERROR when OCP is missing, and never caches an unchecked result.
+- Venvs are frozen with `.[video,cad]` from now on.

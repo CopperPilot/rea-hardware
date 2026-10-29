@@ -301,6 +301,10 @@ def _models(ctx: Context, res, bid: str, proj) -> None:
                 tampered.append(f"{fp.ref}: {Path(path).name} moved/rotated away from the library's placement "
                                 f"(offset {list(off)} vs {list(ref_x[1])}, rotate {list(rot)} vs {list(ref_x[3])})")
     misplaced = _lcsc_model_offsets(proj.pcb.parent)
+    if misplaced and misplaced[0].startswith("cannot check"):
+        res.status = "ERROR"
+        res.error(misplaced[0], "", "install rea-hardware with the [cad] extra")
+        misplaced = []
     if misplaced:
         res.error(f"{len(misplaced)} LCSC 3D models sit away from their footprint (the STEP is not on the part's "
                   f"placement): {misplaced[:6]}", "",
@@ -338,17 +342,23 @@ def _lcsc_model_offsets(project_dir: Path) -> list[str]:
         cache = {}
     root = Path.home() / ".cache" / "rea-hardware" / "easyeda"
     out = []
+    import importlib.util
+
+    if importlib.util.find_spec("OCP") is None:
+        # v69-v82 venvs had no OCP and this check passed every LCSC model silently (and cached that).
+        return ["cannot check LCSC model placement: OCP (cadquery-ocp) is not installed"]
     for step in sorted(shapes.glob("*.step")):
         key = f"{step.name}:{sha256(step.read_bytes()).hexdigest()[:16]}"
-        if key not in cache:
+        if cache.get(key) is None:
             src = next(iter(sorted(root.glob(f"*/lib.3dshapes/{step.name}"))), None)
             wrl = src.with_suffix(".wrl") if src else None
             try:
                 d = step_offset(step, wrl) if wrl and wrl.exists() else None
-            except Exception:  # noqa: BLE001 - no OCP: cannot check, say so below
+            except Exception:  # noqa: BLE001 - an unreadable STEP: not cached, checked again next run
                 d = None
-            cache[key] = None if d is None else [round(float(x), 3) for x in d]
-        d = cache[key]
+            if d is not None:
+                cache[key] = [round(float(x), 3) for x in d]
+        d = cache.get(key)
         if d is not None and max(abs(x) for x in d) > 0.05:
             out.append(f"{step.name} off by {d} mm")
     try:
