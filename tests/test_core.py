@@ -1268,3 +1268,28 @@ def test_step_is_moved_onto_its_vrml(tmp_path):
     out = tmp_path / "fixed.step"
     align_step(step, wrl, out)
     assert abs(step_offset(out, wrl)).max() < 0.01
+
+
+def test_reused_spec_is_locked_when_no_lock_exists(tmp_path, monkeypatch):
+    """Tablet i1 resumed with a valid spec but no lock: spec.locked SKIPped for the rest of the run."""
+    import asyncio
+    from contextlib import nullcontext
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text("product: {summary: tablet}\n")
+    monkeypatch.setattr(pipeline, "validate_file", lambda ws: (object(), []))
+    monkeypatch.setattr("rea_hardware.system.validate_system", lambda ws: (None, ["no system"]))
+    events, stages = [], {}
+
+    async def gates(_):
+        return {"verdict": "PASS"}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates = tmp_path, gates
+    p.rec = SimpleNamespace(timed=lambda s: nullcontext(), event=lambda s, k, **kw: events.append(k),
+                            stage=lambda s: stages.setdefault(s, {}))
+    asyncio.run(p.scope())
+    assert (tmp_path / "rea" / "spec.locked.yaml").read_text() == "product: {summary: tablet}\n"
+    assert events == ["reuse_existing_spec", "spec_locked_on_reuse"] and stages["scope"]["verdict"] == "PASS"
