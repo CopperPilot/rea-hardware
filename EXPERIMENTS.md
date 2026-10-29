@@ -2361,3 +2361,12 @@ nothing. Checking it against the known-bad pin exposed the problem.
 **Laptop i12, usb_left: design churn.** The board went from 2 P0 to 4 P0 after its round-1 fix, as the dual-role
 PD design grew (FUSB302, TPS25810, discrete OVP). Each fix adds circuitry, and the reviewer finds new faults in it.
 The two USB-C roles the scope asked for are a hard design for an agent to get right in two rounds.
+
+### v74: more differential-pair naming styles
+
+**What happened.** Tablet i2 named its USB pair `USB_OTG0_DP`/`USB_OTG0_DM`, and `board.high_speed` reported it as
+"nets without a P/N partner". `hispeed.pairs` now also reads `_DP`/`_DM` and JEDEC `_t`/`_c` (LPDDR4 CK and DQS).
+
+**Tablet i2, main board.** After its 90-minute design turn the board had no tracks and no zones: 499 unconnected
+items, and the schematic and placement took the whole turn. Routing is left to the fix rounds, with FreeRouting and
+v70's plane rule.

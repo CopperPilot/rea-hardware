@@ -224,18 +224,19 @@ def match(nets: list[str], patterns: list[str]) -> list[str]:
     return sorted(set(out))
 
 
-_PAIR = re.compile(r"^(?P<base>.*?)(?:_?(?P<pol>[PN])|(?P<sign>[+-])|_D(?P<d>[PN]))$")
+_PAIR = re.compile(r"^(?P<base>.*?)(?:_D(?P<d>[PNM])|_?(?P<pol>[PN])|(?P<sign>[+-])|_(?P<tc>[tc]))$")
 
 
 def pairs(nets: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
-    """P/N pairs by name (X_P/X_N, XP/XN, X+/X-, X_DP/X_DN), and the nets left without a partner."""
+    """P/N pairs by name (X_P/X_N, XP/XN, X+/X-, X_DP/X_DN or X_DP/X_DM, JEDEC X_t/X_c), and the nets left without a partner."""
     keyed: dict[str, dict[str, str]] = {}
     for n in nets:
         m = _PAIR.match(bare(n))
         if not m:
             keyed.setdefault(bare(n), {})["?"] = n
             continue
-        pol = m.group("pol") or m.group("d") or ("P" if m.group("sign") == "+" else "N")
+        pol = (m.group("pol") or {"M": "N"}.get(m.group("d"), m.group("d"))
+               or {"t": "P", "c": "N"}.get(m.group("tc")) or ("P" if m.group("sign") == "+" else "N"))
         keyed.setdefault(m.group("base"), {})[pol] = n
     out, lone = [], []
     for v in keyed.values():

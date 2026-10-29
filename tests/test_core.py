@@ -1399,3 +1399,13 @@ def test_unconnected_ground_pin_fails(tmp_path):
     errs = []
     electrical._ground_pins(SimpleNamespace(error=lambda msg, *a: errs.append(msg)), SimpleNamespace(pcb=pcb))
     assert len(errs) == 1 and "U2 pin 12 (GND)" in errs[0] and "DEBUG" not in errs[0]
+
+
+def test_diff_pair_naming_styles():
+    """Tablet i2 named USB D+/D- as USB_OTG0_DP/USB_OTG0_DM; LPDDR4 clocks and strobes are CK_t/CK_c."""
+    from rea_hardware import hispeed
+
+    prs, lone = hispeed.pairs(["/USB_OTG0_DP", "/USB_OTG0_DM", "CK_t_A", "DQS0_t", "DQS0_c", "TX0_CLKP", "TX0_CLKN",
+                               "USB_D+", "USB_D-"])
+    assert ("/USB_OTG0_DP", "/USB_OTG0_DM") in prs and ("DQS0_t", "DQS0_c") in prs
+    assert ("TX0_CLKP", "TX0_CLKN") in prs and ("USB_D+", "USB_D-") in prs and lone == ["CK_t_A"]
