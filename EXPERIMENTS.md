@@ -2471,3 +2471,22 @@ packaging.
 
 **A bug I hit on the way.** My helper reused the name `_open_review_p0`, which a judge-stage method already has.
 The later definition silently overrode mine, and the new test caught it; the helper is now `_board_review_p0`.
+
+### v81: the CM5 shape check was flaky
+
+**What happened.** v79's `differs_from_reference` aligned the model by the minimum of its random surface samples.
+On a decimated copy of the real CM5 (laptop i12 swapped in the real module at 2,702 faces), the samples rarely land
+on the extreme corners, so the alignment moved by tenths of a mm. The check passed once and later reported 0.44 mm
+p95, while the true figure is 0.12 mm.
+
+**v81 fix.** Align on the rotated mesh's own vertices, sample with a fixed seed, and use 600 points. Results:
+- laptop i12's decimated real CM5 passes 3 of 3 runs;
+- the hand-drawn block still fails on extents;
+- the rotated and moved real model passes.
+
+**Lesson.** A geometric check run on a random sample needs a fixed seed and a bounds anchor that does not depend on
+the sample.
+
+**Laptop i12, still on v80,** is now spending a mechanical fix turn on this false failure. Its assembly collision
+from the real CM5 is already fixed. I did not restart it, because that would kill two in-flight board-fix turns;
+copying the reference model in unchanged satisfies both versions of the check.

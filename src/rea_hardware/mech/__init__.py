@@ -1377,7 +1377,9 @@ def differs_from_reference(model: Path, reference: Path | None, tol_mm: float = 
     m, ref = trimesh.load(model, force="mesh"), trimesh.load(reference, force="mesh")
     if np.max(np.abs(np.sort(m.extents) - np.sort(ref.extents))) > 0.15:
         return (f"{np.round(m.extents, 2).tolist()} mm, the real module is {np.round(ref.extents, 2).tolist()} mm")
-    pts = m.sample(1500)
+    # Fixed seed and alignment on the mesh's own vertices: aligning on the samples' minimum shifted a decimated
+    # copy of the real CM5 by tenths of a mm and failed it at random (laptop i12: 0.12 mm measured, 0.44 reported).
+    pts, _ = trimesh.sample.sample_surface(m, 1500, seed=0)
     pq = trimesh.proximity.ProximityQuery(ref)
     best = math.inf
     for perm in itertools.permutations(range(3)):
@@ -1387,12 +1389,12 @@ def differs_from_reference(model: Path, reference: Path | None, tol_mm: float = 
                 rot[i, j] = sg
             if np.linalg.det(rot) < 0:
                 continue
-            q = pts @ rot.T
-            ext = q.max(0) - q.min(0)
+            v = m.vertices @ rot.T
+            ext = v.max(0) - v.min(0)
             if np.max(np.abs(ext - ref.extents)) > 0.3:
                 continue
-            q = q - q.min(0) + ref.bounds[0]
-            d = np.abs(pq.signed_distance(q[:400]))
+            q = pts @ rot.T - v.min(0) + ref.bounds[0]
+            d = np.abs(pq.signed_distance(q[:600]))
             best = min(best, float(np.percentile(d, 95)))
     if best > tol_mm:
         return f"its surface is up to {best:.2f} mm (95th percentile) from the real module's"
