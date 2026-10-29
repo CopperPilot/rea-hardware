@@ -1363,3 +1363,26 @@ def test_square_board_corner_in_a_round_outline_corner_fails():
     res.errors.clear()
     scope.board_fits_gate(ctx, res)
     assert not res.errors
+
+
+def test_usblc6_on_cc_with_its_rail_pin_on_vbus_fails(tmp_path):
+    """Tablet i1 and i2 both clamped CC1/CC2 to VBUS through a USBLC6 (the reviewer's P0 both times)."""
+    from rea_hardware.gates import electrical
+
+    def board(pin5: str) -> str:
+        pads = "".join(f'(pad "{n}" smd rect (net "{net}"))' for n, net in
+                       (("1", "/USB_CC1"), ("2", "/GND"), ("3", "/USB_CC2"), ("5", pin5)))
+        return (f'(kicad_pcb (footprint "lcsc:SOT-23-6" (property "Reference" "U2") (property "Value" "USBLC6-2P6") '
+                f"{pads}))")
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(board("/VBUS"))
+    assert electrical.pad_nets(pcb)["U2"]["5"] == "/VBUS"
+    errs = []
+    res = SimpleNamespace(error=lambda msg, *a: errs.append(msg))
+    electrical._cc_protection(res, SimpleNamespace(pcb=pcb))
+    assert errs and "USB_CC1" in errs[0]
+    pcb.write_text(board("unconnected-(U2-VBUS-Pad5)"))
+    errs.clear()
+    electrical._cc_protection(res, SimpleNamespace(pcb=pcb))
+    assert not errs

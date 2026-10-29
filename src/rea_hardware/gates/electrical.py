@@ -771,3 +771,59 @@ def _user_ports(res, bid: str, proj, bs, port_ids: set[str]) -> None:
                       "give it a port feature and an opening (a service hatch counts), or, if it is only for "
                       "factory/service use, replace it with test pads or a pogo-pin pad set")
     res.metrics[f"user_receptacles:{bid}"] = n
+
+
+# Rail-referenced ESD steering arrays: (value pattern, the pad number of the rail pin). Their I/O diodes conduct into
+# the rail pin; on USB-C CC the rail is VBUS, which is 0 V until the source sees Rd, so the array clamps CC and the
+# source never turns VBUS on. Tablet i1 and i2 both did this (the reviewer's P0 each time).
+_RAIL_ESD = ((re.compile(r"USBLC6", re.I), "5"), (re.compile(r"SRV05", re.I), "5"))
+_CC_NET = re.compile(r"(?:^|[_/])CC[12]?(?:$|_)", re.I)
+
+
+def pad_nets(pcb: Path) -> dict[str, dict[str, str]]:
+    """{footprint ref: {pad number: net name}} from the board file."""
+    root = sx.load(pcb)
+    names = {str(n[1]): str(n[2]) for n in sx.children(root, "net") if len(n) > 2}
+    out: dict[str, dict[str, str]] = {}
+    for fp in sx.children(root, "footprint"):
+        ref = ""
+        for p in sx.children(fp, "property"):
+            if len(p) > 2 and str(p[1]) == "Reference":
+                ref = str(p[2])
+        for t in sx.children(fp, "fp_text"):
+            if len(t) > 2 and str(t[1]) == "reference":
+                ref = ref or str(t[2])
+        pads = out.setdefault(ref, {})
+        for pad in sx.children(fp, "pad"):
+            n = sx.child(pad, "net")
+            if n is None or len(n) < 2:
+                continue
+            # KiCad 8: (net 12 "/VBUS"); KiCad 9+: (net "/VBUS")
+            pads[str(pad[1])] = str(n[2]) if len(n) > 2 else names.get(str(n[1]), str(n[1]))
+    return out
+
+
+@gate("board.cc_protection", "electrical", "USB-C CC lines are not clamped to VBUS by a rail-referenced ESD array")
+def cc_protection_gate(ctx: Context, res: GateResult) -> None:
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _cc_protection(r, proj))
+
+
+def _cc_protection(res, proj) -> None:
+    board = kicad.load_board(proj.pcb)
+    nets = pad_nets(proj.pcb)
+    for fp in board.footprints:
+        for pat, rail_pin in _RAIL_ESD:
+            if not pat.search(f"{fp.value} {fp.lib_id}"):
+                continue
+            pads = nets.get(fp.ref, {})
+            cc = sorted({hispeed_bare(n) for n in pads.values() if _CC_NET.search(hispeed_bare(n))})
+            rail = pads.get(rail_pin, "")
+            if cc and rail and not rail.lower().startswith(("unconnected", "net-(")):
+                res.error(f"{fp.ref} ({fp.value}) clamps {cc} to {hispeed_bare(rail)} through its rail pin {rail_pin}: "
+                          "with no cable VBUS is 0 V, the array pulls CC down and the source never enables VBUS",
+                          fp.ref, "protect CC with a CC-rated part (TPD6S300/TPD8S300, or a >= 20 V TVS such as "
+                          "PESD24VL2BT) and keep the USBLC6 on D+/D- only, or leave its rail pin unconnected")
+
+
+def hispeed_bare(net: str) -> str:
+    return net.rsplit("/", 1)[-1]

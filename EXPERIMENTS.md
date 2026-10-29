@@ -2323,3 +2323,25 @@ The tablet example now carries the owner's decisions:
 
 Tablet i1 was stopped, because these change the mainboard (flash driver, mic, board outline). i2 starts fresh on
 v71.
+
+### v72: USB-C CC must not be clamped to VBUS
+
+**What happened.** Tablet i1 and tablet i2 both put a USBLC6-2P6 on CC1/CC2 with its rail pin (5) on VBUS. Both
+times the reviewer raised it as a P0: with no cable plugged in, VBUS is 0 V, the array's upper diodes pull CC down,
+and the source never turns VBUS on. Finding it cost a 7-minute review plus a fix round each time.
+
+**v72 fix:** `board.cc_protection` reads pad nets from the board file and fails a rail-referenced steering array
+(USBLC6, SRV05) that has a pad on a CC net while its rail pin is connected. It passes the corrected i1 board, the
+laptop, the watch and the band, and fails i2. The electrical prompt names CC-rated parts instead (TPD6S300/TPD8S300,
+or a TVS rated for at least 20 V).
+
+**A parser bug found along the way.** KiCad 9 writes a pad's net as `(net "/VBUS")`, with the name and no number,
+and `pad_nets` reads both forms. Its first version returned empty nets on KiCad 9 boards and passed i2 silently.
+**Lesson:** a new gate must be shown failing on a known-bad board before it is trusted.
+
+**Agent context overflow.** "This conversation is too large to continue" happened twice today: tablet i2's scope
+turn, and laptop i12's main-board fix turn. The pipeline continues in a fresh session, and both turns had already
+saved their work.
+
+**Machine reboot.** At 11:55 IST the machine rebooted and killed both runs. Laptop i12 and tablet i2 were resumed
+on v71 from their workspaces.
