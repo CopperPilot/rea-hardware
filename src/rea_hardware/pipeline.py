@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v84"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v85"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -237,8 +237,8 @@ class Pipeline:
 
     async def agent_loop(self, stage: str, sess: AgentSession, first_prompt: str, images: list[Path],
                          stages: list[str] | None, only: list[str] | None, rounds: int,
-                         board: str | None = None) -> dict:
-        r = await sess.prompt(first_prompt, images=images, timeout_s=DESIGN_TURN_S)
+                         board: str | None = None, first_timeout_s: float = DESIGN_TURN_S) -> dict:
+        r = await sess.prompt(first_prompt, images=images, timeout_s=first_timeout_s)
         self.rec.agent_result(stage, r)
         if stage == "scope" and (self.ws / "rea" / "system.yaml").exists():
             # The scope agent decided this product is a system of separately built modules.
@@ -539,7 +539,9 @@ class Pipeline:
                     sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}-check")
                 await self.agent_loop(stage, sess, _render("fix", **self.kw(
                     report="Re-check after the design-review fixes.", gate_args="--stage electrical,sourcing")),
-                    [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid if multi else None)
+                    [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid if multi else None,
+                    # a re-check is a fix turn, not a design turn (laptop i12 usb_left: 90-min caps, one ran 3 h)
+                    first_timeout_s=FIX_TURN_S)
 
     def _board_kw(self, spec, bid: str) -> dict:
         if bid == "main":

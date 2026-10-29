@@ -1533,3 +1533,34 @@ def test_display_and_battery_block_rf():
         assert _RF_OPAQUE.search(blocks), blocks
     for passes in ("cover glass", "rear camera module", "speaker", "plastic RF window"):
         assert not _RF_OPAQUE.search(passes), passes
+
+
+def test_turn_deadline_spans_transient_retries():
+    """Laptop i12's usb_left: a 90-minute turn ran 10,752 s because each transient retry got a fresh timeout."""
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    class Conn:
+        async def prompt(self, **_):
+            await asyncio.sleep(0.25)
+            raise cl.RequestError(503, "service unavailable", {"details": cl.TRANSIENT[0]})
+
+        async def cancel(self, **_):
+            return None
+
+    s = object.__new__(cl.AgentSession)
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    old = cl.TRANSIENT_BACKOFF_S
+    cl.TRANSIENT_BACKOFF_S = (0.01,) * 50
+    try:
+        t0 = time.monotonic()
+        r = asyncio.run(s.prompt("hi", timeout_s=0.6))
+    finally:
+        cl.TRANSIENT_BACKOFF_S = old
+    assert r.error == "timeout" and time.monotonic() - t0 < 1.5

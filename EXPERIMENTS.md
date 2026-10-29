@@ -2539,3 +2539,18 @@ counted enclosure parts as metal.
 - the band passes.
 
 **Tablet i2 (v74)** is already in the judge stage. The antenna position goes into its showcase as an open issue.
+
+### v85: a turn's cap is one deadline
+
+**What happened.** On laptop i12 (v80), usb_left logged turns of 5,401 s and 10,752 s against a 45-minute fix cap.
+There were two causes:
+- **The review re-check used the design cap.** After a review-fix batch, the re-check runs `agent_loop`, whose first
+  prompt used `DESIGN_TURN_S` (90 min).
+- **Retries reset the clock.** In `AgentSession.prompt`, each transient retry (a dropped socket, 503) got the full
+  `timeout_s` again, so one 90-minute turn could run 3 h.
+
+**v85 fixes.**
+- `agent_loop(first_timeout_s=...)`; the review re-check passes `FIX_TURN_S`.
+- `prompt()` keeps a single deadline across retries.
+
+**Test.** Repeated transient errors against a 0.6 s cap must end in under 1.5 s. The old code ran about 13 s.

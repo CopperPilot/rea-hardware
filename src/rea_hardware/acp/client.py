@@ -311,9 +311,15 @@ class AgentSession:
         attempts = 0
         while True:
             attempts += 1
+            # One deadline for the whole turn: each transient retry used to get the full timeout again (laptop i12's
+            # usb_left: a 90-minute turn ran 10,752 s across retries).
+            left = None if timeout_s is None else timeout_s - (time.monotonic() - t0)
+            if left is not None and left <= 0:
+                result.error, result.stop_reason = "timeout", "timeout"
+                break
             task = asyncio.create_task(self._conn.prompt(session_id=self.session_id, prompt=blocks))
             try:
-                resp = await self._watch(task, timeout_s)
+                resp = await self._watch(task, left)
                 result.stop_reason = str(resp.stop_reason)
                 break
             except RequestError as exc:
