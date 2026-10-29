@@ -126,6 +126,12 @@ reaches. A laptop or a handheld is ONE product (with
    coords, `world_position_mm`/`world_rotation_deg` placing it in the scene, `layers`). Each gets its own
    electrical agent in parallel, so split along natural boundaries and keep each board simple. Its 3D part id
    in `assembly` is `pcba:<id>`. Large bought modules (a compute module, a display) are `purchased` parts.
+   **Every receptacle a person plugs into** (USB, audio jack, card slot, RJ45, HDMI, barrel) gets a port feature
+   and an opening (`board.user_ports`): a service-only port (firmware flashing) gets an opening too, a service
+   hatch, or is replaced by test/pogo pads. **Batteries fill the space**: in a laptop or tablet choose cells
+   (several in parallel if needed) that cover at least 70% of the free floor at their height, as in the
+   reference's teardown (`integration.battery_fill`). A Compute Module 5 is the real module model from
+   `rea-hw ref cm5` (rea_refs.3dshapes/CM5_module.stl), never a box.
 7. Purchased off-board parts (display module, battery, strap...): real MPN/URL, `dims_mm` and
    `position_mm` (world frame minimum corner when seated) **from a datasheet or listing**; cite it in
    `dims_source`.

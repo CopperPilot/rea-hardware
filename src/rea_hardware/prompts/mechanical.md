@@ -3,6 +3,8 @@
 Design the enclosure for the product in `rea/spec.yaml` (read it first; it is the contract) so it
 looks like the attached photos. Do not touch `hardware/` (another agent owns it).
 
+Port openings are centred on each connector's mouth **as its 3D model places it** (`integration.ports` fires rays from the mouth outward: any that hit the case fail). Cable routes stay at least 1 mm inside the case, behind panels and bezels, never along an outer edge (`integration.cables`).
+
 Write `case/generate_case.py`: a parametric script that reads all numbers from `rea/spec.yaml` (use
 `rea_hardware.cad.board_frame()`), builds every part in `enclosure.parts` with `rea_hardware.cad`
 (manifold3d booleans: `rounded_box`, `slot`, `hole`, `edge_cut`, `button_cap`, `standoff`, `grooves`,

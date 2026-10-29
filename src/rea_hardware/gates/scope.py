@@ -115,6 +115,8 @@ MECH_OWNED = ("enclosure", "assembly", "band", "fidelity", "actuators")
 # cleared band.charger_contacts ("clear direct PCBA ref contact distance check because ...") and integration.band
 # stopped checking that the charger meets the contacts (it sat 5.6 mm away).
 CHECK_SUBJECTS = ("band.", "actuators", "fidelity.dimensions")
+# ...and any placement's `feature` link (desktop i17's front board dropped J_SD1 -> F_SD_SLOT during fixes, so the
+# port and mating gates had no connector to check for the SD slot and skipped it).
 
 
 def _flatten(d, prefix=""):
@@ -150,7 +152,7 @@ def spec_locked(ctx: Context, res: GateResult) -> None:
     for k in changed:
         top = k.split("[")[0]
         emptied = before.get(k) not in (None, "", [], {}) and after.get(k) in (None, "", [], {})
-        if emptied and any(k.startswith(p) for p in CHECK_SUBJECTS):
+        if emptied and (any(k.startswith(p) for p in CHECK_SUBJECTS) or k.endswith(".feature")):
             res.error(f"spec field emptied after scope: {k} (was {before.get(k)!r}); a gate measures it, so emptying "
                       "it switches the check off", k,
                       "restore it and meet the check (move or resize the part); if the design truly changed, give the "

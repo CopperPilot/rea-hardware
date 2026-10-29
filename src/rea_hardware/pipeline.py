@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v67"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v68"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -499,7 +499,7 @@ class Pipeline:
     async def integrate(self) -> None:
         stage = "integration"
         with self.rec.timed(stage):
-            only = ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.mating", "integration.band", "integration.retention", "integration.rf", "spec.locked", "spec.valid"]
+            only = ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.mating", "integration.band", "integration.retention", "integration.battery_fill", "integration.rf", "spec.locked", "spec.valid"]
             rep = await self.gates(None, only)
             self.rec.gate_round(stage, rep)
             rounds = 0
@@ -707,7 +707,7 @@ class Pipeline:
                                         self.inputs(), ["mechanical"],
                                         None, self.cfg.fix_rounds))
         await asyncio.gather(*jobs)
-        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.mating", "integration.band", "integration.retention", "integration.rf", "spec.locked", "spec.valid"])
+        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.mating", "integration.band", "integration.retention", "integration.battery_fill", "integration.rf", "spec.locked", "spec.valid"])
         self.rec.gate_round(stage, rep)
         if rep["verdict"] == "FAIL" and self.sessions.get("mechanical"):
             r = await (await self._mech_session("mechanical-int")).prompt(

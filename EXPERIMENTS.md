@@ -2160,3 +2160,95 @@ the owner's rough PCB spec.
   0 failures.
 - **Judge:** 8/10 (computer), 9/10 (keyboard), 9/10 (mouse).
 - **Wall clock:** about 30.6 h across v47 → v55 → v62.
+
+## 2026-10-29 - v68: owner feedback on laptop i11 (seven points)
+
+### 1. A USB-C inside the main board, facing nothing
+
+J3 was the CM5 rpiboot service port. No port feature and no opening existed for it. `integration.ports` works from
+features to connectors, so an orphaned receptacle passed.
+
+**New gate `board.user_ports`:** every user receptacle (USB, audio jack, SD/TF, RJ45, HDMI, barrel; FPCs excluded)
+must be tagged to a port feature.
+- **Fails:** laptop i11 J3, and the desktop i17 SD socket (see below).
+- **Pass:** keyboard, mouse, watch, band, retro.
+
+### 2, 4 and 5. The jack collides with its board; the USB and the jack sit off their openings
+
+**Root cause, in our code:** easyeda2kicad writes a VRML on the footprint placement and a STEP at the part's own
+origin. `lcsc_parts.install` pointed footprints at the STEP without the offset. Since v43, every LCSC part was
+rendered and collision-checked off its pads.
+
+| Part | Offset of the STEP from its footprint placement |
+|---|---|
+| C0805 | 0.65 mm into the board |
+| PJ-320D jack | 7.9 mm sideways and 2.44 mm down |
+| USB-C | 0.25 mm |
+| FPC connectors | 1.2-1.4 mm |
+
+**v68 fixes:**
+- `lcsc_parts.align_step` moves each STEP onto its VRML (centre to centre; VRML x 2.54 mm) at install.
+- `rea-hw lcsc-part --repair <dir>` fixes existing projects.
+- `kicad.models` fails any LCSC STEP more than 0.05 mm off (hash-cached in `~/.cache/rea-hardware`).
+
+On a repaired copy of laptop i11, no part body is sunk into a board any more; only the shell legs of the USB-C and
+the jack remain.
+
+**New in `integration.ports`:** `mech.plug_path` fires a grid of rays from the connector's mouth face along its
+mouth direction; any that hit the case within 12 mm fail, and the error says which side.
+- Laptop i11 with its shifted models: the jack has 9/36 rays blocked, on the lower side (2.6 mm), which is the
+  owner's misalignment.
+- With repaired models: 0/36. The opening was right; the model was wrong.
+- Desktop, keyboard, mouse, retro: 0/36.
+
+### 3. The CM5 was a stand-in box
+
+`rea-hw ref cm5` now also installs the real module: CopperPilot's CM5-AI-Cam project STEP (55 x 40 mm), fetched at
+build time, plus a binary STL (310k faces, 15 MB) for the scene.
+
+`mech.meshes` fails a purchased CM5 under 2000 faces:
+- laptop i11: 224 faces;
+- desktop i17: 1016 faces.
+
+### 6. Ribbon cables visible outside
+
+`integration.cables` had an axis test (blocked both ways on 2 of 3 axes) in the closed pose only.
+
+**New check:** in the closed and the open pose, cable points more than 4 mm from the ends and more than 10 mm from
+any hinge axis must be at least 0.8 mm inside the convex hull of a case part. More than 5 shallow points fail.
+
+| Laptop i11 cable | Result |
+|---|---|
+| Webcam | 155-252 points shallow, up to 1.4 mm outside the lid. Fails. |
+| All others | at least 2.5 mm deep |
+
+### 7. Empty interior
+
+**New gate `integration.battery_fill`:** at the battery's height band, seen along its thinnest axis, the fill is
+battery area / (battery + free area).
+- Cavity: the shells in the band, less 2 mm walls.
+- Occupied: every other part's projected box.
+- The error reports the largest empty rectangle.
+- It applies to cavities of at least 15000 mm2 and requires a fill of at least 0.70.
+
+| Build | Fill |
+|---|---|
+| Laptop i11 | 0.41 (106 x 52 mm empty) |
+| Laptop i9 | 0.35 |
+| Watch | 0.73 (below the size cutoff) |
+| Band | 1.0 |
+| Retro | 0.85 |
+
+### Also found: a dropped link in desktop i17
+
+Desktop i17's front board dropped `feature: F_SD_SLOT` from J_SD1 during fixes. Sub-board placements were
+unprotected, so the SD slot was never checked.
+
+**v68 fix:** `spec.locked` fails any emptied `.feature` link. The desktop showcase is corrected.
+
+### Prompts and tests
+
+- **Prompts:** scope (receptacles need openings, batteries fill at least 70%, the real CM5) and mechanical (centre
+  openings on the modelled mouth, cables at least 1 mm inside). The laptop prompt gets the owner's points.
+- **Tests:** plug path, battery fill, receptacle names, STEP alignment. 90 pass.
+- **Runs:** laptop i12 starts on v68, and tablet i1 is resumed on v68.

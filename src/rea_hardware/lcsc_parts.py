@@ -58,6 +58,76 @@ def fetch(code: str) -> Path | None:
     return root
 
 
+WRL_UNIT_MM = 2.54  # easyeda2kicad writes VRML in 0.1-inch units
+
+
+def _wrl_bounds(wrl: Path) -> np.ndarray | None:
+    pts = []
+    for blk in re.findall(r"point\s*\[(.*?)\]", wrl.read_text(errors="ignore"), re.S):
+        nums = [float(x) for x in re.findall(r"-?\d+\.?\d*(?:[eE][-+]?\d+)?", blk)]
+        pts += [nums[i:i + 3] for i in range(0, len(nums) - 2, 3)]
+    if not pts:
+        return None
+    a = np.array(pts) * WRL_UNIT_MM
+    return np.array([a.min(axis=0), a.max(axis=0)])
+
+
+def _step_shape(step: Path):
+    from OCP.STEPControl import STEPControl_Reader
+
+    r = STEPControl_Reader()
+    if r.ReadFile(str(step)) != 1:
+        return None
+    r.TransferRoots()
+    shape = r.OneShape()
+    return None if shape is None or shape.IsNull() else shape
+
+
+def _bounds(shape) -> np.ndarray:
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
+    b = Bnd_Box()
+    BRepBndLib.Add_s(shape, b)
+    lo, hi = b.CornerMin(), b.CornerMax()
+    return np.array([[lo.X(), lo.Y(), lo.Z()], [hi.X(), hi.Y(), hi.Z()]])
+
+
+def step_offset(step: Path, wrl: Path) -> np.ndarray | None:
+    """How far a part's STEP sits from its VRML, which is the one placed for the footprint (centre to centre, mm).
+    easyeda2kicad leaves the STEP at its own origin: a C0805 spans z -0.65..0.65 instead of 0..1.3, so every LCSC
+    part rendered from its STEP sat up to half its height inside the board (laptop i11's headphone jack 3.1 mm)."""
+    shape, wb = _step_shape(step), _wrl_bounds(wrl)
+    if shape is None or wb is None:
+        return None
+    sb = _bounds(shape)
+    return wb.mean(axis=0) - sb.mean(axis=0)
+
+
+def align_step(step: Path, wrl: Path, out: Path) -> np.ndarray | None:
+    """Write ``step`` moved onto ``wrl``'s placement to ``out``; returns the shift (None if it could not be read)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Trsf, gp_Vec
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    d = step_offset(step, wrl)
+    if d is None:
+        return None
+    if np.abs(d).max() < 0.01:
+        if out != step:
+            shutil.copy(step, out)
+        return d
+    t = gp_Trsf()
+    t.SetTranslation(gp_Vec(*map(float, d)))
+    moved = BRepBuilderAPI_Transform(_step_shape(step), t, True).Shape()
+    w = STEPControl_Writer()
+    w.Transfer(moved, STEPControl_AsIs)
+    tmp = out.with_suffix(".tmp.step")
+    w.Write(str(tmp))
+    tmp.replace(out)
+    return d
+
+
 def footprint_file(code: str) -> Path | None:
     root = fetch(code)
     return next(iter(sorted((root / "lib.pretty").glob("*.kicad_mod"))), None) if root else None
@@ -126,7 +196,13 @@ def install(code: str, project_dir: str | Path) -> dict:
     (proj / f"{LIB}.pretty").mkdir(exist_ok=True)
     (proj / f"{LIB}.3dshapes").mkdir(exist_ok=True)
     for m in (root / "lib.3dshapes").glob("*"):
-        shutil.copy(m, proj / f"{LIB}.3dshapes" / m.name)
+        dst = proj / f"{LIB}.3dshapes" / m.name
+        wrl = m.with_suffix(".wrl")
+        if m.suffix.lower() == ".step" and wrl.exists():
+            if align_step(m, wrl, dst) is None:
+                shutil.copy(m, dst)
+        else:
+            shutil.copy(m, dst)
     names = []
     for f in (root / "lib.pretty").glob("*.kicad_mod"):
         text = f.read_text()
@@ -187,3 +263,19 @@ def same_part_footprint(board_fp, lcsc_fp) -> tuple[bool, float]:
             t = (a * np.array([mirror, 1.0])) @ np.array([[c, -s_], [s_, c]]).T
             best = min(best, max(float(np.min(np.linalg.norm(b - q, axis=1))) for q in t))
     return best <= tol, best
+
+
+def repair_project(project_dir: str | Path) -> list[tuple[str, list[float]]]:
+    """Re-align every STEP in a project's lcsc.3dshapes onto its cached VRML (projects installed before v68)."""
+    fixed = []
+    shapes = Path(project_dir) / f"{LIB}.3dshapes"
+    cache = Path.home() / ".cache" / "rea-hardware" / "easyeda"
+    for step in sorted(shapes.glob("*.step")) if shapes.exists() else []:
+        src = next(iter(sorted(cache.glob(f"*/lib.3dshapes/{step.name}"))), None)
+        wrl = src.with_suffix(".wrl") if src else None
+        if src is None or wrl is None or not wrl.exists():
+            continue
+        d = align_step(step, wrl, step)  # the project's own STEP (a cached copy can be unreadable)
+        if d is not None and np.abs(d).max() >= 0.01:
+            fixed.append((step.name, [round(float(x), 2) for x in d]))
+    return fixed

@@ -30,6 +30,15 @@ def _scene(ctx: Context, res: GateResult, require_pcba: bool):
 def meshes_gate(ctx: Context, res: GateResult) -> None:
     spec = ctx.spec()
     parts = _scene(ctx, res, require_pcba=False)
+    from ..refs import DETECT
+
+    for pp in spec.purchased:
+        text = f"{pp.id} {pp.description} {pp.mpn}"
+        if DETECT["cm5"].search(text) and pp.id in parts and len(parts[pp.id].mesh.faces) < 2000:
+            # Owner, laptop i11: the CM5 was a stand-in box. The real module ships with `rea-hw ref cm5`.
+            res.error(f"purchased {pp.id} is a Compute Module 5 drawn as a {len(parts[pp.id].mesh.faces)}-face "
+                      "stand-in: use the real module model (`rea-hw ref cm5 <project>` installs "
+                      "rea_refs.3dshapes/CM5_module.stl; copy it under case/purchased/ and set `model`)", pp.id)
     lo, hi = [], []
     for ep in spec.enclosure.parts:
         p = parts.get(ep.id)
@@ -252,6 +261,39 @@ def dfm_gate(ctx: Context, res: GateResult) -> None:
                       f"{prof['min_wall_mm']} mm", ep.file, f"thicken walls/ribs (source: {prof['source']})")
 
 
+CABLE_MIN_DEPTH_MM = 0.8  # a cable centreline this far inside the case's convex hull is hidden behind the wall
+CABLE_SHALLOW_MAX = 5  # route points allowed shallower than that (outside the ends and the hinge)
+HINGE_EXEMPT_MM = 10.0
+
+
+def _shallow_cable_points(ctx: Context, res: GateResult, spec, conns, c) -> tuple[int, list[float] | None]:
+    parts = _scene(ctx, res, require_pcba=False)
+    total, where = 0, None
+    for frac in (0.0, 1.0) if spec.articulations else (0.0,):
+        sc = mech.posed(parts, spec, frac) if frac else parts
+        hulls = [p.mesh.convex_hull for p in sc.values()
+                 if p.kind == "enclosure" and p.role in ("shell", "door", "other")]
+        if not hulls:
+            return 0, None
+        pts = mech.resample(mech.cable_points(conns, spec, c, frac), 2.0)
+        ends = np.asarray([pts[0], pts[-1]])
+        keep = np.min(np.linalg.norm(pts[:, None, :] - ends[None], axis=2), axis=1) > 4.0
+        for art in spec.articulations:
+            o, ax = np.asarray(art.pivot_mm, float), np.asarray(art.axis, float)
+            ax = ax / (np.linalg.norm(ax) or 1)
+            rel = pts - o
+            keep &= np.linalg.norm(rel - np.outer(rel @ ax, ax), axis=1) > HINGE_EXEMPT_MM
+        if not keep.any():
+            continue
+        q = pts[keep]
+        depth = np.max(np.stack([trimesh.proximity.signed_distance(h, q) for h in hulls]), axis=0)
+        bad = depth < CABLE_MIN_DEPTH_MM
+        total = max(total, int(bad.sum()))
+        if bad.any() and where is None:
+            where = np.round(q[bad][0], 1).tolist()
+    return total, where
+
+
 @gate("integration.cables", "integration", "Every cable joins two real connectors and fits its route in every pose")
 def cables_gate(ctx: Context, res: GateResult) -> None:
     spec = ctx.spec()
@@ -351,6 +393,16 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
             if len(out) > max(2, 0.1 * len(inner)):
                 res.error(f"cable {c.id}: {len(out)} of {len(inner)} route points are outside the case (e.g. near "
                           f"{np.round(out[0], 1).tolist()}); route it inside the enclosure", c.id)
+        # ... and deep enough inside to be hidden, in the closed and the open pose: laptop i11's webcam FPC ran along
+        # the outside edge of the lid (250 of 252 points under 0.8 mm deep, up to 1.4 mm outside) and passed the
+        # axis test above. Points near the ends and the hinge axis (where cables pass between halves) are exempt.
+        shallow_total, where = _shallow_cable_points(ctx, res, spec, conns, c)
+        if shallow_total > CABLE_SHALLOW_MAX:
+            res.error(f"cable {c.id}: {shallow_total} route points are within {CABLE_MIN_DEPTH_MM} mm of the outside "
+                      f"of the case (e.g. near {where}), so it shows through or runs on the outside", c.id,
+                      "route it through the cavity behind the panel/bezel, with waypoints at least 1 mm in from the "
+                      "outer surface")
+        row["shallow_points"] = shallow_total
         report.append(row)
     # Everything that needs a cable has one.
     for pp in spec.purchased:
@@ -438,6 +490,19 @@ def ports_gate(ctx: Context, res: GateResult) -> None:
         d, pid, ref = min(reach)
         res.metrics[f.id] = {"ref": f"{pid}/{ref}", "reach_mm": round(d, 1),
                              "also_tagged": [f"{p}/{r}" for _, p, r in sorted(reach)[1:]]}
+        conn = mech.component_mesh(ctx.workspace, spec, pid, ref, ctx.build)
+        mouth, _ = mech.mouth_direction(conn) if conn is not None else (None, None)
+        if mouth is not None:
+            enclosure = [p.mesh for p in _scene(ctx, res, require_pcba=False).values()
+                         if p.kind == "enclosure" and p.role not in ("strap", "band", "button", "window")]
+            pp = mech.plug_path(conn, mouth, enclosure)
+            res.metrics[f.id]["plug_path_blocked"] = f"{pp['blocked']}/{pp['total']}"
+            if pp["blocked"]:
+                res.error(f"port {f.id} ({f.name}): {pp['blocked']} of {pp['total']} rays from {ref}'s mouth hit the "
+                          f"case within {mech.PLUG_PATH_MM:g} mm: the opening is off the connector (blocked side "
+                          f"at {pp['offset']} mm from the mouth centre) or too small for the plug", f.id,
+                          "centre the opening on the connector's mouth as its 3D model places it, with clearance "
+                          "for the plug's overmold")
         if d > PORT_REACH_MM:
             res.error(f"port {f.id} ({f.name}): the nearest connector ({ref}) is {d:.1f} mm behind the opening; a "
                       f"plug cannot reach it (max {PORT_REACH_MM} mm)", f.id,
@@ -800,3 +865,29 @@ def port_facing_gate(ctx: Context, res: GateResult) -> None:
     rear wall with horizontal receptacles. It needs no case: the board, its placement and the wall are in the spec."""
     if not port_facing(ctx, res, ctx.board_filter):
         raise NotApplicable("no user-facing port connectors on this board")
+
+
+BATTERY_MIN_FILL = 0.70
+BATTERY_FILL_MIN_CAVITY_MM2 = 15000  # laptops and tablets; small devices have no spare floor to fill
+
+
+@gate("integration.battery_fill", "integration",
+      "In a laptop- or tablet-sized product the battery fills the free space at its height")
+def battery_fill_gate(ctx: Context, res: GateResult) -> None:
+    """Owner, laptop i11: most of the otherwise empty space should be battery, as in the reference. Fill = battery
+    area / (battery + free area) at the battery's height, seen along its thinnest axis."""
+    spec = ctx.spec()
+    parts = _scene(ctx, res, require_pcba=True)
+    r = mech.battery_fill(spec, parts)
+    if r is None:
+        raise NotApplicable("no battery in the spec")
+    res.metrics.update(r)
+    if r["cavity_mm2"] < BATTERY_FILL_MIN_CAVITY_MM2:
+        res.info(f"cavity {r['cavity_mm2']} mm2: too small for the fill rule")
+        return
+    if r["fill"] < BATTERY_MIN_FILL:
+        w, h = r["largest_free_mm"]
+        res.error(f"the battery fills {100 * r['fill']:.0f}% of the free space at its height ({r['battery_mm2']} of "
+                  f"{r['battery_mm2'] + r['free_mm2']} mm2); the largest empty area is {w} x {h} mm", "battery",
+                  "use bigger or more Li-ion/Li-Po cells (in parallel, same chemistry, with a protection board) to "
+                  f"fill the free floor: at least {100 * BATTERY_MIN_FILL:.0f}%, as in the reference")

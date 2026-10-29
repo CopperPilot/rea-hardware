@@ -1200,3 +1200,71 @@ def test_high_speed_lengths_skew_and_impedance(tmp_path):
             diff_impedance_ohm=None)
     assert any("miss 80" in p for p in hispeed.check_group(off, segs, st, nets)[0])
     assert hispeed.pairs(["/USB_DP", "/USB_DN", "/X+", "/X-", "/LONE"])[1] == ["/LONE"]
+
+
+def test_plug_path_blocked_by_an_offset_opening():
+    """Laptop i11's jack opening sat off the jack: rays from the mouth hit the wall."""
+    from rea_hardware import mech
+
+    conn = trimesh.creation.box(extents=[6.0, 4.0, 3.0])  # mouth faces +X (outer face at x=3)
+    def wall(hole_y):
+        w = trimesh.creation.box(extents=[1.5, 30, 30])
+        w.apply_translation([4.5, 0, 0])
+        cut = trimesh.creation.box(extents=[4, 5, 4])
+        cut.apply_translation([4.5, hole_y, 0])
+        return w.difference(cut)
+    ok = mech.plug_path(conn, np.array([1.0, 0, 0]), [wall(0.0)])
+    bad = mech.plug_path(conn, np.array([1.0, 0, 0]), [wall(3.0)])
+    assert ok["blocked"] == 0 and bad["blocked"] > 0 and bad["offset"][1] < 0  # blocked on the -Y side
+
+
+def test_battery_fill_measures_free_floor():
+    from types import SimpleNamespace as N
+
+    from rea_hardware import mech
+
+    shell = trimesh.creation.box(extents=[204, 104, 8])
+    shell.apply_translation([102, 52, 4])
+    batt = trimesh.creation.box(extents=[60, 80, 4])
+    batt.apply_translation([40, 50, 3])
+    board = trimesh.creation.box(extents=[30, 80, 2])
+    board.apply_translation([180, 50, 3])
+    parts = {"base": mech.ScenePart("base", "enclosure", shell, "shell"),
+             "battery": mech.ScenePart("battery", "purchased", batt, "other"),
+             "pcba": mech.ScenePart("pcba", "pcba", board, "other")}
+    spec = N(purchased=[N(id="battery", description="Li-Po pack")])
+    r = mech.battery_fill(spec, parts)
+    assert 0.2 < r["fill"] < 0.35 and r["largest_free_mm"][0] >= 90  # 4800 / (4800 + 12800): a big empty area
+
+
+def test_user_receptacle_names():
+    from rea_hardware.gates.electrical import _USER_RECEPTACLE as R
+
+    for t in ("lcsc:USB-C_SMD-TYPE-C-31-M-12_1", "lcsc:AUDIO-SMD_PJ-320D-1", "lcsc:SD-SMD_SD-106M",
+              "Connector_USB:USB_C_Receptacle_GCT_USB4105", "RJ45_Amphenol"):
+        assert R.search(t), t
+    for t in ("lcsc:FPC-SMD_FH12-24S-0.5SH-55", "lcsc:C0402", "Connector_JST:JST_SH_SM04B"):
+        assert not R.search(t), t
+
+
+def test_step_is_moved_onto_its_vrml(tmp_path):
+    """easyeda2kicad's STEP sits at its own origin; its VRML is the footprint placement (in 0.1 inch units)."""
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    from rea_hardware.lcsc_parts import align_step, step_offset
+
+    shape = BRepPrimAPI_MakeBox(gp_Pnt(-1.0, -0.5, -0.65), 2.0, 1.0, 1.3).Shape()  # centred, like the STEP
+    w = STEPControl_Writer()
+    w.Transfer(shape, STEPControl_AsIs)
+    step = tmp_path / "C0805.step"
+    w.Write(str(step))
+    s = 1 / 2.54  # the VRML sits on the board: z 0..1.3 mm
+    wrl = tmp_path / "C0805.wrl"
+    wrl.write_text(f"point [ {-1*s} {-0.5*s} 0, {1*s} {0.5*s} {1.3*s} ]")
+    assert abs(step_offset(step, wrl)[2] - 0.65) < 0.01
+    out = tmp_path / "fixed.step"
+    align_step(step, wrl, out)
+    assert abs(step_offset(out, wrl)).max() < 0.01

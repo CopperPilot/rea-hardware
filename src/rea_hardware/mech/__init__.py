@@ -1203,3 +1203,99 @@ def measure_key_dims(spec: Spec, parts: dict[str, ScenePart]) -> dict[str, float
     if centre is not None:
         out["center_thickness"] = centre
     return out
+
+
+PLUG_PATH_MM = 12.0  # a plug entering the mouth must clear the case along this far
+
+
+def plug_path(conn: trimesh.Trimesh, mouth: np.ndarray, case: list[trimesh.Trimesh], inset: float = 0.15,
+              n: tuple[int, int] = (9, 4)) -> dict:
+    """Fire a grid of rays from a connector's mouth face outward along its mouth direction; any that hit the case
+    within PLUG_PATH_MM are where the plug would hit the wall. Returns {blocked, total, offset}: offset is the
+    mean position of the blocked rays from the mouth centre (which side the opening needs to move away from).
+    Laptop i11: the headphone jack's opening was cut for a model 7.9 mm off its footprint."""
+    d = np.asarray(mouth, float)
+    d /= np.linalg.norm(d)
+    a = np.cross(d, [0.0, 0, 1])
+    a = a if np.linalg.norm(a) > 0.1 else np.cross(d, [1.0, 0, 0])
+    a /= np.linalg.norm(a)
+    b = np.cross(d, a)
+    v = conn.vertices
+    e = v @ d
+    face = v[e > e.max() - 1.0]
+    ua, ub = face @ a, face @ b
+    if np.ptp(ua) < 2 * inset or np.ptp(ub) < 2 * inset or not case:
+        return {"blocked": 0, "total": 0, "offset": [0.0, 0.0, 0.0]}
+    ga = np.linspace(ua.min() + inset, ua.max() - inset, n[0])
+    gb = np.linspace(ub.min() + inset, ub.max() - inset, n[1])
+    start = e.max() - 0.2
+    origins = np.array([a * x + b * y + d * start for x in ga for y in gb])
+    mesh = trimesh.util.concatenate(case)
+    locs, idx, _ = mesh.ray.intersects_location(origins, np.tile(d, (len(origins), 1)), multiple_hits=False)
+    hit = np.zeros(len(origins), bool)
+    for p_, i in zip(locs, idx, strict=True):
+        if float((p_ - origins[i]) @ d) < PLUG_PATH_MM:
+            hit[i] = True
+    centre = origins.mean(axis=0)
+    off = (origins[hit].mean(axis=0) - centre) if hit.any() else np.zeros(3)
+    return {"blocked": int(hit.sum()), "total": len(origins), "offset": [round(float(x), 2) for x in off]}
+
+
+BATTERY_RE = r"batter|li-?po|li-?ion|\bcell\b"
+
+
+def battery_fill(spec: Spec, parts: dict[str, ScenePart]) -> dict | None:
+    """How much of the free space at the battery's height the battery fills, seen along its thinnest axis.
+    Cavity = the case shells spanning that band (2 mm walls off); occupied = every other part in the band (projected
+    boxes). Returns {fill, cavity_mm2, battery_mm2, free_mm2, largest_free_mm: [w, h]} or None without a battery.
+    Laptop i11 filled 41% (a free 106 x 52 mm area beside the pack); a reference laptop's battery fills most of it."""
+    import re
+
+    from shapely.geometry import Point, box
+    from shapely.ops import unary_union
+    from shapely.prepared import prep
+
+    bats = [pp.id for pp in spec.purchased if re.search(BATTERY_RE, f"{pp.id} {pp.description}", re.I) and pp.id in parts]
+    if not bats:
+        return None
+    bb = np.array([parts[b].mesh.bounds for b in bats])
+    n = int(np.argmin(np.ptp(np.r_[bb[:, 0], bb[:, 1]], axis=0)))
+    lo, hi = bb[:, 0, n].min(), bb[:, 1, n].max()
+    ax = [i for i in range(3) if i != n]
+
+    def rect(m, shrink=0.0):
+        a, b = m.bounds
+        return box(a[ax[0]] + shrink, a[ax[1]] + shrink, b[ax[0]] - shrink, b[ax[1]] - shrink)
+
+    def inband(m):
+        return m.bounds[1][n] > lo + 0.3 and m.bounds[0][n] < hi - 0.3
+
+    shells = [p for p in parts.values() if p.kind == "enclosure" and p.role == "shell" and inband(p.mesh)]
+    cav = unary_union([rect(p.mesh, 2.0) for p in shells])
+    occ = [rect(m) for pid, p in parts.items() if pid not in bats and not (p.kind == "enclosure" and p.role == "shell")
+           for m in (p.bodies or [p.mesh]) if inband(m)]
+    batt = unary_union([rect(parts[b].mesh) for b in bats])
+    used = unary_union(occ).intersection(cav) if occ else cav.difference(cav)
+    free = cav.difference(used).difference(batt)
+    fill = batt.area / max(batt.area + free.area, 1e-9)
+    # largest free rectangle on a 2 mm grid (where more cells would go)
+    xs = np.arange(cav.bounds[0], cav.bounds[2], 2.0)
+    ys = np.arange(cav.bounds[1], cav.bounds[3], 2.0)
+    pf = prep(free.buffer(-0.5)) if not free.is_empty else None
+    best = (0, 0, 0)
+    if pf is not None and len(xs) and len(ys):
+        h = np.zeros(len(xs), int)
+        for y in ys:
+            row = np.array([pf.contains(Point(x + 1, y + 1)) for x in xs])
+            h = np.where(row, h + 1, 0)
+            st: list[int] = []
+            for i in range(len(xs) + 1):
+                cur = h[i] if i < len(xs) else 0
+                while st and h[st[-1]] > cur:
+                    top = st.pop()
+                    w = i - (st[-1] + 1 if st else 0)
+                    if h[top] * w > best[0]:
+                        best = (h[top] * w, w, h[top])
+                st.append(i)
+    return {"fill": round(fill, 2), "cavity_mm2": round(cav.area), "battery_mm2": round(batt.area),
+            "free_mm2": round(free.area), "largest_free_mm": [int(best[1]) * 2, int(best[2]) * 2], "band_mm": [round(lo, 1), round(hi, 1)]}

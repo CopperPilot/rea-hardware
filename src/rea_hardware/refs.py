@@ -33,6 +33,10 @@ REFS = {
         "models": "CM5IO.3dshapes",
         "schematic": "CM5IO.kicad_sch",
         # connector pinouts read from the reference netlist (interface facts only, not its circuits)
+        # The module itself (a bought part sitting on the two connectors): the real 3D model, not a box. Owner,
+        # laptop i11: "we use a stand-in for the 3D model of the CM5". Source: CopperPilot's CM5 carrier project.
+        "module_model_url": "https://raw.githubusercontent.com/CopperPilot/CM5-AI-Cam-CopperPilot/main/"
+                            "CM5.3dshapes/CM5.step",
         "connectors": {"J5": "MIPI 22-way FFC (DSI/CSI port 0, Hirose FH12-22S-0.5SH)",
                        "J16": "MIPI 22-way FFC (DSI/CSI port 1, Hirose FH12-22S-0.5SH)"},
     },
@@ -145,6 +149,8 @@ def install(name: str, project_dir: str | Path) -> dict:
     _ensure_table(proj / "sym-lib-table", "sym", f"${{KIPRJMOD}}/{LIB}.kicad_sym")
     _ensure_table(proj / "fp-lib-table", "fp", f"${{KIPRJMOD}}/{LIB}.pretty")
 
+    module = _install_module_model(name, ref, models_dir)
+
     pins = symbol_pins(sym)
     lines = [f"# {ref['title']}: verified pinout", "",
              f"Source: {ref['source']} (fetched from the maker at build time).",
@@ -152,10 +158,49 @@ def install(name: str, project_dir: str | Path) -> dict:
              "| Pin | Name | Type |", "|---|---|---|"]
     lines += [f"| {n} | {nm} | {t} |" for n, nm, t in pins]
     lines += _connector_tables(root, ref)
+    if module:
+        lines += ["", "## The module's 3D model", "",
+                  f"`{LIB}.3dshapes/{module['stl']}` (STL) and `{module['step']}` (STEP): the real module, "
+                  f"{module['size_mm']} mm, origin at its corner, connectors on its underside (z < 0). Use it as the "
+                  "purchased module's `model` (copy it under case/purchased/ and place it on the board's connectors); "
+                  "a box stand-in fails `mech.meshes`."]
     pinout = proj / f"pinout-{name}.md"
     pinout.write_text("\n".join(lines) + "\n")
     return {"symbol": f"{LIB}:{ref['symbol']}", "footprint": f"{LIB}:{fp_src.stem}", "pins": len(pins),
-            "pinout": str(pinout)}
+            "pinout": str(pinout), "module_model": module}
+
+
+def _install_module_model(name: str, ref: dict, models_dir: Path) -> dict | None:
+    """Fetch the module's STEP once, and write it plus an STL (for the case-side scene) into the project."""
+    url = ref.get("module_model_url")
+    if not url:
+        return None
+    cache = _cache_dir(name) / "module.step"
+    if not cache.exists():
+        req = urllib.request.Request(url, headers={"User-Agent": "rea-hardware"})
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r, open(cache, "wb") as f:  # noqa: S310 - fixed URL
+                shutil.copyfileobj(r, f)
+        except OSError:
+            return None
+    step = models_dir / f"{name.upper()}_module.step"
+    stl = step.with_suffix(".stl")
+    shutil.copy(cache, step)
+    try:
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
+        from OCP.StlAPI import StlAPI_Writer
+
+        from .lcsc_parts import _bounds, _step_shape
+
+        shape = _step_shape(cache)
+        BRepMesh_IncrementalMesh(shape, 0.15, False, 0.5, True)
+        w = StlAPI_Writer()
+        w.ASCIIMode = False  # binary: the ASCII export of this module is 200 MB
+        w.Write(shape, str(stl))
+        size = [round(float(x), 2) for x in (_bounds(shape)[1] - _bounds(shape)[0])]
+    except Exception:  # noqa: BLE001 - no OCP: the STEP alone
+        return {"step": step.name, "stl": None, "size_mm": None}
+    return {"step": step.name, "stl": stl.name, "size_mm": size}
 
 
 def auto_install(workspace: Path) -> list[dict]:

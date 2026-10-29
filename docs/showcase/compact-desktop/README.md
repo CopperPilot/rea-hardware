@@ -13,13 +13,17 @@ It should boot a full desktop OS, so use a Raspberry Pi Compute Module 5 as the 
 > | Mouse | 38 | 1 | 9/10 |
 >
 > This is the first full desktop pass.
+>
+> **Correction (v68, 29 Oct):** the newer v68 gates find two problems this run's gates did not check:
+> - the CM5 is a 1,016-face stand-in box, not the real module model;
+> - the front board dropped J_SD1's link to the SD opening, so the SD slot's fit was never verified.
 
 ## What this run fixed from earlier desktop showcases
 
 | Earlier problem | i17 |
 |---|---|
 | Rear USB-C receptacles opened downwards (i15) or upwards (i12) on the board standing parallel to the rear wall | **Vertical (top-entry) USB-C** for power, keyboard, mouse and service. Each mouth faces out through its opening (`board.port_facing`, `integration.mating`; see the look-through renders in the computer module) |
-| SD slot model turned 90° to fake its direction (caught by v56 in this run) | The SD socket opens out through the front for real, with its model at the library placement |
+| SD slot model turned 90° to fake its direction (caught by v56 in this run) | The SD socket's model is back at its library placement and the render shows its mouth at the opening. **Correction (v68):** the board agent had dropped the socket's link to the SD opening (`feature: F_SD_SLOT`), so no gate verified the SD slot's fit. v68's `board.user_ports` and `spec.locked` now fail that |
 | Brightness wheel off its encoder's shaft (caught by v62 in this run) | The wheel is coaxial with the right-angle encoder's shaft |
 | Mouse ordered a DIP-8 socket as its sensor (i12) | Part numbers drawn = ordered (`sourcing.bom`, v51) |
 

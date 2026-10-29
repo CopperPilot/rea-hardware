@@ -221,8 +221,12 @@ def cmd_measure(a) -> int:
 
 
 def cmd_lcsc_part(a) -> int:
-    from .lcsc_parts import install
+    from .lcsc_parts import install, repair_project
 
+    if a.repair:
+        fixed = repair_project(a.repair)
+        print(json.dumps({"repaired": fixed}))
+        return 0
     rc = 0
     for code in a.codes:
         try:
@@ -440,7 +444,8 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_mouth)
 
     s = sub.add_parser("lcsc-part", help="install an LCSC part's real symbol, footprint and 3D model (EasyEDA)")
-    s.add_argument("codes", nargs="+", help="LCSC part numbers, e.g. C398938")
+    s.add_argument("codes", nargs="*", help="LCSC part numbers, e.g. C398938")
+    s.add_argument("--repair", metavar="PROJECT_DIR", help="move every installed LCSC STEP onto its footprint placement")
     s.add_argument("--into", default="hardware", help="KiCad project directory (default: hardware)")
     s.set_defaults(fn=cmd_lcsc_part)
 

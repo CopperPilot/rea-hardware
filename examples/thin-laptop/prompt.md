@@ -19,3 +19,11 @@ Decisions already made:
 - USB-C: the front-left port is the charging port (USB-C PD sink, about 45-65 W, using one integrated PD charger
   chip with its reference design) and also carries data; the second left port is data plus 5 V out for
   accessories. Both look identical on the edge.
+
+Owner feedback on run i11:
+- **Battery.** Fill the base with battery the way the reference's teardown does. Use several flat Li-Po cells in
+  parallel around and under the trackpad; empty floor is wasted runtime.
+- **CM5 flashing port.** Put it on test or pogo pads, or behind a service opening. Never a USB-C buried inside the
+  case.
+- **CM5 model.** Use the real module model from `rea-hw ref cm5`.
+- **Cables.** The display and camera cables run inside the lid, behind the bezel, never along its outside edge.

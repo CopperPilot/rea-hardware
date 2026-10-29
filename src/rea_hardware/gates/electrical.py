@@ -288,6 +288,12 @@ def _models(ctx: Context, res, bid: str, proj) -> None:
                           or any(abs(a - b) > 0.5 for a, b in zip(rot, ref_x[3], strict=True))):
                 tampered.append(f"{fp.ref}: {Path(path).name} moved/rotated away from the library's placement "
                                 f"(offset {list(off)} vs {list(ref_x[1])}, rotate {list(rot)} vs {list(ref_x[3])})")
+    misplaced = _lcsc_model_offsets(proj.pcb.parent)
+    if misplaced:
+        res.error(f"{len(misplaced)} LCSC 3D models sit away from their footprint (the STEP is not on the part's "
+                  f"placement): {misplaced[:6]}", "",
+                  "run `rea-hw lcsc-part --repair <project dir>`: it moves each STEP onto its footprint placement")
+    res.metrics["lcsc_models_misplaced"] = len(misplaced)
     if tampered:
         res.error(f"{len(tampered)} 3D models were resized or moved: {tampered[:6]}", "",
                   "restore each model's scale to 1 and the library's offset/rotation; if the real part does not fit, "
@@ -299,6 +305,46 @@ def _models(ctx: Context, res, bid: str, proj) -> None:
                   fix="assign stock KiCad models or add a project model")
     if unresolved:
         res.error(f"{len(unresolved)} 3D model paths do not resolve: {unresolved[:10]}")
+
+
+def _lcsc_model_offsets(project_dir: Path) -> list[str]:
+    """LCSC STEP models whose centre is off their footprint placement (the part's own VRML) by more than 0.05 mm.
+    easyeda2kicad leaves the STEP at its own origin: before v68 every LCSC part was rendered and collision-checked
+    up to half its height inside the board and up to 7.9 mm sideways (laptop i11's headphone jack)."""
+    import json as _json
+    from hashlib import sha256
+
+    from ..lcsc_parts import step_offset
+
+    shapes = project_dir / "lcsc.3dshapes"
+    if not shapes.exists():
+        return []
+    cache_f = Path.home() / ".cache" / "rea-hardware" / "model_offsets.json"
+    try:
+        cache = _json.loads(cache_f.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    root = Path.home() / ".cache" / "rea-hardware" / "easyeda"
+    out = []
+    for step in sorted(shapes.glob("*.step")):
+        key = f"{step.name}:{sha256(step.read_bytes()).hexdigest()[:16]}"
+        if key not in cache:
+            src = next(iter(sorted(root.glob(f"*/lib.3dshapes/{step.name}"))), None)
+            wrl = src.with_suffix(".wrl") if src else None
+            try:
+                d = step_offset(step, wrl) if wrl and wrl.exists() else None
+            except Exception:  # noqa: BLE001 - no OCP: cannot check, say so below
+                d = None
+            cache[key] = None if d is None else [round(float(x), 3) for x in d]
+        d = cache[key]
+        if d is not None and max(abs(x) for x in d) > 0.05:
+            out.append(f"{step.name} off by {d} mm")
+    try:
+        cache_f.parent.mkdir(parents=True, exist_ok=True)
+        cache_f.write_text(_json.dumps(cache))
+    except OSError:
+        pass
+    return out
 
 
 # A module whose pinout agents guessed wrong run after run; a verified symbol exists (rea_hardware.refs).
@@ -693,3 +739,35 @@ def _high_speed(res, bid: str, proj, groups) -> None:
         res.metrics[g.name] = m
         for p in probs:
             res.error(p, g.name)
+
+
+_USER_RECEPTACLE = re.compile(r"USB[-_ ]?C|TYPE-?C|USB[-_ ]?A\b|USB_A|MICRO[-_ ]?USB|USB_Micro|AUDIO-|PJ-3\d\d|Jack_3\.5|"
+                              r"\bSD[-_]|TF[-_]?CARD|microSD|SD_Card|RJ45|HDMI|BARREL|DC-0\d\d|DC_Jack", re.I)
+
+
+@gate("board.user_ports", "electrical", "Every receptacle a person plugs into sits behind a case opening")
+def user_ports_gate(ctx: Context, res: GateResult) -> None:
+    """Openings are checked from the feature side (integration.ports); this is the other direction. Laptop i11 had
+    a third USB-C (J3, the CM5 rpiboot service port) on its main board with no opening at all: nobody could plug
+    into it, and no gate noticed."""
+    spec = ctx.spec()
+    port_ids = {f.id for f in spec.fidelity.must_match if f.kind in ("port", "slot", "card", "card_slot")
+                or any(w in f.name.lower() for w in ("port", "jack", "slot", "socket"))}
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _user_ports(r, bid, proj, bs, port_ids))
+
+
+def _user_ports(res, bid: str, proj, bs, port_ids: set[str]) -> None:
+    board = kicad.load_board(proj.pcb)
+    tagged = {pl.ref: getattr(pl, "feature", None) for pl in bs.placement}
+    n = 0
+    for fp in board.footprints:
+        if fp.dnp or not _USER_RECEPTACLE.search(f"{fp.lib_id} {fp.value}") or "FPC" in fp.lib_id.upper():
+            continue
+        n += 1
+        feat = tagged.get(fp.ref)
+        if not feat or feat not in port_ids:
+            res.error(f"{fp.ref} ({fp.value or fp.lib_id}) is a receptacle a person plugs into, but no case opening "
+                      "serves it (its placement has no port feature)", fp.ref,
+                      "give it a port feature and an opening (a service hatch counts), or, if it is only for "
+                      "factory/service use, replace it with test pads or a pogo-pin pad set")
+    res.metrics[f"user_receptacles:{bid}"] = n
