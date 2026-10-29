@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -817,6 +818,9 @@ _MODULE_RADIOS = ("CM5", "COMPUTE MODULE 5", "CM4", "COMPUTE MODULE 4", "RASPBER
 _METALS = ("alumin", "steel", "titanium", "brass", "copper", "zinc", "magnesium", "stainless")
 
 
+_RF_OPAQUE = re.compile(r"display|\blcd\b|oled|\bpanel\b|batter|li-?po|li-?ion|pouch|shield", re.I)
+
+
 def _is_metal(ep, default_process: str) -> bool:
     mat = (ep.material or "").lower()
     if mat:
@@ -869,6 +873,11 @@ def rf_gate(ctx: Context, res: GateResult) -> None:
     if not metal:
         res.info("no metal enclosure parts")
         return
+    # Bought parts that block RF like metal: a display module's metal back frame, a battery's foil pouch, a shield
+    # can. Tablet i2's antenna "radiated" only through the front, i.e. through its LCD module; the plastic window it
+    # had in the top edge sat 20 mm to one side and 24 mm above the antenna.
+    metal += [parts[pp.id].mesh for pp in spec.purchased
+              if pp.id in parts and _RF_OPAQUE.search(f"{pp.id} {pp.description}")]
     metal_m = trimesh.util.concatenate(metal)
     other_m = trimesh.util.concatenate(other) if other else None
     for pid, ref, mpn in radios:

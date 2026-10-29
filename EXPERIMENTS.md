@@ -2524,3 +2524,18 @@ Tablet i2 was resumed on v74 to package properly.
 - `Pipeline.run` refuses to start without OCP and the video modules (`missing_runtime`).
 - The model-placement check reports ERROR when OCP is missing, and never caches an unchecked result.
 - Venvs are frozen with `.[video,cad]` from now on.
+
+### v84: a display or battery is not an RF window
+
+**What happened.** Tablet i2 passed `integration.rf` with one open direction, +Z: out through the front, which
+means through the LCD module's metal back frame. Its plastic `rf_window` in the top edge spans X -30..-10 mm at
+Y 21-22. The antenna ANT1 sits at X +10, Y -1.8, so the window is 20 mm to one side and 24 mm away. The gate only
+counted enclosure parts as metal.
+
+**v84 fix.** Bought parts matching display/LCD/OLED/panel, battery/Li-Po/pouch or shield count as RF-opaque. Results:
+- tablet i2 now fails (sealed on every side), which is right;
+- laptop i12 passes (CM5 open along +X);
+- the watch passes (ESP32 open along -Z);
+- the band passes.
+
+**Tablet i2 (v74)** is already in the judge stage. The antenna position goes into its showcase as an open issue.

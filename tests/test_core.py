@@ -1523,3 +1523,13 @@ def test_build_preflight_names_missing_modules(monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda m, *a: None if m in ("pyvista", "OCP") else real(m, *a))
     assert pipeline.missing_runtime(video=True) == ["OCP", "pyvista"]
     assert pipeline.missing_runtime(video=False) == ["OCP"]
+
+
+def test_display_and_battery_block_rf():
+    """Tablet i2's antenna passed integration.rf by 'radiating' through its LCD module's metal back frame."""
+    from rea_hardware.gates.mechanical import _RF_OPAQUE
+
+    for blocks in ("Sharp 8.4in LCD display panel", "1S Li-Po battery pack", "pouch cell", "SoC shield can"):
+        assert _RF_OPAQUE.search(blocks), blocks
+    for passes in ("cover glass", "rear camera module", "speaker", "plastic RF window"):
+        assert not _RF_OPAQUE.search(passes), passes
