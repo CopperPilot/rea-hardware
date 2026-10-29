@@ -16,8 +16,11 @@ slopes, or has broad bevels and writes watertight STLs to the listed `case/out/*
 `$python -c "import rea_hardware.cad as c; help(c)"` for the API. Run it with `$python case/generate_case.py`.
 
 Requirements:
-- An opening for every must_match feature that is a display/button/port/switch/sensor/led, at its
-  position (front view maps to world via `envelope.front_origin_world_mm`). Buttons sit over their
+- The outline's plan-view corners at `envelope.corner_radius_mm` (`fidelity.dims` measures them). If a board
+  corner does not fit inside, the board changes (clip or radius its corner), never the case: tablet i1 cut 14 mm
+  corners to 5.2 mm so a board corner fitted.
+- An opening for every must_match feature that is a display/button/port/switch/sensor/led, at its size and
+  position (`mech.openings` measures front/rear sensor, LED and window openings against `size_mm`) (front view maps to world via `envelope.front_origin_world_mm`). Buttons sit over their
   switches from `board.placement` and travel freely in their bores.
 - If the spec has `sub_boards`, their populated boards are separate parts (`pcba:<id>`) placed by their
   world transforms; enclose each one as the photos show (e.g. a keyboard case, a mouse shell).

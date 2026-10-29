@@ -91,7 +91,15 @@ def meshes_gate(ctx: Context, res: GateResult) -> None:
                       f"by more than {tol[axis]:.1f} mm")
 
 
-@gate("mech.openings", "mechanical", "Every front/rear/edge feature has an opening in the shell")
+# Front/rear windows whose visible size is the look (camera lens, flash, sensor, LED, RF window). Tablet i1's 10 mm
+# round camera was cut as a 39.5 x 9 mm slot and nothing measured it.
+OPENING_SIZE_KINDS = ("sensor", "led", "window")
+OPENING_SIZE_TOL_MM = 2.0
+OPENING_SIZE_TOL = 0.25
+OPENING_OFFSET_MM = 1.5
+
+
+@gate("mech.openings", "mechanical", "Every front/rear/edge feature has an opening in the shell, at its size")
 def openings_gate(ctx: Context, res: GateResult) -> None:
     spec = ctx.spec()
     parts = _scene(ctx, res, require_pcba=False)
@@ -109,6 +117,22 @@ def openings_gate(ctx: Context, res: GateResult) -> None:
         if blocked:
             res.error(f"feature {f.id} ({f.name}, {f.view} view at {f.center_mm}) is covered by shell material",
                       f.id, "cut the opening in the shell, or fix envelope.front_origin_world_mm / center_mm")
+        elif f.kind in OPENING_SIZE_KINDS:
+            ext = mech.opening_extent(parts, spec, f)
+            if ext is None:
+                continue
+            res.metrics[f"opening:{f.id}"] = ext["size"]
+            for axis, want, have, off in zip("uv", f.size_mm[:2], ext["size"], ext["offset"], strict=False):
+                if have > want + max(OPENING_SIZE_TOL_MM, OPENING_SIZE_TOL * want):
+                    res.error(f"feature {f.id} ({f.name}): the opening is {ext['size'][0]:.1f} x {ext['size'][1]:.1f} "
+                              f"mm, the feature is {f.size_mm[0]} x {f.size_mm[1]} mm", f.id,
+                              "cut the opening to the feature's size (the photo's look), or correct size_mm from the "
+                              "photo measurement")
+                    break
+                if abs(off) > max(OPENING_OFFSET_MM, OPENING_SIZE_TOL * want):
+                    res.error(f"feature {f.id} ({f.name}): the opening's centre is {off:+.1f} mm off the feature "
+                              f"along {axis}", f.id, "centre the opening on center_mm")
+                    break
     res.metrics["features_tested"] = tested
     open_only = [f.id for f in spec.fidelity.must_match if f.pose == "open"]
     if open_only:
@@ -758,6 +782,12 @@ def dims_gate(ctx: Context, res: GateResult) -> None:
     parts, _ = mech.load_scene(ctx.workspace, spec, ctx.build)
     got = mech.measure_key_dims(spec, parts)
     res.metrics.update({k: round(v, 2) for k, v in got.items()})
+    want_r = spec.envelope.corner_radius_mm
+    if want_r and "corner_radius" in got and not any(kd.kind == "corner_radius" for kd in spec.fidelity.dimensions):
+        if abs(got["corner_radius"] - want_r) > max(1.0, 0.15 * want_r):
+            res.error(f"corner radius: {got['corner_radius']:.1f} mm built, envelope.corner_radius_mm is {want_r} mm "
+                      "(tablet i1: 14 mm specified, cut to 5.2 mm so a board corner fitted)", "corner_radius",
+                      "build the specified corners; make room inside instead (clip or radius the board corner)")
     for kd in spec.fidelity.dimensions:
         have = got.get(kd.kind)
         if have is None:

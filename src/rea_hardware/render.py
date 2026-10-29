@@ -541,7 +541,11 @@ def comparisons(workspace: Path, spec: Spec, out_dir: Path) -> list[Path]:
         render = out_dir / f"render-{name}.png"
         if not render.exists() or not imgs:
             continue
-        ref = Image.open(imgs[0] if name != "rear" or len(imgs) < 2 else imgs[1]).convert("RGB")
+        # `inputs.views` names the photo for each side; tablet i1 compared its rear with the teardown photo.
+        named = (spec.inputs.get("views") or {}).get(name)
+        pick = workspace / named if named and (workspace / named).exists() else (
+            imgs[0] if name != "rear" or len(imgs) < 2 else imgs[1])
+        ref = Image.open(pick).convert("RGB")
         r = Image.open(render).convert("RGB")
         h = 700
         ref = ref.resize((int(ref.width * h / ref.height), h))

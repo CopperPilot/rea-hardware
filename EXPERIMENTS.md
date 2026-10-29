@@ -2276,3 +2276,50 @@ layer under at least 90% of its length (`hispeed.plane_cover`, sampled every 0.2
 outer layer and both for an inner one. The zone outline counts, because DRC refills zones. On tablet i1 every group
 failed at 0%, and the check took 0.7 s. The electrical prompt now says to place the planes first and route only on
 the signal layers between them.
+
+### v71: the rear has to look like the reference (owner feedback on tablet i1)
+
+**Owner feedback:** "The rear looks nothing like the actual rear." Measured on the reference's straight-on rear view
+(132.6 mm wide, so 0.28 mm/px), against our render:
+
+| | Reference | Tablet i1 |
+|---|---|---|
+| Corner radius | 14 mm | 5.2 mm |
+| Camera | round lens ring about 13.5 mm, centred 14.8 / 14.8 mm in from the top and side | 28.8 x 8.8 mm slot |
+| Flash, mic | flash 5.6 mm at 33 mm from the top, mic hole at 24.6 mm | missing |
+| Antenna | none visible on the back | 24 x 5 mm plastic window |
+
+Root causes:
+- **Corners.** The spec said 14 mm. The mainboard's square corner sat 2 mm from that corner, so the enclosure agent
+  cut the case to 5.2 mm ("concentric corner radius so the mainboard corner is fully enclosed"). Nothing measured
+  the built corner.
+- **Camera.** The spec feature was 10 x 10 mm and the case cut a 39.5 mm slot. `mech.openings` checked only that
+  the centre was open.
+- **Flash and mic.** Scope listed the camera but not the flash or the mic hole.
+- **Wrong photo.** `compare-rear.png` paired the build with the teardown photo (`images[1]`), so the side-by-side
+  never showed the difference.
+
+v71 fixes:
+- **`fidelity.dims`** measures the plan-view corner radius of the largest shell: a ray from each bounding-box
+  corner along the diagonal hits after r(sqrt2-1). It takes the smallest value over five depths, because the
+  laptop's deck is cut away at the hinge. It is checked against `envelope.corner_radius_mm`, to within the
+  larger of 1 mm and 15%. Results: tablet i1 5.2 (fail), laptop i12 10.0 (pass), watch i10 11.6 (pass), band i7 2.3
+  against 3.5 specified (fail, a real mismatch in that showcase).
+- **`mech.openings`** walks rays out from a front/rear sensor, LED or window feature's centre. It fails an opening
+  more than the larger of 2 mm and 25% bigger than `size_mm`, or more than 1.5 mm off centre. Tablet i1's
+  camera: 28.8 x 8.8 mm, fail. The watch and band pass.
+- **New `scope.board_fits`** fails a board parallel to the front that is not inside the rounded outline less a
+  1 mm wall. Tablet i1's main board is 3.3 mm past it. Laptop i11's audio board was 1.0 mm into its side wall;
+  i12 passes.
+- **`inputs.views`** names the photo for each side, and the comparison renders use it.
+- **Prompts.** Scope lists features face by face (camera, flash and mic each get their own entry) and measures the
+  corner radius. The mechanical prompt says to change the board, never the case corner.
+
+The tablet example now carries the owner's decisions:
+- a raised round camera bump about 1 mm proud;
+- a real flash and a rear mic;
+- the antenna window in the top edge;
+- 14 mm corners with a radiused board corner.
+
+Tablet i1 was stopped, because these change the mainboard (flash driver, mic, board outline). i2 starts fresh on
+v71.

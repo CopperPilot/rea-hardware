@@ -133,6 +133,59 @@ def _flatten(d, prefix=""):
     return out
 
 
+BOARD_WALL_MM = 1.0
+
+
+def _rounded(x0: float, y0: float, x1: float, y1: float, r: float):
+    from shapely.geometry import box
+
+    b = box(x0, y0, x1, y1)
+    r = min(r, (x1 - x0) / 2 - 1e-6, (y1 - y0) / 2 - 1e-6)
+    return b.buffer(-r, join_style="mitre").buffer(r, quad_segs=32) if r > 0 else b
+
+
+def board_outlines(spec) -> list[tuple[str, object]]:
+    """(board id, world XY outline) for every board lying parallel to the front (normal along world Z)."""
+    from shapely import affinity
+
+    from ..mech import board_transform
+
+    out = [("main", affinity.scale(_rounded(0, 0, spec.board.width_mm, spec.board.height_mm,
+                                            spec.board.corner_radius_mm), 1, -1, origin=(0, 0)))]
+    for sb in spec.sub_boards:
+        m = board_transform(sb)
+        if abs(abs(float(m[2, 2])) - 1) > 1e-3:
+            continue  # standing boards are checked in 3D (mech.assembly)
+        flat = affinity.scale(_rounded(0, 0, sb.width_mm, sb.height_mm, sb.corner_radius_mm), 1, -1, origin=(0, 0))
+        out.append((sb.id, affinity.affine_transform(flat, [m[0, 0], m[0, 1], m[1, 0], m[1, 1], m[0, 3], m[1, 3]])))
+    return out
+
+
+@gate("scope.board_fits", "scope", "Every board fits inside the product's rounded outline, inside its wall")
+def board_fits_gate(ctx: Context, res: GateResult) -> None:
+    """Tablet i1 put its mainboard's square corner 2 mm from a 14 mm-radius outline corner; the enclosure agent then
+    cut the case corners to 5.2 mm to make it fit, and the product no longer looked like the reference."""
+    spec = ctx.spec()
+    env = spec.envelope
+    if not env.front_origin_world_mm:
+        raise Skip("no envelope.front_origin_world_mm")
+    ox, oy = env.front_origin_world_mm[:2]
+    inner = _rounded(ox, oy - env.height_mm, ox + env.width_mm, oy, env.corner_radius_mm).buffer(-BOARD_WALL_MM)
+    from shapely.geometry import Point
+
+    boards = board_outlines(spec)
+    for bid, poly in boards:
+        out = poly.difference(inner)
+        if out.area > 0.05:
+            far = max((inner.exterior.distance(Point(c)) for c in poly.exterior.coords if not inner.contains(Point(c))),
+                      default=0.0)
+            res.error(f"board {bid} reaches {far:.1f} mm past the inside of the {BOARD_WALL_MM} mm wall "
+                      f"({out.area:.1f} mm2 outside; outline corners r={env.corner_radius_mm} mm)", bid,
+                      "radius or clip the board corner (corner_radius_mm), or move/shrink the board; do not shrink "
+                      "the outline's corner radius")
+    res.metrics["boards"] = len(boards)
+
+
 @gate("spec.locked", "release", "Scope contract unchanged since scope (or changes justified)")
 def spec_locked(ctx: Context, res: GateResult) -> None:
     import yaml

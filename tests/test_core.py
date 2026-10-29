@@ -1320,3 +1320,46 @@ def test_impedance_needs_a_plane_on_the_reference_layers(tmp_path):
     st.planes = planes
     probs, m = hispeed.check_group(group, [seg], st, ["/DQ0"])
     assert m["plane_misses"] == 2 and any("miss a reference plane" in p for p in probs)
+
+
+def test_corner_radius_and_window_size_are_measured():
+    """Tablet i1: 14 mm corners built at 5.2 mm, and a 10 mm round camera window cut as a 39.5 x 9 mm slot."""
+    import trimesh
+    from shapely.geometry import Point, box
+
+    from rea_hardware import mech
+
+    outline = box(-55, -85, 55, 85).buffer(-12).buffer(12)  # 110 x 170, r = 12
+    hole = Point(-35, 65).buffer(5)  # 10 mm window, its centre 20 mm from the left/top edge (rear view: mirrored)
+    shell = trimesh.creation.extrude_polygon(outline.difference(hole), 6.0)
+    parts = {"shell": mech.ScenePart("shell", "enclosure", shell, role="shell")}
+    spec = SimpleNamespace(view=SimpleNamespace(front=[0, 0, 1], up=[0, 1, 0]),
+                           envelope=SimpleNamespace(front_origin_world_mm=[-55, 85, 6.0], width_mm=110,
+                                                    height_mm=170, depth_mm=6.0))
+    assert abs(mech.measure_key_dims(spec, parts)["corner_radius"] - 12) < 0.3
+    cam = SimpleNamespace(id="F3", kind="sensor", view="rear", center_mm=[90.0, 20.0], size_mm=[10.0, 10.0],
+                          pose="closed")
+    ext = mech.opening_extent(parts, spec, cam)
+    assert all(abs(x - 10) < 0.6 for x in ext["size"]) and all(abs(o) < 0.3 for o in ext["offset"])
+    slot = trimesh.creation.extrude_polygon(outline.difference(box(-50, 60, -20, 70)), 6.0)
+    ext = mech.opening_extent({"shell": mech.ScenePart("shell", "enclosure", slot, role="shell")}, spec, cam)
+    assert ext["size"][0] > 25 and abs(ext["size"][1] - 10) < 0.6
+
+
+def test_square_board_corner_in_a_round_outline_corner_fails():
+    """Tablet i1's 28 x 125 mainboard sat with a 1.5 mm corner 2 mm from a 14 mm-radius outline corner."""
+    from rea_hardware.gates import scope
+
+    board = SimpleNamespace(width_mm=28, height_mm=125, corner_radius_mm=1.5)
+    spec = SimpleNamespace(board=board, sub_boards=[],
+                           envelope=SimpleNamespace(front_origin_world_mm=[-104, 2, 6.6], width_mm=134, height_mm=198,
+                                                    corner_radius_mm=14.0))
+    res = SimpleNamespace(errors=[], metrics={})
+    res.error = lambda msg, *a: res.errors.append(msg)
+    ctx = SimpleNamespace(spec=lambda: spec)
+    scope.board_fits_gate(ctx, res)
+    assert res.errors and "board main" in res.errors[0]
+    board.corner_radius_mm = 13.0
+    res.errors.clear()
+    scope.board_fits_gate(ctx, res)
+    assert not res.errors

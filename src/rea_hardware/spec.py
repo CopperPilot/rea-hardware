@@ -61,7 +61,8 @@ class KeyDimension(_M):
     """A proportion the build must match, measured on the assembled meshes by `fidelity.dims` (owner feedback,
     watch i9: bezels too thick and a boxy side profile that no gate measured)."""
     name: str
-    kind: Literal["overall_width", "overall_height", "overall_depth", "bezel", "edge_thickness", "center_thickness"]
+    kind: Literal["overall_width", "overall_height", "overall_depth", "bezel", "edge_thickness", "center_thickness",
+                  "corner_radius"]
     value_mm: float
     tol_mm: float = 0.75
     source: str = ""  # where the number comes from (published spec, measured on which photo)

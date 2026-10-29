@@ -11,6 +11,21 @@ Study the photos closely, especially the teardown:
 
 Match those placements, the display-to-bezel look, and the flat back with rounded edges.
 
+**Rear (owner feedback on i1; measured on the reference's straight-on rear view).** i1's rear looked nothing like
+the reference: 5.2 mm corners, a 39.5 x 9 mm slot for the camera, no flash and a plastic strip on the back. Match
+these instead (rear view, from the top-left corner as seen from behind):
+- **Corners:** 14 mm plan-view radius. The mainboard must not push the case corners in: radius or clip its corner
+  so it fits inside the wall.
+- **Camera:** one round raised lens ring, about 13.5 mm across and about 1 mm proud of the back, centred about
+  14.8 mm from the top and 14.8 mm from the side edge. The thickness at the bump is about 10.4 mm; everywhere else
+  it stays 9.4 mm.
+- **Microphone:** a real rear microphone behind a round hole about 1 mm across, centred about 24.6 mm from the top,
+  on the camera's centre line.
+- **Flash:** a real LED flash, with its driver on the mainboard, behind a round window about 5.6 mm across, centred
+  about 33 mm from the top on the same line.
+- **Nothing else on the back.** No logo and no plastic strip. The Wi-Fi antenna's RF window is a thin plastic insert
+  in the top edge wall, over the antenna, invisible from the back.
+
 **Overall size.** About 134 x 198 mm (the reference is 132.6 x 195.3 mm) and about 9.4 mm thick. It is thicker than
 the reference on purpose, because the display module below is 3.2 mm thick.
 
@@ -44,7 +59,7 @@ If the panel's FPC pinout cannot be found, model the connector from the closest 
 and say so.
 
 **Back shell (decided).** CNC aluminium (JLC CNC), about 1.0 mm walls, flat back with rounded edges.
-- A plastic antenna window strip at the Wi-Fi end.
+- An RF window for the Wi-Fi antenna: a thin plastic insert in the top edge wall, not on the back.
 - A 0.5 mm thermal pad from the SoC shield to a graphite sheet bonded to the aluminium back.
 
 **Mainboard (the core of this build; it must be detailed).** Follow this rough spec.

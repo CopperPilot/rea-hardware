@@ -1202,7 +1202,70 @@ def measure_key_dims(spec: Spec, parts: dict[str, ScenePart]) -> dict[str, float
     centre = depth_at(cu, cv)
     if centre is not None:
         out["center_thickness"] = centre
+    # Plan-view corner radius of the largest shell at its mid-depth (one piece, so an open laptop lid does not count):
+    # a ray from each bounding-box corner along the 45 deg diagonal meets a rounded corner of radius r after
+    # r(sqrt2 - 1). Tablet i1 was specified with 14 mm corners and built at 5.2 mm.
+    shells = [p.mesh for p in body if p.role == "shell"]
+    radii = []
+    if shells:
+        sh = max(shells, key=lambda m: float(np.ptp(m.vertices @ right) * np.ptp(m.vertices @ up)))
+        sv_ = sh.vertices
+        # Several depths, smallest per corner: laptop i12's deck is cut away at its back corners near the top (hinge).
+        depths = np.linspace(float((sv_ @ front).min()), float((sv_ @ front).max()), 7)[1:-1]
+        for su in (-1, 1):
+            for sv in (-1, 1):
+                bu = float((sv_ @ right).max() if su > 0 else (sv_ @ right).min())
+                bv = float((sv_ @ up).max() if sv > 0 else (sv_ @ up).min())
+                d = -(right * su + up * sv) / math.sqrt(2)
+                hits = []
+                for z in depths:
+                    corner = right * bu + up * bv + front * z
+                    loc, _, _ = sh.ray.intersects_location([corner - d * 5.0], [d])
+                    if len(loc):
+                        hits.append(float(np.min(np.linalg.norm(loc - corner, axis=1))) / (math.sqrt(2) - 1))
+                if hits:
+                    radii.append(min(hits))
+    if radii:
+        out["corner_radius"] = float(np.median(radii))
     return out
+
+
+def opening_extent(parts: dict[str, ScenePart], spec: Spec, feature, step: float = 0.25) -> dict | None:
+    """The open run through the shell along the feature's two face axes, walked out from its centre until a ray hits
+    shell material: {size: [u, v], offset: [u, v]} in mm, or None if not testable (no centre, or the centre is
+    covered: `opening_blocked` reports that). Tablet i1's 10 x 10 mm rear camera window was cut as a 39.5 x 9 mm slot."""
+    if (getattr(feature, "pose", "closed") == "open" or feature.center_mm is None or not feature.size_mm
+            or feature.view not in ("front", "rear")):
+        return None
+    shells = [p.mesh for p in parts.values() if p.kind == "enclosure" and p.role in ("shell", "door", "strap", "other")]
+    if not shells:
+        return None
+    far = 5.0
+    origin, direction = feature_ray(spec, feature, far)
+    origin = np.asarray(origin, float)
+    dvec = np.asarray(direction, float)
+    ua, va = (np.asarray(a, float) for a in VIEW_AXES[feature.view])
+    mesh = trimesh.util.concatenate(shells)
+    depth_limit = far + (2.5 if feature.kind in ("button", "switch", "port", "display", "sensor", "led") else 1.0)
+    sizes = (list(feature.size_mm) + [0, 0])[:2]
+    runs = []
+    for axis, size in ((ua, sizes[0]), (va, sizes[1])):
+        reach = size / 2 + 20.0
+        ts = np.arange(0.0, reach, step)
+        pair = []
+        for sgn in (1, -1):
+            origins = np.array([origin + axis * sgn * t for t in ts])
+            locs, idx, _ = mesh.ray.intersects_location(origins, np.tile(dvec, (len(origins), 1)), multiple_hits=False)
+            blocked = np.zeros(len(origins), bool)
+            for p_, i in zip(locs, idx, strict=True):
+                if float(np.linalg.norm(p_ - origins[i])) < depth_limit:
+                    blocked[i] = True
+            if blocked[0]:
+                return None
+            first = int(np.argmax(blocked)) if blocked.any() else len(ts)
+            pair.append(float(ts[first - 1] if first > 0 else 0.0) + step / 2)
+        runs.append(pair)
+    return {"size": [round(a + b, 2) for a, b in runs], "offset": [round((a - b) / 2, 2) for a, b in runs]}
 
 
 PLUG_PATH_MM = 12.0  # a plug entering the mouth must clear the case along this far

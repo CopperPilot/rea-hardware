@@ -52,6 +52,12 @@ reaches. A laptop or a handheld is ONE product (with
    `in_envelope: false`. List every visible logo/model name in
    `fidelity.brand_marks_excluded`.
 4. **Measure the photo into `fidelity.must_match`**: one entry per visible opening/control/window/port
+   (go face by face: front, rear, each edge; a rear camera usually has a flash and a microphone hole beside it,
+   each its own entry at its own measured size; tablet i1 listed the camera but not the flash or the mic hole).
+   `mech.openings` measures each front/rear sensor/LED/window opening and fails one more than about 25% (2 mm)
+   larger than `size_mm` or off its centre, so `size_mm` is the visible size in the photo (a round lens ring:
+   its diameter). Name the photo that shows each side in `inputs.views` (e.g. `{front: inputs/a.jpg, rear:
+   inputs/b.jpg}`): the comparison renders pair each side with that photo.
    (one per button, not one per cluster), plus every port/control the user needs even if the photos do not
    show it (placed as rule 3 says), with `center_mm`/`size_mm` in the product front-view frame (origin top-left
    of that view, x right, y down) and `view`. A **rear** view is seen from behind, so its x runs the other way:
@@ -224,7 +230,8 @@ reaches. A laptop or a handheld is ONE product (with
    footprint (watch i9: an Alps EC10E encoder on a Bourns PEC09 footprint with a 12-face box; a 2.54 mm pogo
    connector on a 1 mm pin socket). Check the real part fits the stack: its true height is in its model.
 8g. **Key proportions** in `fidelity.dimensions` (`fidelity.dims` measures them on the assembled meshes): the
-   overall width, height and depth from the published spec; for a product with a front window, the `bezel` (case
+   overall width, height and depth from the published spec; `envelope.corner_radius_mm` measured on the photo
+   (`fidelity.dims` measures the built plan-view corners against it); for a product with a front window, the `bezel` (case
    showing round the glass); and the `edge_thickness` (1.5 mm in from the outline) and `center_thickness`.
    Measure them on the photos (`rea-hw measure`) and cite the source. Model the cover glass at its real size (on a
    watch it covers almost the whole front inside a thin rim, with a printed black border round the active area),
