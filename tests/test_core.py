@@ -1386,3 +1386,16 @@ def test_usblc6_on_cc_with_its_rail_pin_on_vbus_fails(tmp_path):
     errs.clear()
     electrical._cc_protection(res, SimpleNamespace(pcb=pcb))
     assert not errs
+
+
+def test_unconnected_ground_pin_fails(tmp_path):
+    """Laptop i12's TPS25810 GND pin 12 was unconnected; LCSC symbols are all-passive, so ERC never flagged it."""
+    from rea_hardware.gates import electrical
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "x" (property "Reference" "U2") (pad "11" smd rect (net "/J1_CC1")) '
+                   '(pad "12" smd rect (net "unconnected-(U2-GND-Pad12)")) '
+                   '(pad "16" smd rect (net "unconnected-(U2-~{DEBUG}-Pad16)"))))')
+    errs = []
+    electrical._ground_pins(SimpleNamespace(error=lambda msg, *a: errs.append(msg)), SimpleNamespace(pcb=pcb))
+    assert len(errs) == 1 and "U2 pin 12 (GND)" in errs[0] and "DEBUG" not in errs[0]

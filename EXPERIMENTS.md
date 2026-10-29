@@ -2345,3 +2345,19 @@ saved their work.
 
 **Machine reboot.** At 11:55 IST the machine rebooted and killed both runs. Laptop i12 and tablet i2 were resumed
 on v71 from their workspaces.
+
+### v73: no unconnected ground pins
+
+**What happened.** On laptop i12's usb_left (resumed run), the reviewer's P0 list included the TPS25810's GND pin 12
+left unconnected. ERC cannot catch this, because LCSC/EasyEDA symbols mark every pin passive. The pin name survives
+in KiCad's net name for an unconnected pad (`unconnected-(U2-GND-Pad12)`).
+
+**v73 fix:** `board.ground_pins` fails any unconnected pad whose pin is named GND/VSS/AGND/PGND. Across every run on
+disk it finds the laptop i12 pin and eight connector GND pins on laptop i6, and nothing else.
+
+**I nearly shipped it broken.** The first scan read pad `pinfunction`, which these boards do not carry, and found
+nothing. Checking it against the known-bad pin exposed the problem.
+
+**Laptop i12, usb_left: design churn.** The board went from 2 P0 to 4 P0 after its round-1 fix, as the dual-role
+PD design grew (FUSB302, TPS25810, discrete OVP). Each fix adds circuitry, and the reviewer finds new faults in it.
+The two USB-C roles the scope asked for are a hard design for an agent to get right in two rounds.

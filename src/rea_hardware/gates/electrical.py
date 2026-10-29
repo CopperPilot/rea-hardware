@@ -827,3 +827,27 @@ def _cc_protection(res, proj) -> None:
 
 def hispeed_bare(net: str) -> str:
     return net.rsplit("/", 1)[-1]
+
+
+# LCSC/EasyEDA symbols mark every pin passive, so ERC never flags an unconnected ground pin. Laptop i12's TPS25810
+# had GND (pin 12) unconnected (the reviewer's P0). The pin name survives in KiCad's net name for an unconnected pad.
+_GND_PIN = re.compile(r"^(?:[ADPS]?GND\d*|VSS[AQ]?|[AD]VSS|[AP]GND_?\w*|GND_\w+)$", re.I)
+_UNCONNECTED = re.compile(r"^unconnected-\((.+)-(.+?)-Pad(\w+)\)$")
+
+
+@gate("board.ground_pins", "electrical", "No ground pin is left unconnected")
+def ground_pins_gate(ctx: Context, res: GateResult) -> None:
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _ground_pins(r, proj))
+
+
+def _ground_pins(res, proj) -> None:
+    open_gnd = []
+    for ref, pads in pad_nets(proj.pcb).items():
+        for num, net in pads.items():
+            m = _UNCONNECTED.match(net)
+            if m and _GND_PIN.match(m.group(2)):
+                open_gnd.append(f"{ref} pin {num} ({m.group(2)})")
+    if open_gnd:
+        res.error(f"ground pins left unconnected: {open_gnd[:10]}", open_gnd[0].split()[0],
+                  "wire every GND/VSS pin to ground in the schematic (the parts' symbols mark pins passive, so ERC "
+                  "does not catch this)")
