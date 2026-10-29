@@ -2457,3 +2457,17 @@ The agent's block fails on extents. The real model, rotated and moved, passes in
 
 `integration.assembly` fails on the snapshot (bottom_shell hits pcba:usb_left 0.5 mm before seating); the
 integration stage will see that.
+
+### v80: a resume keeps open review P0s alive
+
+**What happened.** Laptop i12 was restarted on v79 so it would pick up the real CM5 model. Every electrical gate
+passed, so `_already_done` skipped the whole electrical stage, along with the main board's remaining review-fix
+rounds (3 P0 open) and usb_left's (2 P0). The owner had asked for those to keep running. I stopped it before
+packaging.
+
+**v80 fix.** On a resume, electrical is not done while any board's last review has grounded P0s. Per board:
+- gates pass and no P0 is open: skip it;
+- gates pass and P0s are open: go straight to the review-fix rounds, with no 90-minute design turn.
+
+**A bug I hit on the way.** My helper reused the name `_open_review_p0`, which a judge-stage method already has.
+The later definition silently overrode mine, and the new test caught it; the helper is now `_board_review_p0`.

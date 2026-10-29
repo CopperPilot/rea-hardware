@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v79"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v80"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -322,11 +322,30 @@ class Pipeline:
         _install_refs(self.rec, self.ws)
         _git_commit(self.ws, "rea: scope contract + generated KiCad project")
 
+    def _board_review_p0(self, bid: str) -> int:
+        """Grounded P0s open in a board's last design review (0 without a review record)."""
+        f = self.ws / "build" / "rea" / f"review-{bid}.json"
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, ValueError):
+            return 0
+        found = d.get("findings")
+        if found is None:
+            return int(d.get("p0") or 0)
+        return sum(1 for x in found if x.get("severity") == "P0" and x.get("grounded", True))
+
     async def _already_done(self, stage: str, stages: list[str]) -> bool:
         if not self.cfg.resume:
             return False
         rep = await self.gates(stages)
         done = rep["verdict"] == "PASS"
+        if done and stage == "electrical" and self.cfg.review:
+            open_p0 = {bid: n for bid, _, _ in load_spec(self.ws).boards() if (n := self._board_review_p0(bid))}
+            if open_p0:
+                # Laptop i12 resumed on v79 with every gate passing and 3 + 2 review P0s open: v78 skipped the whole
+                # stage, and with it the review-fix rounds the owner asked to keep running.
+                self.rec.event(stage, "resume_open_review", p0=open_p0)
+                return False
         if done:
             self.rec.event(stage, "resume_skip")
             self.rec.stage(stage)["verdict"] = "PASS (resumed)"
@@ -347,6 +366,18 @@ class Pipeline:
                 return
             # One agent per PCB, in parallel; each one is held to its own board's gates.
             async def one(bid: str) -> None:
+                if self.cfg.resume:
+                    rep = await self.gates(["electrical", "sourcing"], None, bid)
+                    if rep["verdict"] == "PASS":
+                        if not self._board_review_p0(bid):
+                            self.rec.event(f"electrical:{bid}", "resume_skip")
+                            return
+                        # Gates pass and review P0s are open: go straight to the review-fix rounds (no design turn).
+                        sess = await self.session(self.cfg.agent, f"electrical-{bid}-review")
+                        self.sessions[f"electrical:{bid}"] = sess
+                        self.rec.event(f"electrical:{bid}", "resume_review", p0=self._board_review_p0(bid))
+                        await self._review_board(f"electrical:{bid}", sess, bid, rep, spec)
+                        return
                 sess = await self.session(self.cfg.agent, f"electrical-{bid}")
                 self.sessions[f"electrical:{bid}"] = sess
                 if bid == "main":

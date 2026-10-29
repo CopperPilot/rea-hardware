@@ -1469,3 +1469,29 @@ def test_cm5_must_be_the_reference_mesh_not_a_lookalike(tmp_path):
     assert "from the real module" in mech.differs_from_reference(tmp_path / "block.stl", tmp_path / "ref.stl")
     trimesh.creation.box([55.3, 40.3, 4.9]).export(tmp_path / "spec_dims.stl")
     assert "the real module is" in mech.differs_from_reference(tmp_path / "spec_dims.stl", tmp_path / "ref.stl")
+
+
+def test_resume_keeps_electrical_open_while_review_p0s_are_open(tmp_path, monkeypatch):
+    """Laptop i12 on v79: every gate passed and 3 + 2 review P0s were open; v78 skipped the stage outright."""
+    import asyncio
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 3, "p1": 6}))
+    (tmp_path / "build" / "rea" / "review-audio.json").write_text(json.dumps({"p0": 0}))
+    events = []
+
+    async def gates(*_a, **_k):
+        return {"verdict": "PASS", "results": []}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates = tmp_path, gates
+    p.cfg = SimpleNamespace(resume=True, review=True)
+    p.rec = SimpleNamespace(event=lambda s, k, **kw: events.append((k, kw)), stage=lambda s: {})
+    spec = SimpleNamespace(boards=lambda: [("main", None, None), ("audio", None, None)])
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: spec)
+    assert asyncio.run(p._already_done("electrical", ["electrical"])) is False
+    assert events == [("resume_open_review", {"p0": {"main": 3}})]
+    (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 0}))
+    assert asyncio.run(p._already_done("electrical", ["electrical"])) is True
