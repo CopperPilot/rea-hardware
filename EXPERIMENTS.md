@@ -2252,3 +2252,14 @@ unprotected, so the SD slot was never checked.
   openings on the modelled mouth, cables at least 1 mm inside). The laptop prompt gets the owner's points.
 - **Tests:** plug path, battery fill, receptacle names, STEP alignment. 90 pass.
 - **Runs:** laptop i12 starts on v68, and tablet i1 is resumed on v68.
+
+### v69: a reused spec is locked
+
+**Tablet i1.** The v67 run was stopped after its spec was written but before scope locked it. On the v68 resume
+the "reuse existing spec" branch returned before the lock copy, so `spec.locked` SKIPped and the contract could have
+drifted unchecked.
+
+**v69 fix:** reuse locks the spec if no lock exists.
+
+**Running tablet i1 (v68):** I copied its current spec to `spec.locked.yaml` by hand, about 36 minutes into
+electrical. That copy is the baseline from then on.

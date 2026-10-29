@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v68"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v69"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -270,6 +270,12 @@ class Pipeline:
                 if rep["verdict"] == "PASS":
                     self.rec.event(stage, "reuse_existing_spec")
                     self.rec.stage(stage)["verdict"] = "PASS"
+                    locked = self.ws / "rea" / "spec.locked.yaml"
+                    if not locked.exists():
+                        # A run stopped after writing its spec but before scope locked it (tablet i1, v67 -> v68)
+                        # resumed with no lock: spec.locked SKIPped and the contract could drift unchecked.
+                        shutil.copy(self.ws / "rea" / "spec.yaml", locked)
+                        self.rec.event(stage, "spec_locked_on_reuse")
                     return
             sess = await self.session(self.cfg.agent, "scope")
             example = (PROMPTS / "spec_example.yaml").read_text()
