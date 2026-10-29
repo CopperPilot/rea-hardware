@@ -1564,3 +1564,12 @@ def test_turn_deadline_spans_transient_retries():
     finally:
         cl.TRANSIENT_BACKOFF_S = old
     assert r.error == "timeout" and time.monotonic() - t0 < 1.5
+
+
+def test_pd_charging_needs_an_autonomous_sink_controller():
+    """Laptop i11 and i12 ended on the same P0: an FUSB302 needs the CPU, so a flat battery could not negotiate PD."""
+    from rea_hardware.gates.electrical import _PD_AUTONOMOUS, _PD_HOST_DRIVEN
+
+    assert _PD_HOST_DRIVEN.search("FUSB302BMPX") and not _PD_AUTONOMOUS.search("FUSB302BMPX")
+    for sink in ("CH224A", "STUSB4500QTR", "IP2721", "HUSB238", "AP33772"):
+        assert _PD_AUTONOMOUS.search(sink) and not _PD_HOST_DRIVEN.search(sink), sink

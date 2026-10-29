@@ -2554,3 +2554,18 @@ There were two causes:
 - `prompt()` keeps a single deadline across retries.
 
 **Test.** Repeated transient errors against a 0.6 s cap must end in under 1.5 s. The old code ran about 13 s.
+
+### v86: USB-PD charging must negotiate without the processor
+
+**The pattern.** Laptop i11 ended on one P0, a USB-C dead-battery start loop. Laptop i12's main and usb_left reviews
+raised the same problem three times: the charging port's only PD controller was an FUSB302, which needs the CM5 over
+I2C, so a flat battery stays at 5 V.
+
+**v86 fix.** `board.pd_autonomous` fails a design whose PD controllers are all host-driven (FUSB302/307, PTN5110,
+TCPP0x, TUSB320, TPS2574x) with no standalone sink (CH224x, IP2721, HUSB238, STUSB4500, AP33772, CYPD3177,
+TPS6598x). When both kinds are present it warns. The scope prompt asks for the standalone sink.
+
+**Results:**
+- laptop i11 fails;
+- laptop i12's current usb_left passes: its 04:32 fix replaced the FUSB302 with an STUSB4500;
+- tablet i2, the watch and the band pass.

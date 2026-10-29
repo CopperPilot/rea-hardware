@@ -879,3 +879,31 @@ def _ground_pins(res, proj) -> None:
         res.error(f"ground pins left unconnected: {open_gnd[:10]}", open_gnd[0].split()[0],
                   "wire every GND/VSS pin to ground in the schematic (the parts' symbols mark pins passive, so ERC "
                   "does not catch this)")
+
+
+# USB-PD controllers that need a processor driving them over I2C to negotiate (a TCPC/PHY), and sink controllers
+# that negotiate on their own from strap resistors. Laptop i11 and i12 both ended on the same P0: the charging port's
+# only PD controller was an FUSB302, so a flat battery could never ask the charger for more than 5 V.
+_PD_HOST_DRIVEN = re.compile(r"FUSB30[27]|PTN5110|TCPP0[123]|\bTUSB320|TPS2574[0-9]", re.I)
+_PD_AUTONOMOUS = re.compile(r"CH22[1-4]|IP2721|HUSB238|STUSB4500|AP33772|CYPD3177|IP6520|SW3516|TPS6598[0-9]", re.I)
+
+
+@gate("board.pd_autonomous", "electrical", "A USB-PD charging input negotiates with no processor running")
+def pd_autonomous_gate(ctx: Context, res: GateResult) -> None:
+    parts: list[tuple[str, str, str]] = []
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: parts.extend(
+        (bid, fp.ref, f"{fp.value} {fp.lib_id} {fp.fields.get('MPN', '')}") for fp in kicad.load_board(proj.pcb).footprints))
+    host = [(b, ref, t) for b, ref, t in parts if _PD_HOST_DRIVEN.search(t)]
+    auto = [(b, ref, t) for b, ref, t in parts if _PD_AUTONOMOUS.search(t)]
+    res.metrics.update(host_driven=[f"{b}:{r}" for b, r, _ in host], autonomous=[f"{b}:{r}" for b, r, _ in auto])
+    if not host and not auto:
+        raise NotApplicable("no USB-PD controller on the boards")
+    if host and not auto:
+        b, ref, t = host[0]
+        res.error(f"[{b}] {ref} ({t.split()[0]}) is the only USB-PD controller and it needs a running processor to "
+                  "negotiate: with a flat battery the charger stays at 5 V and the product cannot charge", ref,
+                  "put a standalone PD sink controller (CH224, IP2721, HUSB238, STUSB4500) on the charging port, "
+                  "strapped for the charging voltage; keep any I2C PD PHY for host roles only")
+    elif host and auto:
+        res.warn(f"both a host-driven PD controller {[r for _, r, _ in host]} and a standalone sink {[r for _, r, _ in auto]}: "
+                 "make sure the standalone one owns the charging port's CC lines at power-up")
