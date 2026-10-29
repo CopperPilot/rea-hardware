@@ -2370,3 +2370,18 @@ The two USB-C roles the scope asked for are a hard design for an agent to get ri
 **Tablet i2, main board.** After its 90-minute design turn the board had no tracks and no zones: 499 unconnected
 items, and the schematic and placement took the whole turn. Routing is left to the fix rounds, with FreeRouting and
 v70's plane rule.
+
+### v75: one battery pack, never mismatched cells in parallel
+
+**What happened.** v68's scope prompt said "choose cells (several in parallel if needed)" to fill 70% of the floor.
+Laptop i12 did exactly that: 2x 6000 mAh and 2x 4500 mAh pouches, hard-paralleled on /VBAT through four 2 A
+JST-PH headers, with no per-cell fusing. The main-board review raised it as a P0.
+
+**v75 fix.** The prompt now asks for one bought pack: a single cell, or identical cells made into one pack by the
+maker, with one protection board, NTC and connector.
+
+**Laptop i12, main-board review.** Round 0 on the resumed run took 3292 s (55 min) and found 4 P0, down from 6:
+- I2S MCLK is on a GPIO with no clock output;
+- the mismatched parallel cells;
+- the jack-sense line shorted to LID_SNS through J_AUDR pin 7;
+- the USB-PD FFC overload.

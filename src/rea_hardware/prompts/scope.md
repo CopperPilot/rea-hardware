@@ -134,9 +134,12 @@ reaches. A laptop or a handheld is ONE product (with
    in `assembly` is `pcba:<id>`. Large bought modules (a compute module, a display) are `purchased` parts.
    **Every receptacle a person plugs into** (USB, audio jack, card slot, RJ45, HDMI, barrel) gets a port feature
    and an opening (`board.user_ports`): a service-only port (firmware flashing) gets an opening too, a service
-   hatch, or is replaced by test/pogo pads. **Batteries fill the space**: in a laptop or tablet choose cells
-   (several in parallel if needed) that cover at least 70% of the free floor at their height, as in the
-   reference's teardown (`integration.battery_fill`). A Compute Module 5 is the real module model from
+   hatch, or is replaced by test/pogo pads. **Batteries fill the space**: in a laptop or tablet choose a pack
+   that covers at least 70% of the free floor at their height, as in the reference's teardown
+   (`integration.battery_fill`). It is one bought pack: one cell, or identical cells of the same part number joined by
+   the maker into one pack with a single protection board, NTC and connector. Never wire separate or mismatched
+   cells in parallel on the board: laptop i12 hard-paralleled 2x 6000 mAh + 2x 4500 mAh with no per-cell fusing,
+   which is the reviewer's P0. A Compute Module 5 is the real module model from
    `rea-hw ref cm5` (rea_refs.3dshapes/CM5_module.stl), never a box.
 7. Purchased off-board parts (display module, battery, strap...): real MPN/URL, `dims_mm` and
    `position_mm` (world frame minimum corner when seated) **from a datasheet or listing**; cite it in
