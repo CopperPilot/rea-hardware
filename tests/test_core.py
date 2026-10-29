@@ -1447,3 +1447,25 @@ def test_gate_fix_loop_stops_when_turns_change_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "_short_report", lambda r: "")
     asyncio.run(p.agent_loop("electrical", Sess(), "design it", [], ["electrical"], None, 5))
     assert len(prompts) == 3 and "changed nothing" in prompts[2] and events[-1] == "fix_stalled"
+
+
+def test_cm5_must_be_the_reference_mesh_not_a_lookalike(tmp_path):
+    """Laptop i12 beat v68's face-count rule with its own 11k-face block at the spec's dims."""
+    import numpy as np
+    import trimesh
+
+    from rea_hardware import mech
+
+    ref = trimesh.util.concatenate([trimesh.creation.box([55, 40, 1.2]),
+                                    trimesh.creation.box([20, 20, 3]).apply_translation([10, 0, 2.1])])
+    ref.export(tmp_path / "ref.stl")
+    real = ref.copy()
+    real.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 0, 1]))
+    real.apply_translation([30, -7, 2])
+    real.export(tmp_path / "real.stl")
+    assert mech.differs_from_reference(tmp_path / "real.stl", tmp_path / "ref.stl") is None
+    lookalike = trimesh.creation.box(ref.extents)  # right size, wrong shape
+    lookalike.export(tmp_path / "block.stl")
+    assert "from the real module" in mech.differs_from_reference(tmp_path / "block.stl", tmp_path / "ref.stl")
+    trimesh.creation.box([55.3, 40.3, 4.9]).export(tmp_path / "spec_dims.stl")
+    assert "the real module is" in mech.differs_from_reference(tmp_path / "spec_dims.stl", tmp_path / "ref.stl")

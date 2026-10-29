@@ -1362,3 +1362,38 @@ def battery_fill(spec: Spec, parts: dict[str, ScenePart]) -> dict | None:
                 st.append(i)
     return {"fill": round(fill, 2), "cavity_mm2": round(cav.area), "battery_mm2": round(batt.area),
             "free_mm2": round(free.area), "largest_free_mm": [int(best[1]) * 2, int(best[2]) * 2], "band_mm": [round(lo, 1), round(hi, 1)]}
+
+
+def differs_from_reference(model: Path, reference: Path | None, tol_mm: float = 0.3) -> str | None:
+    """None if ``model`` is the reference mesh (any of the 24 axis-aligned rotations, any offset, decimated or
+    not); else what differs. Extents first (cheap), then the 95th-percentile distance of the model's surface to the
+    reference's."""
+    import itertools
+
+    if reference is None or not reference.exists():
+        return "the reference model is not installed (run `rea-hw ref cm5 <project>`)"
+    if not model.is_file():
+        return f"{model} does not exist"
+    m, ref = trimesh.load(model, force="mesh"), trimesh.load(reference, force="mesh")
+    if np.max(np.abs(np.sort(m.extents) - np.sort(ref.extents))) > 0.15:
+        return (f"{np.round(m.extents, 2).tolist()} mm, the real module is {np.round(ref.extents, 2).tolist()} mm")
+    pts = m.sample(1500)
+    pq = trimesh.proximity.ProximityQuery(ref)
+    best = math.inf
+    for perm in itertools.permutations(range(3)):
+        for signs in itertools.product((1, -1), repeat=3):
+            rot = np.zeros((3, 3))
+            for i, (j, sg) in enumerate(zip(perm, signs, strict=True)):
+                rot[i, j] = sg
+            if np.linalg.det(rot) < 0:
+                continue
+            q = pts @ rot.T
+            ext = q.max(0) - q.min(0)
+            if np.max(np.abs(ext - ref.extents)) > 0.3:
+                continue
+            q = q - q.min(0) + ref.bounds[0]
+            d = np.abs(pq.signed_distance(q[:400]))
+            best = min(best, float(np.percentile(d, 95)))
+    if best > tol_mm:
+        return f"its surface is up to {best:.2f} mm (95th percentile) from the real module's"
+    return None

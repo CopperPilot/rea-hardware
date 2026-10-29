@@ -2430,3 +2430,30 @@ unchanged from 17:28, with the same 23 GND islands, about 3 h in all. The review
 - after two in a row, it records `fix_stalled` and stops, and the failures stay open honestly.
 
 The fingerprint is over the whole workspace, so it works for every stage.
+
+### v79: the CM5 must be the real mesh, not a look-alike (owner item 3, still open on laptop i12)
+
+**What happened.** The preview render of laptop i12 (snapshot at 21:08) shows `case/purchased/cm5_module.stl` is
+the agent's own model:
+- 11,208 faces of boxes, with square corners and no mounting holes;
+- 55.3 x 40.3 x 4.92 mm, the spec's dims_mm.
+
+The real CopperPilot model is 55.0 x 40.0 x 4.62 mm with 310k faces, and it sat unused in
+`hardware/rea_refs.3dshapes/`. v68's rule was "fewer than 2,000 faces is a stand-in", and a detailed fake beat it.
+
+**v79 fix.** `mech.differs_from_reference` compares the purchased CM5 file with the installed reference:
+- sorted extents within 0.15 mm;
+- then the 95th-percentile distance from the model's surface to the reference, within 0.3 mm, over the 24
+  axis-aligned rotations at any offset.
+
+The agent's block fails on extents. The real model, rotated and moved, passes in 2.4 s.
+
+**Snapshot checks against the owner's other i11 points.** All passed:
+- plug paths clear, 0/36 rays blocked on both USB-C and the jack;
+- cables inside, 13 of them;
+- battery fill 0.72;
+- no receptacle without an opening;
+- every 3D model on its footprint.
+
+`integration.assembly` fails on the snapshot (bottom_shell hits pcba:usb_left 0.5 mm before seating); the
+integration stage will see that.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import trimesh
@@ -26,6 +27,11 @@ def _scene(ctx: Context, res: GateResult, require_pcba: bool):
     return parts
 
 
+def _cm5_reference(ws: Path) -> Path | None:
+    found = sorted(ws.glob("hardware/**/rea_refs.3dshapes/CM5_module.stl"))
+    return found[0] if found else None
+
+
 @gate("mech.meshes", "mechanical", "Enclosure parts exist, are closed solids, and fit the envelope")
 def meshes_gate(ctx: Context, res: GateResult) -> None:
     spec = ctx.spec()
@@ -34,11 +40,15 @@ def meshes_gate(ctx: Context, res: GateResult) -> None:
 
     for pp in spec.purchased:
         text = f"{pp.id} {pp.description} {pp.mpn}"
-        if DETECT["cm5"].search(text) and pp.id in parts and len(parts[pp.id].mesh.faces) < 2000:
-            # Owner, laptop i11: the CM5 was a stand-in box. The real module ships with `rea-hw ref cm5`.
-            res.error(f"purchased {pp.id} is a Compute Module 5 drawn as a {len(parts[pp.id].mesh.faces)}-face "
-                      "stand-in: use the real module model (`rea-hw ref cm5 <project>` installs "
-                      "rea_refs.3dshapes/CM5_module.stl; copy it under case/purchased/ and set `model`)", pp.id)
+        if DETECT["cm5"].search(text) and pp.id in parts:
+            # Owner, laptop i11: the CM5 was a stand-in box. Laptop i12 then drew its own 11k-face block at the
+            # spec's dims (square corners, no mounting holes), which beat a face-count rule: compare the shape.
+            bad = mech.differs_from_reference(ctx.workspace / (pp.model or ""), _cm5_reference(ctx.workspace))
+            if bad:
+                res.error(f"purchased {pp.id} is not the real Compute Module 5 model ({bad}): use "
+                          "rea_refs.3dshapes/CM5_module.stl from `rea-hw ref cm5 <project>` unchanged (copy it under "
+                          "case/purchased/ and set `model`; pose it with the part's pose, not by editing the mesh)",
+                          pp.id)
     lo, hi = [], []
     for ep in spec.enclosure.parts:
         p = parts.get(ep.id)
