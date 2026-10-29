@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v81"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v82"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -571,7 +571,7 @@ class Pipeline:
             while rep["verdict"] != "PASS" and rounds < self.cfg.integrate_rounds:
                 rounds += 1
                 sess = await self._mech_session("integration")
-                r = await sess.prompt(_render("integrate", **self.kw(report=_short_report(rep))))
+                r = await sess.prompt(_render("integrate", **self.kw(report=_short_report(rep))), timeout_s=FIX_TURN_S)
                 self.rec.agent_result(stage, r)
                 rep = await self.gates(None, only)
                 self.rec.gate_round(stage, rep)
@@ -600,7 +600,7 @@ class Pipeline:
                 self.rec.gate_round(stage, rep)
                 if rep["verdict"] != "PASS":  # the case may need to follow the board's change
                     msess = await self._mech_session("integration")
-                    r = await msess.prompt(_render("integrate", **self.kw(report=_short_report(rep))))
+                    r = await msess.prompt(_render("integrate", **self.kw(report=_short_report(rep))), timeout_s=FIX_TURN_S)
                     self.rec.agent_result(stage, r)
                     rep = await self.gates(None, only)
                     self.rec.gate_round(stage, rep)
@@ -643,7 +643,7 @@ class Pipeline:
         async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws, self.run_dir / f"judge-{round_no}.jsonl",
                                 effort=self.cfg.effort, label="judge") as sess:
             text = _render("judge", **self.kw(n_inputs=len(inputs), features=feats, requirements=reqs)).split("## Ground rules")[0]
-            r = await sess.prompt(text, images=inputs + renders)
+            r = await sess.prompt(text, images=inputs + renders, timeout_s=DESIGN_TURN_S)
         self.rec.agent_result(stage, r)
         rep = await self.gates(None, ["fidelity.judge"])
         self.rec.gate_round(stage, rep)
@@ -661,7 +661,7 @@ class Pipeline:
         if sess is None or getattr(sess, "exhausted", False):
             sess = await self.session(self.cfg.mech_agent or self.cfg.agent, name)
             await sess.prompt("You are taking over the enclosure work on this product; the files on disk hold the "
-                              "work so far. Your brief:\n\n" + _render("mechanical", **self.kw()))
+                              "work so far. Your brief:\n\n" + _render("mechanical", **self.kw()), timeout_s=FIX_TURN_S)
             self.sessions["mechanical"] = sess
         return sess
 
@@ -726,7 +726,7 @@ class Pipeline:
                    "placement/requirements needed, keep everything else, record each change in `decisions`, check parts "
                    f"with `{self.rhw} parts search`, and make `{self.rhw} gates . --stage scope` pass. Do not touch "
                    "hardware/ or case/.")
-            r = await sess.prompt(msg)
+            r = await sess.prompt(msg, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
             rep = await self.gates(["scope"])
             self.rec.gate_round(stage, rep)
@@ -776,7 +776,7 @@ class Pipeline:
         self.rec.gate_round(stage, rep)
         if rep["verdict"] == "FAIL" and self.sessions.get("mechanical"):
             r = await (await self._mech_session("mechanical-int")).prompt(
-                _render("integrate", **self.kw(report=_short_report(rep))))
+                _render("integrate", **self.kw(report=_short_report(rep))), timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
         from . import fab
 
@@ -933,7 +933,7 @@ class Pipeline:
                 text += ("\n\nThis product was built as separate modules; their own reports are in "
                          "modules/<id>/rea/fidelity.json and modules/<id>/README.md. Judge the whole system: are all "
                          "modules present, do they look like the photos together, is the power path complete?")
-                r = await sess.prompt(text, images=inputs + renders)
+                r = await sess.prompt(text, images=inputs + renders, timeout_s=DESIGN_TURN_S)
             self.rec.agent_result(stage, r)
             try:
                 self.rec.stage(stage)["score"] = json.loads((self.ws / "rea" / "fidelity.json").read_text()).get(

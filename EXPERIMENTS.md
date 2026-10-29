@@ -2490,3 +2490,17 @@ the sample.
 **Laptop i12, still on v80,** is now spending a mechanical fix turn on this false failure. Its assembly collision
 from the real CM5 is already fixed. I did not restart it, because that would kill two in-flight board-fix turns;
 copying the reference model in unchanged satisfies both versions of the check.
+
+### v82: every agent turn has a cap
+
+**What happened.** Tablet i2's integration turn started at 23:08 and was still running at 02:22, over 3 h, editing
+`case/generate_case.py`. `integrate()` called `sess.prompt(...)` without `timeout_s`. So did the mechanical
+hand-off in integration, the blocker messages, the takeover brief and both judge turns. v66 made the cap work when
+it is set, but these calls never set one.
+
+**v82 fix.**
+- Integration and blocker turns are capped at `FIX_TURN_S` (45 min), and judge turns at `DESIGN_TURN_S` (90 min).
+- A new AST test fails if any `.prompt(` call in `pipeline.py` lacks `timeout_s`. All 12 have one now.
+
+Tablet i2 runs v74, so its current turn stays uncapped; a capped turn would only have been cut and continued, since
+the agent is still making progress.

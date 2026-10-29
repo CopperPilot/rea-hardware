@@ -1495,3 +1495,19 @@ def test_resume_keeps_electrical_open_while_review_p0s_are_open(tmp_path, monkey
     assert events == [("resume_open_review", {"p0": {"main": 3}})]
     (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 0}))
     assert asyncio.run(p._already_done("electrical", ["electrical"])) is True
+
+
+def test_every_agent_turn_in_the_pipeline_is_capped():
+    """Tablet i2's integration turn ran 3+ hours: integrate(), the judge and the blocker hand-offs passed no
+    timeout_s, so v66's turn cap never applied to them."""
+    import ast
+    import inspect
+
+    from rea_hardware import pipeline
+
+    tree = ast.parse(inspect.getsource(pipeline))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "prompt"]
+    assert len(calls) >= 10
+    uncapped = [n.lineno for n in calls if not any(k.arg == "timeout_s" for k in n.keywords)]
+    assert not uncapped, f"agent turns without timeout_s at pipeline.py lines {uncapped}"
