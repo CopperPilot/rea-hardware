@@ -2401,3 +2401,20 @@ unconnected VBUS pin, which defeats the datasheet's clamping path.
 **Same review: an unchecked impedance.** The USB D+/D- pair on tablet i2's daughterboard was about 179 ohm with
 9.6 mm skew. Scope had declared high-speed groups only for `board: main`. The scope prompt now asks for a group on
 every board an interface is routed on.
+
+### v77: work in staging copies never reached the board
+
+**What happened on laptop i12's usb_left.** Every one of its 23 unconnected items was a GND pour island. The agent
+ran three gate-fix turns (2700 s, 5401 s and 2700 s, each cut by its cap) on stitching them, in
+`.copperpilot/tmp/staging/usb_left_gnd/candidate/`. `hardware/` was not touched after 17:28, so the board never
+changed.
+
+**v77 fixes.**
+- The fix prompt and the review-fix prompt say that turns are cut at 45 minutes and only `hardware/` counts: copy
+  each staged result back as soon as it checks out.
+- `kicad.drc` lists the unconnected items by net. When all of them are one GND/VSS net, the hint says these are pour
+  islands: put a via to the other layer's pour inside each one, then refill.
+
+**Laptop i12 timing.** Batching review findings three at a time (4 P0 + 8 P1, so 4 fix turns of up to 45 min each),
+plus the 55-minute main-board reviews, moved its video ETA from about 15:00 to about 22:00-24:00 IST. The owner chose
+to let it run and keep fixing every finding.

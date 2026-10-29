@@ -108,6 +108,11 @@ def _erc(ctx: Context, res, bid: str, proj) -> None:
                        error_types=dict(errors), warning_types=dict(warnings))
 
 
+def _net_of(description: str) -> str:
+    m = re.search(r"\[([^\]]+)\]", description)
+    return m.group(1) if m else "?"
+
+
 @gate("kicad.drc", "electrical", "PCB DRC with schematic parity + zone refill: 0/0/0")
 def drc_gate(ctx: Context, res: GateResult) -> None:
     per_board(ctx, res, lambda r, bid, proj, bs, layers: _drc(ctx, r, bid, proj))
@@ -136,8 +141,15 @@ def _drc(ctx: Context, res, bid: str, proj) -> None:
         res.error(f"DRC {kind} x{n}: {ex.get('description', '')}", where)
     if unconnected:
         ex = unconnected[0]
-        res.error(f"{len(unconnected)} unconnected items", "; ".join(i.get("description", "") for i in ex.get("items", [])[:2]),
-                  "route every net; FreeRouting then refill zones")
+        nets = Counter(_net_of(i.get("description", "")) for u in unconnected for i in u.get("items", [])[:1])
+        hint = "route every net; FreeRouting then refill zones"
+        top, n_top = nets.most_common(1)[0]
+        if n_top == len(unconnected) and re.search(r"GND|VSS", top, re.I):
+            # laptop i12 usb_left: 23 GND islands, three 45-minute turns
+            hint = (f"all {n_top} are {top} pour islands: put a via to the other layer's {top} pour inside each "
+                    "isolated island (or join it with a short track), then refill zones")
+        res.error(f"{len(unconnected)} unconnected items ({', '.join(f'{k} x{v}' for k, v in nets.most_common(4))})",
+                  "; ".join(i.get("description", "") for i in ex.get("items", [])[:2]), hint)
     for kind, n in Counter(p.get("type") for p in parity).most_common():
         ex = next(p for p in parity if p.get("type") == kind)
         where = "; ".join(i.get("description", "") for i in ex.get("items", [])[:2])

@@ -7,3 +7,4 @@ $report
 ```
 
 If a change needs re-routing, run `$rhw route <board>.kicad_pcb` (FreeRouting) and finish its few leftovers by hand.
+Turns are cut at 45 minutes and only the files under hardware/ count: if you work on a staging copy, copy each result back into hardware/ as soon as it checks out (laptop i12's usb_left lost two 45-minute turns of GND stitching to a staging copy that never reached hardware/).

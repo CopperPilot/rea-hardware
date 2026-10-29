@@ -229,6 +229,9 @@ def open_items(summary: dict) -> list[dict]:
     return items
 
 
+SAVE_TO_HARDWARE = ("Turns are cut at 45 minutes and only the files under hardware/ count: if you work on a staging copy, copy each result back into hardware/ as soon as it checks out (laptop i12's usb_left lost two 45-minute turns of GND stitching to a staging copy that never reached hardware/).")
+
+
 def fix_prompt(summary: dict, rhw: str, board_flag: str, items: list[dict] | None = None,
                part: tuple[int, int] | None = None) -> str:
     """The review-fix brief. ``items``/``part``: one batch of the findings (short turns survive hosted failures)."""
@@ -247,5 +250,5 @@ def fix_prompt(summary: dict, rhw: str, board_flag: str, items: list[dict] | Non
             "deterministic gates passing "
             f"(`{rhw} gates . --stage electrical,sourcing{board_flag}`), and reply with what you changed. Before you "
             "finish, re-read each part you touched against its datasheet: a fix that adds a new fault (a regulator "
-            "without headroom, a pin left floating, a rail shorted) is worse than none.\n\n"
+            "without headroom, a pin left floating, a rail shorted) is worse than none. " + SAVE_TO_HARDWARE + "\n\n"
             + "\n".join(lines))
