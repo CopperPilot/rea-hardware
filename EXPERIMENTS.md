@@ -2099,3 +2099,57 @@ earlier over-cap turns.
 - The watch loop polls at most at the limit.
 
 **Test:** `test_turn_cap_holds_when_the_agent_ignores_cancel` runs a fake agent that never answers prompt or cancel.
+
+## 2026-10-29 - v67: compact tablet; 8-layer boards, stackup and high-speed (DDR/MIPI/USB) gates
+
+**Owner request.** A tablet of the reference's class (photos: front, back, teardown) with a detailed mainboard, per
+the owner's rough PCB spec.
+
+**Owner decisions:**
+- chip-down RK3566 + LPDDR4X with new DDR gates;
+- the Sharp LQ084R1SX01 8.4-inch 1600x2560 dual-DSI panel;
+- a CNC aluminium back with an RF window.
+
+**Panel risks recorded in the prompt:**
+- 1600x2560 is about 11% over the RK3566's dual-DSI listing, so it may run at reduced refresh; the RK3576 is the
+  upgrade path;
+- 3.2 mm thick, which moves the stack to about 9.4 mm;
+- no touch and no backlight driver, so the build adds a bonded touch sensor and a WLED boost.
+
+**Found while preparing:**
+- **The scaffold had no 8-layer stackup.** An 8-layer spec silently became a 2-layer board. v67 adds
+  `_LAYERS_8` and a real stackup for 4+ layers (`_stackup`): 1 oz outer, 0.5 oz inner, FR-4, adding up to the spec
+  thickness. Unsupported layer counts now raise.
+- **The JLC via ring was wrong for multilayer.** The profile's 0.15 mm via annular ring forced vias of at least
+  0.45 mm with a 0.15 mm drill. JLC lists multilayer vias of 0.15 mm hole / 0.25 mm diameter (pad 0.1 mm over the
+  hole), so the profile now says 0.05 mm, which allows the spec's 0.15/0.30 mm via-in-pad.
+
+**New gates:**
+- **`board.stackup`:** copper layer count and thickness match the spec, the fab offers the layer count, and the
+  stackup adds up. Missing stackup data is an error only when that board has impedance targets.
+- **`board.high_speed`:** checks the spec's new `electrical.high_speed` groups (`HighSpeedGroup`: board, nets
+  globs, `length_match` | `diff_pairs`, tolerance, single-ended/differential impedance, source).
+  - Every matched net is routed.
+  - Length spread and P/N skew are within tolerance.
+  - Impedance is within 15% of target. It is computed with IPC-2141 microstrip/stripline from the board's own
+    stackup and the routed width, plus the measured pair gap.
+  - A board with DDR memory and no groups fails.
+  - Calibrated on the 0.8 mm 8-layer stack: a 0.1 mm outer trace is 50 ohm, a 0.1 mm inner trace 41 ohm, and a
+    0.09/0.2 mm outer pair 100 ohm differential, consistent with the spec's "3-4 mil" note.
+  - Checked on laptop i11's real board: 2,825 segments, USB pairs found, gap 0.35 mm measured.
+
+**Prompts:**
+- scope declares `high_speed` groups and the layer count;
+- electrical routes high-speed groups by hand first, then `rea-hw route` for the rest, never `--clear`.
+
+**Example `compact-tablet`:**
+- the prompt from the owner's spec;
+- references: the RK3566 HDG, the open VonVisionAI RK3566+LPDDR4X KiCad schematic (fetched, not copied) and LCSC
+  C2943786;
+- brand denylist apple/ipad/ifixit; photos are kept outside the repo.
+
+**Tests:** high-speed lengths, skew and impedance on a synthetic 8-layer board. 86 pass.
+
+**Also this round:**
+- desktop i17 ended a full **PASS** on v62 (all three modules plus system);
+- copper-pilot PR #39 (in-turn retry of hosted failures) is now installed.

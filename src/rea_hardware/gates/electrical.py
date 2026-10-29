@@ -628,3 +628,68 @@ def review_gate(ctx: Context, res: GateResult) -> None:
                           (x.get("suggested_action") or "")[:300])
             elif x["severity"] == "P1":
                 res.warn(f"[{bid}] {x['title']}")
+
+
+_DDR_PART = re.compile(r"LPDDR|DDR[2-5]|MT53|MT40|K4U|K4F|CXDB|NT6AN", re.I)
+
+
+@gate("board.stackup", "electrical", "The board's layer count, thickness and stackup match the spec and the fab")
+def stackup_gate(ctx: Context, res: GateResult) -> None:
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _stackup(ctx, r, bid, proj, layers))
+
+
+def _stackup(ctx: Context, res, bid: str, proj, layers: int) -> None:
+    from .. import hispeed
+
+    board = ctx.cache.get(f"board:{bid}") or kicad.load_board(proj.pcb)
+    spec = ctx.spec()
+    allowed = ctx.fab().get("pcb", {}).get("layers_allowed") or []
+    if allowed and layers not in allowed:
+        res.error(f"{layers} layers is not offered by fab {ctx.fab().get('id')} ({allowed})")
+    if len(board.copper_layers) != layers:
+        res.error(f"the board has {len(board.copper_layers)} copper layers; the spec says {layers}", "",
+                  "regenerate with `rea-hw kicad-project --overwrite` before placing parts, or fix the spec")
+    want = spec.fab.thickness_mm
+    if abs(board.thickness - want) > 0.05:
+        res.error(f"board thickness {board.thickness} mm; the spec says {want} mm")
+    if layers >= 4:
+        st = hispeed.load_stack(sx.load(proj.pcb))
+        needs = any((g.impedance_ohm or g.diff_impedance_ohm) and g.board == bid for g in spec.electrical.high_speed)
+        if len(st.copper) != layers:
+            msg = (f"the board stackup lists {len(st.copper)} copper layers, not {layers}: impedance cannot be "
+                   "checked (Board Setup > Physical Stackup)")
+            res.error(msg) if needs else res.warn(msg)
+        else:
+            total = sum(h for h, _ in st.gaps) + sum(st.cu_t.values())
+            res.metrics[f"stack_mm:{bid}"] = round(total, 3)
+            if abs(total - want) > 0.12 * want:
+                res.error(f"the stackup adds up to {total:.2f} mm, not {want} mm")
+
+
+@gate("board.high_speed", "electrical",
+      "Declared high-speed groups (DDR, MIPI, USB) are routed, length-matched and on target impedance")
+def high_speed_gate(ctx: Context, res: GateResult) -> None:
+    spec = ctx.spec()
+    groups = spec.electrical.high_speed
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _high_speed(r, bid, proj, [g for g in groups if g.board == bid]))
+    if not groups and not any(f.severity == "error" for f in res.findings):
+        raise NotApplicable("no high-speed groups declared and no DDR memory on the boards")
+
+
+def _high_speed(res, bid: str, proj, groups) -> None:
+    from .. import hispeed
+
+    if not groups:
+        if proj.sch.exists() and any(_DDR_PART.search(" ".join([s.value or "", s.fields.get("MPN", "")]))
+                                     for s in kicad.load_schematic_symbols(proj.sch)):
+            res.error("the board carries DDR memory but `electrical.high_speed` declares no groups for it: declare "
+                      "each byte lane and the CA group (nets, length tolerance, impedance) from the SoC's hardware "
+                      "design guide", "", "add electrical.high_speed entries with board: " + bid)
+        return
+    segs, st = hispeed.load(proj.pcb)
+    nets = sorted({s.net for s in segs if s.net} | set(hispeed._net_names(sx.load(proj.pcb)).values()))
+    for g in groups:
+        probs, m = hispeed.check_group(g, segs, st, nets)
+        res.metrics[g.name] = m
+        for p in probs:
+            res.error(p, g.name)

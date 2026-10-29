@@ -1156,3 +1156,47 @@ def test_turn_cap_holds_when_the_agent_ignores_cancel():
     t0 = time.monotonic()
     r = asyncio.run(s.prompt("hi", timeout_s=0.3))
     assert r.error == "timeout" and time.monotonic() - t0 < 5 and "cancel_unanswered" in logged
+
+
+def _hs_board(tmp_path, p_extra=0.0, width=0.1, gap=0.1, layer="In2.Cu"):
+    """An 8-layer board with one routed pair and a 3-net bus, for board.high_speed."""
+    from rea_hardware.scaffold import _stackup
+
+    segs = []
+    def seg(net, x0, y0, x1, y1, w=width, ly=layer):
+        segs.append(f'(segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) (layer "{ly}") (net "{net}"))')
+    pitch = width + gap
+    seg("/DSI_D0_P", 0, 0, 20 + p_extra, 0)
+    seg("/DSI_D0_N", 0, pitch, 20, pitch)
+    for i, L in enumerate((30, 30.4, 31.5)):
+        seg(f"/DDR_DQ{i}", 0, 5 + i, L, 5 + i, w=0.1)
+    body = ('(kicad_pcb (version 20260206) (general (thickness 0.8)) (layers (0 "F.Cu" signal)) '
+            f"(setup {_stackup(8, 0.8)}) " + " ".join(segs) + ")")
+    f = tmp_path / "b.kicad_pcb"
+    f.write_text(body)
+    return f
+
+
+def test_high_speed_lengths_skew_and_impedance(tmp_path):
+    from types import SimpleNamespace as N
+
+    from rea_hardware import hispeed
+
+    segs, st = hispeed.load(_hs_board(tmp_path, p_extra=0.8))
+    assert len(st.copper) == 8 and abs(sum(h for h, _ in st.gaps) + sum(st.cu_t.values()) - 0.78) < 0.05
+    nets = sorted({s.net for s in segs})
+    pair = N(name="DSI0", nets=["DSI_D*"], kind="diff_pairs", tolerance_mm=0.1, impedance_ohm=None,
+             diff_impedance_ohm=100.0)
+    probs, m = hispeed.check_group(pair, segs, st, nets)
+    assert m["pairs"] == 1 and any("skew 0.80" in p for p in probs)
+    bus = N(name="DQ", nets=["DDR_DQ[0-9]"], kind="length_match", tolerance_mm=1.0, impedance_ohm=None,
+            diff_impedance_ohm=None)
+    probs, m = hispeed.check_group(bus, segs, st, nets)
+    assert m["spread_mm"] == 1.5 and any("spread 1.50" in p for p in probs)
+    z = hispeed.z0(st, "In2.Cu", 0.1)
+    assert 30 < z < 60  # a 0.1 mm stripline in a thin 0.8 mm stack
+    assert hispeed.z0(st, "F.Cu", 0.1) > z  # microstrip on the outer layer is higher
+    off = N(name="DQ", nets=["DDR_DQ*"], kind="length_match", tolerance_mm=5, impedance_ohm=80.0,
+            diff_impedance_ohm=None)
+    assert any("miss 80" in p for p in hispeed.check_group(off, segs, st, nets)[0])
+    assert hispeed.pairs(["/USB_DP", "/USB_DN", "/X+", "/X-", "/LONE"])[1] == ["/LONE"]

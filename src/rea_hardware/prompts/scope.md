@@ -73,6 +73,14 @@ reaches. A laptop or a handheld is ONE product (with
    A vertical (top-entry) connector may sit anywhere if nothing is within 10 mm above it. Plan placements so each
    cable's two connectors face each other's board edges (`integration.mating` fails otherwise).
 5. Choose the architecture: MCU, power, blocks (cite open-source reference designs you would copy).
+   **High-speed interfaces** (DDR/LPDDR memory, MIPI-DSI/CSI, USB, PCIe, HDMI) get `electrical.high_speed`
+   groups: one `length_match` group per DDR byte lane (its DQ and DM nets) and one for the command/address
+   bus, and one `diff_pairs` group per differential interface. Each has `nets` (names or globs, as they will
+   appear in the schematic), `tolerance_mm`, `impedance_ohm` or `diff_impedance_ohm`, and a `source` (the SoC
+   hardware design guide section). `board.high_speed` checks them on the routed board: routed, matched, and
+   on target impedance computed from the board's stackup. A board with DDR memory and no groups fails.
+   Set `fab.layers`/`fab.thickness_mm` to what the routing needs (an LPDDR4X SoC needs 6-8 layers);
+   `board.stackup` checks the KiCad board matches.
    **Keep the power architecture simple**: one integrated chip with a manufacturer reference design (a USB-PD
    charger, a PMIC) beats a discrete stage of controllers, MOSFET switches and level shifters - every extra part
    brings datasheet-review findings that each fix multiplies. **Trace the power path** from the source (battery, USB-C, wall) through protection and conversion to

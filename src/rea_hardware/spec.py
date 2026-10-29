@@ -102,11 +102,24 @@ class Block(_M):
     reference: str | None = None
 
 
+class HighSpeedGroup(_M):
+    """Nets routed as one controlled-impedance, length-matched group (a DDR byte lane, a MIPI link, USB)."""
+    name: str
+    board: str = "main"  # board id (sub_boards[].id) the nets are routed on
+    nets: list[str]  # net names or globs ("DDR_DQ[0-7]", "/DSI0_D*"); a KiCad sheet prefix ("/") is ignored
+    kind: Literal["length_match", "diff_pairs"] = "length_match"
+    tolerance_mm: float = 1.0  # length_match: longest - shortest; diff_pairs: P/N skew within each pair
+    impedance_ohm: float | None = None  # single-ended target (length_match groups)
+    diff_impedance_ohm: float | None = None  # differential target (diff_pairs groups)
+    source: str = ""  # where the numbers come from (SoC hardware design guide section, interface spec)
+
+
 class Electrical(_M):
     mcu: str
     power: str
     blocks: list[Block]
     nets_must_connect: list[list[str]] = Field(default_factory=list)  # [["U1.IO4", "SW1.1"], ...]
+    high_speed: list[HighSpeedGroup] = Field(default_factory=list)
 
 
 class Hole(_M):
