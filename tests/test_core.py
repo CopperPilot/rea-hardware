@@ -1293,3 +1293,30 @@ def test_reused_spec_is_locked_when_no_lock_exists(tmp_path, monkeypatch):
     asyncio.run(p.scope())
     assert (tmp_path / "rea" / "spec.locked.yaml").read_text() == "product: {summary: tablet}\n"
     assert events == ["reuse_existing_spec", "spec_locked_on_reuse"] and stages["scope"]["verdict"] == "PASS"
+
+
+def test_impedance_needs_a_plane_on_the_reference_layers(tmp_path):
+    """Tablet i1's DDR passed the impedance check on an 8-layer stackup with no zones anywhere."""
+    from rea_hardware import hispeed
+
+    st = hispeed.Stack(copper=["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"])
+    seg = hispeed.Seg("/DQ0", "In2.Cu", 0.1, (0.0, 0.0), (10.0, 0.0), 10.0)
+    assert hispeed.reference_layers(st, "In2.Cu") == ["In1.Cu", "B.Cu"]
+    assert hispeed.reference_layers(st, "F.Cu") == ["In1.Cu"]
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (net 1 "GND") (zone (net 1) (net_name "GND") (layer "In1.Cu") '
+                   "(polygon (pts (xy -1 -1) (xy 6 -1) (xy 6 1) (xy -1 1)))) "
+                   '(zone (net 1) (net_name "GND") (layers "*.Cu") (polygon (pts (xy 20 20) (xy 21 20) (xy 21 21)))) '
+                   '(zone (net 0) (net_name "") (layer "B.Cu") (keepout (tracks not_allowed)) '
+                   "(polygon (pts (xy -1 -1) (xy 11 -1) (xy 11 1) (xy -1 1)))))")
+    from rea_hardware import sexpr as sx
+
+    planes = hispeed.load_planes(sx.load(pcb), st.copper)
+    assert set(planes) == set(st.copper)  # the *.Cu zone reaches every layer; the rule area adds nothing
+    assert abs(hispeed.plane_cover([seg], "/DQ0", "In2.Cu", planes["In1.Cu"]) - 0.6) < 0.03
+    assert hispeed.plane_cover([seg], "/DQ0", "In2.Cu", planes["B.Cu"]) == 0.0
+    group = SimpleNamespace(name="BYTE0", nets=["DQ*"], kind="length_match", tolerance_mm=1.0, impedance_ohm=40,
+                            diff_impedance_ohm=None)
+    st.planes = planes
+    probs, m = hispeed.check_group(group, [seg], st, ["/DQ0"])
+    assert m["plane_misses"] == 2 and any("miss a reference plane" in p for p in probs)

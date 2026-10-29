@@ -2263,3 +2263,16 @@ drifted unchecked.
 
 **Running tablet i1 (v68):** I copied its current spec to `spec.locked.yaml` by hand, about 36 minutes into
 electrical. That copy is the baseline from then on.
+
+### v70: impedance needs a real reference plane
+
+**Tablet i1, main board (v68).** The DDR byte lanes and the CA group passed `board.high_speed`: spread 0.5-0.6 mm,
+on target impedance. But the 8-layer board had no zone on any layer. The impedance figure assumed ground planes
+that did not exist, and 390 of the 499 unconnected items were GND pads with nothing to join them. The agent had also
+routed DDR on In4, which the spec's stackup reserves for power.
+
+**v70 fix:** for a group with an impedance target, every routed net must have a zone on each neighbouring copper
+layer under at least 90% of its length (`hispeed.plane_cover`, sampled every 0.25 mm). That is one neighbour for an
+outer layer and both for an inner one. The zone outline counts, because DRC refills zones. On tablet i1 every group
+failed at 0%, and the check took 0.7 s. The electrical prompt now says to place the planes first and route only on
+the signal layers between them.

@@ -17,6 +17,9 @@ from pathlib import Path
 from . import sexpr as sx
 
 IMPEDANCE_TOL = 0.15
+# Share of a controlled-impedance net's length that must lie over a copper plane on each reference layer. The
+# formulas assume a plane there; tablet i1's DDR "passed" on an 8-layer stackup with no zones on any layer.
+PLANE_COVER_MIN = 0.9
 
 
 @dataclass
@@ -32,6 +35,7 @@ class Seg:
 @dataclass
 class Stack:
     copper: list[str] = field(default_factory=list)  # top to bottom
+    planes: dict = field(default_factory=dict)  # copper layer -> shapely geometry of its zone outlines
     cu_t: dict[str, float] = field(default_factory=dict)
     gaps: list[tuple[float, float]] = field(default_factory=list)  # (thickness, epsilon_r) between copper i and i+1
 
@@ -68,7 +72,65 @@ def load(pcb: str | Path) -> tuple[list[Seg], Stack]:
                 length = _arc_length(pa, (sx.num(mid, 1), sx.num(mid, 2)), pb)
             segs.append(Seg(_seg_net(t, names), str(sx.value(sx.child(t, "layer"), 1, "")),
                             sx.num(sx.child(t, "width"), 1, 0.0), pa, pb, length))
-    return segs, load_stack(root)
+    st = load_stack(root)
+    st.planes = load_planes(root, st.copper)
+    return segs, st
+
+
+def load_planes(root, copper: list[str]) -> dict:
+    """Zone outlines per copper layer (any net; rule areas skipped). Outlines, not fills: DRC refills them."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    by: dict[str, list] = {}
+    for z in sx.children(root, "zone"):
+        if sx.child(z, "keepout") is not None or not str(sx.value(sx.child(z, "net_name"), 1, "")):
+            continue
+        one, many = sx.child(z, "layer"), sx.child(z, "layers")
+        names = [str(one[1])] if one is not None else [str(x) for x in (many[1:] if many is not None else [])]
+        layers = set()
+        for n in names:
+            layers |= set(copper) if n == "*.Cu" else ({"F.Cu", "B.Cu"} if n == "F&B.Cu" else {n})
+        for poly in sx.children(z, "polygon"):
+            pts = sx.child(poly, "pts")
+            xy = [(sx.num(q, 1), sx.num(q, 2)) for q in (sx.children(pts, "xy") if pts is not None else [])]
+            if len(xy) >= 3:
+                g = Polygon(xy).buffer(0)
+                for layer in layers:
+                    by.setdefault(layer, []).append(g)
+    return {k: unary_union(v) for k, v in by.items()}
+
+
+def reference_layers(st: Stack, layer: str) -> list[str]:
+    """The planes the impedance formula assumes: the next copper layer for an outer trace, both neighbours inside."""
+    if layer not in st.copper or len(st.copper) < 2:
+        return []
+    i = st.copper.index(layer)
+    if i == 0:
+        return [st.copper[1]]
+    if i == len(st.copper) - 1:
+        return [st.copper[-2]]
+    return [st.copper[i - 1], st.copper[i + 1]]
+
+
+def plane_cover(segs: list[Seg], net: str, layer: str, plane) -> float:
+    """Share of the net's length on ``layer`` that lies over ``plane`` (sampled every 0.25 mm)."""
+    from shapely import prepared
+    from shapely.geometry import Point
+
+    if plane is None or plane.is_empty:
+        return 0.0
+    pp = prepared.prep(plane)
+    inside = total = 0
+    for s in segs:
+        if s.net != net or s.layer != layer:
+            continue
+        k = max(1, int(s.length / 0.25))
+        for j in range(k):
+            t = (j + 0.5) / k
+            total += 1
+            inside += pp.contains(Point(s.a[0] + t * (s.b[0] - s.a[0]), s.a[1] + t * (s.b[1] - s.a[1])))
+    return inside / total if total else 1.0
 
 
 def _arc_length(a, m, b) -> float:
@@ -267,6 +329,19 @@ def check_group(group, segs: list[Seg], st: Stack, all_nets: list[str]) -> tuple
                 elif abs(zd - group.diff_impedance_ohm) > IMPEDANCE_TOL * group.diff_impedance_ohm:
                     probs.append(f"{group.name}: {bare(p)}/{bare(n)} is about {zd:.0f} ohm differential on {ml[0]} "
                                  f"(width {ml[1]} mm, gap {gap:.3f} mm); target {group.diff_impedance_ohm:g} ohm")
+    if group.impedance_ohm or group.diff_impedance_ohm:
+        bare_ref = []
+        for n in routed:
+            ml = _main_layer(segs, n)
+            for ref in reference_layers(st, ml[0]) if ml else []:
+                c = plane_cover(segs, n, ml[0], st.planes.get(ref))
+                if c < PLANE_COVER_MIN:
+                    bare_ref.append(f"{bare(n)} on {ml[0]}: {c:.0%} over a plane on {ref}")
+        m["plane_misses"] = len(bare_ref)
+        if bare_ref:
+            probs.append(f"{group.name}: {len({b.split(' on ')[0] for b in bare_ref})} nets miss a reference plane "
+                         f"({len(bare_ref)} net/plane pairs; the impedance target assumes a zone on each neighbouring "
+                         f"layer under {PLANE_COVER_MIN:.0%} of the length): {bare_ref[:5]}")
     if group.impedance_ohm:
         off = []
         for n in routed:
