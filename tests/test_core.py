@@ -1416,3 +1416,34 @@ def test_diff_pair_naming_styles():
                                "USB_D+", "USB_D-"])
     assert ("/USB_OTG0_DP", "/USB_OTG0_DM") in prs and ("DQS0_t", "DQS0_c") in prs
     assert ("TX0_CLKP", "TX0_CLKN") in prs and ("USB_D+", "USB_D-") in prs and lone == ["CK_t_A"]
+
+
+def test_gate_fix_loop_stops_when_turns_change_nothing(tmp_path, monkeypatch):
+    """Laptop i12 usb_left: three gate-fix turns worked in a staging copy and never touched hardware/."""
+    import asyncio
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "hardware").mkdir()
+    (tmp_path / "hardware" / "b.kicad_pcb").write_text("(kicad_pcb)")
+    prompts, events = [], []
+
+    class Sess:
+        turns, spec = 0, SimpleNamespace(name="electrical")
+
+        async def prompt(self, text, **_):
+            prompts.append(text)
+            return SimpleNamespace(error=None)
+
+    async def gates(*_a, **_k):
+        return {"verdict": "FAIL", "results": [{"status": "FAIL", "id": "kicad.drc"}]}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates = tmp_path, gates
+    p.kw = lambda **k: k
+    p.rec = SimpleNamespace(agent_result=lambda *a: None, gate_round=lambda *a: None,
+                            event=lambda s, k, **kw: events.append(k), stage=lambda s: {})
+    monkeypatch.setattr(pipeline, "_render", lambda name, **kw: "fix it")
+    monkeypatch.setattr(pipeline, "_short_report", lambda r: "")
+    asyncio.run(p.agent_loop("electrical", Sess(), "design it", [], ["electrical"], None, 5))
+    assert len(prompts) == 3 and "changed nothing" in prompts[2] and events[-1] == "fix_stalled"

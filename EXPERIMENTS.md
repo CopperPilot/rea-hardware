@@ -2418,3 +2418,15 @@ changed.
 **Laptop i12 timing.** Batching review findings three at a time (4 P0 + 8 P1, so 4 fix turns of up to 45 min each),
 plus the 55-minute main-board reviews, moved its video ETA from about 15:00 to about 22:00-24:00 IST. The owner chose
 to let it run and keep fixing every finding.
+
+### v78: the gate-fix loop stops when turns change nothing
+
+**What happened.** Laptop i12's usb_left lost a third 45-minute gate-fix turn to its staging copy: `hardware/` was
+unchanged from 17:28, with the same 23 GND islands, about 3 h in all. The review loop had stall detection (v45), but
+`agent_loop`'s gate-fix rounds had none.
+
+**v78 fix.** `agent_loop` fingerprints `hardware/`, `case/` and `rea/` (sizes and mtimes) around each fix turn:
+- after one turn that changes nothing, the next prompt says so and says to copy staged work back;
+- after two in a row, it records `fix_stalled` and stops, and the failures stay open honestly.
+
+The fingerprint is over the whole workspace, so it works for every stage.

@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v77"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v78"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -135,6 +135,19 @@ def _design_digest(project) -> str:
     return design_digest(project)
 
 
+def _work_digest(ws: Path) -> str:
+    """What a fix turn can change: hardware/, case/ and rea/ (sizes and mtimes; build output is not work)."""
+    import hashlib
+
+    h = hashlib.sha256()
+    for top in ("hardware", "case", "rea"):
+        for f in sorted((ws / top).rglob("*")) if (ws / top).exists() else []:
+            if f.is_file():
+                st = f.stat()
+                h.update(f"{f.relative_to(ws)}:{st.st_size}:{st.st_mtime_ns}".encode())
+    return h.hexdigest()
+
+
 def _render(name: str, **kw) -> str:
     common = Template((PROMPTS / "common.md").read_text()).safe_substitute(**kw)
     body = Template((PROMPTS / f"{name}.md").read_text()).safe_substitute(**kw)
@@ -228,6 +241,7 @@ class Pipeline:
                                          f"--only {','.join(only)}" if only else "") if x)
         if board:
             gate_args += f" --board {board}"
+        unchanged = 0
         for _ in range(rounds):
             if report["verdict"] == "PASS" or (report["verdict"] == "INCOMPLETE" and not any(
                     x["status"] in ("FAIL", "ERROR") for x in report["results"])):
@@ -245,10 +259,24 @@ class Pipeline:
                     self.sessions[stage] = sess
                 fix = (f"You are continuing an interrupted {stage} phase; the files on disk hold the work so far. "
                        f"The original brief follows, then the current gate failures.\n\n{first_prompt}\n\n---\n\n{fix}")
+            if unchanged:
+                fix = ("Your last turn changed nothing under hardware/, case/ or rea/, so the failures below still "
+                       "stand. Edits in a staging copy do not count: copy the result back now.\n\n" + fix)
+            before = _work_digest(self.ws)
             r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
             report = await self.gates(stages, only, board)
             self.rec.gate_round(stage, report)
+            if _work_digest(self.ws) == before and not (r.error and "usage" in r.error.lower()):
+                unchanged += 1
+                self.rec.event(stage, "work_unchanged", count=unchanged)
+                if unchanged >= 2:
+                    # Laptop i12 usb_left: three gate-fix turns (~3 h) stitched GND islands in a staging copy that
+                    # never reached hardware/. Twice with nothing changed: stop; the failures stay open honestly.
+                    self.rec.event(stage, "fix_stalled", where="gate_fix")
+                    break
+            else:
+                unchanged = 0
         self.rec.stage(stage)["verdict"] = report["verdict"]
         return report
 
