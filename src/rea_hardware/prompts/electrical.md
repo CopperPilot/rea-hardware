@@ -33,7 +33,7 @@ Standing rules (the datasheet review flags these again and again):
   detection, or a source controller. A USB-C sink (a device, or a PD input) gets 5.1 kOhm Rd or a PD sink
   controller. Protect CC with a CC-rated part (TPD6S300/TPD8S300, or a TVS rated for at least 20 V), never a USBLC6
   whose VBUS pin is on VBUS. Its diodes clamp CC to a VBUS that is still 0 V, and the charger never turns on
-  (`board.cc_protection`). Keep USBLC6 on D+/D- only.
+  (`board.cc_protection`). Keep USBLC6 on D+/D- only, with its VBUS pin on VBUS.
 - MIPI DSI/CSI on a CM5 carrier uses the Raspberry Pi 22-way FFC pinout, which is in `pinout-cm5.md` (read from
   Raspberry Pi's IO board). No pin carries 5 V: pin 22 is +3.3 V, and every third pin is GND.
 - Never change a 3D model's scale, offset or rotation on a footprint: the model is the real part, and every

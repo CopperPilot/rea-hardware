@@ -2385,3 +2385,19 @@ maker, with one protection board, NTC and connector.
 - the mismatched parallel cells;
 - the jack-sense line shorted to LID_SNS through J_AUDR pin 7;
 - the USB-PD FFC overload.
+
+### v76: the fix hint caused the next P0
+
+**What happened.** v72's `board.cc_protection` hint offered "...or leave its rail pin unconnected". On tablet i2,
+running v74, the agent moved the USBLC6 to D+/D- *and* left pin 5 floating. The reviewer then raised a P0 for the
+unconnected VBUS pin, which defeats the datasheet's clamping path.
+
+**v76 fixes.**
+- The gate now fails a USBLC6/SRV05 on CC whatever its rail pin does, and also fails one whose rail pin is
+  unconnected. The hint and the prompt say "D+/D- only, VBUS pin on VBUS". Every other run on disk still passes.
+- **Lesson:** a fix hint is an instruction the agent will follow. Hints offer only the datasheet's standard
+  answer.
+
+**Same review: an unchecked impedance.** The USB D+/D- pair on tablet i2's daughterboard was about 179 ohm with
+9.6 mm skew. Scope had declared high-speed groups only for `board: main`. The scope prompt now asks for a group on
+every board an interface is routed on.

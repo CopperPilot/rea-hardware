@@ -1382,10 +1382,17 @@ def test_usblc6_on_cc_with_its_rail_pin_on_vbus_fails(tmp_path):
     res = SimpleNamespace(error=lambda msg, *a: errs.append(msg))
     electrical._cc_protection(res, SimpleNamespace(pcb=pcb))
     assert errs and "USB_CC1" in errs[0]
-    pcb.write_text(board("unconnected-(U2-VBUS-Pad5)"))
+    pcb.write_text(board("unconnected-(U2-VBUS-Pad5)"))  # still on CC: still wrong
     errs.clear()
     electrical._cc_protection(res, SimpleNamespace(pcb=pcb))
-    assert not errs
+    assert errs and "USB_CC1" in errs[0]
+    dp = ('(kicad_pcb (footprint "x" (property "Reference" "U1") (property "Value" "USBLC6-2P6") '
+          '(pad "1" smd rect (net "/USB_DP")) (pad "3" smd rect (net "/USB_DM")) (pad "5" smd rect (net "{}"))))')
+    for pin5, bad in (("unconnected-(U1-VBUS-Pad5)", True), ("/VBUS", False)):
+        pcb.write_text(dp.format(pin5))
+        errs.clear()
+        electrical._cc_protection(res, SimpleNamespace(pcb=pcb))
+        assert bool(errs) == bad
 
 
 def test_unconnected_ground_pin_fails(tmp_path):

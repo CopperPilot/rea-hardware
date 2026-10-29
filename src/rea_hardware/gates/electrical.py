@@ -818,11 +818,17 @@ def _cc_protection(res, proj) -> None:
             pads = nets.get(fp.ref, {})
             cc = sorted({hispeed_bare(n) for n in pads.values() if _CC_NET.search(hispeed_bare(n))})
             rail = pads.get(rail_pin, "")
-            if cc and rail and not rail.lower().startswith(("unconnected", "net-(")):
-                res.error(f"{fp.ref} ({fp.value}) clamps {cc} to {hispeed_bare(rail)} through its rail pin {rail_pin}: "
-                          "with no cable VBUS is 0 V, the array pulls CC down and the source never enables VBUS",
+            floating = not rail or rail.lower().startswith(("unconnected", "net-("))
+            if cc:
+                res.error(f"{fp.ref} ({fp.value}) is on {cc}: its I/O diodes clamp CC to its rail pin {rail_pin}, and "
+                          "with no cable VBUS is 0 V, so the array pulls CC down and the source never enables VBUS",
                           fp.ref, "protect CC with a CC-rated part (TPD6S300/TPD8S300, or a >= 20 V TVS such as "
-                          "PESD24VL2BT) and keep the USBLC6 on D+/D- only, or leave its rail pin unconnected")
+                          "PESD24VL2BT); keep the USBLC6 on D+/D- only, its rail pin on VBUS")
+            elif floating and any(pads.values()):
+                # Tablet i2 read v72's old hint "or leave its rail pin unconnected" and did; the reviewer made it a P0.
+                res.error(f"{fp.ref} ({fp.value}) has its rail pin {rail_pin} unconnected", fp.ref,
+                          "connect the rail pin to the supply of the lines it protects (VBUS for USB D+/D-), as in "
+                          "the datasheet's application circuit")
 
 
 def hispeed_bare(net: str) -> str:
