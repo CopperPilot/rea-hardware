@@ -2721,3 +2721,23 @@ inboard, and so does the owner's screenshot. Earlier builds had the same fault: 
 
 **Tests.** A PH mouth at 0, 180 and 90 degrees; the zone is written once and is idempotent, in both board and
 library; an unknown family resolves only when declared.
+
+### v92: re-check of every showcase with the v91 connector rules
+
+**Tuning first.**
+- A cable that leaves *sideways* from its connector is fine: the plug goes in straight and its leads bend. Only a
+  cable heading back behind the connector fails, so the threshold moved from cos < 0.3 to cos < -0.3. Band i7's GH
+  socket (+0.09) and tablet i2's J8 (+0.03) were false failures at 0.3.
+- New families: SD/microSD sockets (side entry, a 15 mm card) and vertical 2.54 mm headers.
+
+**Audit** (on copies; mating zones added with `rea-hw mating-zones`, then KiCad DRC run):
+
+| Product | Connectors opening away from their cable | Parts inside a mating zone (KiCad DRC) |
+|---|---|---|
+| Watch i10 | none | J2's zone: H1 |
+| Band i7 | none | J2's zone: ANT1, H1 |
+| Desktop i17 | J_BL (main), J_FFC_SUB (front_ui) | J_FRONT: H1; J_SD1: C_ENC1; J_FFC_SUB: H1 |
+| Tablet i2 | J1 display FPC (-0.64), J2 touch FPC (-1.00) | J1: ANT1, U5; J6: H2, L9, C46; usb_c J2: R8, U2, H1 |
+| Laptop i12 | J_BAT1-4, J_SPKL, J_SPKR, J_BL (all -1.00) | J_CSI: J4, J5, H1; usb_left J3: U8, J1, U10 |
+
+Mounting holes inside a plug's path recur: a screw head or standoff there blocks the plug.

@@ -48,6 +48,8 @@ FAMILIES: tuple[Family, ...] = (
     Family("Molex PicoBlade side-entry", r"53261|53398-?\d*R|PicoBlade.*Horizontal", "side", 5.5),
     Family("Hirose DF58 side-entry", r"DF58-\d+P", "side", 3.5),
     Family("FPC/FFC socket", r"FPC|FFC|FH12|FH19|FH34|0\.5K-QX|05[AB]20|AFC\d+", "side", 6.0, 0.6),
+    Family("SD/microSD card socket", r"SD-SMD|TF-SMD|MICRO-?SD|SD-106|TF-PUSH|TFCARD|SDCARD", "side", 15.0),
+    Family("2.54 mm pin header, vertical", r"HDR-.*-V-|PinHeader.*Vertical|HDR-SMD_\d+P-P2\.54-V", "vertical", 0.0),
     Family("JST PH top-entry", r"B\d+B-PH-K|PH-K|B\d+B-PH-SM4-TB|JST_PH_B\d+B", "vertical", 6.0),
     Family("JST SH top-entry", r"BM\d+B-SRSS|JST_SH_BM\d+B", "vertical", 4.3),
     Family("JST GH top-entry", r"BM\d+B-GHS|JST_GH_BM\d+B", "vertical", 4.6),

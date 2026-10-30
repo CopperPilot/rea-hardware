@@ -923,7 +923,9 @@ def pd_autonomous_gate(ctx: Context, res: GateResult) -> None:
 _CONNECTOR_REF = re.compile(r"^(J|CN|CON|P)(\d|_)", re.I)
 _CONNECTOR_TEXT = re.compile(r"CONN|HDR|HEADER|SOCKET|FPC|FFC|USB|TYPE-?C|JACK|HDMI|RJ\d\d|SIM|SD|TF|BTB|B2B|JST|MOLEX",
                              re.I)
-CABLE_TOWARD_MIN = 0.3  # cos of the angle between the mouth and the cable's first run
+# cos of the angle between the mouth and the cable's first run: below this the cable heads back behind the connector
+# (a sideways run is fine: the plug goes in straight and its leads bend; band i7's GH socket, tablet i2's J8)
+CABLE_TOWARD_MIN = -0.3
 
 
 def _dir_label(v) -> str:
