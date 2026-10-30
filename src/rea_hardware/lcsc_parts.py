@@ -210,6 +210,10 @@ def install(code: str, project_dir: str | Path) -> dict:
                       lambda mm: f'(model "${{KIPRJMOD}}/{LIB}.3dshapes/{Path(mm.group(1)).with_suffix(".step").name}"',
                       text)
         (proj / f"{LIB}.pretty" / f.name).write_text(text)
+        # A connector's footprint carries its mating zone, so KiCad DRC flags parts where the plug goes.
+        from .connectors import add_zone_to_mod
+
+        add_zone_to_mod(proj / f"{LIB}.pretty" / f.name)
         names.append(f.stem)
     src = root / "lib.kicad_sym"
     sym_names: list[str] = []

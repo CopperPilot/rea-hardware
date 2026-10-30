@@ -147,6 +147,38 @@ def cmd_render(a) -> int:
     return 0
 
 
+def cmd_mating_zones(a) -> int:
+    from . import connectors as C
+    from . import sexpr as sx
+    from .spec import load_spec
+
+    pcb = Path(a.pcb).resolve()
+    declared: dict[str, str] = {}
+    for up in [pcb.parent, *pcb.parents]:
+        if (up / "rea" / "spec.yaml").exists():
+            try:
+                spec = load_spec(up)
+                for bs in [spec.board] + list(spec.sub_boards):
+                    declared.update({pl.ref: pl.mates for pl in bs.placement if pl.mates})
+            except Exception:  # noqa: BLE001 - zones from families alone
+                pass
+            break
+    out, problems = [], []
+    for fp in sx.children(sx.load(pcb), "footprint"):
+        m, prob = C.resolve(fp, declared)
+        if prob:
+            problems.append(prob)
+        if m is not None and m.zone_local:
+            out.append(m)
+    n = C.write_zones(pcb, out, [d for d in pcb.parent.glob("*.pretty")])
+    for m in out:
+        print(f"{m.ref:10s} {m.family:28s} mouth {m.mouth_board.round(2).tolist()} ({m.source})")
+    for p_ in problems:
+        print("UNRESOLVED:", p_)
+    print(f"{n} mating zones written to {pcb.name}; run DRC to see parts inside them")
+    return 1 if problems else 0
+
+
 def cmd_video(a) -> int:
     from . import render
 
@@ -397,6 +429,9 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--fab")
         s.set_defaults(fn=fn)
 
+    s = sub.add_parser("mating-zones", help="add a keep-clear mating zone in front of every connector (board + library)")
+    s.add_argument("pcb")
+    s.set_defaults(fn=cmd_mating_zones)
     s = sub.add_parser("video", help="3D build video from the spec's assembly order")
     s.add_argument("workspace", nargs="?", default=".")
     s.add_argument("--fps", type=int, default=30)

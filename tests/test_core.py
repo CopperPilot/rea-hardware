@@ -1625,3 +1625,55 @@ def test_cinema_explode_plan_follows_assembly_order():
     assert base == [["top_deck", "keyboard_module", "hinge_left"], ["cm5_module", "pcba", "pcba:usb_left"],
                     ["battery_cell_1", "battery_cell_2"], ["bottom_shell"]]
     assert lid == [["display_bezel"], ["lid_shell"]]
+
+
+_PH_MOD = ('(footprint "lcsc:CONN-SMD_P2.00_S2B-PH-SM4-TB-LF-SN" (layer "F.Cu") {at} (property "Reference" "J_BAT1") '
+           '(property "Value" "S2B-PH-SM4-TB") (pad "1" smd rect (at -1 -1.9) (size 1 2) (layers "F.Cu")) '
+           '(pad "2" smd rect (at 1 -1.9) (size 1 2) (layers "F.Cu")) (pad "3" smd rect (at 3.35 1.9) (size 1.5 2) '
+           '(layers "F.Cu")) (pad "4" smd rect (at -3.35 1.9) (size 1.5 2) (layers "F.Cu")))')
+
+
+def test_jst_ph_mouth_comes_from_its_pads_not_the_mesh(tmp_path):
+    """Laptop i12: J_BAT1 at 180 deg opened into the board; the mesh probe read the open back as the mouth."""
+    from rea_hardware import connectors as C
+    from rea_hardware import sexpr as sx
+
+    f = tmp_path / "b.kicad_pcb"
+    for rot, want in ((0, [0, 1]), (180, [0, -1]), (90, [1, 0])):
+        f.write_text(f"(kicad_pcb {_PH_MOD.format(at=f'(at 20 40 {rot})')})")
+        m, prob = C.resolve(next(sx.children(sx.load(f), "footprint")))
+        assert prob is None and m.family == "JST PH side-entry" and m.entry == "side"
+        assert np.allclose(m.mouth_board, want, atol=1e-6), (rot, m.mouth_board)
+        # the mating zone sits in front of the mouth (footprint frame: +y, beyond the retention tabs)
+        ys = [p[1] for p in m.zone_local]
+        assert min(ys) >= 2.5 and max(ys) == pytest.approx(min(ys) + 6.0)
+
+
+def test_mating_zone_written_once_per_footprint_and_in_the_library(tmp_path):
+    from rea_hardware import connectors as C
+    from rea_hardware import sexpr as sx
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(f"(kicad_pcb\n\t{_PH_MOD.format(at='(at 20 40 180)')}\n)\n")
+    lib = tmp_path / "lcsc.pretty"
+    lib.mkdir()
+    (lib / "CONN-SMD_P2.00_S2B-PH-SM4-TB-LF-SN.kicad_mod").write_text(_PH_MOD.format(at="") + "\n")
+    for _ in range(2):  # idempotent: re-running replaces, never stacks zones
+        ms = [m for m, _ in (C.resolve(fp) for fp in sx.children(sx.load(pcb), "footprint")) if m]
+        assert C.write_zones(pcb, ms, [lib]) == 1
+    assert pcb.read_text().count('(name "MATING")') == 1
+    assert (lib / "CONN-SMD_P2.00_S2B-PH-SM4-TB-LF-SN.kicad_mod").read_text().count('(name "MATING")') == 1
+    sx.load(pcb)  # still parses
+
+
+def test_unknown_connector_family_must_be_declared(tmp_path):
+    from rea_hardware import connectors as C
+    from rea_hardware import sexpr as sx
+
+    f = tmp_path / "b.kicad_pcb"
+    f.write_text('(kicad_pcb (footprint "x:ACME-WEIRD-CONN" (layer "F.Cu") (at 0 0 0) (property "Reference" "J9") '
+                 '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))))')
+    fp = next(sx.children(sx.load(f), "footprint"))
+    assert C.resolve(fp) == (None, None)  # unknown: the gate fails it as an undeclared connector
+    m, _ = C.resolve(fp, {"J9": "-x"})
+    assert m.source == "declared" and np.allclose(m.mouth_board, [-1, 0])

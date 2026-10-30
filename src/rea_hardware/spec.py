@@ -139,6 +139,9 @@ class Placement(_M):
     rot_deg: float | None = None
     tolerance_mm: float = 0.5
     feature: str | None = None
+    # Which way a connector mates, in board coords (y down), when its family/pads cannot say (board.connector_mating)
+    mates: Literal["+x", "-x", "+y", "-y", "up", "down"] | None = None
+    mates_source: str = ""  # the datasheet drawing that shows it
 
 
 class BoardSpec(_M):

@@ -648,6 +648,31 @@ def port_facing(ctx: Context, res: GateResult, board: str | None = None) -> int:
     return checked
 
 
+def _known_mouth(ctx: Context, spec, part: str, ref: str):
+    """A side-entry connector's mouth in its board's frame (x right, y up, as the board meshes are), from its family
+    and pads; None for vertical or unknown parts."""
+    from .. import connectors as C
+    from .. import kicad
+    from .. import sexpr as sx
+
+    bid = "main" if part == "pcba" else part.split(":", 1)[1]
+    try:
+        proj = kicad.find_projects(ctx.workspace, spec.product.slug, [b.id for b in spec.sub_boards]).get(bid)
+    except kicad.KiCadError:
+        return None
+    if proj is None:
+        return None
+    bs = spec.board if bid == "main" else next((b for b in spec.sub_boards if b.id == bid), None)
+    declared = {pl.ref: pl.mates for pl in (bs.placement if bs else []) if getattr(pl, "mates", None)}
+    for fp in sx.children(sx.load(proj.pcb), "footprint"):
+        if C._fp_text(fp)[0] == ref:
+            m, _ = C.resolve(fp, declared)
+            if m is None or m.mouth_board is None:
+                return None
+            return np.array([m.mouth_board[0], -m.mouth_board[1], 0.0])
+    return None
+
+
 @gate("integration.mating", "integration",
       "Every connector faces what mates with it, and every mounting hole sits on a boss (checked on the 3D models)")
 def mating_gate(ctx: Context, res: GateResult) -> None:
@@ -683,8 +708,14 @@ def mating_gate(ctx: Context, res: GateResult) -> None:
             (x0, y0, z0), (x1, y1, z1) = local.bounds
             W, H, T = bs.width_mm, bs.height_mm, float(spec.fab.thickness_mm or 1.6)
             top = (z0 + z1) / 2 > T / 2
-            mouth, scores = mech.mouth_direction(local)
-            sure = mouth is not None and mech.mouth_confident(scores)
+            known = _known_mouth(ctx, spec, end.part, end.connector)
+            if known is not None:
+                # The connector's family and pads say which way it mates (connectors.py); the mesh probe read the
+                # open back of laptop i12's JST PH housings as their mouth.
+                mouth, sure = known, True
+            else:
+                mouth, scores = mech.mouth_direction(local)
+                sure = mouth is not None and mech.mouth_confident(scores)
             checked += 1
             where = f"cable {c.id}: {end.connector} on {end.part}"
             if end.part not in comps:

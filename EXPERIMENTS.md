@@ -2678,3 +2678,46 @@ offset twice. It now passes product-frame offsets straight through.
 
 **Not hidden.** The lid cables are not drawn in the film. Their routing is a design defect that v88's sight-line
 check fails, and the integration stage re-routes them.
+
+### v91: connectors mate from a known side, with a KiCad mating zone (owner feedback on laptop i12's PCB)
+
+**Owner feedback.** The 2-pin connectors on the laptop main board face into the board. Any interface (ribbon,
+wire-to-board, USB, HDMI, the compute module) must have a known mating trajectory, placed so a person can plug it in.
+
+**What was wrong.** Eight JST PH S2B-PH-SM4 sockets on laptop i12 open into the board: J_BAT1-4, J_SPKL, J_SPKR
+(bottom edge), J_BL (top edge) and J4. The footprint shows it, signal pads at the board edge and retention tabs
+inboard, and so does the owner's screenshot. Earlier builds had the same fault: laptop i5 had 3 inward, i6 had 4.
+
+**Why nothing caught it.**
+1. **The mouth came from a 3D-mesh guess.** `mech.mouth_direction` fires rays and calls the deepest cavity the mouth.
+   A PH housing is open at the back around its leads; those rays scored 0.94 against 0.56 for the real mouth, and
+   the probe was "confident", so `integration.mating` passed it.
+2. **"Unsure" was only a warning.** Every 0.5 mm FPC socket on the laptop read as unsure, so none of their
+   directions were ever checked.
+3. **Nothing knew the parts.** No family knowledge, and no keep-clear area for the plug.
+
+**v91 fixes.**
+- **`connectors.py` family table.** It covers JST PH, XH, SH, GH and ZH; PicoBlade; DF58; FPC/FFC; top-entry PH, SH
+  and GH; and board-to-board (DF40, CM5). Each entry carries a plug length (plug size only, the owner's choice).
+  - Side-entry mouths come from the pads: away from the row of numbered signal pads, toward the pads' bounding-box
+    centre.
+  - Unknown connector families must be declared in the spec (`placement[].mates` + `mates_source`), or they fail.
+  - User receptacles stay with the port and opening checks.
+- **A mating zone in the KiCad footprint (the owner's ask).** A rule area named MATING (footprints not allowed) sits
+  in front of the mouth, at plug size, so KiCad DRC reports `items_not_allowed`.
+  - Verified on the laptop board: J_BAT1's zone flags J5 and H1.
+  - KiCad reports each intruding item once, even when several zones cover it.
+  - `rea-hw lcsc-part` adds the zone to new footprints, and `rea-hw mating-zones <pcb>` adds it to a board and its
+    library copy.
+  - The zone has one name in both copies, so the footprints still match the library.
+- **New `board.connector_mating` gate.** It fails:
+  - an unresolved connector;
+  - a connector with no mating zone;
+  - a cable connector whose mouth points away from the cable's first run.
+  On laptop i12 it fails J_BAT1-4, J_SPKL, J_SPKR and J_BL, the inward 180-degree ones (cos -1.00).
+- **`integration.mating`** uses the family mouth before the mesh probe. Otherwise a correctly turned PH would fail
+  on the probe's misreading.
+- **Prompt.** The electrical prompt explains all this.
+
+**Tests.** A PH mouth at 0, 180 and 90 degrees; the zone is written once and is idempotent, in both board and
+library; an unknown family resolves only when declared.

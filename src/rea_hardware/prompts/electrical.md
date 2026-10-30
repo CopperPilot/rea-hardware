@@ -40,8 +40,16 @@ Standing rules (the datasheet review flags these again and again):
   mechanical gate measures it (`kicad.models` fails a squashed or moved model). If the real part does not fit,
   change the part or ask for the enclosure to change.
 - Rotate each connector so its mouth faces where its plug, card or cable comes from: out through the case
-  opening for a port, along the cable route for an FFC/FPC. Check it with `rea-hw mouth . <ref>` (and
-  `--board <id>` for a sub-board); `integration.mating` fails a backwards connector.
+  opening for a port, along the cable route for an FFC/FPC or wire-to-board lead. Which way a connector mates comes
+  from its family and pads (a side-entry JST/FPC socket opens away from its row of signal pads, past its retention
+  tabs), not from the 3D model: laptop i12's battery and speaker JST PH sockets faced into the board.
+  `board.connector_mating` fails a connector that opens away from its cable, and a connector of a family it does
+  not know until you add `mates: +x|-x|+y|-y|up|down` (board coords) and `mates_source` (the datasheet drawing)
+  to its placement.
+- Every connector footprint carries a keep-clear mating zone (a rule area named MATING, footprints not allowed)
+  the size of its plug, in front of its mouth: `rea-hw lcsc-part` adds it to new footprints, and
+  `rea-hw mating-zones <board>.kicad_pcb` adds it to a board (and its library) after you place or rotate a
+  connector. KiCad DRC then reports any part placed where the plug has to go (`items_not_allowed`).
 - Cable connectors (FFC/FPC, JST-style wire-to-board) go at the board edge (within 3 mm), opening out over the
   edge, with no parts in the strip between them and the edge. Bottom-side parts are fine: they are placed and
   filmed from the bottom.

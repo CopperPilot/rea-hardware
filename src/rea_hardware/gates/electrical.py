@@ -914,3 +914,95 @@ def pd_autonomous_gate(ctx: Context, res: GateResult) -> None:
     if host and auto:
         res.warn(f"both a host-driven PD controller {[r for _, r, _ in host]} and a standalone sink {[r for _, r, _ in auto]}: "
                  "make sure the standalone one owns the charging port's CC lines at power-up")
+
+
+# Owner feedback, laptop i12 (2026-10-30): eight JST PH connectors opened into the main board and passed, because
+# the 3D cavity probe in integration.mating read the open back of the housing as its mouth. The mating side now
+# comes from the connector family and its pads (connectors.py), each connector carries a keep-clear mating zone in
+# its footprint (KiCad DRC: items_not_allowed), and a cable connector must open toward its cable.
+_CONNECTOR_REF = re.compile(r"^(J|CN|CON|P)(\d|_)", re.I)
+_CONNECTOR_TEXT = re.compile(r"CONN|HDR|HEADER|SOCKET|FPC|FFC|USB|TYPE-?C|JACK|HDMI|RJ\d\d|SIM|SD|TF|BTB|B2B|JST|MOLEX",
+                             re.I)
+CABLE_TOWARD_MIN = 0.3  # cos of the angle between the mouth and the cable's first run
+
+
+def _dir_label(v) -> str:
+    x, y = float(v[0]), float(v[1])
+    return ("+x" if x > 0 else "-x") if abs(x) >= abs(y) else ("+y" if y > 0 else "-y")
+
+
+@gate("board.connector_mating", "electrical",
+      "Every connector mates from a known side, toward its cable, with a clear mating zone in its footprint")
+def connector_mating_gate(ctx: Context, res: GateResult) -> None:
+    spec = ctx.spec()
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _connector_mating(r, ctx, spec, bid, proj, bs))
+
+
+def _connector_mating(res, ctx, spec, bid: str, proj, bs) -> None:
+    from .. import connectors as C
+    from .. import mech
+
+    part = "pcba" if bid == "main" else f"pcba:{bid}"
+    port_ids = {f.id for f in spec.fidelity.must_match if f.kind in ("port", "slot", "card", "card_slot")}
+    ports = {pl.ref for pl in bs.placement if getattr(pl, "feature", None) in port_ids}
+    declared = {pl.ref: pl.mates for pl in bs.placement if getattr(pl, "mates", None)}
+    root = sx.load(proj.pcb)
+    text = proj.pcb.read_text()
+    found: dict[str, object] = {}
+    n = 0
+    for fp in sx.children(root, "footprint"):
+        ref, name, val, mpn = C._fp_text(fp)
+        if not ref or ref in ports:
+            continue  # user receptacles: integration.ports / board.port_facing check them through their opening
+        m, prob = C.resolve(fp, declared)
+        if prob:
+            res.error(prob, ref)
+            continue
+        if m is None:
+            if _CONNECTOR_REF.match(ref) and _CONNECTOR_TEXT.search(f"{name} {val} {mpn}"):
+                res.error(f"{ref} ({name}) is a connector of a family rea-hardware does not know, so which way it mates "
+                          "is unchecked", ref, "declare `mates` (+x/-x/+y/-y/up/down, board coords) and "
+                          "`mates_source` (the datasheet drawing) in its placement")
+            continue
+        n += 1
+        found[ref] = m
+        if m.zone_local:
+            i = text.find(f'(property "Reference" "{ref}"')
+            st = text.rfind("(footprint ", 0, i)
+            block = text[st:C._matching_paren(text, st) + 1] if i >= 0 else ""
+            if f'(name "{C.ZONE_NAME}")' not in block:
+                res.error(f"{ref} ({m.family}) has no mating zone in its footprint, so KiCad DRC cannot keep its plug's "
+                          "path clear", ref, f"run `rea-hw mating-zones {proj.pcb.name}` (adds a keep-clear zone in front "
+                          "of each connector's mouth to the board and its library footprint)")
+    res.metrics[f"connectors:{bid}"] = n
+    # cable connectors open toward their cable
+    try:
+        conns = mech.Connectors(ctx.workspace, spec)
+    except Exception:  # noqa: BLE001
+        return
+    tf = np.eye(4) if bid == "main" else mech.board_transform(next(b for b in spec.sub_boards if b.id == bid))
+    for c in spec.cables:
+        for end, rev in ((c.a, False), (c.b, True)):
+            m = found.get(end.connector) if end.part == part else None
+            if m is None or m.mouth_board is None:
+                continue
+            try:
+                pts = mech.cable_points(conns, spec, c, 0.0)
+            except LookupError:
+                continue
+            pts = pts[::-1] if rev else pts
+            far = [q for q in pts[1:] if np.linalg.norm(q - pts[0]) > 4.0]
+            if not far:
+                continue
+            run = far[0] - pts[0]
+            normal = tf[:3, :3] @ np.array([0.0, 0, 1])
+            run = run - (run @ normal) * normal
+            if np.linalg.norm(run) < 2.0:
+                continue  # the cable leaves straight up off the board
+            mouth = tf[:3, :3] @ np.array([m.mouth_board[0], -m.mouth_board[1], 0.0])
+            cos = float(mouth @ run / np.linalg.norm(run))
+            if cos < CABLE_TOWARD_MIN:
+                res.error(f"cable {c.id}: {end.connector} ({m.family}) opens towards {_dir_label(m.mouth_board)} "
+                          f"(board coords) but its cable leaves the other way ({cos:+.2f}): the plug cannot go in and "
+                          "lead off to where the cable goes", end.connector,
+                          f"rotate {end.connector} so its mouth faces its cable (usually 180 deg), keeping it at the edge")
