@@ -902,8 +902,15 @@ def pd_autonomous_gate(ctx: Context, res: GateResult) -> None:
         b, ref, t = host[0]
         res.error(f"[{b}] {ref} ({t.split()[0]}) is the only USB-PD controller and it needs a running processor to "
                   "negotiate: with a flat battery the charger stays at 5 V and the product cannot charge", ref,
-                  "put a standalone PD sink controller (CH224, IP2721, HUSB238, STUSB4500) on the charging port, "
+                  "put a resistor-strapped PD sink controller (CH224, IP2721, HUSB238) on the charging port, "
                   "strapped for the charging voltage; keep any I2C PD PHY for host roles only")
-    elif host and auto:
+    nvm = [(b, ref) for b, ref, t in auto if re.search(r"STUSB4500|AP33772|CYPD3177", t, re.I)]
+    if nvm:
+        # Laptop i12 swapped its FUSB302 for an STUSB4500; the review then found its factory-default NVM PDOs ask
+        # for 15/20 V at cold boot, tripping the board's OVP and missing the 45-65 W plan.
+        res.warn(f"{[r for _, r in nvm]} negotiate from on-chip NVM/firmware, whose factory defaults are not your "
+                 "PDOs: a resistor-strapped sink (CH224, IP2721, HUSB238) needs no programming step; otherwise list "
+                 "the NVM programming step in the build decisions")
+    if host and auto:
         res.warn(f"both a host-driven PD controller {[r for _, r, _ in host]} and a standalone sink {[r for _, r, _ in auto]}: "
                  "make sure the standalone one owns the charging port's CC lines at power-up")

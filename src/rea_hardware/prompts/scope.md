@@ -90,7 +90,8 @@ reaches. A laptop or a handheld is ONE product (with
    Set `fab.layers`/`fab.thickness_mm` to what the routing needs (an LPDDR4X SoC needs 6-8 layers);
    `board.stackup` checks the KiCad board matches.
    **A USB-PD charging input negotiates on its own** (`board.pd_autonomous`): a standalone sink controller
-   (CH224, IP2721, HUSB238, STUSB4500) strapped for the charging voltage, so a flat battery can still charge. An
+   strapped with resistors for the charging voltage (CH224, IP2721, HUSB238), so a flat battery can still charge.
+   NVM-configured sinks (STUSB4500) ship asking for 15/20 V until programmed; laptop i12's review made that a P0. An
    I2C PD PHY (FUSB302) needs the processor running; laptop i11 and i12 both ended on that P0.
    **Keep the power architecture simple**: one integrated chip with a manufacturer reference design (a USB-PD
    charger, a PMIC) beats a discrete stage of controllers, MOSFET switches and level shifters - every extra part

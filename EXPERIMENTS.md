@@ -2569,3 +2569,19 @@ TPS6598x). When both kinds are present it warns. The scope prompt asks for the s
 - laptop i11 fails;
 - laptop i12's current usb_left passes: its 04:32 fix replaced the FUSB302 with an STUSB4500;
 - tablet i2, the watch and the band pass.
+
+### v87: prefer resistor-strapped PD sinks
+
+**What happened.** Laptop i12's usb_left replaced its FUSB302 with an STUSB4500, which passes v86. Its next review
+raised a P0: the STUSB4500's factory-default NVM PDOs ask for 15/20 V at cold boot, which trips the board's OVP,
+avalanches the TVS and misses the 45-65 W plan. NVM sinks negotiate on their own, but only what was programmed into
+them.
+
+**v87 fix.**
+- The `board.pd_autonomous` hint and the scope prompt prefer resistor-strapped sinks (CH224, IP2721, HUSB238).
+- The gate warns on NVM or firmware sinks (STUSB4500, AP33772, CYPD3177), so the programming step has to be planned.
+
+**Also seen on laptop i12's usb_left.** The dual-role design keeps producing new P0s each round, three this time:
+- the 5 V host port has no Rp and no DRP logic;
+- the reverse-current comparator works outside its input range;
+- the STUSB4500 NVM defaults.
