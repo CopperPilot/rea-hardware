@@ -132,3 +132,71 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
     nets = re.findall(r"Net '([^']+)' \((\d+) unrouted", log)
     out["unrouted_nets"] = [n for n, _ in nets][:40]
     return out
+
+
+_TURN = r"""
+import sys, pcbnew
+pcb, ref, deg, reach = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
+b = pcbnew.LoadBoard(pcb)
+fp = b.FindFootprintByReference(ref)
+if fp is None:
+    sys.exit(5)
+box = fp.GetBoundingBox(False, False)
+box.Inflate(pcbnew.FromMM(reach))
+poured = {z.GetNetCode() for z in b.Zones() if not z.GetIsRuleArea()}
+pads = [p for p in fp.Pads() if p.GetNetCode() > 0 and p.GetNetCode() not in poured]
+nets = {p.GetNetCode() for p in pads}
+tracks = [t for t in b.GetTracks() if t.GetNetCode() in nets]
+# the stubs: pieces touching a pad, then pieces chained to them, while they stay near the connector
+touch = []
+for p in pads:
+    touch += [(p.GetPosition(), p.GetNetCode())]
+gone, frontier = set(), [(pt, n) for pt, n in touch]
+def near(a, b_):
+    return (a - b_).EuclideanNorm() < pcbnew.FromMM(0.05)
+changed = True
+while changed:
+    changed = False
+    for t in tracks:
+        if id(t) in gone or not (box.Contains(t.GetStart()) or box.Contains(t.GetEnd())):
+            continue
+        ends = [t.GetStart(), t.GetEnd()] if t.Type() != pcbnew.PCB_VIA_T else [t.GetPosition()]
+        hit = any(near(e, pt) and n == t.GetNetCode() for e in ends for pt, n in frontier)
+        hit = hit or any(p.HitTest(e) for p in pads if p.GetNetCode() == t.GetNetCode() for e in ends)
+        if hit:
+            gone.add(id(t))
+            frontier += [(e, t.GetNetCode()) for e in ends]
+            changed = True
+removed = 0
+for t in tracks:
+    if id(t) in gone:
+        b.Remove(t)
+        removed += 1
+fp.Rotate(fp.GetPosition(), pcbnew.EDA_ANGLE(deg, pcbnew.DEGREES_T))
+b.Save(pcb)
+print(removed)
+"""
+
+
+def turn_connectors(pcb: str | Path, refs: list[str], deg: float = 180.0, reach_mm: float = 3.0,
+                    passes: int = 20) -> dict:
+    """Turn one connector in place (about its own origin) and re-route only what that broke: the track stubs of its
+    nets within ``reach_mm`` of it are removed and FreeRouting reconnects them, keeping every other track.
+    Laptop i12's agents spent a 90-minute turn hand-rerouting seven JST PH sockets after rotating them."""
+    pcb = Path(pcb).resolve()
+    py = kicad_python()
+    removed = 0
+    with tempfile.TemporaryDirectory(prefix="rea-turn-") as td:
+        script = Path(td) / "turn.py"
+        script.write_text(_TURN)
+        for ref in refs:  # turn them all, then route once (FreeRouting takes minutes on a dense board)
+            p = subprocess.run([py, str(script), str(pcb), ref, str(deg), str(reach_mm)], capture_output=True,
+                               text=True, timeout=300)
+            if p.returncode == 5:
+                raise RuntimeError(f"no footprint {ref} on {pcb.name}")
+            if p.returncode:
+                raise RuntimeError(f"turning {ref} failed: {p.stderr[-600:]}")
+            removed += int((p.stdout.strip() or "0").splitlines()[-1])
+    out = route(pcb, passes=passes)
+    out["stubs_removed"] = removed
+    return out

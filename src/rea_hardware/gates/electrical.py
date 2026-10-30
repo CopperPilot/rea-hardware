@@ -1007,4 +1007,5 @@ def _connector_mating(res, ctx, spec, bid: str, proj, bs) -> None:
                 res.error(f"cable {c.id}: {end.connector} ({m.family}) opens towards {_dir_label(m.mouth_board)} "
                           f"(board coords) but its cable leaves the other way ({cos:+.2f}): the plug cannot go in and "
                           "lead off to where the cable goes", end.connector,
-                          f"rotate {end.connector} so its mouth faces its cable (usually 180 deg), keeping it at the edge")
+                          f"`rea-hw turn-connector {proj.pcb.name} {end.connector}` turns it 180 deg in place and re-routes its "
+                          "stubs; keep it at the edge")

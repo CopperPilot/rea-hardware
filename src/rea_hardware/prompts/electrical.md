@@ -43,6 +43,9 @@ Standing rules (the datasheet review flags these again and again):
   opening for a port, along the cable route for an FFC/FPC or wire-to-board lead. Which way a connector mates comes
   from its family and pads (a side-entry JST/FPC socket opens away from its row of signal pads, past its retention
   tabs), not from the 3D model: laptop i12's battery and speaker JST PH sockets faced into the board.
+  To turn connectors around, run `rea-hw turn-connector <board>.kicad_pcb <ref> [<ref> ...]` (180 deg by default). It
+  turns each in place, removes only the track stubs at its pads, and re-routes them with FreeRouting; then finish
+  any unconnected item by hand. Do not hand-reroute the whole board in a staging copy.
   `board.connector_mating` fails a connector that opens away from its cable, and a connector of a family it does
   not know until you add `mates: +x|-x|+y|-y|up|down` (board coords) and `mates_source` (the datasheet drawing)
   to its placement.

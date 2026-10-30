@@ -2741,3 +2741,20 @@ library; an unknown family resolves only when declared.
 | Laptop i12 | J_BAT1-4, J_SPKL, J_SPKR, J_BL (all -1.00) | J_CSI: J4, J5, H1; usb_left J3: U8, J1, U10 |
 
 Mounting holes inside a plug's path recur: a screw head or standoff there blocks the plug.
+
+### v93: `rea-hw turn-connector`
+
+**What happened.** On laptop i12's v92 pass, the main-board agent spent its whole 90-minute first turn (228 tool calls)
+trying to rotate the seven inward JST PH sockets and re-route them in a staging copy. Only the mating zones reached
+`hardware/`. Turning a side-entry part 180 degrees moves its signal pads to the other side, so every track to it
+breaks.
+
+**v93 fix.** `rea-hw turn-connector <pcb> <ref...> [--deg]` (`route.turn_connectors`):
+1. It removes the stub chain of each connector's non-poured nets: track pieces that touch its pads, and pieces
+   chained to them, within 3 mm.
+2. It turns the footprint about its own origin.
+3. It routes the whole board once with FreeRouting, which keeps every other track.
+
+**Measured on a copy of laptop i12's main board, J_SPKL alone:** 9 stubs removed, 6.7 min of FreeRouting, DRC
+unconnected 0 -> 2, which the agent finishes by hand. Turning all the connectors first and routing once keeps a
+multi-connector fix to one FreeRouting run. The prompt and the `board.connector_mating` hint point to it.

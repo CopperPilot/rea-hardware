@@ -147,6 +147,20 @@ def cmd_render(a) -> int:
     return 0
 
 
+def cmd_turn_connector(a) -> int:
+    from . import route
+
+    try:
+        r = route.turn_connectors(a.pcb, a.refs, a.deg)
+    except RuntimeError as exc:
+        print(exc)
+        return 1
+    print(f"{', '.join(a.refs)}: turned {a.deg:g} deg; {r['stubs_removed']} track stubs re-routed by FreeRouting. "
+          "Run `rea-hw mating-zones` if needed, then the gates (DRC with zone refill) and finish any unconnected "
+          "items by hand")
+    return 0
+
+
 def cmd_mating_zones(a) -> int:
     from . import connectors as C
     from . import sexpr as sx
@@ -429,6 +443,11 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--fab")
         s.set_defaults(fn=fn)
 
+    s = sub.add_parser("turn-connector", help="turn a connector in place (default 180 deg) and re-route only its stubs")
+    s.add_argument("pcb")
+    s.add_argument("refs", nargs="+")
+    s.add_argument("--deg", type=float, default=180.0)
+    s.set_defaults(fn=cmd_turn_connector)
     s = sub.add_parser("mating-zones", help="add a keep-clear mating zone in front of every connector (board + library)")
     s.add_argument("pcb")
     s.set_defaults(fn=cmd_mating_zones)
