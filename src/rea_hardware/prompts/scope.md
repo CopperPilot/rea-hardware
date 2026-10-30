@@ -213,7 +213,13 @@ reaches. A laptop or a handheld is ONE product (with
    wire lead (`harness`), speakers, a camera module. Each names its two ends (`pcba`/`pcba:<id>` + connector
    refdes, or a purchased part + one of its `connectors`), `pins`, `pitch_mm`, `length_mm` and a `route` of
    waypoints through free space (a waypoint on the lid sets `follows: <lid part>`; route hinge cables close to
-   the hinge axis so the length barely changes when it opens). Put every board connector in that board's
+   the hinge axis so the length barely changes when it opens). No cable may be visible from outside in any pose
+   (`integration.cables` fires sight lines from every point of every cable). Across a hinge, the cable runs inside
+   the hinge: through a hollow hinge barrel or a covered hinge channel that the case models, as real laptops do.
+   It is thin enough to fit: a micro-coax display/camera harness (e.g. a 30-40 pin 0.4 mm I-PEX-style harness,
+   about 3-4 mm bundled), not a 0.5 mm FFC ribbon. Inside the lid it runs behind the panel, never along an
+   edge. Laptop i12's display FFC, backlight leads and webcam flex crossed the open hinge gap, and the webcam
+   flex ran along the lid's hinge edge outside the shell. Put every board connector in that board's
    `placement`. Two boards that plug straight into each other use `kind: direct`. `integration.cables` checks
    that the connectors exist with enough pins at the same pitch, the cable covers its route closed, half open
    and open, the route does not pass through walls or parts, and nothing that declares a connector is left

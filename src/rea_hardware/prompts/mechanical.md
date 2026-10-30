@@ -42,6 +42,9 @@ Requirements:
   so it renders in a contrasting colour (`decor_color`). Same-colour embossed legends are unreadable.
 - Hinged products (`articulations` in the spec): build every part closed; leave hinge clearance (round the
   lid's hinge edge or add a gap) so the swing to `open_deg` clears the base - the gate swings it in steps.
+  Model the cable path through the hinge: a hollow hinge barrel or a hinge cover with a channel, so the display
+  and camera harnesses pass from base to lid without ever being visible (`integration.cables` checks sight lines
+  in the closed and open poses).
   A laptop: the base (bottom shell + top deck with keyboard well and trackpad window) lies flat, keyboard up;
   the lid (back cover + display bezel, display panel and webcam inside) lies closed on top, screen facing down.
   Closed, the lid's TOP edge (webcam, lid magnet) is at the FRONT of the base, away from the hinge; the edge at the

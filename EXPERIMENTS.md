@@ -2585,3 +2585,32 @@ them.
 - the 5 V host port has no Rp and no DRP logic;
 - the reverse-current comparator works outside its input range;
 - the STUSB4500 NVM defaults.
+
+### v88: a cable you can see is not hidden (owner feedback on laptop i12's video)
+
+**Owner feedback.** "The webcam ribbon ... sticks out of the bezels of the display. And the display ribbon has
+been visible at that hinge point. Ideally it should neatly be routed through the casing ... a much thinner cable."
+
+**Why `integration.cables` passed.** The v68 depth rule measures a cable centreline against each shell's convex
+hull. It had two blind spots:
+- the display bezel (role `window`) did not count as casing;
+- anything within 10 mm of the hinge axis was exempt.
+
+On laptop i12, the display FFC, the backlight harness and the webcam flex crossed the open hinge gap. The webcam
+flex also ran 70 mm along the lid's hinge edge, outside the lid shell.
+
+**v88 fix: a sight-line rule.** From every point of every cable (2 mm steps, the last 3 mm at each connector skipped)
+it fires rays in 26 directions, in the closed and open poses. Occluders are the enclosure parts, the bought parts
+(not glass or lenses) and each PCBA's convex hull; full PCBA meshes took 5 min, hulls take 37 s. If a ray escapes,
+the cable can be seen.
+
+**Results:**
+- **Laptop i12:** exactly the three lid cables fail, closed and open: display FFC 6/10 and 10/11 points, backlight
+  6/10 and 10/11, webcam 22/210 and 19/211.
+- **Without the board hulls:** keyboard-module gaps (the model has no backplate) also flagged the internal cables.
+- **Other products:** the tablet, watch and band pass.
+- **Test fixture:** the cable fixture's shell was open underneath, so it gained a back cover.
+
+**Prompts.** Cables cross a hinge inside a hollow barrel or a covered channel that the case models. They are thin
+enough to fit, e.g. a micro-coax display or camera harness rather than a 0.5 mm FFC, and inside the lid they run
+behind the panel.

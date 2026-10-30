@@ -329,6 +329,42 @@ def _shallow_cable_points(ctx: Context, res: GateResult, spec, conns, c) -> tupl
     return total, where
 
 
+_CLEAR = re.compile(r"glass|lens|clear|transparent", re.I)
+_SIGHT_DIRS = np.array([[x, y, z] for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1) if (x, y, z) != (0, 0, 0)],
+                       float)
+_SIGHT_DIRS /= np.linalg.norm(_SIGHT_DIRS, axis=1)[:, None]
+CABLE_END_SKIP_MM = 3.0  # the last few mm sit in the connector, which the board hides
+
+
+def _visible_cable_points(parts, spec, conns) -> list[tuple[str, str, int, int, list[float]]]:
+    """(cable, pose, visible, total, first visible point) for each cable seen from outside in some pose: a point is
+    visible when a ray from it escapes in one of 26 directions without meeting a part (glass is see-through)."""
+    out = []
+    for frac in (0.0, 1.0) if spec.articulations else (0.0,):
+        sc = mech.posed(parts, spec, frac) if frac else parts
+        # Boards block sight too; their convex hulls are cheap to ray-test (the full PCBA meshes made this 5 min).
+        occ = [p.mesh for pid, p in sc.items() if p.kind in ("enclosure", "purchased") and not _CLEAR.search(pid)]
+        occ += [p.mesh.convex_hull for p in sc.values() if p.kind == "pcba"]
+        if not occ:
+            return out
+        mesh = trimesh.util.concatenate(occ)
+        for c in spec.cables:
+            pts = mech.resample(mech.cable_points(conns, spec, c, frac), 2.0)
+            if len(pts) < 3:
+                continue
+            ends = np.asarray([pts[0], pts[-1]])
+            q = pts[np.min(np.linalg.norm(pts[:, None, :] - ends[None], axis=2), axis=1) > CABLE_END_SKIP_MM]
+            if not len(q):
+                continue
+            k = len(_SIGHT_DIRS)
+            o = np.repeat(q, k, axis=0) + np.tile(_SIGHT_DIRS, (len(q), 1)) * 0.6
+            seen = (~mesh.ray.intersects_any(o, np.tile(_SIGHT_DIRS, (len(q), 1)))).reshape(len(q), k).any(axis=1)
+            if seen.any():
+                out.append((c.id, "lid open" if frac else "closed", int(seen.sum()), len(q),
+                            np.round(q[seen][0], 1).tolist()))
+    return out
+
+
 @gate("integration.cables", "integration", "Every cable joins two real connectors and fits its route in every pose")
 def cables_gate(ctx: Context, res: GateResult) -> None:
     spec = ctx.spec()
@@ -439,6 +475,15 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
                       "outer surface")
         row["shallow_points"] = shallow_total
         report.append(row)
+    # Line of sight: a cable you can see from outside in any pose is not hidden, however deep it sits in a hull.
+    # Laptop i12 passed the depth rule while its display FFC, backlight harness and webcam flex crossed the open
+    # hinge gap (exempt from the depth rule) and the webcam flex ran along the lid's hinge edge outside the shell.
+    for cid, pose, n, total, where in _visible_cable_points(parts, spec, conns):
+        res.error(f"cable {cid}: {n} of {total} points can be seen from outside the product ({pose}; e.g. at {where}): "
+                  "it runs through a gap or along an outer edge", cid,
+                  "route it inside the casing; through a hinge, run it inside the hinge barrel or a covered channel "
+                  "(a thinner cable such as a micro-coax harness fits where a 0.5 mm FFC does not), and give the "
+                  "route waypoints that stay behind the shell, bezel or hinge cover")
     # Everything that needs a cable has one.
     for pp in spec.purchased:
         for k in pp.connectors:

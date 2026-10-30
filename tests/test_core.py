@@ -229,6 +229,9 @@ def _cable_workspace(tmp: Path, length: float = 20.0, waypoint=None, spare: bool
          "position_mm": [2, -28, -1], "connectors": conn_a},
         {"id": "mod_b", "description": "b", "url": "https://example.com/b", "dims_mm": [10, 10, 2],
          "position_mm": [28, -28, -1], "connectors": [{"id": "fpc", "at_mm": [28, -23, 0], "pins": 8, "pitch_mm": 0.5}]}]
+    # A back cover: the fixture shell is open underneath, and a cable there is in plain sight (v88 sight-line rule).
+    cad.export(cad.rounded_box(45, 35, 0.6, r=3, at=(-2.5, -32.5, -2.6)), ws / "case/out/back_cover.stl")
+    spec["enclosure"]["parts"].append({"id": "back_cover", "file": "case/out/back_cover.stl", "role": "shell"})
     spec["cables"] = [{"id": "link", "kind": "ffc", "pins": 8, "pitch_mm": 0.5, "length_mm": length,
                        "a": {"part": "mod_a", "connector": "tail"}, "b": {"part": "mod_b", "connector": "fpc"},
                        "route": [{"at_mm": waypoint}] if waypoint else []}]
@@ -1573,3 +1576,23 @@ def test_pd_charging_needs_an_autonomous_sink_controller():
     assert _PD_HOST_DRIVEN.search("FUSB302BMPX") and not _PD_AUTONOMOUS.search("FUSB302BMPX")
     for sink in ("CH224A", "STUSB4500QTR", "IP2721", "HUSB238", "AP33772"):
         assert _PD_AUTONOMOUS.search(sink) and not _PD_HOST_DRIVEN.search(sink), sink
+
+
+def test_cable_seen_through_a_gap_is_flagged(monkeypatch):
+    """Laptop i12's display and webcam cables crossed the open hinge gap: deep inside the hulls, but visible."""
+    import trimesh
+
+    from rea_hardware import mech
+    from rea_hardware.gates import mechanical as mg
+
+    outer = trimesh.creation.box([60, 40, 10])
+    closed = outer.difference(trimesh.creation.box([56, 36, 8]))
+    slot = closed.difference(trimesh.creation.box([6, 50, 3]).apply_translation([20, 0, 0]))  # a gap through it
+    cable = SimpleNamespace(id="c1")
+    spec = SimpleNamespace(articulations=[], cables=[cable])
+    pts = np.array([[x, 0.0, 0.0] for x in np.arange(-20, 26, 1.0)])
+    monkeypatch.setattr(mech, "cable_points", lambda conns, spec, c, frac: pts)
+    for shell, seen in ((closed, False), (slot, True)):
+        parts = {"case": mech.ScenePart("case", "enclosure", shell, role="shell")}
+        out = mg._visible_cable_points(parts, spec, None)
+        assert bool(out) == seen, out
