@@ -178,7 +178,11 @@ def _values(opt: dict) -> list[str]:
 
 # Errors that mean "the hosted service is unreachable right now", not "the task failed".
 TRANSIENT = ("503", "502", "504", "websocket", "connection refused", "connection reset", "temporarily unavailable",
-             "close code 1012", "close code 1001", "socket closed before")
+             "close code 1012", "close code 1001", "socket closed before",
+             # 2026-10-30 22:37-23:18 IST: the hosted service failed turns before any model ran (copper-pilot log:
+             # model=None, 0 tokens, HTTP 503 and dropped sockets in between) and surfaced only this generic text.
+             # copper-pilot retries 4 times within seconds; an outage needs minutes, not a spent fix round.
+             "copperpilot ran into an error", "hosted turn failed", "sent no further detail")
 TRANSIENT_BACKOFF_S = (30, 60, 120, 240, 480)
 
 

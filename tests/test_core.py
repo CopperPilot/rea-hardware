@@ -1677,3 +1677,39 @@ def test_unknown_connector_family_must_be_declared(tmp_path):
     assert C.resolve(fp) == (None, None)  # unknown: the gate fails it as an undeclared connector
     m, _ = C.resolve(fp, {"J9": "-x"})
     assert m.source == "declared" and np.allclose(m.mouth_board, [-1, 0])
+
+
+def test_generic_hosted_failure_is_retried_as_an_outage():
+    """Laptop i12 v93: five turns lost to "CopperPilot ran into an error ... sent no further detail" (a hosted outage,
+    model=None and 0 tokens); each one spent a fix round instead of waiting it out."""
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    calls = []
+
+    class Conn:
+        async def prompt(self, **_):
+            calls.append(1)
+            if len(calls) < 3:
+                raise cl.RequestError(-32603, "Internal error", {"details": "CopperPilot ran into an error. (the hosted "
+                                      "turn failed after 26 s; the service sent no further detail.)"})
+            return N(stop_reason="end_turn")
+
+        async def cancel(self, **_):
+            return None
+
+    s = object.__new__(cl.AgentSession)
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    old = cl.TRANSIENT_BACKOFF_S
+    cl.TRANSIENT_BACKOFF_S = (0.01,) * 5
+    try:
+        r = asyncio.run(s.prompt("hi", timeout_s=5))
+    finally:
+        cl.TRANSIENT_BACKOFF_S = old
+    assert r.error is None and r.stop_reason == "end_turn" and len(calls) == 3

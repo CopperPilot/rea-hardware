@@ -2758,3 +2758,34 @@ breaks.
 **Measured on a copy of laptop i12's main board, J_SPKL alone:** 9 stubs removed, 6.7 min of FreeRouting, DRC
 unconnected 0 -> 2, which the agent finishes by hand. Turning all the connectors first and routing once keeps a
 multi-connector fix to one FreeRouting run. The prompt and the `board.connector_mating` hint point to it.
+
+### v94: a hosted outage is waited out, not spent as a fix round (RCA, laptop i12 v93)
+
+**Symptom.** Laptop i12's v93 pass lost five agent turns in a row (main and usb_left, 22:55-23:18 IST). Each ended
+with "CopperPilot ran into an error. (the hosted turn failed after N s; the service sent no further detail.)". No
+connector got turned.
+
+**Evidence.**
+- **The tool calls succeeded.** In every failing turn, the last tool call completed normally 5-30 s before the error.
+  The failure is in the next model call.
+- **copper-pilot's own log** (`~/.copper-pilot/.state/logs/copper-pilot.log`) shows the hosted service failed:
+  - every failure says `model=None`, `tokens_input=0, tokens_output=0`, `turn_id=None`, so no model ran;
+  - in between, "Chat socket closed before a final response", and at 23:02:34 "server rejected WebSocket connection:
+    HTTP 503";
+  - each turn failed all 4 of copper-pilot's own quick retries ("attempt 4/4 failed (type=server, retryable=True)").
+- **Failures came in bursts:** 21:22, 22:04, 22:37-22:43, then 22:55-23:18.
+- **Request size is not the cause.** copper-pilot pages file reads itself ("lines 1-250 of 391"), so no multi-MB file
+  went into a request.
+- **The service has recovered.** Probe at 23:40: `copper-pilot -n -m "Reply with the single word OK."` answered on
+  both efforts, in 4 s and 9 s.
+
+**Root cause.** A hosted CopperPilot service degradation (503s, dropped sockets, turns failing before the model). Two
+things on our side made it expensive:
+- our transient-retry list did not know copper-pilot's generic failure text;
+- so every failed turn was a spent fix round, five per board, and the build moved on as if the agent had tried and
+  failed.
+
+**v94 fix.** "copperpilot ran into an error", "hosted turn failed" and "sent no further detail" are now transient
+(`acp/client.py`). The turn is re-sent after 30, 60, 120, 240 and 480 s, inside its single v85 deadline. A test covers
+two generic failures followed by success, ending in one completed turn. The service-side cause, and the missing
+detail in the error text, were reported to the copper-pilot thread.
