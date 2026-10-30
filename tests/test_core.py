@@ -1606,3 +1606,22 @@ def test_video_style_comes_from_the_workspace(tmp_path):
     assert render.video_style(tmp_path) == "classic"
     (tmp_path / "rea" / "video.yaml").write_text("style: line\n")
     assert render.video_style(tmp_path) == "line"
+
+
+def test_cinema_explode_plan_follows_assembly_order():
+    """Owner feedback on laptop i12's film: parts fitted into the deck ride with it; one layer per kind of part."""
+    from rea_hardware import render
+
+    steps = [("top_deck", [0, 0, 1]), ("keyboard_module", [0, 0, -1]), ("hinge_left", [0, 0, -1]),
+             ("cm5_module", [0, 0, 1]), ("pcba", [0, 0, 1]), ("pcba:usb_left", [0, 0, 1]),
+             ("battery_cell_1", [0, 0, 1]), ("battery_cell_2", [0, 0, 1]), ("bottom_shell", [0, 0, 1]),
+             ("display_bezel", [0, 0, -1]), ("lid_shell", [0, 0, -1])]
+    kinds = {"pcba": "pcba", "pcba:usb_left": "pcba"}
+    st = SimpleNamespace(actors={p: 1 for p, _ in steps},
+                         parts={p: SimpleNamespace(kind=kinds.get(p, "enclosure")) for p, _ in steps})
+    spec = SimpleNamespace(assembly=[SimpleNamespace(part=p, direction=d) for p, d in steps],
+                           articulations=[SimpleNamespace(parts=["display_bezel", "lid_shell"])])
+    base, lid = render._explode_plan(st, spec)
+    assert base == [["top_deck", "keyboard_module", "hinge_left"], ["cm5_module", "pcba", "pcba:usb_left"],
+                    ["battery_cell_1", "battery_cell_2"], ["bottom_shell"]]
+    assert lid == [["display_bezel"], ["lid_shell"]]

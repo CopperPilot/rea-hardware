@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -295,9 +296,10 @@ class Stage:
                                      opacity=opacity, show_scalar_bar=False)
 
     def place(self, pid: str, offset=(0.0, 0.0, 0.0), visible: bool = True) -> None:
-        off = self.G[:3, :3] @ np.asarray(offset, float)  # a motion in the product frame, shown in the world
+        # VTK applies Position before UserMatrix, so a product-frame offset is turned with the product by G already
+        # (v89 rotated it again: after the turnover, parts rose from below through the keyboard).
         for a in self.actors.get(pid, []):
-            a.SetPosition(*off)
+            a.SetPosition(*offset)
             a.SetVisibility(visible)
 
     def set_global(self, G: np.ndarray) -> None:
@@ -717,6 +719,9 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
 
     all_parts = list(st.actors)
     try:
+        if (style or video_style(workspace)) == "cinema":
+            _cinema_video(st, spec, workspace, build, writer, fps, size)
+            return out
         # ---- 1. PCB chapters
         for pid in all_parts:
             st.place(pid, visible=False)
@@ -1024,6 +1029,297 @@ def _line_video(st, spec, writer, fps: int, title, frames, move_s: float, hold_s
         st._eye(c_open, float(np.linalg.norm(ohi - olo)) / 2 / math.tan(math.radians(15)) * 0.82,
                 360.0 * k / n, 24.0)
         writer.append_data(st.snap())
+
+
+# ----------------------------------------------------------------------------- cinema film
+
+CINE_FONT = ("/usr/share/fonts/truetype/ubuntu/Ubuntu-L.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-ExtraLight.ttf")
+CINE_FONT_TITLE = ("/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+_CAPTIONS = (  # (pattern on part id/description, caption); first match per layer group, in stack order
+    (r"batter|cell", "Battery"),
+    (r"cm5|compute module", "Compute Module 5"),
+    (r"^pcba$|carrier|main board", "Carrier board"),
+    (r"usb", "USB-C"),
+    (r"speaker", "Stereo speakers"),
+    (r"keyboard", "Keyboard"),
+    (r"trackpad", "Trackpad"),
+    (r"display_panel|display panel|lcd|oled", "Display"),
+)
+
+
+def _font(paths, size):
+    from PIL import ImageFont
+
+    for p_ in paths:
+        if Path(p_).exists():
+            return ImageFont.truetype(p_, size)
+    return ImageFont.load_default()
+
+
+def _smooth(t: float) -> float:
+    """Ease-in-out (quintic smootherstep): no visible start or stop."""
+    t = min(max(t, 0.0), 1.0)
+    return t * t * t * (t * (t * 6 - 15) + 10)
+
+
+class _Film:
+    """Frames out through captions and fades; captions are typeset with PIL so they can fade."""
+
+    def __init__(self, writer, size):
+        self.writer, self.size = writer, size
+        self.caption: tuple[str, str] | None = None
+        self.cap_alpha = 0.0
+        self.fade = 1.0  # 1 = full picture, 0 = black
+        self.f_big, self.f_small = _font(CINE_FONT_TITLE, int(size[1] * 0.052)), _font(CINE_FONT, int(size[1] * 0.03))
+
+    def put(self, img: np.ndarray) -> None:
+        from PIL import Image, ImageDraw
+
+        if self.caption and self.cap_alpha > 0.01:
+            im = Image.fromarray(img).convert("RGBA")
+            layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            d = ImageDraw.Draw(layer)
+            a = int(255 * self.cap_alpha)
+            x, y = int(self.size[0] * 0.065), int(self.size[1] * 0.80)
+            title, sub = self.caption
+            d.text((x, y), title, font=self.f_big, fill=(245, 245, 247, a))
+            if sub:
+                d.text((x, y + int(self.size[1] * 0.07)), sub, font=self.f_small, fill=(170, 170, 176, a))
+            img = np.asarray(Image.alpha_composite(im, layer).convert("RGB"))
+        if self.fade < 0.999:
+            img = (img.astype(np.float32) * self.fade).astype(np.uint8)
+        self.writer.append_data(img)
+
+
+def _cinema_setup(st) -> None:
+    pv = st.pv
+    p = st.plotter
+    p.set_background("#050506", top="#2b2b30")
+    p.remove_all_lights()
+    up, user = st.up, st.front
+    right = np.cross(up, user)
+    for d, inten, col in ((-0.5 * right + 0.9 * up + 0.7 * user, 0.55, "#fff4e6"),   # key, warm, high front-left
+                          (0.8 * right + 0.4 * up + 0.6 * user, 0.22, "#e6eeff"),    # fill, cool, low
+                          (0.9 * right + 0.6 * up - 0.8 * user, 0.5, "#ffffff"),     # rim, back-right
+                          (-0.9 * right + 0.6 * up - 0.8 * user, 0.5, "#ffffff"),    # rim, back-left
+                          (-0.8 * up + 0.3 * user, 0.1, "#ffffff")):                  # bounce from below
+        lt = pv.Light(position=tuple(d), focal_point=(0, 0, 0), intensity=inten, color=col, light_type="scene light")
+        lt.positional = False
+        p.add_light(lt)
+    for acts in st.actors.values():
+        for a in acts:
+            pr = a.GetProperty()
+            pr.SetSpecular(0.45)
+            pr.SetSpecularPower(40)
+            pr.SetAmbient(0.06)
+    try:
+        p.enable_ssao(radius=6, bias=0.4, kernel_size=64, blur=True)  # contact darkening where parts meet
+    except Exception:  # noqa: BLE001 - an older VTK without SSAO still renders
+        pass
+
+
+def _stem(pid: str, kind: str) -> str:
+    """Parts of one kind share a layer: battery_cell_1..4, speaker_left/right, every board and the compute module."""
+    if kind == "pcba" or re.search(r"cm\d|compute.?module|som\b", pid, re.I):
+        return "boards"
+    return re.sub(r"([_:]?(left|right|front|rear|top|bottom|module|\d+))+$", "", pid) or pid
+
+
+def _explode_plan(st, spec) -> tuple[list[list[str]], list[list[str]]]:
+    """(base layers, lid layers) in assembly order. A part fitted into an earlier one from its open side
+    (keyboard into the deck) rides with it; consecutive parts of one kind share a layer."""
+    moving = {p for a in spec.articulations for p in a.parts}
+    base: list[list[str]] = []
+    lid: list[list[str]] = []
+    first_dir = None
+    for step in spec.assembly:
+        if step.part not in st.actors:
+            continue
+        group = lid if step.part in moving else base
+        d = tuple(np.round(_unit(step.direction), 3)) if any(step.direction) else None
+        kind = st.parts[step.part].kind if step.part in st.parts else ""
+        key = _stem(step.part, kind)
+        if group is base and base and first_dir is not None and d == first_dir and len(base) == 1:
+            base[0].append(step.part)  # fitted into the first part from the other side: rides with it
+            continue
+        if group is base and not base:
+            first_dir = tuple(-x for x in d) if d else None
+        if group and _stem(group[-1][-1], st.parts[group[-1][-1]].kind if group[-1][-1] in st.parts else "") == key:
+            group[-1].append(step.part)
+        else:
+            group.append([step.part])
+    return base, lid
+
+
+def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size) -> None:
+    """Hero, explode, glide, board interlude, reassemble, hero (owner feedback on laptop i12's line film)."""
+    film = _Film(writer, size)
+    table_up = _unit(spec.view.front)
+    user = -_unit(spec.view.up)
+    st.up, st.front = table_up, user
+    st.right = np.cross(st.up, st.front)
+    _cinema_setup(st)
+    lens = 20.0  # degrees: a longer lens, less wide-angle distortion
+
+    def eye(look, dist, az, el):
+        st._eye(np.asarray(look, float), dist, az, el)
+        st.plotter.camera.view_angle = lens
+
+    def shoot(n, fn):
+        for k in range(n):
+            fn(k / max(n - 1, 1))
+            film.put(st.snap())
+
+    lo, hi = _bounds_of(st.parts)
+    olo, ohi = _bounds_of(mech.posed(st.parts, spec, 1.0)) if spec.articulations else (lo, hi)
+    fit = lambda a, b: float(np.linalg.norm(b - a)) / 2 / math.tan(math.radians(lens / 2))  # noqa: E731
+    c_open, d_open = (olo + ohi) / 2, fit(olo, ohi)
+    for pid in st.actors:
+        st.place(pid, visible=True)
+
+    # 1. hero: the finished product, open, slow push-in
+    st.pose(1.0, refit=False)
+    sub = (spec.product.summary or "").split(",")[0]
+    if len(sub) > 64:
+        sub = sub[:64].rsplit(" ", 1)[0]
+    film.caption = (spec.product.name, sub)
+
+    def hero_in(t):
+        film.fade = min(1.0, t * 4)
+        film.cap_alpha = _smooth((t - 0.2) / 0.3) * (1 - _smooth((t - 0.85) / 0.15))
+        eye(c_open, d_open * (1.18 - 0.2 * _smooth(t)), 38 - 12 * _smooth(t), 14 + 4 * _smooth(t))
+    shoot(int(5.0 * fps), hero_in)
+    film.caption = None
+
+    # 3. explode, lid open: the base opens upward from its bottom cover (last fitted = lowest), the lid fans out
+    # backwards from its bezel. Every part moves along its own assembly axis and the layers keep their order, so
+    # nothing passes through anything.
+    base, lid = _explode_plan(st, spec)
+    width = float(np.max(hi - lo))
+    gap = width * 0.11
+    base_h = [(len(base) - 1 - i) * gap for i in range(len(base))]  # deck highest, bottom cover stays
+    if len(base_h) > 2:
+        base_h[0] += 1.6 * gap  # the deck rises clear so the boards beneath it can be seen
+    lid_h = [i * gap * 0.8 for i in range(len(lid))]                # bezel stays, the back shell goes furthest
+    st.pose(1.0, refit=False)
+    xlo, xhi = olo.copy(), ohi.copy()
+    xhi = xhi + table_up * (base_h[0] if base_h else 0.0)
+    xd = fit(xlo, xhi) * 0.98
+    xc = (lo + hi + table_up * (base_h[0] if base_h else 0.0)) / 2  # aim at the base stack, not the open lid
+
+    def set_stack(bo, lo_):
+        for layer, h in zip(base, bo, strict=True):
+            for pid in layer:
+                st.place(pid, tuple(table_up * h), True)
+        for layer, h in zip(lid, lo_, strict=True):
+            for pid in layer:
+                st.place(pid, tuple(table_up * h), True)  # lid frame: +up is the lid's back, open or closed
+
+    def explode(t):
+        e = _smooth(t)
+        set_stack([h * e for h in base_h], [h * e for h in lid_h])
+        eye(c_open + (xc - c_open) * e, d_open * 1.05 + (xd - d_open * 1.05) * e, 32 + 6 * e, 22 - 10 * e)
+    shoot(int(4.5 * fps), explode)
+
+    # 4. a slow orbit round the hovering parts, a caption for each named layer in turn (bottom to top, then lid)
+    named = []
+    used = set()
+    for layer in list(reversed(base)) + lid[:2]:  # the lid's thin layers read edge-on: name the display only
+        text = " ".join(f"{pid} {getattr(next((pp for pp in spec.purchased if pp.id == pid), None), 'description', '')}"
+                        for pid in layer).lower()
+        for pat, cap in _CAPTIONS:
+            if cap not in used and re.search(pat, text):
+                named.append(cap)
+                used.add(cap)
+                break
+
+    def glide(t):
+        e = _smooth(t)
+        eye(xc, xd * 0.74, 38 - 76 * e, 12 + 5 * math.sin(math.pi * e))  # low, to see between the layers
+        film.caption, film.cap_alpha = None, 0.0
+        if named:
+            slot = 1.0 / len(named)
+            k = min(int(t / slot), len(named) - 1)
+            u = (t - k * slot) / slot
+            film.caption = (named[k], "")
+            film.cap_alpha = _smooth(u / 0.25) * (1 - _smooth((u - 0.75) / 0.25))
+    shoot(int(max(9.0, 1.8 * len(named)) * fps), glide)
+    film.caption = None
+
+    # 5. board interlude: the main board populating, under the same light
+    boards = _board_list(workspace, spec)
+    if boards:
+        pid, project, world, label = boards[0]
+        try:
+            stages = board_build_stages(project, build, pid.replace(":", "_"), world)
+        except Exception:  # noqa: BLE001
+            stages = []
+        if stages:
+            shoot(int(0.5 * fps), lambda t: setattr(film, "fade", 1 - t))
+            hidden = [a for acts in st.actors.values() for a in acts if a.GetVisibility()]
+            for a in hidden:
+                a.SetVisibility(False)
+            acts = [(st.add_meshes(m), sd) for _, m, sd in stages]
+            for al, _ in acts:
+                for a in al:
+                    a.GetProperty().SetSpecular(0.45)
+            blo = np.min([m.bounds[0] for _, ms, _ in stages for m, _ in ms], axis=0)
+            bhi = np.max([m.bounds[1] for _, ms, _ in stages for m, _ in ms], axis=0)
+            bc, bd = (blo + bhi) / 2, fit(blo, bhi) * 0.62
+            n_parts = sum(int("".join(ch for ch in lbl.split("(")[-1] if ch.isdigit()) or 0) for lbl, _, _ in stages[1:])
+            normal = board_normal(world)
+            film.caption = (label[0].upper() + label[1:], f"{n_parts} parts, placed by JLCPCB")
+            n_groups = len(acts)
+
+            def populate(t):
+                film.fade = min(1.0, t * 6)
+                film.cap_alpha = _smooth((t - 0.25) / 0.2) * (1 - _smooth((t - 0.88) / 0.12))
+                for g, (al, sd) in enumerate(acts):
+                    start = 0.08 + 0.55 * g / max(n_groups, 1)
+                    u = 1.0 if g == 0 else _smooth((t - start) / 0.25)
+                    off = (normal if sd == "top" else -normal) * 14.0 * (1 - u)
+                    for a in al:
+                        a.SetVisibility(g == 0 or t >= start)
+                        a.SetPosition(*off)
+                eye(bc, bd, -20 + 40 * _smooth(t), 40 - 8 * _smooth(t))
+            shoot(int(7.0 * fps), populate)
+            shoot(int(0.5 * fps), lambda t: setattr(film, "fade", 1 - t))
+            for al, _ in acts:
+                for a in al:
+                    st.plotter.remove_actor(a)
+            for a in hidden:
+                a.SetVisibility(True)
+            film.caption = None
+
+    # 6. reassemble: the lowest moving layer settles first, and no layer ever drops below the one under it
+    def collapse(hs, t):
+        prev = 0.0
+        order = sorted(range(len(hs)), key=lambda i: hs[i])
+        res = [0.0] * len(hs)
+        for rank, i in enumerate(order):
+            start = 0.55 * rank / max(len(hs), 1)
+            h = max(hs[i] * (1 - _smooth((t - start) / 0.45)), prev)
+            res[i] = h
+            prev = h
+        return res
+
+    def reassemble(t):
+        film.fade = min(1.0, t * 8)
+        set_stack(collapse(base_h, t), collapse(lid_h, t))
+        e = _smooth(t)
+        eye(xc + (c_open - xc) * e, xd + (d_open * 1.02 - xd) * e, -38 + 70 * e, 12 + 6 * e)
+    shoot(int(7.0 * fps), reassemble)
+    set_stack([0.0] * len(base), [0.0] * len(lid))
+
+    # 7. open, and a slow orbit to the end card
+    film.caption = (spec.product.name, "Designed by rea-hardware. Built at JLCPCB.")
+
+    def finale(t):
+        e = _smooth(t)
+        film.cap_alpha = _smooth((t - 0.5) / 0.2)
+        film.fade = 1 - _smooth((t - 0.9) / 0.1)
+        eye(c_open, d_open * (1.02 - 0.12 * e), 32 - 64 * e, 18 - 6 * e)
+    shoot(int(8.0 * fps), finale)
 
 
 # ----------------------------------------------------------------------------- systems of modules

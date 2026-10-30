@@ -2640,3 +2640,41 @@ can be overridden with `rea-hw video --style`. It changes four things:
 - **The ending.** The hinge opens on the table, each port is seen side-on, and the film ends on an orbit.
 
 Other products keep the classic film until the owner chooses. Rendering takes about 5 minutes.
+
+### v90: the cinema film (owner feedback on v89's line film)
+
+**Owner feedback.** It is jarring and not cinematic. After the turnover, parts came up from below through the
+keyboard. The orange highlight is jarring. The lid cables are visible on the assembled laptop.
+
+**Research.** Apple-style product films share a few traits:
+- a planned reveal: hero, then details, then context;
+- studio lighting: a soft key light, rim lights that trace the edges, a seamless background with no horizon;
+- slow, continuous, eased camera moves;
+- exploded views along real assembly axes, in an order you can follow;
+- real materials, with the eye guided by light and framing, not colour.
+
+Sources: Manfrotto ("How to shoot cinematic tech videos like Apple"), 9to5Mac on keynote transitions, PetaPixel on
+the MacBook Neo film, the IRPR exploded-view guide.
+
+**The v89 turnover bug.** VTK applies an actor's Position before its UserMatrix, so `Stage.place` turned the
+offset twice. It now passes product-frame offsets straight through.
+
+**v90: `video_style: cinema`, now the laptop example's style.**
+- **Look.** A dark seamless gradient (#050506 to #2b2b30) and directional lights (a warm key light, a cool fill, two
+  rims, a bounce), with stronger specular and SSAO for contact darkening. A 20-degree lens.
+- **Text.** Captions are typeset with PIL (Ubuntu Light and Medium) and fade in and out. There is no colour coding.
+- **The story** runs hero, then explode, then an orbit, then a board interlude, then reassembly, then a hero close:
+  - **Hero:** the open laptop, a slow push-in, the title.
+  - **Explode** (`_explode_plan`): layers come from the assembly order. A part fitted into the first part from its
+    open side rides with it (keyboard, trackpad and hinges with the deck). Consecutive parts of one kind share a
+    layer (boards and CM5, speakers, cells). The base opens upward from the bottom cover, with the deck lifted
+    clear; the lid fans backwards from its bezel. Every motion is along the assembly axis and the layers keep their
+    order, so nothing passes through anything.
+  - **Orbit:** a low camera circles the hovering stack, with a caption for each named layer.
+  - **Board interlude:** 7 s of the main board populating, group by group, under the same light.
+  - **Reassembly:** the lowest moving layer settles first, and no layer drops below the one under it.
+  - **Close:** a slow orbit with the end card, then a fade to black.
+- **Length and render time.** About 45 s, rendered in about 1 min.
+
+**Not hidden.** The lid cables are not drawn in the film. Their routing is a design defect that v88's sight-line
+check fails, and the integration stage re-routes them.
