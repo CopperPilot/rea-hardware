@@ -1596,3 +1596,13 @@ def test_cable_seen_through_a_gap_is_flagged(monkeypatch):
         parts = {"case": mech.ScenePart("case", "enclosure", shell, role="shell")}
         out = mg._visible_cable_points(parts, spec, None)
         assert bool(out) == seen, out
+
+
+def test_video_style_comes_from_the_workspace(tmp_path):
+    """Owner feedback on laptop i12's video: the laptop example renders the 'line' film; others stay classic."""
+    from rea_hardware import render
+
+    (tmp_path / "rea").mkdir()
+    assert render.video_style(tmp_path) == "classic"
+    (tmp_path / "rea" / "video.yaml").write_text("style: line\n")
+    assert render.video_style(tmp_path) == "line"

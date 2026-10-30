@@ -2614,3 +2614,29 @@ the cable can be seen.
 **Prompts.** Cables cross a hinge inside a hollow barrel or a covered channel that the case models. They are thin
 enough to fit, e.g. a micro-coax display or camera harness rather than a 0.5 mm FFC, and inside the lid they run
 behind the panel.
+
+### v89: "line" build video, the laptop on a table (owner feedback on laptop i12's video)
+
+**Owner feedback.** From 0:30 the boards and parts go in behind the keyboard, where they cannot be seen. The camera
+angles are confusing, and the laptop seems to hover.
+
+**Why.** Three causes:
+- **The camera faced the wrong side.** It always looked from `view.front`, the keyboard side, while steps 6-16
+  (CM5, boards, speakers, batteries, bottom cover) install from underneath. The x-ray ghosting meant to compensate
+  read as a muddle.
+- **No table, and the wrong up.** The screen's up was `view.up`, the laptop's depth axis, so the base stood on its
+  edge, and nothing showed what it rested on.
+- **Jumping camera.** It re-framed on every part, cutting from the whole laptop to one key or one hinge.
+
+**v89 fix: `video_style: line`.** It is set in `examples/thin-laptop/example.yaml`, copied to `rea/video.yaml`, and
+can be overridden with `rea-hw video --style`. It changes four things:
+- **A table, and the right up.** A warm-grey table sits under the product, with `view.front` (the keyboard) as up
+  and the user at -`view.up`.
+- **One camera.** A single 38-degree three-quarter view from the user's side frames the base the whole time. The part
+  being fitted, and each cable as it draws on, is tinted orange.
+- **Turned over, like a real line.** When steps start going in from below, the product turns over on the table
+  (`Stage.set_global`, a 180-degree turn about its left-right axis while lifting clear). Those parts then drop in
+  from above in plain view. It turns back for the lid.
+- **The ending.** The hinge opens on the table, each port is seen side-on, and the film ends on an orbit.
+
+Other products keep the classic film until the owner chooses. Rendering takes about 5 minutes.

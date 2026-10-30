@@ -211,6 +211,8 @@ class Stage:
         self.right = np.cross(self.up, self.front)
         self._fit(parts)
         self.plotter.add_light(pv.Light(position=(1, 1, 2), light_type="camera light", intensity=0.35))
+        self.G = np.eye(4)  # whole-product transform (the "line" video turns the base over on its table)
+        self.table_actor = None
 
     def _fit(self, parts) -> None:
         lo = np.min([p.mesh.bounds[0] for p in parts.values()], axis=0)
@@ -224,7 +226,8 @@ class Stage:
             tf = mech.articulation_transform(art, art.open_deg * fraction)
             for pid in art.parts:
                 for a in self.actors.get(pid, []):
-                    a.user_matrix = tf
+                    a._rea_base = tf
+                    a.user_matrix = self.G @ tf
         if refit and self.spec.articulations:
             self._fit(mech.posed(self.parts, self.spec, fraction))
 
@@ -246,6 +249,8 @@ class Stage:
         if not pieces:
             return None
         self.cable_actors[cable_id] = [self._add(m, _hex(col), opacity=op) for m, col, op in pieces]
+        for a in self.cable_actors[cable_id]:
+            a.user_matrix = self.G
         self.cable_shown.add(cable_id)
         return pts
 
@@ -266,13 +271,13 @@ class Stage:
         for cid in list(self.cable_shown):
             self.cable(cid, fraction)
 
-    def look_at(self, point, normal, distance: float) -> None:
+    def look_at(self, point, normal, distance: float, tilt: float = 0.35) -> None:
         """Camera ``distance`` mm out along ``normal`` from ``point``, looking back at it."""
         n = np.asarray(normal, float)
         n /= np.linalg.norm(n)
         up = self.up if abs(float(n @ self.up)) < 0.9 else -self.front
         # A slight tilt from straight-on so the opening reads as a hole, not a flat patch.
-        tilt = (0.35 * up + 0.25 * np.cross(up, n))
+        tilt = (tilt * up + 0.25 * np.cross(up, n))
         pos = np.asarray(point, float) + distance * (n + tilt) / np.linalg.norm(n + tilt)
         self.plotter.camera_position = [tuple(pos), tuple(point), tuple(up)]
         self.plotter.camera.view_angle = 30
@@ -290,9 +295,42 @@ class Stage:
                                      opacity=opacity, show_scalar_bar=False)
 
     def place(self, pid: str, offset=(0.0, 0.0, 0.0), visible: bool = True) -> None:
+        off = self.G[:3, :3] @ np.asarray(offset, float)  # a motion in the product frame, shown in the world
         for a in self.actors.get(pid, []):
-            a.SetPosition(*offset)
+            a.SetPosition(*off)
             a.SetVisibility(visible)
+
+    def set_global(self, G: np.ndarray) -> None:
+        """Move the whole product (every part, pose and cable) by ``G``; the table and camera stay put."""
+        self.G = np.asarray(G, float)
+        for acts in list(self.actors.values()) + list(self.cable_actors.values()):
+            for a in acts:
+                a.user_matrix = self.G @ getattr(a, "_rea_base", np.eye(4))
+
+    def table(self, top: float, center, size: float) -> None:
+        """A matte table under the product, its top at height ``top`` along ``self.up``."""
+        if self.table_actor is not None:
+            self.plotter.remove_actor(self.table_actor)
+        slab = trimesh.creation.box(extents=[size, size, 4.0])
+        z = np.array([0.0, 0, 1])
+        R = trimesh.geometry.align_vectors(z, self.up)
+        slab.apply_transform(R)
+        c = np.asarray(center, float)
+        c = c - (c @ self.up) * self.up + (top - 2.0) * self.up
+        slab.apply_translation(c)
+        self.table_actor = self.plotter.add_mesh(self.pv.wrap(slab), color=(0.55, 0.52, 0.48), specular=0.05,
+                                                 show_scalar_bar=False)
+
+    def highlight(self, pid: str, on: bool, color=(0.93, 0.48, 0.12)) -> None:
+        """Tint the part being placed so the eye finds it without a close-up."""
+        for a in self.actors.get(pid, []):
+            prop = a.GetProperty()
+            if on:
+                if not hasattr(a, "_rea_color"):
+                    a._rea_color = prop.GetColor()
+                prop.SetColor(*color)
+            elif hasattr(a, "_rea_color"):
+                prop.SetColor(*a._rea_color)
 
     def camera(self, azimuth_deg: float, elevation_deg: float, distance_scale: float = 2.6, look=None) -> None:
         c = self.center if look is None else np.asarray(look)
@@ -639,8 +677,19 @@ def _board_camera(st, lo, hi, face: np.ndarray, sweep: float) -> None:
     st.plotter.camera.view_angle = 30
 
 
+def video_style(workspace: Path) -> str:
+    """`classic` unless the workspace asks for another (rea/video.yaml, written from the example's video_style)."""
+    f = Path(workspace) / "rea" / "video.yaml"
+    try:
+        import yaml
+
+        return str((yaml.safe_load(f.read_text()) or {}).get("style", "classic"))
+    except OSError:
+        return "classic"
+
+
 def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s: float = 1.6, hold_s: float = 0.4,
-                orbit_s: float = 6.0, size=(W, H)) -> Path:
+                orbit_s: float = 6.0, size=(W, H), style: str | None = None) -> Path:
     """Chaptered build film:
     1. one chapter per PCB: bare board, then component groups populating (camera on that board);
     2. assembly in spec order, the camera framing the moving part and its seat (small parts fill the frame);
@@ -699,6 +748,9 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
                 for a in acts:
                     a.SetVisibility(False)
 
+        if (style or video_style(workspace)) == "line":
+            _line_video(st, spec, writer, fps, title, frames, move_s, hold_s, orbit_s)
+            return out
         # ---- 2. assembly, camera on the moving part
         steps = [s_ for s_ in spec.assembly if s_.part in st.actors]
         for s_ in steps:
@@ -848,6 +900,130 @@ def build_video(workspace: Path, out: Path | None = None, fps: int = 30, move_s:
         writer.close()
         st.close()
     return out
+
+
+def _unit(v) -> np.ndarray:
+    v = np.asarray(v, float)
+    return v / (np.linalg.norm(v) or 1.0)
+
+
+def _bounds_of(parts) -> tuple[np.ndarray, np.ndarray]:
+    lo = np.min([p.mesh.bounds[0] for p in parts.values()], axis=0)
+    hi = np.max([p.mesh.bounds[1] for p in parts.values()], axis=0)
+    return lo, hi
+
+
+def _line_video(st, spec, writer, fps: int, title, frames, move_s: float, hold_s: float, orbit_s: float) -> None:
+    """The "line" build film (owner feedback, laptop i12): the product rests on a table and the camera stays put.
+    Parts that go in from underneath are fitted with the product turned over on the table, as on a real line;
+    it turns back for the rest, the hinge opens, and the film ends on an orbit. The part being fitted is tinted."""
+    table_up = _unit(spec.view.front)  # the face that looks up when the product lies on a table
+    user = -_unit(spec.view.up)        # the user sits at the bottom of the front view
+    st.up, st.front = table_up, user
+    st.right = np.cross(st.up, st.front)
+    lo, hi = _bounds_of(st.parts)
+    centre = (lo + hi) / 2
+    olo, ohi = _bounds_of(mech.posed(st.parts, spec, 1.0)) if spec.articulations else (lo, hi)
+    span = float(np.linalg.norm(ohi - olo))
+    st.table(float(np.min([lo @ table_up, hi @ table_up])), centre, span * 3)
+    half_h = abs(float((hi - lo) @ table_up)) / 2
+    half_d = float(np.linalg.norm([(hi - lo) @ table_up, (hi - lo) @ user])) / 2
+
+    def cam(open_pose: bool = False, margin: float = 0.72) -> None:
+        a, b = (olo, ohi) if open_pose else (lo, hi)
+        st.frame(a, b, 0.0, 38.0, margin=margin)  # the base fills most of the frame width
+
+    def turn(to_flipped: bool) -> None:
+        title("turning it over on the table" if to_flipped else "turning it back over")
+        n = int(1.6 * fps)
+        for k in range(n + 1):
+            t = _ease(k / n)
+            ang = math.pi * (t if to_flipped else 1 - t)
+            lift = (half_d - half_h) * math.sin(math.pi * t)
+            R = trimesh.transformations.rotation_matrix(ang, st.right, centre)
+            R[:3, 3] += lift * table_up
+            st.set_global(R)
+            cam(margin=0.72 + 0.5 * math.sin(math.pi * t))  # pull back while it lifts and turns
+            writer.append_data(st.snap())
+        frames(int(0.3 * fps))
+
+    steps = [s_ for s_ in spec.assembly if s_.part in st.actors]
+    for s_ in steps:
+        st.place(s_.part, visible=False)
+    installed: list[str] = []
+    flipped = False
+    for i, step in enumerate(steps):
+        d = _unit(step.direction) if any(step.direction) else -table_up
+        from_below = bool(float(d @ table_up) > 0.5) and i > 0
+        if from_below != flipped:
+            turn(from_below)
+            flipped = from_below
+        note = (step.note[:70] + "...") if len(step.note) > 73 else step.note
+        title(f"{i + 1}/{len(steps)}  {step.part.replace('_', ' ').replace(':', ': ')}" + (f" - {note}" if note else ""))
+        travel = max(step.travel_mm, 15.0) * 2.5 if i else 0.0  # drop in from well above, in plain view
+        st.highlight(step.part, True)
+        n = int(move_s * fps) if travel else int(0.8 * fps)
+        for k in range(n + 1):
+            t = _ease(k / max(n, 1))
+            st.place(step.part, tuple(-d * travel * (1 - t)), True)
+            cam()
+            writer.append_data(st.snap())
+        frames(int(hold_s * fps))
+        st.highlight(step.part, False)
+        installed.append(step.part)
+        for c in spec.cables:
+            if c.id in st.cable_shown or c.kind == "direct" or not {c.a.part, c.b.part} <= set(installed):
+                continue
+            moving = {p for a in spec.articulations for p in a.parts}
+            hinged = bool(moving & ({c.a.part, c.b.part} | {w.follows for w in c.route}))
+            desc = (f"{c.pins}-pin {c.pitch_mm} mm {c.kind.upper()}" if c.kind in ("ffc", "fpc")
+                    else f"{c.pins}-wire {c.kind}")
+            title(f"cable {c.id}: {c.a.part} {c.a.connector} -> {c.b.part} {c.b.connector}  ({desc}, "
+                  f"{c.length_mm:.0f} mm)")
+            if hinged:
+                st.pose(1.0, refit=False)
+            n = int(1.2 * fps)
+            for k in range(n + 1):
+                if st.cable(c.id, 1.0 if hinged else 0.0, drawn=_ease(k / n)) is None:
+                    break
+                for a in st.cable_actors.get(c.id, []):
+                    a.GetProperty().SetColor(0.93, 0.48, 0.12)
+                cam(hinged)
+                writer.append_data(st.snap())
+            frames(int(0.4 * fps))
+            if hinged:
+                st.pose(0.0, refit=False)
+            st.cable(c.id, 0.0)
+    if flipped:
+        turn(False)
+
+    # Finished: it sits on the table, the hinge opens, every edge port close up, then an orbit.
+    if spec.articulations:
+        arts = ", ".join(f"{a.id} {a.open_deg:.0f} deg" for a in spec.articulations)
+        title(f"opening: {arts}")
+        n = int(1.8 * fps)
+        for k in range(n + 1):
+            f_ = _ease(k / n)
+            st.pose(f_, refit=False)
+            st.cables(f_)
+            st.frame(lo + (olo - lo) * f_, hi + (ohi - hi) * f_, 0.0, 38.0 - 14.0 * f_, margin=0.72 + 0.1 * f_)
+            writer.append_data(st.snap())
+        frames(int(0.4 * fps))
+    for f in [f for f in spec.fidelity.must_match if f.kind == "port" and f.center_mm is not None
+              and f.view != "any" and f.pose != "open"]:
+        origin, direction = mech.feature_ray(spec, f, 0.0)
+        title(f"{f.view} edge: {f.name}")
+        size = max((f.size_mm or [10, 10])[:2] + [8.0])
+        for _ in range(int(1.2 * fps)):
+            st.look_at(origin, -np.asarray(direction, float), size * 6, tilt=0.12)
+            writer.append_data(st.snap())
+    title("assembled - every part collision-checked seated and along its insertion path")
+    c_open = (olo + ohi) / 2
+    n = int(orbit_s * fps)
+    for k in range(n):
+        st._eye(c_open, float(np.linalg.norm(ohi - olo)) / 2 / math.tan(math.radians(15)) * 0.82,
+                360.0 * k / n, 24.0)
+        writer.append_data(st.snap())
 
 
 # ----------------------------------------------------------------------------- systems of modules

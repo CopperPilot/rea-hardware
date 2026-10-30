@@ -102,11 +102,13 @@ def cmd_build(a) -> int:
     images = [Path(p) for p in a.images]
     prompt = Path(a.prompt_file).read_text() if a.prompt_file else (a.prompt or "")
     denylist: list[str] = []
+    video_style = "classic"
     if a.example:
         ex_images, ex_prompt, meta = load_example(a.example)
         images = images or ex_images
         prompt = prompt or ex_prompt
         denylist = meta.get("brand_denylist", [])
+        video_style = meta.get("video_style", "classic")
     if not images:
         print("need --images or --example", file=sys.stderr)
         return 2
@@ -114,7 +116,7 @@ def cmd_build(a) -> int:
                       mech_agent=a.mech_agent, judge_agent=a.judge_agent, fab=a.fab, effort=a.effort,
                       parallel=not a.sequential, judge=not a.no_judge, video=not a.no_video, echo=a.echo,
                       stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds, resume=a.resume, review=not a.no_review,
-                      brand_denylist=denylist)
+                      brand_denylist=denylist, video_style=video_style)
     try:
         # Agents sometimes `pkill -f <package>` to clear their own stuck commands; don't be a match.
         import setproctitle
@@ -148,7 +150,7 @@ def cmd_render(a) -> int:
 def cmd_video(a) -> int:
     from . import render
 
-    print(render.build_video(Path(a.workspace).resolve(), fps=a.fps))
+    print(render.build_video(Path(a.workspace).resolve(), fps=a.fps, style=a.style))
     return 0
 
 
@@ -398,6 +400,9 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("video", help="3D build video from the spec's assembly order")
     s.add_argument("workspace", nargs="?", default=".")
     s.add_argument("--fps", type=int, default=30)
+    s.add_argument("--style", choices=["classic", "line"], default=None,
+                   help="classic, or line: on a table, turned over for parts fitted from below, steady camera "
+                        "(default: the workspace's rea/video.yaml)")
     s.set_defaults(fn=cmd_video)
 
     s = sub.add_parser("kicad-project", help="(re)generate the KiCad project skeleton from rea/spec.yaml")

@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v88"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v89"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -58,6 +58,7 @@ class BuildConfig:
     stop_after: str | None = None  # scope | parallel | integration | package
     label: str = ""
     brand_denylist: list[str] = field(default_factory=list)
+    video_style: str = "classic"  # classic | line (examples/<name>/example.yaml: video_style)
     resume: bool = False
     review: bool = True  # CopperPilot validate design review per board after its gates pass
     review_rounds: int = 2
@@ -848,6 +849,8 @@ class Pipeline:
             init_workspace(self.ws, cfg.images, cfg.prompt, fab=cfg.fab, force=True)
         if cfg.brand_denylist:
             (self.ws / "rea" / "brand_denylist.txt").write_text("\n".join(cfg.brand_denylist) + "\n")
+        if cfg.video_style != "classic":
+            (self.ws / "rea" / "video.yaml").write_text(f"style: {cfg.video_style}\n")
         if not cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
             cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
         self.rec = Recorder(self.run_dir, cfg)
