@@ -2816,3 +2816,28 @@ the gap between the base's rear wall and the lid.
 - first pulling the hinge waypoints within 3 mm of the axis if they sit further out.
 
 Laptop i12 gets the axis through [80, 8.5, 8.6] along -x, spanning about 21-211 mm in x.
+
+### Laptop i12 result (v71 → v96)
+
+**Outcome.** Not passing: `review.design` fails with 4 P0s across two boards. Every other gate passes or warns (42
+pass, 3 warn). The judge gave PASS, 7/10 (form 8). About 49 h of pipeline time over 10 launches (Oct 29-31).
+
+**Stale reviews.** The 4 P0s come from reviews written on Oct 30. The boards changed after that, and the last two
+passes ran with `--no-review`. Two of the four look addressed in the schematic: the CH224A is now on usb_left, and the
+amplifier has an AC-coupled input network. Two are still in the design: the Q_BAT1/Q_BAT2 VBAT-VSYS bypass and the
+TLV1701 reverse-current comparator. Lesson: a resume that edits a board must re-run that board's review, or the final
+gate reports old findings. Candidate fix: `_board_review_p0` treats a review older than the board's schematic as
+stale and forces a re-review on resume.
+
+**What worked.**
+- **Connectors:** the v91 family table and `MATING` zones caught the backwards 2-pin connectors, and v93's
+  `turn-connector` fixed seven of them in one call (DRC 0).
+- **Hinge:** the v96 hinge-cover hint got the cables hidden in one integration turn (a barrel of r 2.35 mm).
+- **CM5:** the real module passed the reference-mesh check.
+- **Hosted outage:** v94's back-off rode through it.
+
+**Judge notes still open.**
+- Four small clearance cutouts in the bottom shell expose SMD parts.
+- There is a through-hole in the lid for the Hall magnet.
+- The webcam sits above the panel's top edge, inside the lid.
+- Charging tops out at 36-39 W against the 45-65 W asked for, because the 1S BQ25895 has a 13.5 V input ceiling.
