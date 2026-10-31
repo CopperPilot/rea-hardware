@@ -1511,7 +1511,7 @@ def test_every_agent_turn_in_the_pipeline_is_capped():
     tree = ast.parse(inspect.getsource(pipeline))
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
              and n.func.attr == "prompt"]
-    assert len(calls) >= 10
+    assert len(calls) >= 8
     uncapped = [n.lineno for n in calls if not any(k.arg == "timeout_s" for k in n.keywords)]
     assert not uncapped, f"agent turns without timeout_s at pipeline.py lines {uncapped}"
 

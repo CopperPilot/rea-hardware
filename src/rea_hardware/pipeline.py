@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v94"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v95"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -582,7 +582,7 @@ class Pipeline:
             while rep["verdict"] != "PASS" and rounds < self.cfg.integrate_rounds:
                 rounds += 1
                 sess = await self._mech_session("integration")
-                r = await sess.prompt(_render("integrate", **self.kw(report=_short_report(rep))), timeout_s=FIX_TURN_S)
+                r = await self._mech_prompt(sess, _render("integrate", **self.kw(report=_short_report(rep))))
                 self.rec.agent_result(stage, r)
                 rep = await self.gates(None, only)
                 self.rec.gate_round(stage, rep)
@@ -611,7 +611,7 @@ class Pipeline:
                 self.rec.gate_round(stage, rep)
                 if rep["verdict"] != "PASS":  # the case may need to follow the board's change
                     msess = await self._mech_session("integration")
-                    r = await msess.prompt(_render("integrate", **self.kw(report=_short_report(rep))), timeout_s=FIX_TURN_S)
+                    r = await self._mech_prompt(msess, _render("integrate", **self.kw(report=_short_report(rep))))
                     self.rec.agent_result(stage, r)
                     rep = await self.gates(None, only)
                     self.rec.gate_round(stage, rep)
@@ -669,12 +669,25 @@ class Pipeline:
     async def _mech_session(self, name: str):
         """The mechanical agent's session, replaced (and re-briefed) when its conversation is full."""
         sess = self.sessions.get("mechanical")
-        if sess is None or getattr(sess, "exhausted", False):
+        if sess is None or getattr(sess, "exhausted", False) or getattr(sess, "failed", False):
             sess = await self.session(self.cfg.mech_agent or self.cfg.agent, name)
-            await sess.prompt("You are taking over the enclosure work on this product; the files on disk hold the "
-                              "work so far. Your brief:\n\n" + _render("mechanical", **self.kw()), timeout_s=FIX_TURN_S)
+            # The brief rides on the session's first real prompt (_mech_prompt). As its own turn it ran the full 45
+            # minutes on laptop i12's resume, its result unused, and the integration prompt that followed hit "A turn
+            # is already running".
+            sess._brief = ("You are taking over the enclosure work on this product; the files on disk hold the work "
+                           "so far. Your brief:\n\n" + _render("mechanical", **self.kw()) + "\n\n---\n\n")
             self.sessions["mechanical"] = sess
         return sess
+
+    async def _mech_prompt(self, sess, text: str):
+        """Prompt the enclosure session (with its takeover brief the first time); a failed turn retires the session,
+        because the hosted turn may still be running."""
+        brief = getattr(sess, "_brief", "")
+        sess._brief = ""
+        r = await sess.prompt(brief + text, timeout_s=FIX_TURN_S)
+        if r.error:
+            sess.failed = True
+        return r
 
     async def _ensure_reviews(self, stage: str) -> None:
         """The pipeline, not an agent, owns the design review: before the final gates, every board whose review
@@ -786,8 +799,8 @@ class Pipeline:
         rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.mating", "integration.band", "integration.retention", "integration.battery_fill", "integration.rf", "spec.locked", "spec.valid"])
         self.rec.gate_round(stage, rep)
         if rep["verdict"] == "FAIL" and self.sessions.get("mechanical"):
-            r = await (await self._mech_session("mechanical-int")).prompt(
-                _render("integrate", **self.kw(report=_short_report(rep))), timeout_s=FIX_TURN_S)
+            r = await self._mech_prompt(await self._mech_session("mechanical-int"),
+                                        _render("integrate", **self.kw(report=_short_report(rep))))
             self.rec.agent_result(stage, r)
         from . import fab
 

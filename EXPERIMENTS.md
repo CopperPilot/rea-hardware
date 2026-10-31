@@ -2789,3 +2789,15 @@ things on our side made it expensive:
 (`acp/client.py`). The turn is re-sent after 30, 60, 120, 240 and 480 s, inside its single v85 deadline. A test covers
 two generic failures followed by success, ending in one completed turn. The service-side cause, and the missing
 detail in the error text, were reported to the copper-pilot thread.
+
+### v95: the enclosure takeover brief is not a turn of its own
+
+**What happened.** Laptop i12's v94 resume skipped mechanical, so integration had no enclosure session.
+`_mech_session` made one and sent the "you are taking over the enclosure work" brief as a separate turn. That turn ran
+the full 45 minutes and its result was never used. The integration prompt that followed went to the same session and
+was refused at once: "A turn is already running" (the hosted turn was still going). Cost: 45 minutes and one of the
+three integration rounds.
+
+**v95 fix.** The brief is prefixed to the session's first real prompt (`_mech_prompt`). A turn that errors or times
+out marks the session failed, so the next round gets a fresh session. All three integration prompt sites go through
+`_mech_prompt`.
