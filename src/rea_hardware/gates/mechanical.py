@@ -361,8 +361,36 @@ def _visible_cable_points(parts, spec, conns) -> list[tuple[str, str, int, int, 
             seen = (~mesh.ray.intersects_any(o, np.tile(_SIGHT_DIRS, (len(q), 1)))).reshape(len(q), k).any(axis=1)
             if seen.any():
                 out.append((c.id, "lid open" if frac else "closed", int(seen.sum()), len(q),
-                            np.round(q[seen][0], 1).tolist()))
+                            np.round(q[seen][0], 1).tolist(), q[seen]))
     return out
+
+
+def _hinge_cover_hint(spec, visible: list) -> str | None:
+    """When the visible stretches sit at a hinge, say exactly what covers them: a tube on the hinge axis spanning the
+    crossings (laptop i12: three lid cables crossed the open gap ~2 mm from the axis; the integration agent spent a
+    45-minute turn without changing anything on a generic 'route it inside' hint)."""
+    for art in spec.articulations:
+        o, ax = np.asarray(art.pivot_mm, float), np.asarray(art.axis, float)
+        ax = ax / (np.linalg.norm(ax) or 1)
+        pts = np.vstack([v[5] for v in visible if v[1] == "closed"] or [np.zeros((0, 3))])
+        if not len(pts):
+            continue
+        rel = pts - o
+        along = rel @ ax
+        radial = np.linalg.norm(rel - np.outer(along, ax), axis=1)
+        near = radial < 12.0
+        if near.sum() < max(3, 0.5 * len(pts)):
+            continue
+        a0, a1 = float(along[near].min()) - 3, float(along[near].max()) + 3
+        r = float(radial[near].max())
+        slim = (f"first pull the hinge waypoints to within 3 mm of the axis (now up to {r:.1f} mm), so a slim barrel "
+                "covers them, then ") if r > 4.0 else ""
+        return (f"the visible stretches cross the {art.id} hinge: {slim}add a hinge cover (a tube on the hinge axis "
+                f"through {np.round(o, 1).tolist()} along {np.round(ax, 2).tolist()}, from {a0:.0f} to {a1:.0f} mm "
+                f"along the axis, inner radius about {min(r, 3.0) + 1.0:.1f} mm, wall 0.8 mm or more), an enclosure "
+                "part on the lid or the base that the cables pass through (a laptop's clutch cover), and close the "
+                "base's rear opening around it; the cable enters the base right behind the cover")
+    return None
 
 
 @gate("integration.cables", "integration", "Every cable joins two real connectors and fits its route in every pose")
@@ -478,12 +506,14 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
     # Line of sight: a cable you can see from outside in any pose is not hidden, however deep it sits in a hull.
     # Laptop i12 passed the depth rule while its display FFC, backlight harness and webcam flex crossed the open
     # hinge gap (exempt from the depth rule) and the webcam flex ran along the lid's hinge edge outside the shell.
-    for cid, pose, n, total, where in _visible_cable_points(parts, spec, conns):
+    visible = _visible_cable_points(parts, spec, conns)
+    cover = _hinge_cover_hint(spec, visible)
+    for cid, pose, n, total, where, _pts in visible:
         res.error(f"cable {cid}: {n} of {total} points can be seen from outside the product ({pose}; e.g. at {where}): "
                   "it runs through a gap or along an outer edge", cid,
-                  "route it inside the casing; through a hinge, run it inside the hinge barrel or a covered channel "
-                  "(a thinner cable such as a micro-coax harness fits where a 0.5 mm FFC does not), and give the "
-                  "route waypoints that stay behind the shell, bezel or hinge cover")
+                  cover or ("route it inside the casing; through a hinge, run it inside the hinge barrel or a covered "
+                            "channel (a thinner cable such as a micro-coax harness fits where a 0.5 mm FFC does not), "
+                            "and give the route waypoints that stay behind the shell, bezel or hinge cover"))
     # Everything that needs a cable has one.
     for pp in spec.purchased:
         for k in pp.connectors:

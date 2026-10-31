@@ -2801,3 +2801,18 @@ three integration rounds.
 **v95 fix.** The brief is prefixed to the session's first real prompt (`_mech_prompt`). A turn that errors or times
 out marks the session failed, so the next round gets a fresh session. All three integration prompt sites go through
 `_mech_prompt`.
+
+### v96: the visible-cable error says what covers it
+
+**What happened.** On laptop i12, the first v95 integration turn (45 min, 103 tool calls) left all three lid cables
+exactly as they were: same waypoints, same 6 errors. The v88 hint said "route it inside the casing / a hinge barrel"
+but gave no geometry. The cables already cross the hinge about 2 mm from its axis. They show because nothing covers
+the gap between the base's rear wall and the lid.
+
+**v96 fix.** When most visible points lie within 12 mm of an articulation axis, `integration.cables` names the cover:
+- a tube on the hinge axis, spanning the crossings plus 3 mm, with inner radius about 4 mm and a wall of at least
+  0.8 mm;
+- closing the base's rear opening around it;
+- first pulling the hinge waypoints within 3 mm of the axis if they sit further out.
+
+Laptop i12 gets the axis through [80, 8.5, 8.6] along -x, spanning about 21-211 mm in x.

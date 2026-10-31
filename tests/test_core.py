@@ -1713,3 +1713,16 @@ def test_generic_hosted_failure_is_retried_as_an_outage():
     finally:
         cl.TRANSIENT_BACKOFF_S = old
     assert r.error is None and r.stop_reason == "end_turn" and len(calls) == 3
+
+
+def test_visible_cable_at_a_hinge_gets_a_cover_hint():
+    """Laptop i12: three lid cables crossed the open hinge gap; a generic hint left the agent changing nothing."""
+    from rea_hardware.gates import mechanical as mg
+
+    spec = SimpleNamespace(articulations=[SimpleNamespace(id="lid", pivot_mm=[80, 8.5, 8.6], axis=[-1, 0, 0])])
+    pts = np.array([[x, 8.5, 6.6] for x in (24.0, 42.0, 136.0)] * 2)
+    hint = mg._hinge_cover_hint(spec, [("c", "closed", 6, 10, [24, 8.5, 6.6], pts)])
+    assert hint and "hinge cover" in hint and "inner radius about 3.0 mm" in hint and "first pull" not in hint
+    far = pts + np.array([0, -7.0, 0])
+    hint = mg._hinge_cover_hint(spec, [("c", "closed", 6, 10, [24, 1.5, 6.6], far)])
+    assert hint and "first pull the hinge waypoints" in hint
