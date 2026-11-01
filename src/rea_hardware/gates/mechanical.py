@@ -1044,5 +1044,5 @@ def battery_fill_gate(ctx: Context, res: GateResult) -> None:
         w, h = r["largest_free_mm"]
         res.error(f"the battery fills {100 * r['fill']:.0f}% of the free space at its height ({r['battery_mm2']} of "
                   f"{r['battery_mm2'] + r['free_mm2']} mm2); the largest empty area is {w} x {h} mm", "battery",
-                  "use bigger or more Li-ion/Li-Po cells (in parallel, same chemistry, with a protection board) to "
+                  "use bigger or more identical Li-ion/Li-Po cells, joined into one pack with one protection board, to "
                   f"fill the free floor: at least {100 * BATTERY_MIN_FILL:.0f}%, as in the reference")

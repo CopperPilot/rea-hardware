@@ -2841,3 +2841,22 @@ stale and forces a re-review on resume.
 - There is a through-hole in the lid for the Hall magnet.
 - The webcam sits above the panel's top edge, inside the lid.
 - Charging tops out at 36-39 W against the 45-65 W asked for, because the 1S BQ25895 has a 13.5 V input ceiling.
+
+### v97: stale reviews are not findings; owner feedback on a resumed build
+
+**What happened.** Laptop i12 finished with `review.design` listing 4 P0s. All three boards had changed since their
+reviews (the last resumes ran with `--no-review`), and two of the four were already fixed. The gate matched findings
+to boards by file name only. Separately, the owner moved the laptop from a 1S to a 2S battery; there was no way to give a
+resumed build a change of requirements, short of a new 49-hour build.
+
+**v97 fix.**
+- `review.design` compares each review's `design_digest` with the board as it is now. A review of an older design is an
+  ERROR ("the design changed since its review: not reviewed"), and its findings are not listed as if they were current.
+- On resume, a board whose review is stale is re-reviewed even when its gates pass and the old review had no P0.
+- `rea-hw build --resume --owner-feedback <file.md>`: the feedback goes through the judge's revision path first. A
+  scope turn amends and re-locks the spec, then every board's agent and the enclosure agent bring the design in line.
+  Old review P0s stay out of that round (they describe the design being replaced). The applied text is kept in
+  `rea/owner_feedback.applied.md`, so resuming again does not redo it.
+- Laptop owner feedback on i12 (`examples/thin-laptop/feedback/i12.md`): one 2S2P pack; a buck-boost charger that
+  takes 20 V PD for real 45-65 W; no battery bypass FETs; +5 V from a buck; no through-cutouts in the bottom shell;
+  the lid magnet in a blind pocket.

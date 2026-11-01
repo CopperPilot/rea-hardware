@@ -32,7 +32,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v96"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v97"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -62,6 +62,7 @@ class BuildConfig:
     resume: bool = False
     review: bool = True  # CopperPilot validate design review per board after its gates pass
     review_rounds: int = 2
+    owner_feedback: str = ""  # resumed build: owner changes routed like judge items (scope, then boards + enclosure)
 
 
 class Recorder:
@@ -343,13 +344,31 @@ class Pipeline:
             return int(d.get("p0") or 0)
         return sum(1 for x in found if x.get("severity") == "P0" and x.get("grounded", True))
 
+    def _review_stale(self, bid: str) -> bool:
+        """The board changed since its last design review (a review that never ran is not stale, just missing)."""
+        from . import kicad
+        from .review import review_state
+
+        try:
+            spec = load_spec(self.ws)
+            proj = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards]).get(bid)
+        except Exception:  # noqa: BLE001 - no readable spec or project: nothing to compare the review with
+            return False
+        return proj is not None and review_state(self.ws, proj, bid) == "stale"
+
+    def _needs_review(self, bid: str) -> bool:
+        # Laptop i12's last resumes edited the boards with reviews off; the final gate then reported four P0s from
+        # reviews of an older design, two of them already fixed.
+        return bool(self._board_review_p0(bid)) or self._review_stale(bid)
+
     async def _already_done(self, stage: str, stages: list[str]) -> bool:
         if not self.cfg.resume:
             return False
         rep = await self.gates(stages)
         done = rep["verdict"] == "PASS"
         if done and stage == "electrical" and self.cfg.review:
-            open_p0 = {bid: n for bid, _, _ in load_spec(self.ws).boards() if (n := self._board_review_p0(bid))}
+            open_p0 = {bid: self._board_review_p0(bid) for bid, _, _ in load_spec(self.ws).boards()
+                       if self._needs_review(bid)}
             if open_p0:
                 # Laptop i12 resumed on v79 with every gate passing and 3 + 2 review P0s open: v78 skipped the whole
                 # stage, and with it the review-fix rounds the owner asked to keep running.
@@ -378,13 +397,14 @@ class Pipeline:
                 if self.cfg.resume:
                     rep = await self.gates(["electrical", "sourcing"], None, bid)
                     if rep["verdict"] == "PASS":
-                        if not self._board_review_p0(bid):
+                        if not self.cfg.review or not self._needs_review(bid):
                             self.rec.event(f"electrical:{bid}", "resume_skip")
                             return
                         # Gates pass and review P0s are open: go straight to the review-fix rounds (no design turn).
                         sess = await self.session(self.cfg.agent, f"electrical-{bid}-review")
                         self.sessions[f"electrical:{bid}"] = sess
-                        self.rec.event(f"electrical:{bid}", "resume_review", p0=self._board_review_p0(bid))
+                        self.rec.event(f"electrical:{bid}", "resume_review", p0=self._board_review_p0(bid),
+                                       stale=self._review_stale(bid))
                         await self._review_board(f"electrical:{bid}", sess, bid, rep, spec)
                         return
                 sess = await self.session(self.cfg.agent, f"electrical-{bid}")
@@ -718,10 +738,10 @@ class Pipeline:
                 return True
         return False
 
-    async def _revise_from_judge(self, data: dict, k: int, electrical_only: bool = False) -> None:
+    async def _revise_from_judge(self, data: dict, k: int, electrical_only: bool = False, head: str | None = None,
+                                 stage: str = "judge", review_p0: bool = True, all_boards: bool = False) -> None:
         """Route each failing verdict to its owner. Wrong/too-small parts go back to scope (spec amended and
         re-locked), then electrical and mechanical fix in parallel, then integration."""
-        stage = "judge"
         items = [x for x in data.get("requirements", []) if x.get("verdict") in ("not_met", "partial")]
         items += [x for x in data.get("features", []) if x.get("verdict") in ("wrong", "missing", "approximate")]
         by_owner: dict[str, list[str]] = {"mechanical": [], "electrical": [], "scope": []}
@@ -731,7 +751,7 @@ class Pipeline:
         # Datasheet-review P0s still open after the per-board review rounds ride along with the judge's electrical
         # items, so they are fixed in this revision instead of only failing `review.design` at the end.
         per_board: dict[str, list[str]] = {}
-        for f in sorted((self.ws / "build" / "rea").glob("review-*.json")):
+        for f in sorted((self.ws / "build" / "rea").glob("review-*.json")) if review_p0 else []:
             rv = json.loads(f.read_text())
             bid = rv.get("board", f.stem.removeprefix("review-"))
             for x in rv.get("findings", []):
@@ -739,7 +759,7 @@ class Pipeline:
                     per_board.setdefault(bid, []).append(f"- [design review] {x.get('title')}: "
                                                          f"{(x.get('suggested_action') or '')[:300]}")
         diffs = "\n".join(f"- {d}" for d in data.get("top_differences", []))
-        head = (f"An independent reviewer compared renders of the design with the input photos and the user's request "
+        head = head or (f"An independent reviewer compared renders of the design with the input photos and the user's request "
                 f"and scored it {data.get('overall_score')}/10 (form {data.get('form_score')}, requirements "
                 f"{data.get('requirements_score')}). Most important differences:\n{diffs}\n\n")
         self.rec.event(stage, "revise", owners={o: len(v) for o, v in by_owner.items()})
@@ -767,7 +787,8 @@ class Pipeline:
         # open design-review P0s to the board they were found on.
         spec = load_spec(self.ws)
         multi = bool(spec.sub_boards)
-        per_board.setdefault("main", [])[:0] = by_owner["electrical"]
+        for bid in ([b for b, _, _ in spec.boards()] if all_boards else ["main"]):
+            per_board.setdefault(bid, [])[:0] = by_owner["electrical"]
         for bid, lines in per_board.items():
             if not lines:
                 continue
@@ -806,6 +827,25 @@ class Pipeline:
 
         spec = load_spec(self.ws)
         await asyncio.to_thread(fab.build_package, self.ws, spec.fab.profile)
+
+    async def _apply_owner_feedback(self) -> None:
+        """Owner changes on a resumed build: the spec is amended first, then every board and the enclosure."""
+        text = self.cfg.owner_feedback.strip()
+        done = self.ws / "rea" / "owner_feedback.applied.md"
+        if not text or (done.exists() and done.read_text().strip() == text):
+            return  # already applied: a later resume of the same build must not redo it
+        stage = "owner"
+        with self.rec.timed(stage):
+            self.rec.event(stage, "owner_feedback", chars=len(text))
+            data = {"requirements": [{"id": "owner", "verdict": "not_met", "owner": o, "note": "see the owner's list above"}
+                                     for o in ("scope", "electrical", "mechanical")]}
+            head = ("The owner reviewed the last build and asks for these changes. They override earlier decisions; "
+                    "do the parts that concern you and leave the rest:\n\n" + text + "\n\n")
+            # Laptop i12: the owner moved the battery from 1S to 2S. The old review P0s were about the 1S power path,
+            # so they stay out of this round (the boards are re-reviewed afterwards).
+            await self._revise_from_judge(data, -1, head=head, stage=stage, review_p0=False, all_boards=True)
+            done.write_text(text + "\n")
+            _git_commit(self.ws, "rea: owner feedback applied")
 
     async def judge(self) -> None:
         from . import render
@@ -873,6 +913,8 @@ class Pipeline:
         try:
             async with self.stack:
                 await self.scope()
+                if cfg.resume and cfg.owner_feedback and not self.is_system:
+                    await self._apply_owner_feedback()
                 if cfg.stop_after == "scope":
                     return self._finish("stopped_after_scope")
                 if self.is_system:

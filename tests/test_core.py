@@ -1726,3 +1726,83 @@ def test_visible_cable_at_a_hinge_gets_a_cover_hint():
     far = pts + np.array([0, -7.0, 0])
     hint = mg._hinge_cover_hint(spec, [("c", "closed", 6, 10, [24, 1.5, 6.6], far)])
     assert hint and "first pull the hinge waypoints" in hint
+
+
+def test_resume_reviews_a_board_that_changed_since_its_review(tmp_path, monkeypatch):
+    """Laptop i12: resumes edited the boards with reviews off, so the last reviews described an older design."""
+    import asyncio
+
+    from rea_hardware import kicad, pipeline
+
+    (tmp_path / "hw").mkdir()
+    pro, pcb = tmp_path / "hw" / "b.kicad_pro", tmp_path / "hw" / "b.kicad_pcb"
+    pro.write_text("{}")
+    pcb.write_text("(kicad_pcb (edited))")
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 0, "design_digest": "old"}))
+    events = []
+
+    async def gates(*_a, **_k):
+        return {"verdict": "PASS", "results": []}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates = tmp_path, gates
+    p.cfg = SimpleNamespace(resume=True, review=True)
+    p.rec = SimpleNamespace(event=lambda s, k, **kw: events.append((k, kw)), stage=lambda s: {})
+    spec = SimpleNamespace(boards=lambda: [("main", None, None)], product=SimpleNamespace(slug="b"), sub_boards=[])
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: spec)
+    monkeypatch.setattr(kicad, "find_projects", lambda *a: {"main": SimpleNamespace(pro=pro, pcb=pcb)})
+    assert asyncio.run(p._already_done("electrical", ["electrical"])) is False
+    assert events == [("resume_open_review", {"p0": {"main": 0}})]
+
+
+def test_review_gate_does_not_report_an_old_designs_findings(tmp_path, monkeypatch):
+    from rea_hardware.gates import Context, GateResult
+    from rea_hardware.gates.electrical import review_gate
+    from rea_hardware.review import design_digest
+
+    pro, pcb = tmp_path / "b.kicad_pro", tmp_path / "b.kicad_pcb"
+    pro.write_text("{}")
+    pcb.write_text("(kicad_pcb)")
+    proj = SimpleNamespace(pro=pro, pcb=pcb)
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    rec = tmp_path / "build" / "rea" / "review-main.json"
+    p0 = {"severity": "P0", "title": "bypass FETs short VBAT to VSYS"}
+    rec.write_text(json.dumps({"design_digest": "old", "findings": [p0]}))
+    monkeypatch.setattr(Context, "boards", lambda self, apply_filter=True: [("main", proj, None, 4)])
+
+    def run():
+        res = GateResult("review.design", "review", "t")
+        review_gate(Context(tmp_path), res)
+        return res
+
+    res = run()
+    assert res.status == "ERROR" and "changed since its review (1 P0" in res.findings[0].message
+    rec.write_text(json.dumps({"design_digest": design_digest(proj), "findings": [p0]}))
+    res = run()
+    assert res.status != "ERROR" and "bypass FETs" in res.findings[0].message
+
+
+def test_owner_feedback_is_applied_once(tmp_path, monkeypatch):
+    """A resumed build with --owner-feedback amends the spec, then every board and the enclosure; resuming again
+    with the same feedback does not redo it."""
+    import asyncio
+    import contextlib
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "rea").mkdir()
+    calls = []
+
+    async def revise(data, k, **kw):
+        calls.append((sorted(x["owner"] for x in data["requirements"]), kw["all_boards"], kw["review_p0"],
+                      "2S2P" in kw["head"]))
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p._revise_from_judge = tmp_path, revise
+    p.cfg = SimpleNamespace(owner_feedback="- battery: 2S2P\n")
+    p.rec = SimpleNamespace(event=lambda *a, **k: None, timed=lambda s: contextlib.nullcontext())
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a: None)
+    asyncio.run(p._apply_owner_feedback())
+    asyncio.run(p._apply_owner_feedback())
+    assert calls == [(["electrical", "mechanical", "scope"], True, False, True)]

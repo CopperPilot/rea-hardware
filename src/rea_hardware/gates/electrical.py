@@ -676,10 +676,25 @@ def review_gate(ctx: Context, res: GateResult) -> None:
         files = [f for f in files if f.stem == f"review-{ctx.board_filter}"]
     if not files:
         raise Skip("no design review run yet (runs after the electrical gates pass)")
+    from ..review import design_digest
+
+    try:
+        projects = {bid: proj for bid, proj, _, _ in ctx.boards(apply_filter=False)}
+    except Skip:
+        projects = {}
     for f in files:
         d = json.loads(f.read_text())
         bid = d.get("board", f.stem.removeprefix("review-"))
         res.metrics[bid] = {k: d.get(k) for k in ("verdict", "p0", "p1", "p2", "checks")}
+        if d.get("verdict") != "ERROR" and bid in projects and d.get("design_digest") != design_digest(projects[bid]):
+            # Laptop i12: resumes edited two boards with reviews off, and this gate listed four P0s from the older
+            # design (two already fixed). A review of another design says nothing about this one.
+            n = sum(1 for x in d.get("findings", []) if x.get("severity") == "P0" and x.get("grounded", True))
+            res.error(f"[{bid}] the design changed since its review ({n} P0 in the old review): not reviewed", "",
+                      "re-run the review (a build without --no-review does it at the end)")
+            res.status = "ERROR"
+            res.metrics[bid]["stale"] = True
+            continue
         if d.get("verdict") == "ERROR":
             # an unreviewed board is not a reviewed one: ERROR (verdict INCOMPLETE), never a PASS with a warning
             res.error(f"[{bid}] review could not run: {d.get('error', '')[:200]}", "",
