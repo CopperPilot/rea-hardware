@@ -370,6 +370,113 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
     build = workspace / "build" / "rea"
     out_dir = out_dir or workspace / "docs"
     out_dir.mkdir(parents=True, exist_ok=True)
+    dark = video_style(workspace) == "cinema"
+    if dark:
+        # Owner: the stills match the film (dark studio, same lens and light) and the inside view shows the inside.
+        paths = _cinema_stills(workspace, spec, build, out_dir)
+    else:
+        paths = _plain_stills(workspace, spec, build, out_dir)
+    act = actuator_stills(workspace, spec, out_dir, dark=dark)
+    if act:
+        paths.append(act)
+    ports = port_stills(workspace, spec, out_dir, dark=dark)
+    if ports:
+        paths.append(ports)
+    paths += comparisons(workspace, spec, out_dir)
+    return paths
+
+
+STILL_LENS = 24.0  # degrees
+
+
+def _fit_eye(st, lo, hi, az: float, el: float, lens: float, pad: float = 1.08) -> None:
+    """Camera at (az, el) that just fits the box lo..hi in the frame (a sphere fit leaves a flat laptop small)."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    c = (lo + hi) / 2
+    a_, e_ = math.radians(az), math.radians(el)
+    off = math.sin(a_) * math.cos(e_) * st.right + math.sin(e_) * st.up + math.cos(a_) * math.cos(e_) * st.front
+    off /= np.linalg.norm(off)
+    r = np.cross(-off, st.up)
+    r = r / (np.linalg.norm(r) or 1)
+    u = np.cross(r, -off)
+    w, h = st.plotter.window_size
+    tv = math.tan(math.radians(lens / 2))
+    th = tv * w / h
+    d = 0.0
+    for corner in np.array(np.meshgrid(*zip(lo, hi, strict=True))).T.reshape(-1, 3):
+        v = corner - c
+        z = float(v @ off)
+        d = max(d, z + abs(float(v @ r)) / th, z + abs(float(v @ u)) / tv)
+    st._eye(c, d * pad, az, el)
+    st.plotter.camera.view_angle = lens
+
+
+def _visible_bounds(st) -> tuple[np.ndarray, np.ndarray]:
+    b = st.plotter.renderer.ComputeVisiblePropBounds()
+    return np.array(b[0::2], float), np.array(b[1::2], float)
+
+
+def _cinema_stills(workspace: Path, spec: Spec, build: Path, out_dir: Path) -> list[Path]:
+    st = Stage(workspace, spec, build, size=(1500, 1000))
+    paths: list[Path] = []
+    try:
+        table_up = _cinema_frame(st, spec)
+        _cinema_setup(st)
+        lo, hi = _bounds_of(st.parts)
+        st.pose(1.0, refit=False)
+
+        def shot(name, az, el, box=None, pad=1.08):
+            _fit_eye(st, *(box or _visible_bounds(st)), az, el, STILL_LENS, pad)
+            p = out_dir / f"render-{name}.png"
+            st.snap(p)
+            paths.append(p)
+
+        straps = [pid for pid, p in st.parts.items() if p.role == "strap"]
+        views = [("front", 0, 16), ("rear", 180, 16), ("iso", 34, 22)]
+        sides = {f.view for f in spec.fidelity.must_match if f.kind in ("port", "button", "switch")}
+        views += [(v, az, 8) for v, az in (("left", -90), ("right", 90)) if v in sides]
+        for name, az, el in views:
+            for pid in straps:
+                st.place(pid, visible=(name != "rear"))
+            shot(name, az, el)
+        for pid in straps:
+            st.place(pid, visible=True)
+
+        base, lid = _explode_plan(st, spec)
+        if spec.cables and base:
+            # Inside: the open product with the layer everything is fitted into (the top deck with its keyboard)
+            # lifted away, every cable drawn; from below, the bottom cover lifted away.
+            for cid in [c.id for c in spec.cables]:
+                _studio_cable(st, cid, 1.0)
+            for name, hide, el in (("inside", base[0], 55), ("inside-under", base[-1] if len(base) > 1 else [], -50)):
+                for pid in hide:
+                    st.place(pid, visible=False)
+                under = None
+                if el < 0:  # the studio is lit from above: a soft light from below for the underside
+                    under = st.pv.Light(position=tuple(-table_up + 0.3 * st.front), focal_point=(0, 0, 0),
+                                        intensity=0.55, color="#ffffff", light_type="scene light")
+                    under.positional = False
+                    st.plotter.add_light(under)
+                shot(name, 18, el)
+                if under is not None:
+                    st.plotter.renderer.RemoveLight(under)
+                for pid in hide:
+                    st.place(pid, visible=True)
+            for cid in list(st.cable_actors):
+                for a in st.cable_actors.pop(cid):
+                    st.plotter.remove_actor(a)
+            st.cable_shown.clear()
+        # Exploded: the film's hovering layers, lid open
+        base_h, lid_h = _explode_heights(base, lid, lo, hi)
+        _set_stack(st, table_up, base, lid, base_h, lid_h)
+        shot("exploded", 36, 16)
+        _set_stack(st, table_up, base, lid, [0.0] * len(base), [0.0] * len(lid))
+    finally:
+        st.close()
+    return paths
+
+
+def _plain_stills(workspace: Path, spec: Spec, build: Path, out_dir: Path) -> list[Path]:
     st = Stage(workspace, spec, build, size=(1200, 1200))
     paths = []
     straps = [pid for pid, p in st.parts.items() if p.role == "strap"]
@@ -418,13 +525,6 @@ def stills(workspace: Path, out_dir: Path | None = None) -> list[Path]:
     st.snap(p)
     paths.append(p)
     st.close()
-    act = actuator_stills(workspace, spec, out_dir)
-    if act:
-        paths.append(act)
-    ports = port_stills(workspace, spec, out_dir)
-    if ports:
-        paths.append(ports)
-    paths += comparisons(workspace, spec, out_dir)
     return paths
 
 
@@ -498,10 +598,32 @@ def _sample_actuators(views: list, n: int = MAX_ACTUATOR_TILES) -> list:
     return [v for v in views if id(v) in keep]
 
 
-def port_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
+def _sheet(tiles: list, name: str, out_dir: Path, dark: bool) -> Path:
+    from PIL import Image
+
+    cols = min(3, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    canvas = Image.new("RGB", (700 * cols, 700 * rows), "#050506" if dark else "white")
+    for i, t in enumerate(tiles):
+        canvas.paste(t, ((i % cols) * 700, (i // cols) * 700))
+    path = out_dir / f"render-{name}.png"
+    canvas.save(path)
+    return path
+
+
+def _tile_label(img, text: str, dark: bool) -> None:
+    from PIL import ImageDraw
+
+    if dark:
+        ImageDraw.Draw(img).text((16, 14), text, font=_font(CINE_FONT, 18), fill=(200, 200, 206))
+    else:
+        ImageDraw.Draw(img).text((10, 10), text, fill="black")
+
+
+def port_stills(workspace: Path, spec: Spec, out_dir: Path, dark: bool = False) -> Path | None:
     """One view per port, looking in through its case opening (the case drawn half see-through): a connector that
     faces the wrong way shows its back shell instead of its mouth (laptop i7, desktop i13 mouse)."""
-    from PIL import Image, ImageDraw
+    from PIL import Image
 
     from . import mech
 
@@ -512,6 +634,9 @@ def port_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
     st = Stage(workspace, spec, workspace / "build" / "rea", size=(700, 700))
     tiles = []
     try:
+        if dark:
+            _cinema_frame(st, spec)
+            _cinema_setup(st)
         st.xray(True, 0.25)
         for f in feats:
             origin, inward = mech.feature_ray(spec, f, 0.0)
@@ -520,30 +645,26 @@ def port_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
             st.plotter.camera_position = [tuple(o - d * 45), tuple(o + d * 6), tuple(up)]
             st.plotter.camera.view_angle = 30
             img = Image.fromarray(st.snap())
-            ImageDraw.Draw(img).text((10, 10), f"{f.id}: looking in through the opening", fill="black")
+            _tile_label(img, f"{f.id}: looking in through the opening", dark)
             tiles.append(img)
         st.xray(False)
     finally:
         st.close()
-    cols = min(3, len(tiles))
-    rows = (len(tiles) + cols - 1) // cols
-    canvas = Image.new("RGB", (700 * cols, 700 * rows), "white")
-    for i, t in enumerate(tiles):
-        canvas.paste(t, ((i % cols) * 700, (i // cols) * 700))
-    path = out_dir / "render-ports.png"
-    canvas.save(path)
-    return path
+    return _sheet(tiles, "ports", out_dir, dark)
 
 
-def actuator_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
+def actuator_stills(workspace: Path, spec: Spec, out_dir: Path, dark: bool = False) -> Path | None:
     """One cutaway close-up per actuator (shells hidden): the case part and the switch/encoder it works."""
-    from PIL import Image, ImageDraw
+    from PIL import Image
 
     if not spec.actuators:
         return None
     st = Stage(workspace, spec, workspace / "build" / "rea", size=(700, 700))
     tiles = []
     try:
+        if dark:
+            _cinema_frame(st, spec)
+            _cinema_setup(st)
         views = _sample_actuators(_actuator_views(st, workspace, spec))
         for a, body, tgt, inward in views:
             for pid, p in st.parts.items():
@@ -554,20 +675,13 @@ def actuator_stills(workspace: Path, spec: Spec, out_dir: Path) -> Path | None:
             st.xray(True, 0.5, keep=tuple(pid for pid in st.parts if pid != a.case_part))
             img = Image.fromarray(st.snap())
             st.xray(False, keep=tuple(pid for pid in st.parts if pid != a.case_part))
-            ImageDraw.Draw(img).text((10, 10), f"{a.id}: {a.kind} -> {a.target.ref or a.target.part}", fill="black")
+            _tile_label(img, f"{a.id}: {a.kind} -> {a.target.ref or a.target.part}", dark)
             tiles.append(img)
     finally:
         st.close()
     if not tiles:
         return None
-    cols = min(3, len(tiles))
-    rows = (len(tiles) + cols - 1) // cols
-    canvas = Image.new("RGB", (700 * cols, 700 * rows), "white")
-    for i, t in enumerate(tiles):
-        canvas.paste(t, ((i % cols) * 700, (i // cols) * 700))
-    path = out_dir / "render-actuators.png"
-    canvas.save(path)
-    return path
+    return _sheet(tiles, "actuators", out_dir, dark)
 
 
 def comparisons(workspace: Path, spec: Spec, out_dir: Path) -> list[Path]:
@@ -1151,13 +1265,62 @@ def _explode_plan(st, spec) -> tuple[list[list[str]], list[list[str]]]:
     return base, lid
 
 
+def _cinema_frame(st, spec) -> np.ndarray:
+    """The studio frame: the product sits on its table (spec.view.front is the table normal), the viewer on the
+    user's side. Returns the table normal."""
+    table_up = _unit(spec.view.front)
+    st.up, st.front = table_up, -_unit(spec.view.up)
+    st.right = np.cross(st.up, st.front)
+    return table_up
+
+
+def _explode_heights(base: list, lid: list, lo, hi) -> tuple[list[float], list[float]]:
+    """How far each layer hovers: the base opens upward from its bottom cover, the lid fans back from its bezel."""
+    gap = float(np.max(np.asarray(hi) - np.asarray(lo))) * 0.11
+    base_h = [(len(base) - 1 - i) * gap for i in range(len(base))]  # deck highest, bottom cover stays
+    if len(base_h) > 2:
+        base_h[0] += 1.6 * gap  # the deck rises clear so the boards beneath it can be seen
+    return base_h, [i * gap * 0.8 for i in range(len(lid))]
+
+
+def _set_stack(st, table_up, base, lid, bo, lo_) -> None:
+    for layer, h in zip(base, bo, strict=True):
+        for pid in layer:
+            st.place(pid, tuple(table_up * h), True)
+    for layer, h in zip(lid, lo_, strict=True):
+        for pid in layer:
+            st.place(pid, tuple(table_up * h), True)  # lid frame: +up is the lid's back, open or closed
+
+
+def _studio_cable(st, cid: str, fraction: float, drawn: float = 1.0) -> None:
+    """A cable drawn under the studio lights (added after the setup, so its material is set here)."""
+    st.cable(cid, fraction, drawn)
+    for a in st.cable_actors.get(cid, []):
+        pr = a.GetProperty()
+        pr.SetSpecular(0.45)
+        pr.SetSpecularPower(40)
+        pr.SetAmbient(0.06)
+
+
+def _cable_layers(spec, base: list, lid: list) -> dict[str, tuple[int, int]]:
+    """cable id -> (base layer index or -1, lid layer index or -1) of the parts at its two ends; a cable can be
+    shown once every layer it touches has settled."""
+    where = {pid: ("b", i) for i, layer in enumerate(base) for pid in layer}
+    where.update({pid: ("l", i) for i, layer in enumerate(lid) for pid in layer})
+    out = {}
+    for c in spec.cables:
+        if c.kind == "direct":
+            continue
+        b = [where[e.part][1] for e in (c.a, c.b) if where.get(e.part, ("", 0))[0] == "b"]
+        l_ = [where[e.part][1] for e in (c.a, c.b) if where.get(e.part, ("", 0))[0] == "l"]
+        out[c.id] = (min(b) if b else -1, max(l_) if l_ else -1)
+    return out
+
+
 def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size) -> None:
     """Hero, explode, glide, board interlude, reassemble, hero (owner feedback on laptop i12's line film)."""
     film = _Film(writer, size)
-    table_up = _unit(spec.view.front)
-    user = -_unit(spec.view.up)
-    st.up, st.front = table_up, user
-    st.right = np.cross(st.up, st.front)
+    table_up = _cinema_frame(st, spec)
     _cinema_setup(st)
     lens = 20.0  # degrees: a longer lens, less wide-angle distortion
 
@@ -1195,12 +1358,7 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
     # backwards from its bezel. Every part moves along its own assembly axis and the layers keep their order, so
     # nothing passes through anything.
     base, lid = _explode_plan(st, spec)
-    width = float(np.max(hi - lo))
-    gap = width * 0.11
-    base_h = [(len(base) - 1 - i) * gap for i in range(len(base))]  # deck highest, bottom cover stays
-    if len(base_h) > 2:
-        base_h[0] += 1.6 * gap  # the deck rises clear so the boards beneath it can be seen
-    lid_h = [i * gap * 0.8 for i in range(len(lid))]                # bezel stays, the back shell goes furthest
+    base_h, lid_h = _explode_heights(base, lid, lo, hi)
     st.pose(1.0, refit=False)
     xlo, xhi = olo.copy(), ohi.copy()
     xhi = xhi + table_up * (base_h[0] if base_h else 0.0)
@@ -1208,12 +1366,7 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
     xc = (lo + hi + table_up * (base_h[0] if base_h else 0.0)) / 2  # aim at the base stack, not the open lid
 
     def set_stack(bo, lo_):
-        for layer, h in zip(base, bo, strict=True):
-            for pid in layer:
-                st.place(pid, tuple(table_up * h), True)
-        for layer, h in zip(lid, lo_, strict=True):
-            for pid in layer:
-                st.place(pid, tuple(table_up * h), True)  # lid frame: +up is the lid's back, open or closed
+        _set_stack(st, table_up, base, lid, bo, lo_)
 
     def explode(t):
         e = _smooth(t)
@@ -1303,13 +1456,63 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
             prev = h
         return res
 
-    def reassemble(t):
+    # Cables go in as the parts at their ends settle: each draws on along its real route once every layer it
+    # touches is home (owner: show how each ribbon and battery lead connects). Shells hide them in the end, as in
+    # the real product.
+    # Then the cables get a beat of their own (owner: show how each ribbon and battery lead connects): everything
+    # under the deck settles, the deck lifts away and fades, each cable draws on along its real route over the open
+    # base, and the deck comes back down over them. Shells hide them in the end, as in the real product.
+    cable_ids = list(_cable_layers(spec, base, lid))
+    deck = base[0] if len(base) > 1 else []
+    rest_h = base_h[1:] if deck else base_h
+
+    def deck_at(h, opacity):
+        for pid in deck:
+            for a in st.actors.get(pid, []):
+                a.SetPosition(*(table_up * h))
+                pr = a.GetProperty()
+                a._rea_film_op = getattr(a, "_rea_film_op", pr.GetOpacity())
+                pr.SetOpacity(a._rea_film_op * opacity)
+                a.SetVisibility(opacity > 0.02)
+
+    cv_c = (lo + hi) / 2
+    cv_d = fit(lo, hi) * 0.78
+
+    def settle(t):
         film.fade = min(1.0, t * 8)
-        set_stack(collapse(base_h, t), collapse(lid_h, t))
+        bh = collapse(rest_h, t)
+        set_stack(([base_h[0]] if deck else []) + bh, collapse(lid_h, t))
+        lift = _smooth((t - 0.45) / 0.55)
+        if deck:
+            deck_at(base_h[0] * (1 + 1.2 * lift), 1 - lift)
         e = _smooth(t)
-        eye(xc + (c_open - xc) * e, xd + (d_open * 1.02 - xd) * e, -38 + 70 * e, 12 + 6 * e)
-    shoot(int(7.0 * fps), reassemble)
+        eye(xc + (cv_c - xc) * e, xd + (cv_d - xd) * e, -38 + 50 * e, 12 + 40 * e)
+    shoot(int(5.0 * fps), settle)
+
+    film.caption = ("Every connection", f"{len(cable_ids)} cables, routed inside the case" if cable_ids else "")
+
+    def wire(t):
+        film.cap_alpha = _smooth(t / 0.15) * (1 - _smooth((t - 0.85) / 0.15))
+        for k, cid in enumerate(cable_ids):
+            start = 0.05 + 0.6 * k / max(len(cable_ids), 1)
+            if t >= start:
+                _studio_cable(st, cid, 1.0, 0.05 + 0.95 * _smooth((t - start) / 0.3))
+        eye(cv_c, cv_d * (1 - 0.06 * _smooth(t)), 12 + 8 * _smooth(t), 52)
+    if cable_ids:
+        shoot(int(max(4.0, 0.5 * len(cable_ids)) * fps), wire)
+        for cid in cable_ids:
+            _studio_cable(st, cid, 1.0)
+    film.caption = None
+
+    def close_up(t):
+        e = _smooth(t)
+        if deck:
+            deck_at(base_h[0] * 2.2 * (1 - e), min(1.0, e * 2.5))
+        eye(cv_c + (c_open - cv_c) * e, cv_d + (d_open * 1.02 - cv_d) * e, 20 + 12 * e, 52 - 34 * e)
+    shoot(int(4.5 * fps), close_up)
     set_stack([0.0] * len(base), [0.0] * len(lid))
+    if deck:
+        deck_at(0.0, 1.0)
 
     # 7. open, and a slow orbit to the end card
     film.caption = (spec.product.name, "Designed by rea-hardware. Built at JLCPCB.")

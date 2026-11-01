@@ -2860,3 +2860,22 @@ resumed build a change of requirements, short of a new 49-hour build.
 - Laptop owner feedback on i12 (`examples/thin-laptop/feedback/i12.md`): one 2S2P pack; a buck-boost charger that
   takes 20 V PD for real 45-65 W; no battery bypass FETs; +5 V from a buck; no through-cutouts in the bottom shell;
   the lid magnet in a blind pocket.
+
+### v98: dark-studio stills and cables in the build film (owner choices for the laptop)
+
+**Asked.** The stills should match the cinema film, and the inside view should show the inside. Laptop i12's
+`render-inside` looked at the back of the lid, because the plain stills use `spec.view.up` (the screen's up) as the
+world's up. The film should also show the cables going in, which the shells hide in the finished product.
+
+**v98.**
+- **Stills.** With `video_style: cinema`, `render.stills` uses the film's frame (the table normal is
+  `spec.view.front`), lights, materials and a 24° lens. Each shot is fitted to the visible geometry through the
+  camera frustum; a bounding-sphere fit left the flat laptop small.
+  - `inside`: the open product with the deck layer lifted away (the first explode layer: the deck with its keyboard,
+    trackpad and hinges) and every cable drawn.
+  - `inside-under`: the bottom cover lifted away, with a fill light from below.
+  - `exploded`: the film's hovering layers.
+  - The port and actuator sheets use the same studio, with light captions.
+- **Film.** Reassembly now has a cable beat. Everything under the deck settles, then the deck lifts and fades. The
+  camera moves over the open base, and each cable draws on along its real route ("Every connection, N cables, routed
+  inside the case"). Then the deck comes back down. The film is now about 50 s.

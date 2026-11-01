@@ -1806,3 +1806,19 @@ def test_owner_feedback_is_applied_once(tmp_path, monkeypatch):
     asyncio.run(p._apply_owner_feedback())
     asyncio.run(p._apply_owner_feedback())
     assert calls == [(["electrical", "mechanical", "scope"], True, False, True)]
+
+
+def test_film_cable_waits_for_the_layers_at_both_ends():
+    """Owner: cables go in during reassembly. A battery lead waits for its cell's layer and the board's; a display
+    ribbon also waits for the lid layer it plugs into."""
+    from rea_hardware.render import _cable_layers
+
+    end = lambda p: SimpleNamespace(part=p)  # noqa: E731
+    spec = SimpleNamespace(cables=[
+        SimpleNamespace(id="bat", kind="harness", a=end("battery_cell_1"), b=end("pcba")),
+        SimpleNamespace(id="dsi", kind="ffc", a=end("pcba"), b=end("display_panel")),
+        SimpleNamespace(id="b2b", kind="direct", a=end("pcba"), b=end("cm5_module")),
+    ])
+    base = [["top_deck", "keyboard_module"], ["pcba", "cm5_module"], ["battery_cell_1"], ["bottom_shell"]]
+    lid = [["display_bezel"], ["display_panel"], ["lid_shell"]]
+    assert _cable_layers(spec, base, lid) == {"bat": (1, -1), "dsi": (1, 1)}
