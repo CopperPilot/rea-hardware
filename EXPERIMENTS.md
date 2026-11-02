@@ -2879,3 +2879,28 @@ world's up. The film should also show the cables going in, which the shells hide
 - **Film.** Reassembly now has a cable beat. Everything under the deck settles, then the deck lifts and fades. The
   camera moves over the open base, and each cable draws on along its real route ("Every connection, N cables, routed
   inside the case"). Then the deck comes back down. The film is now about 50 s.
+
+### Laptop i12 result on v97: PASS (2S power path from owner feedback)
+
+**Outcome.** Every gate passes (43 pass, 3 warn), there are 0 review P0s, and the judge gave 8/10 (up from 7). The
+v97 resume took 15.2 h:
+- **Owner feedback, 3.9 h.** The rescope turn (36 min) amended the spec: one 2S2P pack, CH224A at 20 V, BQ25798,
+  a TPS56628 buck, and no bypass FETs. The main board's redesign turn hit the 90-minute cap, and a second turn
+  finished it.
+- **Review-fix rounds, 8.9 h.** On the main board the fresh reviews went from 4 P0 to 1 P0 to 0 P0. Its round-1
+  batch 2 timed out three turns in a row (45 min each). On the left USB board they went 1 → 2 → 1 P0, and its best
+  version was restored. The judge's revision then closed the last P0s, and the final refreshed reviews show 0 P0
+  on all three boards.
+- **Integration** passed with no agent turn: the owner round's enclosure work had already fixed the 6 cable errors.
+
+**What v97 did.** The stale-review check sent all three boards to fresh reviews instead of trusting the 1S
+findings. `--owner-feedback` carried the 2S change through scope, then the boards and the enclosure, without a
+new 49-hour build.
+
+**Open.**
+- 9 P1 findings stay as warnings, because rounds stop when only P1s are left. The owner had asked to keep fixing
+  P1s; that decision is pending.
+- Judge notes: shallow bosses on the bottom shell, and gaps between the hinge barrel and the torque hinges.
+
+The showcase stills and film were re-rendered on v98 (dark studio, cable beat). `rea-hw showcase` now names the
+cinema inside views by what they show.

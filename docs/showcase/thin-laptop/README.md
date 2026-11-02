@@ -30,30 +30,62 @@ Owner feedback on run i11:
 - **CM5 model.** Use the real module model from `rea-hw ref cm5`.
 - **Cables.** The display and camera cables run inside the lid, behind the bezel, never along its outside edge.
 
-> **Status (honest): not passing.** Run i12 fails one gate, `review.design`, with 4 P0s across two boards. Those reviews
-> date from Oct 30, and the boards changed after them; the last pass ran with `--no-review`, so the review was not repeated.
-> Two of the four look addressed in the current schematic but are not re-verified: the CH224A PD sink is now on
-> `usb_left`, and the amplifier inputs now have an AC-coupled input network. Two are still in the design: the
-> Q_BAT1/Q_BAT2 battery bypass between VBAT and VSYS (main board) and the TLV1701 reverse-current comparator (usb_left).
-> All 45 other gates pass or warn. The independent judge gave 7/10 (form 8); its notes are under **Run** below.
-> The charger tops out at about 36-39 W, below the 45-65 W asked for, because the 1S charger cuts off above 13.5 V.
+Owner feedback on run i12:
+- **Battery: 2S, not 1S.** Re-arrange the battery as 2S2P (7.4 V nominal, 6.0-8.4 V) so it still fills the base around
+  and under the trackpad. It stays one bought pack: four identical cells (same part number) joined by the pack maker,
+  with one 2S protection board, balance lead, NTC and one connector, as laptop packs are made. Model its real shape
+  around the trackpad; the board only needs the pack connector and the charger's battery sense.
+- **Charging: real 45-65 W.** Use one buck-boost charger that takes 20 V USB-C PD and charges 2S (BQ25798 class:
+  3.6-24 V input, 1S-4S, 5 A charge, NVDC power path), sized for at least 45 W from a 20 V / 2.25-3.25 A contract.
+  Keep one autonomous PD sink that asks for 20 V (CH224 class); no I2C PD controller unless the design needs it.
+- **No battery bypass.** Remove the Q_BAT1/Q_BAT2 bypass stage. At 2S the system current fits through the charger's
+  own battery FET; check that against the charger datasheet at peak CM5 + display + speaker load.
+- **5 V rail from 2S.** Make +5 V (CM5 at 5 A) with a buck from VSYS (6-8.4 V), not a boost.
+- **Bottom shell.** No through-cutouts that expose parts: use pockets on the inside of the shell for tall components.
+- **Lid.** The lid-sensor magnet sits in a blind pocket; no hole through the lid's outer skin.
 
-## What this run fixed from run i11
+> **Status (honest): passes every gate** on pipeline v97: 43 pass, 3 warn, 0 fail. The design review found no P0
+> on any of the three boards. The independent judge gave 8/10 (form 8, requirements 9).
+> **Open:** 9 P1 review findings stay as warnings (listed below). The pipeline only runs fix rounds while P0s are open.
 
-| i11 problem or owner feedback | i12 |
+## What changed since run i11
+
+| Owner feedback | Run i12 |
 |---|---|
-| Battery left most of the base empty | Four flat Li-Po cells in parallel (1S4P, about 21 Ah) around and under the trackpad, each on its own fused connector |
-| CM5 flashing USB-C buried inside the case | Pogo pads on the bottom of the board with ESD protection, and the boot button behind a bottom service opening |
-| CM5 drawn as a stand-in block | The real module model, checked against the reference mesh by `mech.meshes` |
-| 2-pin cable connectors faced into the board | Every connector is resolved from a family table, its plug zone is a `MATING` keep-out in the KiCad footprint (KiCad DRC catches anything in it), and the mouth must face its cable. Seven main-board connectors were turned in place with `rea-hw turn-connector`; DRC is clean |
-| Display and camera cables visible at the hinge and along the lid edge | Cables run inside the lid and through a hinge barrel (radius 2.35 mm); `integration.cables` sight-line check finds no visible stretch in the open or closed pose |
-| Build video jumped around and parts passed through the keyboard | New cinematic film: hero push-in, explode in assembly order, board interlude, reassemble, end card (dark studio, no tinting) |
+| Fill the base with battery | One bought 2S2P pack: four identical cells (7.4 V, 9 Ah, 66.6 Wh) shaped around the trackpad, with one protection board and one 8-pin connector |
+| Real 45-65 W charging (i12 feedback: 2S, 20 V) | A CH224A asks for 20 V; a BQ25798 2S buck-boost charger and NVDC power path; +5 V from bucks. The 1S battery-bypass FETs are gone |
+| CM5 flashing port not buried inside | Pogo pads on the bottom of the board with ESD protection; the boot button sits behind a bottom service opening |
+| Real CM5 model | The real module, checked against the reference mesh (`mech.meshes`) |
+| 2-pin connectors faced into the board | Each connector resolved from a family table, with a `MATING` keep-out in its KiCad footprint that DRC checks; every mouth faces its cable |
+| Cables visible at the hinge and along the lid | Routed inside the lid and through a hinge barrel; the sight-line check finds no visible stretch, open or closed |
+| No through-cutouts in the bottom shell; lid magnet hole | Internal pockets instead of cutouts (the left USB board is now single-sided); the magnet sits in a blind pocket |
+| Stills and film | Dark studio. The inside view lifts the deck away. The film settles the parts under the deck, lifts the deck, and draws each of the 10 cables on along its real route |
 
-**Time:** about 49 h of pipeline wall clock over 10 launches from Oct 29 to Oct 31 (pipeline v71 to v96), zero human
-messages to the agent. Several hours of that were lost to a hosted-service outage (failed turns, now retried with back-off since v94),
-and about 1.5 h to the agent re-routing connectors by hand (now a single `turn-connector` call since v93).
+**Open P1 review findings** (warnings, not fixed in this run):
+- **Main board:**
+  - the backlight switch is wired always on;
+  - no reverse-polarity or TVS protection at the pack connector;
+  - the 5 A pack fuse is small for the 2S budget;
+  - the CM5's 3.3 V rail goes off-board unprotected;
+  - the buck enable thresholds cut the pack off early (6.5-7.1 V).
+- **Left USB board:**
+  - the 20 V TVS clamps above some parts' ratings;
+  - CH224A input resistor and divider choices;
+  - the 3.3 V pre-regulator margin.
+- **Audio board:** a jack-detect hysteresis network loads its reference.
 
-![ports](render-ports.jpg)
+**Judge notes:**
+- shallow 0.75 mm bosses on the bottom shell (the reference is flat);
+- small gaps between the centre hinge barrel and the two torque hinges;
+- in the inside renders, the webcam and its cable sit in the bezel margin outside the panel outline.
+
+**Time:**
+- **Total for run i12:** about 64 h of pipeline wall clock, zero human messages to the agents.
+- **Before the 2S change:** 49 h over 10 launches, pipeline v71-v96.
+- **The 2S change (v97):** 15.2 h.
+  - spec amendment and board/enclosure rework: 3.9 h;
+  - review-fix rounds on the new power path: 8.9 h;
+  - judge and final: 2.4 h.
 
 ## Inputs
 
@@ -75,7 +107,7 @@ Full resolution: [build-video.mp4](build-video.mp4). Parts move in the assembly 
 |---|---|---|
 | ![](render-front.jpg) | ![](render-rear.jpg) | ![](render-exploded.jpg) |
 
-| Left side | Right side | Inside (shells hidden, every cable) | Inside from below |
+| Left side | Right side | Inside (deck lifted away, every cable) | Inside from below (bottom cover lifted away) |
 |---|---|---|---|
 | ![](render-left.jpg) | ![](render-right.jpg) | ![](render-inside.jpg) | ![](render-inside-under.jpg) |
 
@@ -85,24 +117,24 @@ Full resolution: [build-video.mp4](build-video.mp4). Parts move in the assembly 
 
 ## Run
 
-- Pipeline v96, label `i12-v96-integration`, agent `copper-pilot`, status **fail**, wall clock **222.9 min**, zero human messages.
-  - scope: 0.5 min, 0 agent turns, verdict PASS
-  - electrical: 0.0 min, 0 agent turns, verdict PASS (resumed)
-  - mechanical: 0.0 min, 0 agent turns, verdict PASS (resumed)
-  - integration: 108.6 min, 2 agent turns, verdict PASS
-  - package: 4.2 min, 0 agent turns, verdict ?
-  - judge: 85.9 min, 3 agent turns, verdict PASS
-  - final: 21.6 min, 0 agent turns, verdict FAIL
-- Gates: **FAIL** {'PASS': 42, 'WARN': 3, 'FAIL': 1, 'ERROR': 0, 'SKIP': 0}
-- Independent fidelity judge: **7/10** (form 8); top differences: Webcam CSI ribbon cable (c_webcam_csi) routes along the outer right and top perimeter edges of the display panel in the internal renders, and the webcam module protrudes above the top edge of the display panel.; Front-left USB-C PD charging circuit is limited to 12V / 36-39W (below the requested 45-65W) due to the 1S BQ25895RTWR charger's 13.5V ACOV ceiling, and uses dual CH224A + FUSB302BMPX PD controllers with discrete protection rather than one integrated 45-65W PD charger chip.; Bottom shell has four unintended small rectangular component-clearance cutouts on the upper right exposing internal SMD parts, and the exterior lid shell has a small square through-hole punched left of center for the Hall sensor magnet.
+- Pipeline v97, label `i12-v97-2s`, agent `copper-pilot`, status **pass**, wall clock **914.5 min**, zero human messages.
+  - scope: 0.0 min, 0 agent turns, verdict PASS
+  - electrical: 534.5 min, 0 agent turns, verdict PASS
+  - mechanical: 0.0 min, 1 agent turns, verdict PASS (resumed)
+  - integration: 4.4 min, 0 agent turns, verdict PASS
+  - package: 2.7 min, 0 agent turns, verdict ?
+  - judge: 127.9 min, 2 agent turns, verdict PASS
+  - final: 11.2 min, 0 agent turns, verdict PASS
+- Gates: **PASS** {'PASS': 43, 'WARN': 3, 'FAIL': 0, 'ERROR': 0, 'SKIP': 0}
+- Independent fidelity judge: **8/10** (form 8); top differences: Bottom shell includes two shallow 0.75 mm exterior rectangular bosses (under usb_left and under the main board) to provide blind internal pocket depth without through-cutouts, whereas the reference bottom pan is completely flat.; Central hinge clutch barrel on display_bezel covers the middle cable crossing (X = 14..148 mm) but leaves visible gaps between the central barrel and the left/right torque hinges in the front view, whereas the reference uses a single full-width clutch cover.; In shell-hidden inside renders, the webcam module and micro-coax cable appear outside the LCD panel outline because they sit within the top/right display_bezel margin that is hidden in those views.
 
 ## Design summary
 
-- 13-inch thin CNC aluminum laptop powered by Raspberry Pi Compute Module 5 with scissor keyboard, multi-touch trackpad, 4-cell parallel Li-Po battery array, dual left USB-C ports, right 3.5mm audio jack, stereo speakers, mic, lid Hall sensor, and 1080p MIPI webcam
+- 13-inch thin CNC aluminum laptop powered by Raspberry Pi Compute Module 5 with scissor keyboard, multi-touch trackpad, 2S2P 7.4V 9,000mAh (66.6Wh) Li-Po battery pack (four identical LP4466104 cells contoured around and under the trackpad), dual left USB-C ports (45-65W 20V PD charging via CH224A + BQ25798RQMR 2S NVDC buck-boost charger and TPS56628DDAR 5V/6A synchronous buck converter), right 3.5mm audio jack, stereo speakers, mic, lid Hall sensor, and 1080p MIPI webcam
 - MCU: Raspberry Pi Compute Module 5 (rea_refs:ComputeModule5-CM5)
-- Power: Front-left USB-C PD 3.0 sink (CH224A, 12V 3.75A 45W request via 24k CFG1 resistor) -> BQ25895RTWR 5A 1S Li-Po buck charger & NVDC power path (3.9-14V input, charging 1S4P 21,000 mAh Li-Po array at 4.20V) -> TPS61088RHLR 10A synchronous boost converter generating +5V (5.05V/5A) for CM5 +5V inputs and SY6280AAC 5V accessory VBUS switch; CM5 internal PMIC supplies +3.3V and +1.8V; TPS61165DBVR boost LED driver powers display backlight from +5V with GPIO12 PWM dimming
+- Power: Front-left USB-C PD 3.0 autonomous sink (CH224A on usb_left, strapped for 20V PD request, 20V @ 2.25-3.25A = 45-65W) -> BQ25798RQMR I2C 5A 1S-4S buck-boost battery charger & NVDC power-path manager (3.6-24V input, charging 2S2P 7.4V nominal [6.0-8.4V] 9,000 mAh / 66.6 Wh Li-Po battery pack at 8.40V via single 8-pin pack connector J_BAT with BATP Kelvin sense and TS 10k NTC sense, regulating NVDC VSYS at 6.0-8.6V) -> TPS56628DDAR 6A synchronous buck converter (4.5-18V input) stepping down 2S VSYS (6.0-8.6V) to +5V (5.06V / 6A continuous) for CM5 +5V inputs, PAM8406DR stereo Class-D speaker amplifier, TLV62569DBVR +3.3V_PER camera/display buck regulator, TPS61165DBVR WLED backlight boost driver, and SY6280AAC / TPS25810RVCR USB-C 5V accessory host power; HT7530S 30V-input 3.0V ultra-low-Iq LDO powers CM5 RTC from always-on 2S VBAT
 - Board: 160.0 x 44.0 mm, 4 layers, jlcpcb
 - Envelope: 297.5 x 206.4 x 12.7 mm
-- Decision: Power tree and datasheet limit verification? -> Autonomous CH224A hardware PD 3.0 sink controller U11 (R28=24k CFG1 for 12V cold-boot negotiation) + FUSB302BMPX DRP/DRD PD 3.0 controller U1 (with I2C/INT pull-ups R8/R9/R10 biased from always-on 3.3V LDO U4 + 10k series isolation resistors R29/R30/R31 to CM5) negotiating <=12V PDOs (5V/9V/12V @ 3.0A = 36W Fixed PDOs and 12.0V-12.6V @ 3.25A = 39-41W PPS APDO, strictly <=12.6V below BQ25895RTWR 13.5V min ACOV threshold -> 36-39W max input power) -> BQ25895RTWR 1S Li-Po battery charger & NVDC VSYS (3.9-14.0V operating input, 13.5V min / 14.0V typ ACOV, dual-stage hardware ILIM on pin 10 [/CHG_ILIM]: R22=330R C25104 sets I_INMAX=0.985A min / 1.08A typ at un-negotiated 5V, while D15 BZT52C5V1 5.1V Zener C173407 + R64=4.7k/R68=10k on /PD_HV_EN turns ON Q4 2N7002 at VBUS_PD >= 9V to parallel R63=130R 1% C477610 for R_ILIM = 330R || (130R + R_DS(on)) = 94.0 ohm <= 105 ohm -> I_INMAX(min) = 3.36A > 3.10A [3.78A typ], parallel 24A/6.5mOhm dual-AO4407A battery discharge bypass stage Q_BAT1+Q_BAT2 [2x C2841482] across /VBAT to /VSYS disabled during all >=4.0V VBUS charging modes by Q2 2N7002 on 5V-active /VBUS_DET [R67=4.7k/R65=10k] and enabled on battery discharge by Q3 2N7002 so 11.4-13.2A peak battery discharge bypasses U_CHG internal 9A BATFET OCP, /CHG_QON pulled up to /VBAT by R25=100k and diode-coupled via D16/D17 B16WS C364278 + R66=100k to /PWR_BUT for Ship-Mode wake and 8-16s hardware reset, and off-board 10k battery-bay NTC probe header J_NTC [S2B-PH-SM4-TB(LF)(SN) C295747] + C59=100nF filter with R23=5.23k/R42=30.1k JEITA TS divider across J_BAT1..J_BAT4 [S2B-PH-SM4-TB(LF)(SN) C295747], 2.5A fuses F1..F4 [JFC0603-1250FS C136332], and 0.02R 1W 1206 ballast resistors R38..R41) -> TPS61088RHLR (5.04V synchronous boost with R30=68k C36871 setting 11.9A min / 14.3A typ switch current limit, FXL0630-1R0-M 1.0uH inductor L2, 4x 22uF 25V X5R 0805 output capacitors C14, C15, C64, C65 [CL21A226MAQNNNE, C45783, 88uF nominal] + C16=100nF on /+5V at VOUT/PGND, and 4x 22uF 25V X5R 0805 input capacitors C5, C6, C66, C67 [CL21A226MAQNNNE, C45783, 88uF nominal] + C10=100nF on /VSYS at SYS and L2) -> CM5 +5V pins (77..87 on /+5V_CM5 via Q1 AO4407A 12A 13mOhm SOP-8 P-MOSFET C2841482 directly from /+5V in parallel with U_DBG TPS2117DRLR C22399676 [R58=100k/R7=10k auto-switchover mode] for TP1 DBG_PWR, buffered by C55=22uF + C56=22uF + C54=100nF), PAM8406DR stereo Class-D speaker amp U_AMP (powered from /+5V with Pin 9 MODE pulled High to /+5V via R71=10k C25744 for Class-D operation, and EMI-filtered on /SPKL_P/N and /SPKR_P/N by 4x BLM18PG121SN1D 120R@100MHz 2A ferrite beads FB1..FB4 C14709 + 4x 1nF 50V X7R 0402 capacitors C60..C63 C1523), U_VBUS (SY6280AAC, R31=10k C25744 -> 0.68A limit for 0.5A +5V_USBC port), U_5V_SW + TPS61165DBVR U_BL backlight, TLV62569DBVR U_3V3 (/+3V3_PER with R9=2.2k/R10=2.2k I2C0 pull-ups), and XC6206P302MR-G 3.0V RTC LDO U_RTC powered directly from always-on /VBAT.
-- Decision: CM5 USB flashing vs user USB host ports? -> CM5 USB2_P/N (pins 105/103) wired directly with no hub/mux to bottom pogo pads TP2/TP3 with ultra-low-capacitance (0.35pF) USB 2.0 ESD array U_ESD (USBLC6-2SC6, C2687116), TP1 (DBG_PWR) protected by unidirectional 5.0V 890W SOD-323 TVS D4 (PESD5V0S1UA,115, C179414) and routed to VIN1 of U_DBG (TPS2117DRLR, C22399676, 4.0A 2:1 power multiplexer in auto-switchover ideal-diode mode with R58=100k C25741 / R7=10k C25744 on /DBG_PR1 keeping V_PR1=0.455V < 1.0V so internal 5.04V /+5V takes priority whenever U_BOOST is active and TP1 powers /+5V_CM5 only when /+5V is off, and R59=10k pull-up on /DBG_ST) while normal 5A CM5 power flows directly from /+5V through Q1 (AO4407A, C2841482, 12A 13mOhm SOP-8 P-MOSFET gated off with reverse-biased body diode when /+5V is 0V and TP1 DBG_PWR is active) into /+5V_CM5 (dropping <65mV at 5.0A and decoupled adjacent to U1 pins 77-87 by C55=22uF + C56=22uF 16V 0805 C98190 + C54=100nF), TP4 (GND), TP5 (PMIC_EN reset pogo pad with PESD5V0S1BA TVS D6), USB_OTG_ID (pin 101) tied for device boot, and nRPIBOOT (pin 93) pulled low by SW1 tactile switch (with PESD5V0S1BA TVS D5) behind bottom service opening F_FLASH.
+- Decision: Power tree and 2S 45-65W USB-C PD charging architecture? -> Autonomous CH224A PD 3.0 sink controller U1 on usb_left (C42459160, strapped for 20V PD request via single-resistor R11=120k 1% C25750 on CFG1 to GND with CFG2/CFG3 left open per CH224 Section 5.2.1, powered from unswitched J2_VBUS [C12=1uF + C13=100nF = 1.1uF <= 4.7uF cSnkPwr] via R3/R4 to VHV/VBUS with C5=1uF decoupling, driving back-to-back AO4407A P-MOSFET load switch Q1/Q2 C2841482 via 2N7002 Q3/Q4 + R13/R14=10k + C17=100nF + D9=BZT52C12 to isolate downstream VBUS_PD bulk capacitance C15=10uF+C16=100nF, with U4 XC6216B332MR-G and U3.10 TPD6S300RUKR VPWR powered from J2_VBUS and U5.10 powered from dedicated U6 XC6206P332MR-G C5446 on +5V_USBC) -> 10-pin 1.0mm harness J5 (SM10B-SRSS-TB(LF)(SN) C160409: 5x VBUS_PD + 5x GND = 5.0A rating, with /VBUS_PD and /+5V_USBC removed from 0.5mm FFC J_USBL) -> BQ25798RQMR I2C 5A 1S-4S buck-boost battery charger & NVDC power-path manager U_CHG (C2876593, 3.6-24V input, 26V VBUS_OVP, with VAC1 pin 9 on /VBUS_PD protected by low-clamping 22V-standoff / 27.7V-clamping surge TVS D7 TVS2200DRVR C2875234 and switched into VBUS/VAC2 pins 2/3/8 /CHG_VBUS via external back-to-back 30V N-MOSFETs Q3/Q4 [2x AO3400A C20917] driven by ACDRV1 pin 11 via R69=10R with R60=100R+C82=10nF on /CHG_AC_SRC, R_PROG=8.2k 1% C25981 setting 2S cell count [8.40V VREG, 7.0V VSYSMIN] and 750kHz switching frequency with L1=2.2uH 10A inductor FXL0630-2R2-M C167218 between SW1/SW2 and 47nF bootstrap caps on BTST1/BTST2, ILIM_HIZ divider R29=78.7k 1% C2998104 / R30=100k 1% C25741 from REGN setting V_ILIM_HIZ=2.80V [I_INDPM=2.25A -> 45W hardware input limit at 20V so 45W 20V@2.25A PD adapters are never overloaded prior to software I2C override, while CM5 software can disable EN_ILIM_HIZ_PIN over I2C to allow 3.25A / 65W on 65W contracts], ~QON pin 12 relying on internal bias pull-up and isolated from CM5 /CM5_PWR_BUT via dual-anode blocking Schottky diodes D16/D17 [2x B16WS C364278] to J_KB pin 19, R50=100R C25076 Kelvin battery voltage sense on BATP pin 18 from fused /VBAT side of 5A fuse F1, and R23=5.23k C11631 / R42=30.1k C29402 JEITA NTC divider from REGN on TS pin 16 to J_BAT pin 5 clamped by 5.5V TVS diode D19 TSD05CDYFR C20611048) -> single 8-pin JST-PH battery pack connector J_BAT (S8B-PH-SM4-TB(LF)(SN) C265121: pins 1..4 VBAT+ on /VBAT_PACK via 5A fuse F1 JFC1206-1500FS C136351 to /VBAT, pin 5 TS NTC, pins 6..8 GND) connected to the 2S2P 7.4V 9,000mAh / 66.6Wh battery_pack (4 identical LP4466104 cells with integrated 2S protection/balance board) -> dual 6A synchronous buck converters U_BUCK and U_BUCK2 (2x TPS56628DDAR C485522, 12A total 5V capacity from 2S NVDC /VSYS [6.5-8.6V], with R33/R34=100k/22.1k and R67/R68=100k/22.1k UVLO dividers setting >=6.63V battery cutoff, L2/L5=2.2uH FXL0630-2R2-M C167218, feedback dividers R27/R28=133k/24k and R64/R65=133k/24k setting V_OUT=5.00V, and 5.5V-standoff TVS diodes D3/D18/D2 TSD05CDYFR C20611048): U_BUCK supplies /+5V (5.00V, 6A) for CM5 +5V_CM5 (via back-to-back common-source blocking AO4407A P-MOSFETs Q1/Q2 gated on /DBG_GATE by U_DBG ST pin 8 with R59=10k tied to common source /DBG_Q_SRC + TPS2117DRLR U_DBG with MODE pin 5 on /DBG_PWR and PR1 pin 4 on /DBG_PR1 pulled low by 2N7002 Q_DBG C8545 gated by /+5V so internal /+5V always takes priority over TP1 /DBG_PWR) and SY6280AAC U_VBUS (with R31=3.3k C25890 setting 2.06A typ / 1.55A min limit on /+5V_USBC), U_BUCK2 supplies /+5V_PER (5.00V, 6A) for PAM8406DR Class-D amp U_AMP and TLV62569DBVR +3.3V_PER buck U_3V3, TPS61165DBVR backlight boost U_BL is powered directly from 2S /VSYS via high-side P-MOSFET switch Q_BL (AO3401A C15127) on /VSYS_BL, and HT7530S 30V-input 3.0V RTC LDO U_RTC (C347214) runs on 2S /VBAT.
+- Decision: Mechanical enclosure continuity (bottom pan, lid magnet pocket, and hinge cable routing)? -> 1) bottom_shell is a continuous CNC 6061-T6 aluminum pan (Z=-1.10..-0.02 mm) with no bottom service slot (F_FLASH removed; SW1 and TP1..TP5 moved to top side of main board) and no through-cutouts under usb_left (all usb_left components placed on top side F.Cu). 2) lid_magnet sits in a blind internal pocket inside the lid (Z=9.35..10.38 mm between display_panel/display_bezel and lid_shell continuous inner ceiling Z=10.42 mm) with F_HALL.view=any and zero hole through lid_shell outer skin. 3) c_display_dsi, c_display_bl, and c_webcam_csi (kind=coax, 1.13 mm micro-coax bundle) cross the hinge at constant X (24.0, 42.0, 136.0 mm) inside the enclosed hinge barrel and internal display_bezel channels without any axial X-jog that would loop outside the rear edge or poke through the bezel.
 - Decision: 78-key ANSI scissor-switch keyboard layout and matrix? -> 6-row 78-key ANSI layout (19.05mm horizontal x 18.0mm vertical pitch, 1.2mm scissor travel) scanned by TCA8418RTWR 8x10 matrix (ROW0..7 x COL0..9): Row 0 (14 half-height keys: ESC, F1..F12, LOCK/PWR), Row 1 (14 keys: ~, 1..0, -, =, DELETE), Row 2 (14 keys: TAB, Q..P, [, ], \), Row 3 (13 keys: CAPS, A..L, ;, ', RETURN), Row 4 (12 keys: LSHIFT, Z..M, ,, ., /, RSHIFT), Row 5 (11 keys: FN, CTRL, LOPT, LCMD, SPACE, RCMD, ROPT, LEFT, UP, DOWN, RIGHT).

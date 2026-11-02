@@ -92,9 +92,13 @@ def make(workspace: str | Path, dest: str | Path, title: str | None = None) -> P
     if (dest / "render-exploded.jpg").exists():
         lines += ["| Front | Rear | Exploded |", "|---|---|---|",
                   "| ![](render-front.jpg) | ![](render-rear.jpg) | ![](render-exploded.jpg) |", ""]
+    # The cinema stills lift the deck (or the bottom cover) away instead of hiding every shell (v98).
+    cine = (Path(ws) / "rea" / "video.yaml").exists() and "cinema" in (Path(ws) / "rea" / "video.yaml").read_text()
     extra = [(n, t) for n, t in (("render-left.jpg", "Left side"), ("render-right.jpg", "Right side"),
-                                 ("render-inside.jpg", "Inside (shells hidden, every cable)"),
-                                 ("render-inside-under.jpg", "Inside from below"))
+                                 ("render-inside.jpg", "Inside (deck lifted away, every cable)" if cine
+                                  else "Inside (shells hidden, every cable)"),
+                                 ("render-inside-under.jpg", "Inside from below (bottom cover lifted away)" if cine
+                                  else "Inside from below"))
              if (dest / n).exists()]
     if extra:
         lines += ["| " + " | ".join(t for _, t in extra) + " |", "|" + "---|" * len(extra),
