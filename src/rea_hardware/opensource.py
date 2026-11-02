@@ -59,6 +59,9 @@ DONE = {
 }
 
 
+WARN_OK = {"kicad.drc", "review.design", "sourcing.bom"}
+
+
 def _sh(*cmd, cwd=None) -> str:
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
 
@@ -132,7 +135,8 @@ def _pcb_stats(pcb: Path) -> dict:
     fps = re.findall(r'\(footprint "[^"]*"', t)
     refs = re.findall(r'\(property "Reference" "([^"]+)"', t)
     return {"footprints": len(fps), "parts": len({r for r in refs if not r.startswith(("#", "REF**"))}),
-            "tracks": t.count("(segment ") + t.count("(arc "), "vias": t.count("(via ")}
+            "tracks": len(re.findall(r"^\t\((?:segment|arc)\b", t, re.M)),
+            "vias": len(re.findall(r"^\t\(via\b", t, re.M))}
 
 
 def _boards(ws: Path, spec) -> list[dict]:
@@ -266,6 +270,14 @@ def export(workspace: str | Path, out: str | Path, meta_file: str | Path) -> Pat
             if src.exists():
                 _copy(src, rv / "kicad" / f"{kind}-{b['id']}.json", ws)
 
+    idx = ["# Reviews", "", "- [Design gates](gates.md): every deterministic check and its result."]
+    idx += [f"- [{b['name']}](review-{b['id']}.md): {reviews[b['id']].get('p0', 0)} P0, "
+            f"{reviews[b['id']].get('p1', 0)} P1, {reviews[b['id']].get('p2', 0)} P2" for b in boards]
+    if fid:
+        idx.append("- [Independent judge](judge.md): the build compared with the reference photos.")
+    idx.append("- [KiCad ERC and DRC](kicad): the raw JSON reports for every board.")
+    (rv / "README.md").write_text("\n".join(idx) + "\n")
+
     # Media.
     img = out / "docs" / "images"
     stills_dir = Path(meta["stills"]).expanduser() if meta.get("stills") else ws / "docs"
@@ -278,7 +290,7 @@ def export(workspace: str | Path, out: str | Path, meta_file: str | Path) -> Pat
     film = _mp4(film_src, out / "docs" / "build-film.mp4")
     gif_w, gif_fps = meta.get("gif_width", 720), meta.get("gif_fps", 12)
     _gif(film, img / "build-film.gif", gif_w, gif_fps, colors=144)
-    while (img / "build-film.gif").stat().st_size > 9_500_000 and gif_w > 400:
+    while (img / "build-film.gif").stat().st_size > 6_000_000 and gif_w > 400:
         gif_w, gif_fps = gif_w - 80, max(8, gif_fps - 1)
         _gif(film, img / "build-film.gif", gif_w, gif_fps, colors=128)
     th = meta.get("thumbnail", {})
@@ -352,7 +364,9 @@ def _readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compar
 
     # Status.
     L += ["## Status", "", "### Done", ""]
-    done = [s for gid, s in DONE.items() if by_id.get(gid, {}).get("status") == "PASS"]
+    # A warning on these still means the goal is met (DRC warnings, P1 findings, extended parts are listed below).
+    done = [s for gid, s in DONE.items() if by_id.get(gid, {}).get("status") == "PASS"
+            or (gid in WARN_OK and by_id.get(gid, {}).get("status") == "WARN")]
     if fid:
         done.append(f"Independent judge (compares renders to the reference photos): **{fid.get('overall_score')}/10**"
                     f" ([notes](reviews/judge.md))")
@@ -366,7 +380,7 @@ def _readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compar
             pend.append(f"**{f['severity']}, {b['name']}:** {f['title'].strip().rstrip('.')} "
                         f"([review](reviews/review-{b['id']}.md))")
     for r in gates["results"]:
-        if r["status"] in ("WARN", "FAIL", "ERROR"):
+        if r["status"] in ("WARN", "FAIL", "ERROR") and not (r["id"] == "review.design" and r["status"] == "WARN"):
             msgs = [f["message"] for f in r["findings"] if f["severity"] in ("error", "warning")]
             if msgs:
                 pend.append(f"Gate `{r['id']}` {r['status'].lower()}: {msgs[0][:240].rstrip('.')}")
@@ -402,7 +416,7 @@ def _readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compar
                  f"(reviews/review-{b['id']}.md) |")
     if spec.purchased:
         L += ["", "**Bought parts** (modelled from their drawings; the assembly checks use these models):", ""]
-        L += [f"- **{p.id.replace('_', ' ')}**: {p.description.strip().rstrip('.')}" for p in spec.purchased]
+        L += [f"- **{p.id.replace('_', ' ').capitalize()}**: {p.description.strip().rstrip('.')}" for p in spec.purchased]
     L.append("")
 
     # Provenance.

@@ -2904,3 +2904,24 @@ new 49-hour build.
 
 The showcase stills and film were re-rendered on v98 (dark studio, cable beat). `rea-hw showcase` now names the
 cinema inside views by what they show.
+
+## Open-source release (v99, 2 Nov)
+
+- `rea-hw opensource <ws> <out> --meta examples/<name>/opensource.yaml` exports a finished build as a clean public
+  repo: KiCad projects, enclosure CAD, fab files, `design/spec.yaml`, `reviews/` (gate report, one page per board
+  review with evidence and suggested fixes, judge notes, raw ERC/DRC), the build film + GIF, renders, and the
+  reference (prompt + photos with a generic credit line). Agent scratch (`.copperpilot/`, `build/`, logs) is not
+  copied; absolute paths are scrubbed and the export fails if any remain. README status = Done (passing gates) /
+  Pending (every P0/P1, every warning or failing gate, hand-written items such as "not built").
+- Film captions: "Designed by CopperPilot. Made for JLCPCB." (was "Designed by rea-hardware. Built at JLCPCB.",
+  which claimed a build that has not happened); board cards say "N parts, for JLCPCB assembly".
+- Every example now asks for the cinema film; tested on retro i6 (44 s, renders cleanly).
+- Published: github.com/CopperPilot/laptop (laptop i12, gates re-run on v98: PASS 43/3, 0 P0, 9 P1 open), org
+  profile tile (CopperPilot/.github#5).
+- Re-checked on v98 before publishing the rest; none pass:
+  - retro i6: 6 fail (no actuators, no mating zones, no antenna, retention, fdm walls) → fresh i7 (v98);
+  - watch i12: 9 fail (brand mark in case source, 2 review P0, PCBA-battery collision, display FPC facing inward,
+    antenna sealed in metal, crown encoder axis wrong, judge 4/10) → fresh i13 (v98);
+  - tablet i2: 3 fail (mating zones, 3 review P0, antenna sealed in metal) → resume on v99 (`i2-v99`);
+  - desktop i17: main module 7 fail (stand-in CM5, SD slot without opening, CC clamped by ESD array, mating zones,
+    mesh fit, spec drift) → fresh i18 (v99).

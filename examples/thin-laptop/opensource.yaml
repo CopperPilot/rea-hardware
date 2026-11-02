@@ -16,7 +16,7 @@ landing:
     scissor keyboard and glass trackpad.
   sub: KiCad 10 · 3 boards · 0 review P0 · 9 P1 open · not yet built
 stills: ~/Projects/rea-hardware-media/thin-laptop-i12/stills-v98
-film: ~/Projects/rea-hardware-media/thin-laptop-i12/build-film-cinema-v98-2S.mp4
+film: ~/Projects/rea-hardware-media/thin-laptop-i12/build-film-cinema-v99.mp4
 thumbnail: {start: 0, seconds: 8, width: 480, fps: 12}
 hw_status: not yet built
 hw_status_long: It has not been fabricated, assembled or powered on yet.
