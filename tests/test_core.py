@@ -1822,3 +1822,17 @@ def test_film_cable_waits_for_the_layers_at_both_ends():
     base = [["top_deck", "keyboard_module"], ["pcba", "cm5_module"], ["battery_cell_1"], ["bottom_shell"]]
     lid = [["display_bezel"], ["display_panel"], ["lid_shell"]]
     assert _cable_layers(spec, base, lid) == {"bat": (1, -1), "dsi": (1, 1)}
+
+
+def test_opensource_scrubs_local_paths_and_writes_reviews(tmp_path):
+    from rea_hardware import opensource as O
+
+    ws = tmp_path / "ws"
+    text = f'(model "{ws}/hardware/lcsc.3dshapes/x.step") venv /home/someone/.venv/lib'
+    out = O._scrub(text, ws)
+    assert str(ws) not in out and "/home/" not in out and "hardware/lcsc.3dshapes/x.step" in out
+    md = O._review_md("main", "Main board", {"p0": 0, "p1": 1, "p2": 0, "findings": [
+        {"severity": "P1", "title": "Fuse is small", "detail": "5 A fuse vs 6 A peak.",
+         "suggested_action": "Use 7 A.", "locator": {"refs": ["F1"], "nets": ["/VBAT"]}}]})
+    assert "### P1.1 Fuse is small" in md and "**Parts:** F1" in md and "Use 7 A." in md
+    assert O._badge("Review", "0 P0 · 9 P1 open", "yellow").startswith("![Review: 0 P0")

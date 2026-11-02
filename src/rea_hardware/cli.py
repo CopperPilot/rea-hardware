@@ -364,6 +364,13 @@ def cmd_publish(a) -> int:
     return subprocess.run(cmd).returncode
 
 
+def cmd_opensource(a) -> int:
+    from .opensource import export
+
+    print(export(a.workspace, a.out, a.meta))
+    return 0
+
+
 def cmd_showcase(a) -> int:
     from .showcase import make
 
@@ -530,6 +537,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--allow-failing", action="store_true")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_publish)
+
+    s = sub.add_parser("opensource", help="export a finished build as a clean public repo (design, reviews, film)")
+    s.add_argument("workspace")
+    s.add_argument("out")
+    s.add_argument("--meta", required=True, help="examples/<name>/opensource.yaml")
+    s.set_defaults(fn=cmd_opensource)
 
     s = sub.add_parser("showcase", help="package a finished run (prompt, inputs, renders, video, metrics) for docs")
     s.add_argument("workspace")

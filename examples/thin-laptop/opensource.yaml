@@ -1,0 +1,50 @@
+# Public open-source repo for this example (rea-hw opensource). Hand-written parts only; every number in the README
+# comes from the design files and reports.
+repo: CopperPilot/laptop
+title: CopperPilot Laptop
+tagline: >-
+  A 13-inch, 13.5 mm thin aluminium laptop built around a Raspberry Pi Compute Module 5, with a 66 Wh 2S battery,
+  20 V USB-C charging, a scissor keyboard, a glass trackpad and a webcam. Designed end to end by CopperPilot.
+description: >-
+  A 13-inch thin aluminium laptop around a Raspberry Pi CM5: three KiCad boards, CNC enclosure, 66 Wh 2S pack,
+  45-65 W USB-C charging. Designed by CopperPilot, open for review.
+topics: [open-hardware, kicad, laptop, raspberry-pi-cm5, jlcpcb, pcb-design, copperpilot, ai-hardware-design]
+landing:
+  name: Laptop
+  blurb: >-
+    A 13-inch aluminium laptop around a Raspberry Pi CM5. Three boards, 66 Wh 2S pack, 20 V USB-C charging,
+    scissor keyboard and glass trackpad.
+  sub: KiCad 10 · 3 boards · 0 review P0 · 9 P1 open · not yet built
+stills: ~/Projects/rea-hardware-media/thin-laptop-i12/stills-v98
+film: ~/Projects/rea-hardware-media/thin-laptop-i12/build-film-cinema-v98-2S.mp4
+thumbnail: {start: 0, seconds: 8, width: 480, fps: 12}
+hw_status: not yet built
+hw_status_long: It has not been fabricated, assembled or powered on yet.
+human_note: >-
+  Nobody edited the design files by hand: the owner gave plain-English feedback between runs (it is at the end of the
+  prompt), and the agents made every change.
+overview: |
+  The main board is a carrier for the Compute Module 5 that runs the keyboard, trackpad, display, webcam, speakers,
+  battery charging and power. Two small daughter boards sit at the edges: two USB-C ports on the left (one is the
+  20 V charging input) and the headphone jack and microphone on the right. Flat cables join everything, including the
+  display and webcam cables, which pass through a barrel between the two torque hinges.
+inside: |
+  **Power path:** USB-C PD sink (CH224A, asks for 20 V) → BQ25798 buck-boost charger with NVDC power path → one
+  2S2P pack of four identical LP4466104 cells (7.4 V, 9 Ah, 66.6 Wh) shaped around the trackpad → two 6 A 5 V bucks
+  (TPS56628) for the CM5 and the peripherals.
+pending:
+  - "**Not built.** No board has been fabricated, assembled or powered on, and the enclosure has not been machined."
+  - "**No software bring-up.** The CM5 device tree, keyboard matrix (TCA8418), trackpad, display panel, webcam and
+    charger settings over I2C are not written or tested."
+  - "**Bought parts are specified from drawings.** The keyboard, trackpad, 13-inch MIPI panel, hinges, speakers and
+    the custom 2S2P pack are modelled from typical drawings; real suppliers and exact parts still have to be chosen
+    and the models checked against them."
+  - "**Thermal design not analysed.** No thermal simulation or heat-spreading plan for the CM5 inside the closed
+    aluminium case."
+  - "**Thickness:** the assembly measures 13.45 mm against the 12.7 mm target (within the ±1 mm tolerance the
+    design contract allows)."
+  - "**Judge notes:** shallow 0.75 mm bosses under the bottom shell (the reference is flat); small gaps between the
+    centre hinge barrel and the torque hinges; the webcam sits in the bezel margin outside the panel outline."
+manufacture: |
+  The enclosure (`fab/mech/`) is designed for CNC-machined 6061 aluminium; STEP files are included for machining
+  quotes, STLs for test prints.

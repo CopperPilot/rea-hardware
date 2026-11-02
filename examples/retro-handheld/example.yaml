@@ -5,3 +5,5 @@ images_dir: inputs
 brand_denylist: [gkd, "gkd pixel", "game boy", gameboy, nintendo]
 # The hand-steered build of the same photos, for comparison of outcomes (not given to the agents).
 reference_repo: https://github.com/CopperPilot/copperpilot-retro-handheld
+# Build video: the cinema film (dark studio, exploded stack, board interlude, cables, reassembly).
+video_style: cinema

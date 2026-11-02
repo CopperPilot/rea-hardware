@@ -2,3 +2,5 @@ name: compact-desktop
 description: 1980s-style compact all-in-one desktop (built-in ~9in display, front slot, base vents) with separate keyboard and one-button mouse; Raspberry Pi CM5 inside.
 images_dir: ~/Projects/rea-hardware-inputs/compact-desktop
 brand_denylist: [apple, macintosh, "mac plus", "macintosh plus", macpaint]
+# Build video: the cinema film (dark studio, exploded stack, board interlude, cables, reassembly).
+video_style: cinema

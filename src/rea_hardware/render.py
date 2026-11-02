@@ -1421,7 +1421,7 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
             bc, bd = (blo + bhi) / 2, fit(blo, bhi) * 0.62
             n_parts = sum(int("".join(ch for ch in lbl.split("(")[-1] if ch.isdigit()) or 0) for lbl, _, _ in stages[1:])
             normal = board_normal(world)
-            film.caption = (label[0].upper() + label[1:], f"{n_parts} parts, placed by JLCPCB")
+            film.caption = (label[0].upper() + label[1:], f"{n_parts} parts, for JLCPCB assembly")
             n_groups = len(acts)
 
             def populate(t):
@@ -1515,7 +1515,7 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
         deck_at(0.0, 1.0)
 
     # 7. open, and a slow orbit to the end card
-    film.caption = (spec.product.name, "Designed by rea-hardware. Built at JLCPCB.")
+    film.caption = (spec.product.name, "Designed by CopperPilot. Made for JLCPCB.")
 
     def finale(t):
         e = _smooth(t)
