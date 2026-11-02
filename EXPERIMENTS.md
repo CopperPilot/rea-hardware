@@ -2982,3 +2982,16 @@ The owner added a sixth build, a CM5-sized AI camera fully made by Lion Circuits
 - **Ribbon cables.** `min_bend_radius_mm` on a cable: every route vertex must fit a fillet of that radius, no
   segment may run along the ribbon's width (a flat cable cannot turn sideways without a crease), and the route must
   lay out the whole length (within 8 %). `pins_b`/`pitch_b_mm` for adapter ribbons (22 x 0.5 to 15 x 1 mm).
+
+## v104: the cable gate needed 12.8 GB; the orchestrator leaked gate memory (3 Nov, 00:00)
+
+systemd-oomd killed the camera build (rpi-ai-cam-lc i1) at 23:59, 50 min into electrical + mechanical, and a
+`chatdrop` service three minutes earlier: memory pressure on the whole user session was 82 % (limit 50 % for 20 s).
+- **integration.cables** fired 26 sight rays from every 2 mm point of every cable in one call. trimesh's ray-triangle
+  search builds all candidate ray/triangle pairs at once: the 200 mm camera ribbon (about 2,600 rays) against the
+  case, camera and CM5 meshes peaked at 12.8 GB, and the electrical and mechanical agents ran the gate within the same
+  minute. v104 casts rays (and point-in-mesh tests) in batches of 256: 1.47 GB, 16 s instead of 45 s, same verdict.
+- **The orchestrator ran gates in its own process** and never got the memory back: after 8 h the laptop's held 7 GB
+  under its 6 GB MemoryHigh (95 % pressure in its own cgroup, which also loads the user session); the tablet's 5.8 GB.
+  v104 runs every orchestrator gate run in a freshly spawned process (1-2 s overhead).
+The laptop and tablet are resumed on v104 (their orchestrators restart small); the camera build resumes from scope.

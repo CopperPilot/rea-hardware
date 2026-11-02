@@ -33,7 +33,23 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v103"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v104"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+
+
+def _gates_child(ws: Path, stages, only, board) -> dict:
+    return G.run_gates(ws, stages, only, False, True, board)
+
+
+def run_gates_isolated(ws: Path, stages=None, only=None, board=None) -> dict:
+    """Run gates in a fresh spawned process and return its report. Until v103 the orchestrator ran them in its own
+    process: meshes, OCP shapes and caches were never handed back, and after 8 h the laptop's orchestrator held 7 GB,
+    sat at 95 % memory pressure under its 6 GB MemoryHigh, and pushed the user session past systemd-oomd's limit,
+    which killed the camera build (2-3 Nov). A spawned child gives all of it back when it exits."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    with ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
+        return pool.submit(_gates_child, Path(ws), stages, only, board).result()
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -273,7 +289,7 @@ class Pipeline:
 
     async def gates(self, stages: list[str] | None = None, only: list[str] | None = None,
                     board: str | None = None) -> dict:
-        return await asyncio.to_thread(G.run_gates, self.ws, stages, only, False, True, board)
+        return await asyncio.to_thread(run_gates_isolated, self.ws, stages, only, board)
 
     async def session(self, agent: str, name: str) -> AgentSession:
         s = AgentSession(agent, self.ws, self.run_dir / f"{name}.jsonl", effort=self.cfg.effort, label=name,

@@ -336,6 +336,26 @@ _SIGHT_DIRS /= np.linalg.norm(_SIGHT_DIRS, axis=1)[:, None]
 CABLE_END_SKIP_MM = 3.0  # the last few mm sit in the connector, which the board hides
 
 
+RAY_CHUNK = 256
+
+
+def rays_any(mesh, origins, dirs, chunk: int = RAY_CHUNK) -> np.ndarray:
+    """mesh.ray.intersects_any in batches. trimesh's ray-triangle search builds every candidate ray/triangle pair at
+    once: 2,600 sight rays from the camera ribbon against the case, camera and CM5 meshes peaked at 12.8 GB, and two
+    agents running the gate together got the build killed by systemd-oomd (camera i1, 2 Nov 23:59)."""
+    o, d = np.asarray(origins, float), np.asarray(dirs, float)
+    if not len(o):
+        return np.zeros(0, bool)
+    return np.concatenate([mesh.ray.intersects_any(o[i:i + chunk], d[i:i + chunk]) for i in range(0, len(o), chunk)])
+
+
+def contains_any(mesh, pts, chunk: int = RAY_CHUNK) -> np.ndarray:
+    p = np.asarray(pts, float)
+    if not len(p):
+        return np.zeros(0, bool)
+    return np.concatenate([mesh.contains(p[i:i + chunk]) for i in range(0, len(p), chunk)])
+
+
 def _visible_cable_points(parts, spec, conns) -> list[tuple[str, str, int, int, list[float]]]:
     """(cable, pose, visible, total, first visible point) for each cable seen from outside in some pose: a point is
     visible when a ray from it escapes in one of 26 directions without meeting a part (glass is see-through)."""
@@ -358,7 +378,7 @@ def _visible_cable_points(parts, spec, conns) -> list[tuple[str, str, int, int, 
                 continue
             k = len(_SIGHT_DIRS)
             o = np.repeat(q, k, axis=0) + np.tile(_SIGHT_DIRS, (len(q), 1)) * 0.6
-            seen = (~mesh.ray.intersects_any(o, np.tile(_SIGHT_DIRS, (len(q), 1)))).reshape(len(q), k).any(axis=1)
+            seen = (~rays_any(mesh, o, np.tile(_SIGHT_DIRS, (len(q), 1)))).reshape(len(q), k).any(axis=1)
             if seen.any():
                 out.append((c.id, "lid open" if frac else "closed", int(seen.sum()), len(q),
                             np.round(q[seen][0], 1).tolist(), q[seen]))
@@ -544,7 +564,7 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
         for pid, mesh in solids:
             if pid in (c.a.part, c.b.part):
                 continue
-            inside = mesh.contains(pts[far]) if far.any() else np.array([], bool)
+            inside = contains_any(mesh, pts[far]) if far.any() else np.array([], bool)
             if inside.any():
                 q = pts[far][inside][0]
                 res.error(f"cable {c.id}: route passes through {pid} near {np.round(q, 1).tolist()}", c.id,
@@ -562,7 +582,7 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
                 for sgn in (1, -1):
                     dvec = np.zeros(3)
                     dvec[k] = sgn
-                    both &= shell.ray.intersects_any(inner, np.repeat(dvec[None], len(inner), axis=0))
+                    both &= rays_any(shell, inner, np.repeat(dvec[None], len(inner), axis=0))
                 closed_axes += both.astype(int)
             out = inner[closed_axes < 2]
             if len(out) > max(2, 0.1 * len(inner)):

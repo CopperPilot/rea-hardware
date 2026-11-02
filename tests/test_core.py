@@ -2005,3 +2005,41 @@ def test_ribbon_bends_need_a_real_radius_and_never_turn_sideways():
     assert not sideways_turns(np.r_[[(0, 0, 0)], loop], width_axis=(0, 1, 0))
     flat_l = [(0, 0, 0), (10, 0, 0), (10, 10, 0)]  # turning in the ribbon's own plane
     assert sideways_turns(flat_l, width_axis=(0, 1, 0)) == [1]
+
+
+def test_batched_ray_casts_match_one_shot():
+    from rea_hardware.gates.mechanical import contains_any, rays_any
+
+    box = trimesh.creation.box(extents=[10, 10, 10])
+    rng = np.random.default_rng(1)
+    o = rng.uniform(-8, 8, (700, 3))
+    d = rng.normal(size=(700, 3))
+    assert (rays_any(box, o, d, chunk=64) == box.ray.intersects_any(o, d)).all()
+    assert (contains_any(box, o, chunk=50) == box.contains(o)).all()
+    assert rays_any(box, np.zeros((0, 3)), np.zeros((0, 3))).shape == (0,)
+
+
+def test_orchestrator_gates_run_in_a_child_process(tmp_path, monkeypatch):
+    from rea_hardware import pipeline
+
+    seen = {}
+
+    class FakePool:
+        def __init__(self, max_workers, mp_context):
+            seen["ctx"] = mp_context.get_start_method()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def submit(self, fn, *args):
+            seen["fn"] = fn
+            return SimpleNamespace(result=lambda: {"verdict": "PASS"})
+
+    import concurrent.futures
+
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", FakePool)
+    assert pipeline.run_gates_isolated(tmp_path, ["scope"])["verdict"] == "PASS"
+    assert seen["ctx"] == "spawn" and seen["fn"] is pipeline._gates_child
