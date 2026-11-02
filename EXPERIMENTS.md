@@ -2934,3 +2934,15 @@ At about 09:10 UTC a DNS outage failed every agent turn in all four running buil
 fresh sessions in retro i7 and tablet i2, and a review batch on watch i13 logged `design_unchanged`. v100 adds name
 resolution and unreachable-network errors to TRANSIENT, so the client waits (30 s to 8 min backoff) and resends. The
 four running builds are on frozen v98/v99 and keep going; the outage was over within minutes.
+
+## v101: via ring rule from the right row of JLCPCB's table; review rounds fix P1s too (2 Nov)
+
+- **Via annular ring.** The JLCPCB profile set `min_annular_ring_mm` (used for the project's `min_via_annular_width`
+  and the `kicad.rules` via check) to 0.18 mm on 2-layer boards. That is JLCPCB's ring for PTH component holes; vias
+  are 0.15 hole / 0.25 diameter on every layer count (0.05 mm ring). Retro i7 spent three fix rounds on "62 vias with
+  annular ring below 0.18 mm" for standard 0.3/0.6 vias (band i7 hit the same: 65 after routing). v101 sets the via
+  ring to 0.05 mm, records the PTH ring separately, and migrates old workspaces at launch (project rule and the
+  workspace's copy of the profile, only where the old 0.18 value is still set).
+- **P1s.** Review rounds now continue while P0s or P1s are open (`review_rounds` 2 → 3), and a resume re-enters
+  review for open P1s. The owner asked for every finding to be fixed; laptop i12 shipped with 9 P1s under v52-v100's
+  P0-only rule.

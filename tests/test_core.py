@@ -1495,7 +1495,9 @@ def test_resume_keeps_electrical_open_while_review_p0s_are_open(tmp_path, monkey
     spec = SimpleNamespace(boards=lambda: [("main", None, None), ("audio", None, None)])
     monkeypatch.setattr(pipeline, "load_spec", lambda ws: spec)
     assert asyncio.run(p._already_done("electrical", ["electrical"])) is False
-    assert events == [("resume_open_review", {"p0": {"main": 3}})]
+    assert events == [("resume_open_review", {"p0": {"main": 9}})]  # P0 + P1 since v101
+    (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 0, "p1": 2}))
+    assert asyncio.run(p._already_done("electrical", ["electrical"])) is False
     (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 0}))
     assert asyncio.run(p._already_done("electrical", ["electrical"])) is True
 
@@ -1843,3 +1845,22 @@ def test_dns_failure_is_a_transient_outage():
 
     msg = '[Errno -2] Name or service not known {"details": "[Errno -2] Name or service not known"}'.lower()
     assert any(k in msg for k in TRANSIENT)
+
+
+def test_old_pth_ring_rule_on_vias_is_relaxed(tmp_path):
+    import json
+
+    from rea_hardware.pipeline import relax_stale_via_ring
+
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text("fab: {profile: jlcpcb}\n")
+    pro = tmp_path / "hardware" / "x.kicad_pro"
+    pro.parent.mkdir()
+    pro.write_text(json.dumps({"board": {"design_settings": {"rules": {"min_via_annular_width": 0.18}}}}))
+    (tmp_path / "fab").mkdir()
+    (tmp_path / "fab" / "jlcpcb.yaml").write_text("id: jlcpcb\npcb:\n  min_annular_ring_mm: {two_layer: 0.18, "
+                                                  "multilayer: 0.05}   # old\n")
+    assert relax_stale_via_ring(tmp_path) == ["fab/jlcpcb.yaml", "hardware/x.kicad_pro"]
+    assert "two_layer: 0.05" in (tmp_path / "fab" / "jlcpcb.yaml").read_text()
+    assert json.loads(pro.read_text())["board"]["design_settings"]["rules"]["min_via_annular_width"] == 0.05
+    assert relax_stale_via_ring(tmp_path) == []

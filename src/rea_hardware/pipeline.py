@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -32,7 +33,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v100"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v101"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -61,7 +62,7 @@ class BuildConfig:
     video_style: str = "classic"  # classic | line (examples/<name>/example.yaml: video_style)
     resume: bool = False
     review: bool = True  # CopperPilot validate design review per board after its gates pass
-    review_rounds: int = 2
+    review_rounds: int = 3  # P1s are fixed too (owner, 2 Nov): one more round than the P0-only loop had
     owner_feedback: str = ""  # resumed build: owner changes routed like judge items (scope, then boards + enclosure)
 
 
@@ -195,6 +196,48 @@ def _short_report(report: dict, limit: int = 40) -> str:
     text = G.format_report({**report, "results": [r for r in report["results"] if r["status"] not in ("PASS", "SKIP")]})
     lines = text.splitlines()
     return "\n".join(lines[:limit] + ([f"... ({len(lines) - limit} more lines in {report.get('report_path')})"] if len(lines) > limit else []))
+
+
+OLD_JLC_2L_VIA_RING = 0.18
+
+
+def relax_stale_via_ring(ws: Path) -> list[str]:
+    """Projects scaffolded before v101 carry JLCPCB's PTH ring (0.18 mm) as their via ring rule: lower it to the
+    profile's via minimum so KiCad DRC stops failing standard vias the fab accepts (retro i7: 62 vias)."""
+    from .gates import load_fab_profile
+
+    out = []
+    local = ws / "fab" / "jlcpcb.yaml"
+    if local.exists():
+        # The workspace's own copy of the profile (gates read it before the packaged one) carries the old value too.
+        text = local.read_text()
+        new_text = re.sub(r"^(\s*)min_annular_ring_mm: \{two_layer: 0\.18, multilayer: 0\.05\}.*$",
+                          r"\1min_annular_ring_mm: {two_layer: 0.05, multilayer: 0.05}  # vias (v101); 0.18 is the PTH ring",
+                          text, flags=re.M)
+        if new_text != text:
+            local.write_text(new_text)
+            out.append("fab/jlcpcb.yaml")
+    try:
+        fab = load_fab_profile((yaml.safe_load((ws / "rea" / "spec.yaml").read_text()) or {}).get("fab", {}).get(
+            "profile", "jlcpcb"), ws)
+    except (OSError, ValueError, AttributeError, KeyError):
+        return []
+    if fab.get("id") != "jlcpcb":
+        return []
+    ring = fab["pcb"]["min_annular_ring_mm"]
+    new = min(ring.values()) if isinstance(ring, dict) else ring
+    for pro in sorted((ws / "hardware").rglob("*.kicad_pro")) if (ws / "hardware").exists() else []:
+        try:
+            data = json.loads(pro.read_text())
+        except (OSError, ValueError):
+            continue
+        rules = data.get("board", {}).get("design_settings", {}).get("rules", {})
+        have = rules.get("min_via_annular_width")
+        if have is not None and abs(float(have) - OLD_JLC_2L_VIA_RING) < 1e-6 and new < have:
+            rules["min_via_annular_width"] = new
+            pro.write_text(json.dumps(data, indent=2) + "\n")
+            out.append(str(pro.relative_to(ws)))
+    return out
 
 
 class Pipeline:
@@ -356,10 +399,22 @@ class Pipeline:
             return False
         return proj is not None and review_state(self.ws, proj, bid) == "stale"
 
+    def _board_review_open(self, bid: str) -> int:
+        """Grounded P0s and P1s open in a board's last design review: the owner wants P1s fixed too (2 Nov)."""
+        f = self.ws / "build" / "rea" / f"review-{bid}.json"
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, ValueError):
+            return 0
+        found = d.get("findings")
+        if found is None:
+            return int(d.get("p0") or 0) + int(d.get("p1") or 0)
+        return sum(1 for x in found if x.get("severity") in ("P0", "P1") and x.get("grounded", True))
+
     def _needs_review(self, bid: str) -> bool:
         # Laptop i12's last resumes edited the boards with reviews off; the final gate then reported four P0s from
-        # reviews of an older design, two of them already fixed.
-        return bool(self._board_review_p0(bid)) or self._review_stale(bid)
+        # reviews of an older design, two of them already fixed. Since v101 open P1s count as well.
+        return bool(self._board_review_open(bid)) or self._review_stale(bid)
 
     async def _already_done(self, stage: str, stages: list[str]) -> bool:
         if not self.cfg.resume:
@@ -367,7 +422,7 @@ class Pipeline:
         rep = await self.gates(stages)
         done = rep["verdict"] == "PASS"
         if done and stage == "electrical" and self.cfg.review:
-            open_p0 = {bid: self._board_review_p0(bid) for bid, _, _ in load_spec(self.ws).boards()
+            open_p0 = {bid: self._board_review_open(bid) for bid, _, _ in load_spec(self.ws).boards()
                        if self._needs_review(bid)}
             if open_p0:
                 # Laptop i12 resumed on v79 with every gate passing and 3 + 2 review P0s open: v78 skipped the whole
@@ -511,9 +566,10 @@ class Pipeline:
                            p1=summary.get("p1"), seconds=round(time.time() - t0, 1))
             self.rec.stage(stage).setdefault("reviews", []).append(
                 {k2: summary.get(k2) for k2 in ("verdict", "p0", "p1", "p2")})
-            # Rounds continue only while P0s are open: P1-only rounds cost ~45 min of fixing plus a 20-40 min
-            # review each (laptop i7 spent 2 h on its audio board after its P0s were gone); P1s stay as warnings.
-            n_open = sum(summary.get(x) or 0 for x in ("p0", "ungrounded_p0"))
+            # Rounds continue while P0s or P1s are open. v52-v100 stopped at 0 P0 to save time (P1-only rounds cost
+            # ~45 min of fixing plus a 20-40 min review); laptop i12 then shipped with 9 P1s and the owner asked for
+            # every finding to be fixed (2 Nov).
+            n_open = sum(summary.get(x) or 0 for x in ("p0", "ungrounded_p0", "p1"))
             if k == self.cfg.review_rounds or summary.get("verdict") == "ERROR" or not n_open:
                 return
             # Findings go out in batches of 3: a 2-hour, 200-tool-call turn dies to hosted errors and restarts; short
@@ -900,6 +956,7 @@ class Pipeline:
             raise RuntimeError(f"missing runtime modules {missing}: install rea-hardware with the [video,cad] extras")
         if not (cfg.resume and (self.ws / "rea" / "spec.yaml").exists()):
             init_workspace(self.ws, cfg.images, cfg.prompt, fab=cfg.fab, force=True)
+        relaxed = relax_stale_via_ring(self.ws)
         if cfg.brand_denylist:
             (self.ws / "rea" / "brand_denylist.txt").write_text("\n".join(cfg.brand_denylist) + "\n")
         if cfg.video_style != "classic":
@@ -907,6 +964,8 @@ class Pipeline:
         if not cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
             cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
         self.rec = Recorder(self.run_dir, cfg)
+        if relaxed:
+            self.rec.event("scope", "via_ring_rule_relaxed", projects=relaxed)
         self.sessions: dict[str, AgentSession] = {}
         self.is_system = False
         status = "ok"
