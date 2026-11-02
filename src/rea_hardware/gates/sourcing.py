@@ -7,7 +7,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
-from .. import kicad, lcsc
+from .. import kicad, lcsc, lion
 from . import Context, GateResult, Skip, gate
 
 LCSC_FIELDS = ("LCSC", "LCSC Part #", "LCSC Part", "LCSC#", "JLCPCB Part #", "JLC", "LCSC_PART")
@@ -119,11 +119,27 @@ def class_mismatch(description: str, footprint: str) -> str | None:
     return None
 
 
-@gate("sourcing.bom", "sourcing", "Every placed part has a live, in-stock LCSC/JLCPCB part")
+def mpn_of(fields: dict[str, str]) -> str | None:
+    low = {k.lower(): v for k, v in fields.items()}
+    for name in ("MPN", "Manufacturer_Part_Number", "MFR", "Mfr Part #", "Manufacturer Part Number"):
+        v = low.get(name.lower())
+        if v and v.strip() not in ("", "~"):
+            return v.strip()
+    return None
+
+
+@gate("sourcing.bom", "sourcing", "Every placed part has a live, in-stock part at the fab's parts source")
 def bom_gate(ctx: Context, res: GateResult) -> None:
     fab = ctx.fab()
+    if fab.get("parts_source") == "lioncircuits":
+        return _lion_bom(ctx, res, fab)
     if fab.get("parts_source") != "lcsc":
         raise Skip(f"fab {fab.get('id')} does not source from LCSC")
+    symbols = _bom_symbols(ctx)
+    _lcsc_bom(ctx, res, symbols)
+
+
+def _bom_symbols(ctx: Context) -> list:
     symbols = []
     multi = len(ctx.boards(apply_filter=False)) > 1
     for bid, proj, _, _ in ctx.boards():
@@ -136,6 +152,85 @@ def bom_gate(ctx: Context, res: GateResult) -> None:
                 symbols.append(s)
     if not symbols:
         raise Skip("no schematic symbols")
+    return symbols
+
+
+def _lion_bom(ctx: Context, res: GateResult, fab: dict) -> None:
+    """Lion Circuits orders by manufacturer part number: every BOM symbol carries an MPN that Lion's catalogue has in
+    stock (exact match), within the lead-time limit. LCSC numbers may still be present (they fetch the symbol,
+    footprint and 3D model) but do not count as a source."""
+    symbols = _bom_symbols(ctx)
+    max_lead = int(fab.get("max_lead_time_days", lion.MAX_LEAD_DAYS))
+    by_mpn: dict[str, list[str]] = {}
+    shown: dict[str, str] = {}
+    values: dict[str, str] = {}
+    fp_of: dict[str, str] = {}
+    for s in symbols:
+        mpn = mpn_of(s.fields)
+        if not mpn:
+            res.error(f"{s.ref} ({s.value}) has no MPN field", s.ref,
+                      "search with `rea-hw lion-parts search \"<value> <package>\"` and set MPN and Manufacturer")
+            continue
+        by_mpn.setdefault(lion.norm(mpn), []).append(s.ref)
+        shown.setdefault(lion.norm(mpn), mpn)
+        values[s.ref] = s.value or ""
+        fp_of[s.ref] = s.fields.get("Footprint", "")
+    try:
+        for p in ctx.spec().purchased:
+            if p.mpn:
+                by_mpn.setdefault(lion.norm(p.mpn), []).append(f"purchased:{p.id}")
+                shown.setdefault(lion.norm(p.mpn), p.mpn)
+            elif not (p.url or p.datasheet):
+                res.error(f"purchased part {p.id} has neither an MPN nor a vendor URL")
+    except Skip:
+        pass
+    if ctx.offline:
+        res.info("offline: part numbers not verified")
+        if by_mpn:
+            res.status = "ERROR"
+        return
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        infos = dict(zip(by_mpn, pool.map(lambda k: lion.lookup(shown[k]), by_mpn), strict=True))
+    in_house = 0
+    for key, refs in by_mpn.items():
+        info, mpn = infos[key], shown[key]
+        placed = [r for r in refs if not r.startswith("purchased:")]
+        bought = [r for r in refs if r.startswith("purchased:")]
+        if info.error.startswith("lookup failed"):
+            res.error(f"{mpn} could not be checked: {info.error}", ",".join(refs[:6]))
+            res.status = "ERROR"
+            continue
+        if not info.found:
+            hint = "pick a part Lion stocks: rea-hw lion-parts search \"<value> <package>\""
+            if bought:  # bought outside Lion (screws, cables, the case): fine when the spec says where from
+                res.warn(f"{mpn} ({', '.join(bought)}) is not in the Lion Circuits catalogue: sourced elsewhere")
+            if placed:
+                res.error(f"{mpn} is not in the Lion Circuits catalogue (used by {', '.join(placed[:6])})",
+                          ",".join(placed[:6]), hint)
+            continue
+        if not info.stock:
+            res.error(f"{mpn} is listed by Lion Circuits but out of stock (used by {', '.join(refs[:6])})",
+                      ",".join(refs[:6]), "pick an in-stock equivalent with rea-hw lion-parts search")
+            continue
+        if info.lead_time_days is not None and info.lead_time_days > max_lead:
+            res.error(f"{mpn} lead time {info.lead_time_days} days exceeds {max_lead}", ",".join(refs[:6]))
+        in_house += info.in_house
+        for r in placed:
+            mism = value_mismatch(r, values.get(r, ""), info.description)
+            if mism:
+                res.error(mism, r, "order the part with the drawn value, or fix the value")
+            cls = fp_of.get(r) and class_mismatch(info.description, fp_of[r])
+            if cls:
+                res.error(f"{mpn} is a {cls} but {r} uses footprint {fp_of[r]}, which cannot take it", r)
+    res.metrics.update(placed_symbols=len(symbols), unique_parts=len(by_mpn), lion_in_house=in_house,
+                       bom_cost_inr=round(sum((infos[k].price_inr or 0) * len([r for r in v if not r.startswith(
+                           "purchased:")] or [1]) for k, v in by_mpn.items() if infos[k].found), 2))
+    (ctx.build / "parts.json").write_text(json.dumps(
+        {shown[k]: {**asdict(infos[k]), "refs": r} for k, r in by_mpn.items()}, indent=2))
+    res.evidence.append("build/rea/parts.json")
+
+
+def _lcsc_bom(ctx: Context, res: GateResult, symbols: list) -> None:
     by_code: dict[str, list[str]] = {}
     fp_of: dict[str, str] = {}
     values: dict[str, str] = {}

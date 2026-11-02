@@ -8,13 +8,100 @@ from __future__ import annotations
 import csv
 import io
 import shutil
+import subprocess
 import zipfile
 from collections import defaultdict
 from pathlib import Path
 
 from . import kicad
 from .gates import load_fab_profile
-from .gates.sourcing import _needs_part, lcsc_of
+from .gates.sourcing import _needs_part, lcsc_of, mpn_of
+
+PANEL_GAP_MM = 3.0  # routed gap between boards, bridged by mouse-bite tabs
+PANEL_RAIL_MM = 5.0
+
+
+def panel_grid(w: float, h: float, min_wh: tuple[float, float], gap: float = PANEL_GAP_MM,
+               rail: float = PANEL_RAIL_MM) -> tuple[int, int, float, float] | None:
+    """Smallest rows x cols panel (rails top and bottom) whose size meets the assembler's minimum in either
+    orientation. None when one board already meets it."""
+    lo, hi = sorted(min_wh)
+    if min(w, h) >= lo and max(w, h) >= hi:
+        return None
+    best = None
+    for rows in range(1, 7):
+        for cols in range(1, 7):
+            pw = cols * w + (cols - 1) * gap
+            ph = rows * h + (rows - 1) * gap + 2 * (rail + gap)
+            if min(pw, ph) >= lo and max(pw, ph) >= hi:
+                key = (rows * cols, pw * ph)
+                if best is None or key < best[0]:
+                    best = (key, (rows, cols, round(pw, 2), round(ph, 2)))
+    return best[1] if best else None
+
+
+def _panel(proj: kicad.Project, fab: dict, board: kicad.Board, out: Path) -> dict:
+    """An assembly panel (KiKit) when the board is below the fab's machine-assembly minimum: N-up grid, mouse-bite
+    tabs, rails top and bottom with 3 tooling holes and 3 fiducials. Gerbers and a panel CPL in the fab's columns."""
+    min_wh = (fab.get("assembly") or {}).get("min_board_mm")
+    w, h = board.size
+    if not min_wh or not w:
+        return {}
+    grid = panel_grid(w, h, tuple(min_wh))
+    if grid is None:
+        return {}
+    rows, cols, pw, ph = grid
+    pdir = out / "panel"
+    if pdir.exists():
+        shutil.rmtree(pdir)
+    pdir.mkdir(parents=True)
+    ppcb = pdir / f"{proj.name}-panel.kicad_pcb"
+    cmd = ["kikit", "panelize",
+           "--layout", f"grid; rows: {rows}; cols: {cols}; space: {PANEL_GAP_MM}mm",
+           "--tabs", "fixed; width: 4mm; vcount: 2; hcount: 2",
+           "--cuts", "mousebites; drill: 0.5mm; spacing: 0.8mm; offset: 0.2mm",
+           "--framing", f"railstb; width: {PANEL_RAIL_MM}mm; space: {PANEL_GAP_MM}mm",
+           "--tooling", "3hole; hoffset: 2.5mm; voffset: 2.5mm; size: 2mm",
+           "--fiducials", "3fid; hoffset: 6mm; voffset: 2.5mm; coppersize: 1mm; opening: 2mm",
+           "--post", "millradius: 1mm", str(proj.pcb), str(ppcb)]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"panel_error": f"kikit: {exc}"[:300]}
+    if p.returncode != 0 or not ppcb.exists():
+        return {"panel_error": ("kikit: " + (p.stderr or p.stdout)[-600:])}
+    gerb = pdir / "gerbers"
+    gerb.mkdir()
+    pb = kicad.load_board(ppcb)
+    layers = pb.copper_layers + ["F.Paste", "B.Paste", "F.Silkscreen", "B.Silkscreen", "F.Mask", "B.Mask", "Edge.Cuts"]
+    kicad.run_cli("pcb", "export", "gerbers", "-o", str(gerb) + "/", "-l", ",".join(layers), "--subtract-soldermask",
+                  str(ppcb))
+    kicad.run_cli("pcb", "export", "drill", "-o", str(gerb) + "/", "--format", "excellon", "--excellon-separate-th",
+                  str(ppcb))
+    zpath = out / f"{proj.name}-panel-gerbers.zip"
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(gerb.iterdir()):
+            z.write(f, f.name)
+    # Panel CPL: every instance of every placed part, in panel coordinates (x right, y up from the panel origin).
+    x0, y0, _, y1 = pb.outline_bbox or (0, 0, 0, 0)
+    keep = {f.ref for f in _rows_for_bom(board)}
+    cols_ = fab["assembly"]["cpl_columns"]
+    buf = io.StringIO()
+    wr = csv.writer(buf)
+    wr.writerow(cols_)
+    n = 0
+    for f in sorted(pb.footprints, key=lambda f: (f.ref, f.x, f.y)):
+        if f.ref not in keep or f.dnp:
+            continue
+        row = {"Designator": f.ref, "Mid X": f"{f.x - x0:.4f}mm", "Mid Y": f"{-(f.y - y1):.4f}mm",
+               "Layer": "Top" if f.side == "top" else "Bottom", "Rotation": f"{f.rot % 360:.1f}"}
+        wr.writerow([row.get(c, "") for c in cols_])
+        n += 1
+    cpl = out / f"{proj.name}-panel-cpl.csv"
+    cpl.write_text(buf.getvalue())
+    return {"panel": {"grid": f"{rows}x{cols}", "size_mm": [pw, ph], "boards": rows * cols, "placements": n,
+                      "files": [zpath.name, cpl.name], "reason": f"board {w:.1f} x {h:.1f} mm is below the "
+                      f"{min_wh[0]} x {min_wh[1]} mm machine-assembly minimum"}}
 
 
 def _rows_for_bom(board: kicad.Board) -> list[kicad.Footprint]:
@@ -78,7 +165,7 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
     w = csv.writer(buf)
     w.writerow(cpl_cols)
     for f in sorted(parts, key=lambda f: f.ref):
-        if f.mount == "other" and not lcsc_of(f.fields):
+        if f.mount == "other" and not (lcsc_of(f.fields) or mpn_of(f.fields)):
             continue
         row = {"Designator": f.ref, "Mid X": f"{f.x - x0:.4f}mm", "Mid Y": f"{-(f.y - y0):.4f}mm",
                "Layer": "Top" if f.side == "top" else "Bottom", "Rotation": f"{f.rot % 360:.1f}"}
@@ -100,7 +187,8 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
         any_fp = fps[0]
         row = {"Comment": value, "Designator": refs, "Footprint": fp, "LCSC Part #": code, "Value": value,
                "Quantity": str(len(fps)), "MPN": any_fp.field_ci("MPN", "Manufacturer_Part_Number", "MFR") or "",
-               "Manufacturer": any_fp.field_ci("Manufacturer", "MFR Name") or ""}
+               "Manufacturer": any_fp.field_ci("Manufacturer", "MFR Name") or "",
+               "Description": any_fp.field_ci("Description", "Desc") or ""}
         w.writerow([row.get(c, "") for c in bom_cols])
     bom = out / f"{proj.name}-bom.csv"
     bom.write_text(buf.getvalue())
@@ -117,4 +205,5 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
     if pdf.exists():
         log["files"].append(pdf.name)
     log["gerber_files"] = sorted(f.name for f in gerb.iterdir())
+    log.update(_panel(proj, fab, board, out))
     return log

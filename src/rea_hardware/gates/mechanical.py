@@ -393,6 +393,45 @@ def _hinge_cover_hint(spec, visible: list) -> str | None:
     return None
 
 
+def bend_radii(pts) -> list[tuple[int, float, float]]:
+    """[(vertex index, turn angle in degrees, largest fillet radius that fits)] for every interior vertex of a
+    polyline. A fillet at a vertex may use at most half of each neighbouring segment (so neighbouring fillets do not
+    overlap): r = min(a, b) / 2 / tan(theta / 2)."""
+    p = np.asarray(pts, float)
+    out = []
+    for i in range(1, len(p) - 1):
+        u, v = p[i] - p[i - 1], p[i + 1] - p[i]
+        a, b = float(np.linalg.norm(u)), float(np.linalg.norm(v))
+        if a < 1e-9 or b < 1e-9:
+            continue
+        cos = float(np.clip(np.dot(u, v) / (a * b), -1.0, 1.0))
+        theta = float(np.arccos(cos))
+        if theta < np.radians(1.0):
+            continue
+        r = min(a, b) / 2 / max(np.tan(theta / 2), 1e-9)
+        out.append((i, float(np.degrees(theta)), r))
+    return out
+
+
+def sideways_turns(pts, width_axis, max_deg: float = 15.0) -> list[int]:
+    """Segments of a flat cable that run along its own width axis: an untwisted ribbon bends only across its width,
+    so every segment stays perpendicular to the width axis it left the connector with. A sideways turn needs a
+    crease (or a twist, which a short ribbon cannot take)."""
+    p = np.asarray(pts, float)
+    w = np.asarray(width_axis, float)
+    w = w / max(np.linalg.norm(w), 1e-9)
+    bad = []
+    for i in range(len(p) - 1):
+        d = p[i + 1] - p[i]
+        n = np.linalg.norm(d)
+        if n > 1e-6 and abs(float(np.dot(d / n, w))) > np.sin(np.radians(max_deg)):
+            bad.append(i)
+    return bad
+
+
+CABLE_LENGTH_TOL = 0.08  # a cable with a bend radius models its whole length: route within 8 % of it
+
+
 @gate("integration.cables", "integration", "Every cable joins two real connectors and fits its route in every pose")
 def cables_gate(ctx: Context, res: GateResult) -> None:
     spec = ctx.spec()
@@ -413,6 +452,8 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
         ok = True
         for end in (c.a, c.b):
             used.add((end.part, end.connector))
+            e_pins = c.pins_b if end is c.b and c.pins_b else c.pins
+            e_pitch = c.pitch_b_mm if end is c.b and c.pitch_b_mm else c.pitch_mm
             try:
                 _, info = conns.resolve(end)
             except LookupError as exc:
@@ -420,15 +461,15 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
                 ok = False
                 continue
             if end.part.startswith("pcba"):
-                if info["pins"] and info["pins"] < c.pins:
+                if info["pins"] and info["pins"] < e_pins:
                     res.error(f"cable {c.id}: {end.part} {end.connector} has {info['pins']} pads, the cable has "
-                              f"{c.pins} conductors", c.id)
+                              f"{e_pins} conductors", c.id)
             else:
-                if info["pins"] != c.pins:
+                if info["pins"] != e_pins:
                     res.error(f"cable {c.id}: {end.part}.{end.connector} has {info['pins']} pins, the cable "
-                              f"{c.pins}", c.id)
-                if c.kind in ("ffc", "fpc") and info["pitch_mm"] and abs(info["pitch_mm"] - c.pitch_mm) > 1e-3:
-                    res.error(f"cable {c.id}: pitch {c.pitch_mm} mm does not match {end.part}.{end.connector} "
+                              f"{e_pins}", c.id)
+                if c.kind in ("ffc", "fpc") and info["pitch_mm"] and abs(info["pitch_mm"] - e_pitch) > 1e-3:
+                    res.error(f"cable {c.id}: pitch {e_pitch} mm does not match {end.part}.{end.connector} "
                               f"({info['pitch_mm']} mm)", c.id)
         if not ok:
             continue
@@ -440,12 +481,13 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
                 _, info = conns.resolve(end)
                 n = info["pins"]
                 counts.append((end, n, end.part.startswith("pcba")))
-            sig = [n - (2 if board and n > c.pins else 0) for _, n, board in counts]
-            for (end, n, board), s_ in zip(counts, sig, strict=True):
-                if board and s_ != c.pins:
+            want = [c.pins, c.pins_b or c.pins]
+            sig = [n - (2 if board and n > w_ else 0) for (_, n, board), w_ in zip(counts, want, strict=True)]
+            for (end, n, board), s_, w_ in zip(counts, sig, want, strict=True):
+                if board and s_ != w_:
                     res.error(f"cable {c.id}: {end.part} {end.connector} has {n} {'pads' if board else 'pins'}; a "
-                              f"{c.pins}-conductor {c.kind.upper()} needs a {c.pins}-position connector at both ends",
-                              c.id, "use the same pin count (and pitch) on both ends")
+                              f"{w_}-conductor {c.kind.upper()} end needs a {w_}-position connector", c.id,
+                              "use the cable's pin count (and pitch) at each end")
         if c.kind == "direct":  # board-to-board / mezzanine: the two connectors mate, in every pose
             gaps = {f: mech.polyline_length(mech.cable_points(conns, spec, c, f)[[0, -1]]) for f in (0.0, 1.0)}
             if max(gaps.values()) > 3.0:
@@ -455,11 +497,45 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
         lengths = {f: mech.polyline_length(mech.cable_points(conns, spec, c, f)) for f in (0.0, 0.5, 1.0)}
         need = max(lengths.values())
         row.update(route_mm={str(k): round(v, 1) for k, v in lengths.items()}, length_mm=c.length_mm)
+        if c.min_bend_radius_mm:
+            for f_ in sorted(lengths):
+                bends = bend_radii(mech.cable_points(conns, spec, c, f_))
+                sharp = [(i, a, r) for i, a, r in bends if r + 1e-6 < c.min_bend_radius_mm]
+                row.setdefault("min_radius_mm", {})[str(f_)] = round(min((r for _, _, r in bends), default=1e9), 2)
+                if sharp:
+                    i, a, r = min(sharp, key=lambda t: t[2])
+                    res.error(f"cable {c.id}: {len(sharp)} bends tighter than {c.min_bend_radius_mm} mm (worst: "
+                              f"{a:.0f} deg turn at route point {i} fits only a {r:.2f} mm radius"
+                              f"{'' if f_ == 0.0 else f', pose {f_}'})", c.id,
+                              "model the curve with more waypoints along an arc of at least that radius, and give "
+                              "it room in the case")
+                    break
+            if c.kind in ("ffc", "fpc") and "pcba" in (c.a.part, c.b.part):
+                # The ribbon leaves the main board parallel to it: its width axis is in the board plane, across
+                # the exit direction.
+                p0 = mech.cable_points(conns, spec, c, 0.0)
+                if c.b.part == "pcba" and c.a.part != "pcba":
+                    p0 = p0[::-1]
+                d0 = np.asarray(p0[1], float) - np.asarray(p0[0], float)
+                d0[2] = 0.0
+                if np.linalg.norm(d0) > 1e-6:
+                    wax = np.cross([0.0, 0.0, 1.0], d0)
+                    bad = sideways_turns(p0, wax)
+                    if bad:
+                        res.error(f"cable {c.id}: {len(bad)} route segments turn sideways in the ribbon's own plane "
+                                  f"(first at point {bad[0]}); a flat cable bends only across its width", c.id,
+                                  "keep the route in the plane square to the ribbon's width (loops fold over, "
+                                  "never sideways), or rotate the connector")
+            if abs(need - c.length_mm) > CABLE_LENGTH_TOL * c.length_mm:
+                res.error(f"cable {c.id}: the route is {need:.1f} mm but the cable is {c.length_mm} mm; with a bend "
+                          f"radius set the route must lay out the whole cable (within "
+                          f"{CABLE_LENGTH_TOL:.0%}), loops included", c.id,
+                          "model where the extra length lies (gentle loops in a pocket), or use the right length")
         if c.length_mm + 0.5 < need:
             res.error(f"cable {c.id}: {c.length_mm} mm is shorter than its route ({need:.1f} mm"
                       f"{' with the hinge open' if lengths[1.0] > lengths[0.0] + 0.5 else ''})",
                       c.id, "use a longer cable or route it closer to the hinge axis")
-        elif c.length_mm > 1.6 * need + 10:
+        elif c.length_mm > 1.6 * need + 10 and not c.min_bend_radius_mm:
             res.warn(f"cable {c.id}: {c.length_mm} mm for a {need:.1f} mm route leaves a lot of slack to fold away")
         # The route must run through free space, not through walls or other parts (ends excepted).
         pts = mech.resample(mech.cable_points(conns, spec, c, 0.0), 2.0)

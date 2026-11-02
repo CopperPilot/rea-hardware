@@ -144,6 +144,20 @@ class Placement(_M):
     mates_source: str = ""  # the datasheet drawing that shows it
 
 
+class HeightZone(_M):
+    """An area of a board side where parts may be no taller than ``max_height_mm`` (0: no parts at all), e.g. under
+    a camera or module on standoffs. Board coords: mm from the outline's top-left corner, y down (as placement).
+    Checked by board.height_zones from the real 3D models; a 0 mm zone also needs a KiCad keepout rule area that
+    forbids footprints, so KiCad's own DRC enforces it while the board is edited."""
+    id: str
+    side: Literal["top", "bottom"] = "top"
+    rect_mm: list[float]  # [x0, y0, x1, y1]
+    max_height_mm: float
+    allow_refs: list[str] = Field(default_factory=list)  # parts that carry the overhead part (its standoffs)
+    reason: str = ""  # the stack-up it comes from, e.g. "3.0 spacer + 0.5 washer - 1.85 camera back - 0.5 margin"
+    source: str = ""  # the drawing / model the overhead part's numbers come from
+
+
 class BoardSpec(_M):
     width_mm: float
     height_mm: float
@@ -152,6 +166,7 @@ class BoardSpec(_M):
     placement: list[Placement] = Field(default_factory=list)
     max_component_height_mm: dict[str, float] = Field(default_factory=lambda: {"top": 6.0, "bottom": 6.0})
     keepouts: list[dict] = Field(default_factory=list)
+    height_zones: list[HeightZone] = Field(default_factory=list)
 
 
 class SubBoard(BoardSpec):
@@ -286,9 +301,15 @@ class Cable(_M):
     b: CableEnd
     pins: int
     pitch_mm: float = 0.5  # 0 for harnesses
+    # An adapter ribbon with a different end at b (a 22 x 0.5 mm to 15 x 1 mm camera cable): b's count and pitch.
+    pins_b: int | None = None
+    pitch_b_mm: float | None = None
     length_mm: float = 0.0  # the cable you buy/make; must cover the route in every pose with sane slack
     route: list[Waypoint] = Field(default_factory=list)  # between a and b; must stay inside the enclosure cavity
     width_mm: float | None = None  # default: pins * pitch + 2 (ffc/fpc), 3 mm bundle (harness/coax)
+    # Smallest radius the cable may bend to. When set, the route is the cable as it really lies: every turn fits an
+    # arc of at least this radius (loops modelled with enough waypoints), and the route uses the whole length.
+    min_bend_radius_mm: float | None = None
     mpn: str = ""
     lcsc: str | None = None
     url: str | None = None

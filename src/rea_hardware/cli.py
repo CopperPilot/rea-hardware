@@ -87,6 +87,36 @@ def cmd_parts(a) -> int:
     return 1 if bad else 0
 
 
+def cmd_lion_parts(a) -> int:
+    from . import lion
+
+    def line(p) -> str:
+        where = "in-house" if p.in_house else f"{p.lead_time_days} d"
+        return (f"{p.mpn:30} {'IN STOCK' if p.stock else 'NO STOCK':8} {where:8} INR {p.price_inr or 0:>9.2f}  "
+                f"{p.manufacturer[:18]:18} {p.description[:70]}")
+
+    if a.action == "search":
+        rows = [p for p in lion.search(" ".join(a.query), limit=max(a.limit * 3, 20))]
+        rows = sorted(rows, key=lambda p: (not p.stock, not p.in_house))[: a.limit]
+        if a.json:
+            print(json.dumps([p.__dict__ for p in rows], indent=2))
+        else:
+            for p in rows:
+                print(line(p))
+        return 0 if rows else 1
+    bad = 0
+    for mpn in a.query:
+        p = lion.lookup(mpn, use_cache=not a.no_cache)
+        if a.json:
+            print(json.dumps(p.__dict__))
+        elif p.found:
+            print(("OK  " if p.stock else "OUT ") + line(p) + f" | {p.datasheet}")
+        else:
+            print(f"{mpn:30} NOT FOUND  {p.error}")
+        bad += not (p.found and p.stock)
+    return 1 if bad else 0
+
+
 def cmd_init(a) -> int:
     from .scaffold import init_workspace
 
@@ -443,6 +473,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--json", action="store_true")
     s.add_argument("--no-cache", action="store_true")
     s.set_defaults(fn=cmd_parts)
+
+    s = sub.add_parser("lion-parts", help="live Lion Circuits part search and check (by manufacturer part number)")
+    s.add_argument("action", choices=["search", "check"])
+    s.add_argument("query", nargs="+")
+    s.add_argument("--limit", type=int, default=10)
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--no-cache", action="store_true")
+    s.set_defaults(fn=cmd_lion_parts)
 
     for name, fn, helptext in (("fab", cmd_fab, "gerbers, drill, BOM/CPL, STEP, PDF -> fab/"),
                                ("render", cmd_render, "stills + reference comparisons -> docs/"),

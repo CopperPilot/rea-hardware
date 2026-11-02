@@ -1892,3 +1892,116 @@ def test_replaced_agent_session_is_closed_once(tmp_path):
         assert await p.replace_session(None, "copper-pilot", "x") == ("copper-pilot", "x")
 
     asyncio.run(go())
+
+
+def test_lion_lookup_matches_exact_mpn_and_searches_prefixes(monkeypatch):
+    from rea_hardware import lion
+
+    assert lion.norm("DF40C-100DS-0.4V(51)") == lion.norm("df40c100ds0.4v51")
+    q = lion._queries("DF40HC(3.0)-100DS-0.4V(51)")
+    assert q[0] == "DF40HC" and "DF40HC3.0" in q  # the site's firewall rejects brackets
+    assert "TPD12S016" in lion._queries("TPD12S016PWR")  # reel suffix dropped
+    assert "USB4105" in lion._queries("USB4105-GF-A")
+    rows = [lion.LionPart("USB4105-GF-A-120", True, stock=True), lion.LionPart("usb4105-gf-a", True, stock=False),
+            lion.LionPart("USB4105GFA", True, stock=True, price_inr=101.0)]
+    got = lion.pick("USB4105-GF-A", rows)
+    assert got.mpn == "USB4105GFA" and got.stock  # exact match only, in stock preferred
+    assert lion.pick("USB4105-GF-B", rows) is None
+    calls = []
+
+    def fake_search(q, limit=20):
+        calls.append(q)
+        return [lion.LionPart("TPD12S016PWR", True, stock=True)] if q == "TPD12S016" else []
+
+    monkeypatch.setattr(lion, "search", fake_search)
+    monkeypatch.setattr(lion, "_load_cache", lambda: {})
+    monkeypatch.setattr(lion, "_save_cache", lambda c: None)
+    assert lion.lookup("TPD12S016PWR").found and calls[-1] == "TPD12S016"
+    assert not lion.lookup("NOPE-1").found
+
+
+def test_lion_profile_drives_the_sourcing_gate_and_board_rules():
+    from rea_hardware.gates import load_fab_profile
+    from rea_hardware.scaffold import kicad_rules
+
+    fab = load_fab_profile("lioncircuits", Path("/nonexistent"))
+    assert fab["parts_source"] == "lioncircuits"
+    rules, _ = kicad_rules(fab, 4)
+    assert rules["min_via_diameter"] >= 0.35 + 2 * 0.152 - 1e-6  # drill + ring both meet the MII tier
+    assert fab["assembly"]["min_board_mm"] == [50, 100]
+    assert "MPN" in fab["assembly"]["bom_columns"]
+
+
+def test_small_boards_are_panelised_to_the_assembly_minimum():
+    from rea_hardware.fab import panel_grid
+
+    assert panel_grid(120, 60, (50, 100)) is None
+    rows, cols, pw, ph = panel_grid(55, 40, (50, 100))  # the CM5-sized camera board
+    assert rows * cols == 2 and max(pw, ph) >= 100 and min(pw, ph) >= 50
+    rows, cols, pw, ph = panel_grid(30, 20, (50, 100))
+    assert max(pw, ph) >= 100 and min(pw, ph) >= 50
+
+
+def _height_pcb(tmp_path, extra=""):
+    pcb = tmp_path / "h.kicad_pcb"
+    pcb.write_text('''(kicad_pcb (version 20260206)
+  (footprint "Capacitor_SMD:C_0402" (layer "F.Cu") (at 10 10 90) (property "Reference" "C1")
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd"))
+    (model "${KICAD9_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0402_1005Metric.step"))
+  (footprint "Package_TO_SOT_SMD:SOT-23" (layer "F.Cu") (at 20 10 0) (property "Reference" "U1")
+    (pad "1" smd rect (at -1 0) (size 0.6 0.7)) (pad "2" smd rect (at 1 0) (size 0.6 0.7)))
+  (footprint "MountingHole:MountingHole_2.2mm_M2" (layer "F.Cu") (at 30 10 0) (property "Reference" "H1")
+    (fp_circle (center 0 0) (end 2.45 0) (layer "F.CrtYd")))
+''' + extra + ")\n")
+    return pcb
+
+
+def test_height_zone_footprints_courtyards_and_keepouts(tmp_path):
+    from rea_hardware.gates import heights
+
+    pcb = _height_pcb(tmp_path, '''  (zone (net 0) (net_name "") (layers "F.Cu") (name "CAM_SOCKET")
+    (keepout (tracks allowed) (vias allowed) (pads not_allowed) (copperpour allowed) (footprints not_allowed))
+    (polygon (pts (xy 40 0) (xy 50 0) (xy 50 6) (xy 40 6))))
+''')
+    fps = heights.footprint_extents(pcb)
+    c1 = fps["C1"]["bbox"]  # rotated 90: the 1.8 x 1.0 courtyard stands 1.0 wide, 1.8 tall
+    assert c1 == pytest.approx((9.5, 9.1, 10.5, 10.9), abs=1e-6) and fps["C1"]["models"]
+    assert not fps["U1"]["models"] and not fps["U1"]["courtyard"]  # pad extent, no model: height unknown
+    assert fps["H1"]["flat"]  # a mounting hole has nothing above the copper
+    ko = heights.keepouts(pcb)
+    assert ko and heights.covers(ko[0]["bbox"], (41, 1, 49, 5)) and heights.layer_side(ko[0]["layers"], "top")
+    assert not heights.covers(ko[0]["bbox"], (39, 1, 49, 5))
+    assert heights.overlaps(c1, (10.4, 10.0, 12, 12)) and not heights.overlaps(c1, (10.6, 10.0, 12, 12))
+
+
+def test_height_zone_measures_the_tallest_body_and_names_it():
+    from rea_hardware.gates import heights
+
+    board = trimesh.creation.box(extents=[40, 20, 1.6])
+    board.apply_translation([20, -10, 0.8])
+    low = trimesh.creation.box(extents=[1, 0.5, 0.4])
+    low.apply_translation([5, -5, 1.6 + 0.2])
+    tall = trimesh.creation.box(extents=[3, 1.5, 1.2])
+    tall.apply_translation([15, -5, 1.6 + 0.6])
+    spacer = trimesh.creation.cylinder(radius=2.2, height=3.0)
+    spacer.apply_translation([25, -5, 1.6 + 1.5])
+    mesh = trimesh.util.concatenate([board, low, tall, spacer])
+    found = heights.bodies_in(mesh, (0, -20, 20, 0), 1.6, "top")
+    assert found[0][0] == pytest.approx(1.2, abs=1e-3) and found[0][1][0] == pytest.approx(15, abs=0.1)
+    assert heights.tallest_in(mesh, (0, -20, 10, 0), 1.6, "top") == pytest.approx(0.4, abs=1e-3)
+    assert heights.tallest_in(mesh, (0, -20, 40, 0), 1.6, "top") == pytest.approx(3.0, abs=1e-3)
+    assert heights.tallest_in(mesh, (31, -20, 40, 0), 1.6, "top") == 0.0  # bare board only
+    assert heights.tallest_in(mesh, (0, -20, 40, 0), 1.6, "bottom", 0.0) == 0.0
+
+
+def test_ribbon_bends_need_a_real_radius_and_never_turn_sideways():
+    from rea_hardware.gates.mechanical import bend_radii, sideways_turns
+
+    hairpin = [(0, 0, 0), (10, 0, 0), (10, 0, 0.6), (0, 0, 0.6)]  # folded flat: a crease
+    assert min(r for _, _, r in bend_radii(hairpin)) < 0.5
+    t = np.linspace(0, np.pi, 40)
+    loop = np.c_[10 + 3 * np.sin(t), 0 * t, 3 - 3 * np.cos(t)]  # a 3 mm loop folding back over itself
+    assert min(r for _, _, r in bend_radii(loop)) == pytest.approx(3.0, rel=0.02)
+    assert not sideways_turns(np.r_[[(0, 0, 0)], loop], width_axis=(0, 1, 0))
+    flat_l = [(0, 0, 0), (10, 0, 0), (10, 10, 0)]  # turning in the ribbon's own plane
+    assert sideways_turns(flat_l, width_axis=(0, 1, 0)) == [1]

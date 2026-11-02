@@ -223,7 +223,17 @@ reaches. A laptop or a handheld is ONE product (with
    `placement`. Two boards that plug straight into each other use `kind: direct`. `integration.cables` checks
    that the connectors exist with enough pins at the same pitch, the cable covers its route closed, half open
    and open, the route does not pass through walls or parts, and nothing that declares a connector is left
-   unplugged.
+   unplugged. A ribbon whose bends matter sets `min_bend_radius_mm`: then the route is the cable as it really
+   lies. Every turn must fit an arc of at least that radius (model curves and loops with waypoints along the arc),
+   no segment may turn sideways in the ribbon's own plane (a flat cable bends only across its width; loops fold
+   over, never sideways), and the route must lay out the whole length within 8 % (spare length is modelled
+   where it lies, not assumed away).
+8c2. **Height zones.** Where a part sits over the board on standoffs (a camera, a module), add
+   `board.height_zones`: `{id, side, rect_mm: [x0, y0, x1, y1], max_height_mm, allow_refs, reason, source}`. The
+   limit is the stack-up arithmetic written out in `reason` (standoff + washer - tallest part on the overhead
+   part's underside - safety margin); a strip that must stay empty (under a connector) is a separate zone with
+   `max_height_mm: 0`. `allow_refs` lists the zone's own standoffs. `board.height_zones` checks it from the real
+   3D models.
 8d. **Bought parts whose shape matters** (a keyboard module, a trackpad, a display, a hinge, a battery): find a
    real listing with a dimensioned drawing and copy its numbers into `dims_source` (outline, thickness by
    region, mounting tabs and holes, connector or tail position, pin count and pitch). Set `model:

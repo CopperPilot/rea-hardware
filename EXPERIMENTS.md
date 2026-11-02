@@ -2960,3 +2960,25 @@ started from inside the T3 Code agent's cgroup, went down with it. Causes and fi
 - **Builds tied to the agent's session.** Builds now run as their own systemd user units
   (`systemd-run --user --unit rea-hw-<ws> -p MemoryHigh=6G -p MemoryMax=10G`), so a desktop/app restart does not
   kill them and one build cannot take the whole machine.
+
+## v103: Lion Circuits as a real fab target; height zones; ribbon bends (2 Nov)
+
+The owner added a sixth build, a CM5-sized AI camera fully made by Lion Circuits (India). The Lion profile existed
+(from the retro handheld) but sourced parts from LCSC, so the parts gate would have checked the wrong supplier.
+- **Lion parts.** Lion's site search is a public JSON endpoint (stock, INR price, lead time, in-house stock). New
+  `rea_hardware.lion` (exact-MPN match; its firewall rejects brackets and its full-text search ranks a full MPN
+  below fuzzy hits, so dash/suffix prefixes are tried), `rea-hw lion-parts search|check`, and `sourcing.bom` checks
+  every BOM symbol's MPN there (in stock, lead time <= 15 days) when the profile's `parts_source` is
+  `lioncircuits`. Purchased parts Lion does not sell (screws, cables, the case) are warnings, not failures.
+- **Lion profile.** Re-read from lioncircuits.com: MII-tier limits (6 mil, 0.35 mm drill, 0.152 mm ring, 12 mil
+  via-to-via), tiers recorded (impedance control is Custom tier), BOM by MPN.
+- **Assembly panel.** Lion machine-assembles only boards >= 50 x 100 mm. `rea-hw fab` now makes the smallest
+  N-up KiKit panel (rails, mouse bites, 3 tooling holes, 3 fiducials) with its own Gerbers and CPL when a board is
+  smaller (55 x 40 mm -> 2-up, 113 x 56 mm).
+- **board.height_zones.** KiCad has no part-height rule. A board's `height_zones` (rect, side, limit, allowed
+  standoffs) are checked against the KiCad 3D export cut to each zone, every body named by its footprint; a part
+  without a 3D model in a zone fails (unknown height), and a no-parts zone also needs a KiCad keepout rule area so
+  KiCad's DRC enforces it. Bug found by its test: the pad fallback aliased the courtyard list.
+- **Ribbon cables.** `min_bend_radius_mm` on a cable: every route vertex must fit a fillet of that radius, no
+  segment may run along the ribbon's width (a flat cable cannot turn sideways without a crease), and the route must
+  lay out the whole length (within 8 %). `pins_b`/`pitch_b_mm` for adapter ribbons (22 x 0.5 to 15 x 1 mm).

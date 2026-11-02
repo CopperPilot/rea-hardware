@@ -4,6 +4,14 @@
   is the only acceptable evidence. Never report something as done or verified without a passing gate.
 - Part lookup (live JLCPCB/LCSC catalog, sorted by stock): `$rhw parts search "<value> <package>"` and
   `$rhw parts check C12345`. Never type an LCSC number from memory.
+- When `fab.profile` is `lioncircuits` (Lion Circuits, India) the order key is the manufacturer part number, not
+  LCSC: find parts with `$rhw lion-parts search "<value> <package>"` and confirm each with
+  `$rhw lion-parts check <MPN>` (in stock, lead time <= 15 days). Every BOM symbol carries `MPN` and
+  `Manufacturer` fields with an exact Lion catalogue MPN (keep bracketed suffixes such as `(51)`). An LCSC number
+  may still be used with `rea-hw lcsc-part` purely to fetch a symbol, footprint and 3D model when it is the same
+  part; it is not a source. Bought modules (a compute module, a camera) are `purchased` entries with their Lion
+  MPN. Items Lion does not sell (screws, washers, inserts, cables, the printed case) are `purchased` entries with
+  a vendor URL.
 - For the spec format use the worked example and `$rhw spec-schema` (a plain field list). Do not print
   rea_hardware's JSON schema in any form (CLI or Python): JSON-schema text in a tool result can crash the
   hosted session.
@@ -31,7 +39,12 @@
   every pcb/pcb+case feature has a placement row. `brand.clean`: no excluded brand word in any tracked
   file outside inputs/ and rea/.
 - `sourcing.bom`: every schematic symbol in the BOM (not H/MH/TP/FID/logos) has an `LCSC` field that exists
-  in the live catalog with stock >= 5x its quantity (min 10).
+  in the live catalog with stock >= 5x its quantity (min 10). With the `lioncircuits` profile instead: an `MPN`
+  field that Lion's live catalogue lists in stock (exact match) within the lead-time limit; purchased parts by MPN.
+- `board.height_zones` (when a board has `height_zones`): the KiCad 3D export cut to each zone has nothing taller
+  than `max_height_mm` (each body is named by the footprint under it; `allow_refs` are the zone's own standoffs);
+  a footprint in a zone with no 3D model fails (unknown height); a 0 mm zone needs a KiCad rule area (keepout,
+  footprints not allowed) on that side covering it, so KiCad's DRC enforces it too.
 - `kicad.erc`: 0 errors. `kicad.drc`: DRC with `--schematic-parity --refill-zones`: 0 errors, 0 unconnected,
   0 parity issues. `kicad.rules`: project rules >= fab minimums, protected checks not set to ignore, real
   tracks/vias meet the minimums, copper layer count = spec. `board.contract`: outline WxH at origin, every
