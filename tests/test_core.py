@@ -1836,3 +1836,10 @@ def test_opensource_scrubs_local_paths_and_writes_reviews(tmp_path):
          "suggested_action": "Use 7 A.", "locator": {"refs": ["F1"], "nets": ["/VBAT"]}}]})
     assert "### P1.1 Fuse is small" in md and "**Parts:** F1" in md and "Use 7 A." in md
     assert O._badge("Review", "0 P0 · 9 P1 open", "yellow").startswith("![Review: 0 P0")
+
+
+def test_dns_failure_is_a_transient_outage():
+    from rea_hardware.acp.client import TRANSIENT
+
+    msg = '[Errno -2] Name or service not known {"details": "[Errno -2] Name or service not known"}'.lower()
+    assert any(k in msg for k in TRANSIENT)

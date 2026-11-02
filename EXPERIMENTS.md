@@ -2925,3 +2925,12 @@ cinema inside views by what they show.
   - tablet i2: 3 fail (mating zones, 3 review P0, antenna sealed in metal) → resume on v99 (`i2-v99`);
   - desktop i17: main module 7 fail (stand-in CM5, SD slot without opening, CC clamped by ESD array, mating zones,
     mesh fit, spec drift) → fresh i18 (v99).
+
+## v100: DNS failures are an outage, not a failed turn (2 Nov)
+
+At about 09:10 UTC a DNS outage failed every agent turn in all four running builds at once with
+`[Errno -2] Name or service not known` (0 tool calls). The ACP client only waited out errors on its TRANSIENT list
+(503, refused sockets, ...); DNS was not on it, so each turn failed immediately and the pipeline treated it as real:
+fresh sessions in retro i7 and tablet i2, and a review batch on watch i13 logged `design_unchanged`. v100 adds name
+resolution and unreachable-network errors to TRANSIENT, so the client waits (30 s to 8 min backoff) and resends. The
+four running builds are on frozen v98/v99 and keep going; the outage was over within minutes.

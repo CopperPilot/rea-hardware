@@ -182,7 +182,11 @@ TRANSIENT = ("503", "502", "504", "websocket", "connection refused", "connection
              # 2026-10-30 22:37-23:18 IST: the hosted service failed turns before any model ran (copper-pilot log:
              # model=None, 0 tokens, HTTP 503 and dropped sockets in between) and surfaced only this generic text.
              # copper-pilot retries 4 times within seconds; an outage needs minutes, not a spent fix round.
-             "copperpilot ran into an error", "hosted turn failed", "sent no further detail")
+             "copperpilot ran into an error", "hosted turn failed", "sent no further detail",
+             # 2026-11-02 ~09:10 UTC: a DNS outage failed every agent turn at once with "[Errno -2] Name or service
+             # not known" (0 tool calls); not being listed, each one spent a fix attempt or a review batch.
+             "name or service not known", "temporary failure in name resolution", "errno -2", "errno -3",
+             "network is unreachable", "no route to host", "cannot connect to host")
 TRANSIENT_BACKOFF_S = (30, 60, 120, 240, 480)
 
 
