@@ -2995,3 +2995,12 @@ systemd-oomd killed the camera build (rpi-ai-cam-lc i1) at 23:59, 50 min into el
   under its 6 GB MemoryHigh (95 % pressure in its own cgroup, which also loads the user session); the tablet's 5.8 GB.
   v104 runs every orchestrator gate run in a freshly spawned process (1-2 s overhead).
 The laptop and tablet are resumed on v104 (their orchestrators restart small); the camera build resumes from scope.
+
+## v105: a dead agent process ended a whole build (3 Nov, 01:30)
+
+Retro i7 finished package and the judge (fidelity.judge FAIL, revisions routed to electrical 5 / mechanical 1), opened
+the mechanical revision session, and its copper-pilot process closed the connection on the first prompt (empty
+stderr). `AgentSession.prompt` retried network-type errors but not a dead process, so `ConnectionError: Connection
+closed` escaped to the pipeline and the build exited after 8.3 h with the revisions undone. v105 treats a lost agent
+process (ConnectionError, broken pipe, EOF) like an outage: close it, wait (30 s ... 8 min), start a fresh process and
+session, and resend the turn with "continue from the files on disk". Retro i7 resumes on v105.

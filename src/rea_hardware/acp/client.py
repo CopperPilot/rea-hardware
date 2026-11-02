@@ -188,6 +188,8 @@ TRANSIENT = ("503", "502", "504", "websocket", "connection refused", "connection
              "name or service not known", "temporary failure in name resolution", "errno -2", "errno -3",
              "network is unreachable", "no route to host", "cannot connect to host")
 TRANSIENT_BACKOFF_S = (30, 60, 120, 240, 480)
+# The agent process or its pipe is gone (not a failed task): restart the process and resend.
+DEAD_AGENT_ERRORS = (ConnectionError, BrokenPipeError, EOFError, asyncio.IncompleteReadError)
 
 
 class AgentSession:
@@ -356,6 +358,27 @@ class AgentSession:
                 result.error = "timeout"
                 result.stop_reason = "timeout"
                 break
+            except DEAD_AGENT_ERRORS as exc:
+                # The agent process went away mid-conversation ("Connection closed"): retro i7's judge revision died
+                # on its first prompt at 01:30 on 3 Nov and the exception ended the whole build. Start a fresh agent
+                # process and session and resend; the work so far is on disk.
+                if attempts > len(TRANSIENT_BACKOFF_S):
+                    result.error, result.stop_reason = f"agent process lost: {type(exc).__name__}: {exc}", "error"
+                    break
+                wait = TRANSIENT_BACKOFF_S[attempts - 1]
+                self.recorder._log("agent_restart", {"attempt": attempts, "wait_s": wait,
+                                                     "error": f"{type(exc).__name__}: {exc}"[:300]})
+                await self.__aexit__(None, None, None)
+                await asyncio.sleep(wait)
+                try:
+                    await self.__aenter__()
+                except Exception as exc2:  # noqa: BLE001 - counted as another attempt
+                    self.recorder._log("agent_restart_failed", {"error": f"{type(exc2).__name__}: {exc2}"[:300]})
+                    continue
+                result.session_id = self.session_id
+                blocks = [text_block("The agent process restarted; continue the task below from where the files on "
+                                     "disk leave it.\n\n" + text)] + blocks[1:]
+                continue
         self.turns += 1
         result.text = "".join(self.recorder.message_parts)
         result.seconds = round(time.monotonic() - t0, 1)

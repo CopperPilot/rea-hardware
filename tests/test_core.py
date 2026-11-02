@@ -2043,3 +2043,48 @@ def test_orchestrator_gates_run_in_a_child_process(tmp_path, monkeypatch):
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", FakePool)
     assert pipeline.run_gates_isolated(tmp_path, ["scope"])["verdict"] == "PASS"
     assert seen["ctx"] == "spawn" and seen["fn"] is pipeline._gates_child
+
+
+def test_a_dead_agent_process_is_restarted_and_the_turn_resent(tmp_path, monkeypatch):
+    """Retro i7 (3 Nov 01:30): the agent process closed its connection on the first prompt of the judge revision and
+    the ConnectionError ended the whole build."""
+    import asyncio
+
+    from rea_hardware.acp import client
+
+    monkeypatch.setattr(client, "TRANSIENT_BACKOFF_S", (0, 0))
+    s = client.AgentSession.__new__(client.AgentSession)
+    s.recorder = SimpleNamespace(message_parts=[], tool_calls=0, tokens=0, _log=lambda *a, **k: None)
+    s.spec = SimpleNamespace(name="fake", images=False)
+    s.workspace, s.log_path, s.session_id, s.effort, s.turns = tmp_path, tmp_path / "x.jsonl", "s1", None, 0
+    starts, sent = [], []
+
+    class Conn:
+        def __init__(self, die):
+            self.die = die
+
+        async def prompt(self, session_id, prompt):
+            sent.append(prompt[0].text if hasattr(prompt[0], "text") else str(prompt[0]))
+            if self.die:
+                raise ConnectionError("Connection closed")
+            return SimpleNamespace(stop_reason="end_turn")
+
+    s._conn = Conn(True)
+
+    async def aenter():
+        starts.append(1)
+        s._conn, s.session_id = Conn(False), "s2"
+        return s
+
+    async def aexit(*a):
+        return None
+
+    s.__aenter__, s.__aexit__ = aenter, aexit
+
+    async def watch(task, left):
+        return await task
+
+    s._watch = watch
+    r = asyncio.run(client.AgentSession.prompt(s, "fix the case"))
+    assert r.stop_reason == "end_turn" and starts == [1] and r.session_id == "s2"
+    assert "restarted" in sent[-1] and "fix the case" in sent[-1]
