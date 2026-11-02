@@ -33,7 +33,7 @@ PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v101"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v102"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -280,6 +280,17 @@ class Pipeline:
                          echo=self.cfg.echo)
         return await self.stack.enter_async_context(s)
 
+    async def replace_session(self, old: AgentSession | None, agent: str, name: str) -> AgentSession:
+        """A fresh session in place of ``old``, which is closed now. Until v101 a replaced session's agent process stayed
+        alive until the build ended: retro i7 held 8 copper-pilot processes, five builds about 25, and with an
+        uncapped FreeRouting JVM the machine ran out of memory (2 Nov, 15:34-16:20) and every build died."""
+        if old is not None:
+            try:
+                await old.__aexit__(None, None, None)
+            except Exception:  # noqa: BLE001 - closing a dead session must never stop the build
+                pass
+        return await self.session(agent, name)
+
     async def agent_loop(self, stage: str, sess: AgentSession, first_prompt: str, images: list[Path],
                          stages: list[str] | None, only: list[str] | None, rounds: int,
                          board: str | None = None, first_timeout_s: float = DESIGN_TURN_S) -> dict:
@@ -307,7 +318,7 @@ class Pipeline:
                 # The hosted turn died (often context pressure on long sessions). Continue in a fresh session
                 # with the original brief; the work so far is on disk.
                 self.rec.event(stage, "fresh_session", reason=r.error[:120])
-                sess = await self.session(sess.spec.name, f"{stage}-r{sess.turns}")
+                sess = await self.replace_session(sess, sess.spec.name, f"{stage}-r{sess.turns}")
                 if stage in self.sessions:
                     self.sessions[stage] = sess
                 fix = (f"You are continuing an interrupted {stage} phase; the files on disk hold the work so far. "
@@ -579,7 +590,7 @@ class Pipeline:
             for bi, batch in enumerate(batches):
                 if getattr(sess, "exhausted", False):  # its conversation is full: start a new one for this batch
                     self.rec.event(stage, "fresh_session", reason="conversation too large")
-                    sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}-fresh")
+                    sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}-fresh")
                 ask = fix_prompt(summary, self.rhw, f" --board {bid}" if multi else "", batch, (bi + 1, len(batches)))
                 before = _design_digest(projects[bid])
                 # Cap a fix turn at 45 min: past that, turns die to hosted errors or a full conversation anyway.
@@ -590,7 +601,7 @@ class Pipeline:
                     # A timed-out or failed hosted turn can keep running server-side ("A turn is already running"):
                     # never reuse that session - and the new one needs the findings again, not just the gate report.
                     self.rec.event(stage, "fresh_session", reason=r.error[:120])
-                    sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}")
+                    sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}")
                     r = await sess.prompt("You are continuing an interrupted design-review fix; the files on disk hold "
                                           "the work so far.\n\n" + ask, timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
@@ -598,7 +609,7 @@ class Pipeline:
                     # The turn did not touch the design: say so plainly and give it one more go.
                     self.rec.event(stage, "design_unchanged", round=k, batch=bi)
                     if r.error:  # the retry itself failed and may still be running: never nudge that session
-                        sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}-nudge")
+                        sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}-nudge")
                     r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding "
                                           "below still stands. Make the changes now.\n\n" + ask, timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
@@ -613,7 +624,7 @@ class Pipeline:
                     # the same rule as above: a failed turn may still be running server-side (band i7 resume: the
                     # re-check prompt hit "A turn is already running" on the nudged session)
                     self.rec.event(stage, "fresh_session", reason=r.error[:120])
-                    sess = await self.session(sess.spec.name, f"{stage}-review{k}-{bi}-check")
+                    sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}-check")
                 await self.agent_loop(stage, sess, _render("fix", **self.kw(
                     report="Re-check after the design-review fixes.", gate_args="--stage electrical,sourcing")),
                     [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid if multi else None,
@@ -671,7 +682,7 @@ class Pipeline:
                     break
                 sess = self.sessions.get("electrical") if attempt == 0 else None
                 if sess is None or getattr(sess, "exhausted", False):
-                    sess = await self.session(self.cfg.agent, f"electrical-blockers{attempt}")
+                    sess = await self.replace_session(sess, self.cfg.agent, f"electrical-blockers{attempt}")
                     self.sessions["electrical"] = sess
                 msg = ("Integration with the enclosure found problems only the PCB can fix:\n\n" + blockers.read_text()
                        + "\n\nThe integration gates still failing:\n\n```\n" + _short_report(rep) + "\n```\n\n"
@@ -849,10 +860,11 @@ class Pipeline:
             if not lines:
                 continue
             sess = self.sessions.get(f"electrical:{bid}") or (self.sessions.get("electrical") if bid == "main" else None)
-            if sess is not None and getattr(sess, "exhausted", False):
+            full = sess if sess is not None and getattr(sess, "exhausted", False) else None
+            if full is not None:
                 sess = None  # full conversation: brief a new agent below
             if sess is None:
-                sess = await self.session(self.cfg.agent, f"electrical-{bid}-rev{k + 1}")
+                sess = await self.replace_session(full, self.cfg.agent, f"electrical-{bid}-rev{k + 1}")
                 lines = [_render("electrical", **self.kw(**self._board_kw(spec, bid))), "", "---", ""] + lines
             flag = f" --board {bid}" if multi else ""
             fit = ",".join(BOARD_FIT_GATES)

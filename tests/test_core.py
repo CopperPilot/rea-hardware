@@ -1864,3 +1864,31 @@ def test_old_pth_ring_rule_on_vias_is_relaxed(tmp_path):
     assert "two_layer: 0.05" in (tmp_path / "fab" / "jlcpcb.yaml").read_text()
     assert json.loads(pro.read_text())["board"]["design_settings"]["rules"]["min_via_annular_width"] == 0.05
     assert relax_stale_via_ring(tmp_path) == []
+
+
+def test_replaced_agent_session_is_closed_once(tmp_path):
+    """v101 kept every replaced session's agent process alive until the build ended (retro i7: 8 processes)."""
+    import asyncio
+    import contextlib
+
+    from rea_hardware import pipeline
+
+    closed = []
+
+    class Old:
+        async def __aexit__(self, *a):
+            closed.append(1)
+
+    async def go():
+        p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+        p.stack = contextlib.AsyncExitStack()
+
+        async def session(agent, name):
+            return (agent, name)
+
+        p.session = session
+        new = await p.replace_session(Old(), "copper-pilot", "electrical-r2")
+        assert new == ("copper-pilot", "electrical-r2") and closed == [1]
+        assert await p.replace_session(None, "copper-pilot", "x") == ("copper-pilot", "x")
+
+    asyncio.run(go())

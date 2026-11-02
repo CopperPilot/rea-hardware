@@ -2946,3 +2946,17 @@ four running builds are on frozen v98/v99 and keep going; the outage was over wi
 - **P1s.** Review rounds now continue while P0s or P1s are open (`review_rounds` 2 → 3), and a resume re-enters
   review for open P1s. The owner asked for every finding to be fixed; laptop i12 shipped with 9 P1s under v52-v100's
   P0-only rule.
+
+## v102: the machine ran out of memory and every build died (2 Nov, 15:34-16:20)
+
+All five builds (retro i7, watch i13, tablet i2, desktop i18, laptop i12 P1 follow-up) stopped between 16:02 and
+16:10 with no final event. The kernel log has two global OOM kills (15:34 FreeRouting's JVM at 7.5 GB; 16:20 a
+kicad-cli at 2 GB), the journal is silent 16:00-16:13 (the desktop froze; gnome-shell restarted), and the builds,
+started from inside the T3 Code agent's cgroup, went down with it. Causes and fixes:
+- **Leaked agent processes.** Every "fresh session" opened a new copper-pilot ACP process (150-280 MB) and the old
+  one stayed alive until the build ended: retro i7 held 8, the five builds about 25. v102 closes a replaced session
+  at once (`replace_session`; `AgentSession.__aexit__` is idempotent).
+- **Uncapped FreeRouting.** `-Xmx3g`.
+- **Builds tied to the agent's session.** Builds now run as their own systemd user units
+  (`systemd-run --user --unit rea-hw-<ws> -p MemoryHigh=6G -p MemoryMax=10G`), so a desktop/app restart does not
+  kill them and one build cannot take the whole machine.

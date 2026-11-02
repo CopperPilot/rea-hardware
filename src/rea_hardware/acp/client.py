@@ -389,14 +389,17 @@ class AgentSession:
                 self.recorder._log("cancel_unanswered", {"after_s": CANCEL_WAIT_S})
 
     async def __aexit__(self, *exc) -> None:
-        if self._cm is not None:
+        # Idempotent: the pipeline closes a replaced session early (v102) and its exit stack closes it again at the end.
+        cm, self._cm = self._cm, None
+        if cm is not None:
             try:
-                await asyncio.wait_for(self._cm.__aexit__(*exc), timeout=20)
+                await asyncio.wait_for(cm.__aexit__(*exc), timeout=20)
             except (asyncio.TimeoutError, Exception):  # noqa: BLE001
                 if getattr(self, "_proc", None) and self._proc.returncode is None:
                     self._proc.kill()
         if getattr(self, "_stderr", None):
             self._stderr.close()
+            self._stderr = None
 
 
 async def run_task(agent: str, workspace: str | Path, prompt: str, *, images: list[Path] | None = None,

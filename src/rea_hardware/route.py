@@ -116,7 +116,8 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
                            capture_output=True, text=True, timeout=300)
         if p.returncode:
             raise RuntimeError(f"DSN export failed: {p.stderr[-800:]}")
-        cmd = [java(), "-jar", str(freerouting_jar()), "-de", str(dsn), "-do", str(ses), "-mp", str(passes),
+        # Cap the heap: uncapped, FreeRouting reached 7.5 GB on retro i7 and the OOM killer took it (2 Nov).
+        cmd = [java(), "-Xmx3g", "-jar", str(freerouting_jar()), "-de", str(dsn), "-do", str(ses), "-mp", str(passes),
                "--gui.enabled=false"]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         log = r.stdout + r.stderr
