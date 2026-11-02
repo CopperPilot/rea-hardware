@@ -139,16 +139,20 @@ def _pcb_stats(pcb: Path) -> dict:
             "vias": len(re.findall(r"^\t\(via\b", t, re.M))}
 
 
-def _boards(ws: Path, spec) -> list[dict]:
+def _boards(ws: Path, spec, unit: dict | None = None) -> list[dict]:
+    unit = unit or {"id": "", "name": "", "prefix": ""}
     projects = kicad.find_projects(ws, spec.product.slug, [b.id for b in spec.sub_boards])
     names = {"main": spec.product.name.split(" ")[-1] + " main board"} | {b.id: b.name for b in spec.sub_boards}
     out = []
     for bid, proj in projects.items():
         b = spec.board if bid == "main" else next(s for s in spec.sub_boards if s.id == bid)
         layers = spec.fab.layers if bid == "main" else (getattr(b, "layers", None) or spec.fab.layers)
-        out.append({"id": bid, "name": "Main board" if bid == "main" else names[bid],
+        name = "Main board" if bid == "main" else names[bid]
+        out.append({"id": f"{unit['id']}-{bid}" if unit["id"] else bid, "bid": bid, "ws": ws,
+                    "name": f"{unit['name']}: {name[0].lower() + name[1:]}" if unit["id"] else name,
                     "size": f"{b.width_mm:g} × {b.height_mm:g} mm", "layers": layers,
-                    "dir": str(proj.pro.parent.relative_to(ws)), "pro": proj.pro.name, **_pcb_stats(proj.pcb)})
+                    "dir": (unit["prefix"] + str(proj.pro.parent.relative_to(ws))).rstrip("/."),
+                    "pro": proj.pro.name, **_pcb_stats(proj.pcb)})
     return out
 
 
@@ -186,9 +190,9 @@ def _review_md(bid: str, name: str, r: dict) -> str:
     return "\n".join(out)
 
 
-def _gates_md(g: dict) -> str:
+def _gates_md(g: dict, label: str = "") -> str:
     c = g["counts"]
-    out = ["# Design gates", "",
+    out = [f"# Design gates: {label}" if label else "# Design gates", "",
            "Deterministic checks run on the design files (KiCad, the enclosure meshes, the assembly and the "
            "manufacturing outputs). Each one is a pytest case in CopperPilot's build pipeline.", "",
            f"Verdict **{g['verdict']}**: {c['PASS']} pass, {c['WARN']} warn, {c['FAIL']} fail, {c['ERROR']} error, "
@@ -237,38 +241,77 @@ def _runs(ws: Path) -> dict:
             "first": vers[0] if vers else "?", "last": vers[-1] if vers else "?"}
 
 
+RANK = {"PASS": 0, "SKIP": -1, "WARN": 1, "ERROR": 2, "FAIL": 3}
+
+
+def _units(ws: Path) -> tuple[object, list[dict]]:
+    """One unit for a single product; one per built module for a system (modules/<id>/ in the repo)."""
+    if (ws / "rea" / "spec.yaml").exists():
+        return None, [{"id": "", "name": "", "ws": ws, "prefix": ""}]
+    from . import system as S
+
+    sys_ = S.load_system(ws)
+    return sys_, [{"id": m.id, "name": m.name, "ws": ws / "modules" / m.id, "prefix": f"modules/{m.id}/"}
+                  for m in sys_.modules if m.kind == "build"]
+
+
+def _gate_sets(ws: Path, sys_, units: list[dict]) -> list[tuple[str, dict]]:
+    sets = []
+    if sys_ is not None:
+        sets.append(("System", json.loads((ws / "build" / "rea" / "gates-system.json").read_text())))
+    for u in units:
+        sets.append((u["name"] or "", json.loads((u["ws"] / "build" / "rea" / "gates.json").read_text())))
+    return sets
+
+
+def _combine(sets: list[tuple[str, dict]]) -> tuple[dict, dict]:
+    """Summed counts and verdict, and the worst status of each gate id over every unit."""
+    counts = {k: sum(g["counts"].get(k, 0) for _, g in sets) for k in ("PASS", "WARN", "FAIL", "ERROR", "SKIP")}
+    verdict = "PASS" if all(g["verdict"] == "PASS" for _, g in sets) else "FAIL"
+    status: dict[str, str] = {}
+    for _, g in sets:
+        for r in g["results"]:
+            if RANK[r["status"]] > RANK.get(status.get(r["id"], "SKIP"), -1):
+                status[r["id"]] = r["status"]
+    return {"verdict": verdict, "counts": counts, "generated_at": max(g["generated_at"] for _, g in sets)}, status
+
+
 def export(workspace: str | Path, out: str | Path, meta_file: str | Path) -> Path:
     ws, out = Path(workspace).resolve(), Path(out).resolve()
     meta = yaml.safe_load(Path(meta_file).read_text())
-    spec = load_spec(ws)
+    sys_, units = _units(ws)
+    specs = {u["id"]: load_spec(u["ws"]) for u in units}
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    gates = json.loads((ws / "build" / "rea" / "gates.json").read_text())
-    by_id = {r["id"]: r for r in gates["results"]}
+    sets = _gate_sets(ws, sys_, units)
+    gates, status = _combine(sets)
     fid = json.loads((ws / "rea" / "fidelity.json").read_text()) if (ws / "rea" / "fidelity.json").exists() else {}
-    boards = _boards(ws, spec)
+    boards = [b for u in units for b in _boards(u["ws"], specs[u["id"]], u)]
     runs = _runs(ws)
 
     # Design files.
-    for f in _tracked(ws, "hardware", "case", "fab"):
-        _copy(ws / f, out / f, ws)
-    _copy(ws / "rea" / "spec.yaml", out / "design" / "spec.yaml", ws)
+    for u in units:
+        for f in _tracked(u["ws"], "hardware", "case", "fab"):
+            _copy(u["ws"] / f, out / u["prefix"] / f, u["ws"])
+        _copy(u["ws"] / "rea" / "spec.yaml", out / u["prefix"] / "design" / "spec.yaml", u["ws"])
+    if sys_ is not None:
+        _copy(ws / "rea" / "system.yaml", out / "design" / "system.yaml", ws)
 
     # Evidence.
     rv = out / "reviews"
     rv.mkdir()
-    (rv / "gates.md").write_text(_gates_md(gates))
+    (rv / "gates.md").write_text("\n".join(_gates_md(g, label if len(sets) > 1 else "") for label, g in sets))
     if fid:
         (rv / "judge.md").write_text(_judge_md(fid))
     reviews = {}
     for b in boards:
-        reviews[b["id"]] = r = _review(ws, b["id"])
+        reviews[b["id"]] = r = _review(b["ws"], b["bid"])
         (rv / f"review-{b['id']}.md").write_text(_review_md(b["id"], b["name"], r))
         for kind in ("erc", "drc"):
-            src = ws / "build" / "rea" / (f"{kind}.json" if b["id"] == "main" else f"{kind}-{b['id']}.json")
+            src = b["ws"] / "build" / "rea" / (f"{kind}.json" if b["bid"] == "main" else f"{kind}-{b['bid']}.json")
             if src.exists():
-                _copy(src, rv / "kicad" / f"{kind}-{b['id']}.json", ws)
+                _copy(src, rv / "kicad" / f"{kind}-{b['id']}.json", b["ws"])
 
     idx = ["# Reviews", "", "- [Design gates](gates.md): every deterministic check and its result."]
     idx += [f"- [{b['name']}](review-{b['id']}.md): {reviews[b['id']].get('p0', 0)} P0, "
@@ -319,8 +362,8 @@ def export(workspace: str | Path, out: str | Path, meta_file: str | Path) -> Pat
         "{BOARDS}", "\n".join(f"        - {b['name']} ({b['dir']}/{b['pro']})" for b in boards)))
     (it / "config.yml").write_text((TEMPLATE / "issue-config.yml").read_text())
 
-    (out / "README.md").write_text(_readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compares,
-                                           photos, film))
+    (out / "README.md").write_text(_readme(meta, list(specs.values()), gates, status, sets, fid, boards, reviews,
+                                           runs, stills, compares, photos, film, sys_))
     leaks = _sh("grep", "-rIl", "-e", "/home/", "-e", "t3-d3f20bea", str(out), cwd=out) if _has_leaks(out) else ""
     if leaks:
         raise RuntimeError(f"absolute paths left in the export:\n{leaks}")
@@ -331,12 +374,14 @@ def _has_leaks(out: Path) -> bool:
     return subprocess.run(["grep", "-rIlq", "-e", "/home/", "-e", "t3-d3f20bea", str(out)]).returncode == 0
 
 
-def _readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compares, photos, film) -> str:
+def _readme(meta, specs, gates, status, sets, fid, boards, reviews, runs, stills, compares, photos, film,
+            sys_=None) -> str:
+    spec = specs[0]
     c = gates["counts"]
     p0 = sum(r.get("p0", 0) for r in reviews.values())
     p1 = sum(r.get("p1", 0) for r in reviews.values())
     p2 = sum(r.get("p2", 0) for r in reviews.values())
-    ok = lambda gid: by_id.get(gid, {}).get("status") in ("PASS", "WARN")  # noqa: E731
+    ok = lambda gid: status.get(gid) in ("PASS", "WARN")  # noqa: E731
     badges = [
         _badge("Designed by", "CopperPilot", "b87333", "https://copperpilot.ai"),
         _badge("KiCad", "10", "314cb0"),
@@ -365,8 +410,9 @@ def _readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compar
     # Status.
     L += ["## Status", "", "### Done", ""]
     # A warning on these still means the goal is met (DRC warnings, P1 findings, extended parts are listed below).
-    done = [s for gid, s in DONE.items() if by_id.get(gid, {}).get("status") == "PASS"
-            or (gid in WARN_OK and by_id.get(gid, {}).get("status") == "WARN")]
+    done = [s for gid, s in DONE.items() if status.get(gid) == "PASS" or (gid in WARN_OK and status.get(gid) == "WARN")]
+    if sys_ is not None and status.get("system.modules") == "PASS":
+        done.append("System: every module passes, the modules' cables plug into real ports, and the power tree adds up")
     if fid:
         done.append(f"Independent judge (compares renders to the reference photos): **{fid.get('overall_score')}/10**"
                     f" ([notes](reviews/judge.md))")
@@ -379,11 +425,13 @@ def _readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compar
         for f in fs:
             pend.append(f"**{f['severity']}, {b['name']}:** {f['title'].strip().rstrip('.')} "
                         f"([review](reviews/review-{b['id']}.md))")
-    for r in gates["results"]:
-        if r["status"] in ("WARN", "FAIL", "ERROR") and not (r["id"] == "review.design" and r["status"] == "WARN"):
-            msgs = [f["message"] for f in r["findings"] if f["severity"] in ("error", "warning")]
-            if msgs:
-                pend.append(f"Gate `{r['id']}` {r['status'].lower()}: {msgs[0][:240].rstrip('.')}")
+    for label, g in sets:
+        for r in g["results"]:
+            if r["status"] in ("WARN", "FAIL", "ERROR") and not (r["id"] == "review.design" and r["status"] == "WARN"):
+                msgs = [f["message"] for f in r["findings"] if f["severity"] in ("error", "warning")]
+                if msgs:
+                    where = f"{label}, gate" if len(sets) > 1 else "Gate"
+                    pend.append(f"{where} `{r['id']}` {r['status'].lower()}: {msgs[0][:240].rstrip('.')}")
     pend += meta.get("pending", [])
     L += [f"- [ ] {s}" for s in pend]
     L += ["", f"{p0} P0 · {p1} P1 · {p2} P2 review findings in total; the full reviews with evidence and suggested "
@@ -414,9 +462,10 @@ def _readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compar
         L.append(f"| {b['name']} | {b['size']} | {b['layers']} | {b['parts']} | {b['tracks']:,} | {b['vias']:,} | "
                  f"[`{b['dir']}/{b['pro']}`]({b['dir']}/{b['pro']}) | [{r.get('p0', 0)} P0 · {r.get('p1', 0)} P1]"
                  f"(reviews/review-{b['id']}.md) |")
-    if spec.purchased:
+    bought = {p.id: p for sp in specs for p in sp.purchased}
+    if bought:
         L += ["", "**Bought parts** (modelled from their drawings; the assembly checks use these models):", ""]
-        L += [f"- **{p.id.replace('_', ' ').capitalize()}**: {p.description.strip().rstrip('.')}" for p in spec.purchased]
+        L += [f"- **{p.id.replace('_', ' ').capitalize()}**: {p.description.strip().rstrip('.')}" for p in bought.values()]
     L.append("")
 
     # Provenance.
@@ -435,16 +484,28 @@ def _readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compar
     L += [f"<sub>{PHOTO_CREDIT}</sub>", ""]
 
     # Layout, fab, review.
-    L += ["## Repository layout", "", "```",
-          "hardware/          KiCad 10 projects (main board at the top, daughter boards in their own folders)",
-          "  lcsc.*, rea_refs.*   symbols, footprints and 3D models for every part, so the project opens anywhere",
-          "case/out/          enclosure parts (STL)", "case/purchased/    bought parts used in the assembly checks",
-          "case/generate_case.py  the parametric enclosure source (uses CopperPilot's CAD helpers, not yet public)",
-          "fab/               Gerbers, drill, BOM, CPL, schematic PDF and STEP for each board; fab/mech/ enclosure STEP/STL",
-          "design/spec.yaml   the design contract the agents wrote and the gates check",
-          "reviews/           gate report, design reviews, the judge's notes, KiCad ERC/DRC",
-          "reference/         the prompt and the reference photos",
-          "docs/              build film and renders", "```", ""]
+    if sys_ is not None:
+        L += ["## Repository layout", "", "```",
+              "modules/<id>/      one folder per module, each with the layout below",
+              "  hardware/        KiCad 10 projects, with every symbol, footprint and 3D model",
+              "  case/out/        enclosure parts (STL); case/purchased/ bought parts used in the assembly checks",
+              "  fab/             Gerbers, drill, BOM, CPL, schematic PDF and STEP; fab/mech/ enclosure STEP/STL",
+              "  design/spec.yaml the module's design contract",
+              "design/system.yaml how the modules connect: interfaces, power tree, cables",
+              "reviews/           gate reports, design reviews, the judge's notes, KiCad ERC/DRC",
+              "reference/         the prompt and the reference photos", "docs/              build film and renders",
+              "```", ""]
+    else:
+        L += ["## Repository layout", "", "```",
+              "hardware/          KiCad 10 projects (main board at the top, daughter boards in their own folders)",
+              "  lcsc.*, rea_refs.*   symbols, footprints and 3D models for every part, so the project opens anywhere",
+              "case/out/          enclosure parts (STL)", "case/purchased/    bought parts used in the assembly checks",
+              "case/generate_case.py  the parametric enclosure source (uses CopperPilot's CAD helpers, not yet public)",
+              "fab/               Gerbers, drill, BOM, CPL, schematic PDF and STEP for each board; fab/mech/ enclosure STEP/STL",
+              "design/spec.yaml   the design contract the agents wrote and the gates check",
+              "reviews/           gate report, design reviews, the judge's notes, KiCad ERC/DRC",
+              "reference/         the prompt and the reference photos",
+              "docs/              build film and renders", "```", ""]
     L += ["## Manufacture", "",
           f"Every board targets **JLCPCB** standard PCB + assembly ({spec.fab.thickness_mm} mm FR-4); every part has an "
           "LCSC number. Per board: upload `*-gerbers.zip`, then `*-bom.csv` and `*-cpl.csv` for assembly, and check "
@@ -464,7 +525,7 @@ def _readme(meta, spec, gates, by_id, fid, boards, reviews, runs, stills, compar
           "[CERN-OHL-S-2.0](LICENSE). You may use, study, modify, make and sell products from this design; "
           "modified versions must be shared under the same licence.", "",
           "Bought-part names and the Raspberry Pi Compute Module are named only to say what fits; all trademarks "
-          "belong to their owners." if "Compute Module" in spec.electrical.mcu else
+          "belong to their owners." if any("Compute Module" in sp.electrical.mcu for sp in specs) else
           "Part and product names are used only to say what fits; all trademarks belong to their owners.", "",
           '<p align="center"><a href="https://copperpilot.ai"><b>Designed by CopperPilot</b></a>: we accelerate '
           "hardware design.<br><sub>More open designs: "
