@@ -3142,3 +3142,9 @@ Desktop i18 exported on v114 (142 gates pass, 6 warn, 0 fail; 0 P0 / 0 P1 on all
 published at https://github.com/CopperPilot/desktop-computer-retro; tile added by CopperPilot/.github#7 (merged).
 The film is the v113 run's (system segment and desktop/keyboard modules rendered on v113, mouse on v112 with the same
 render code). Watch i13 is scheduled to resume on v114 at 08:35 IST, after the usage limit resets.
+
+## Check-in 4 Nov, 03:07
+
+Camera i1, tablet i2 and laptop i12 also ended FAIL on the usage limit (final reviews ERROR). The laptop's review
+rounds had been converging (4/4 → 1/4 → 1/2 P0/P1 by round 3). All four open builds resume on v114 from systemd
+timers after the 08:26 reset, staggered: watch 08:35, camera 08:40, tablet 08:45, laptop 08:50.
