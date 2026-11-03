@@ -3045,3 +3045,13 @@ Retro's export said "the build pipeline only runs fix rounds while a P0 is open,
 (false since v101, and it had none open), listed the review as "0 P0 (must-fix)", called a 720p film 1080p, and pasted
 a 600-character pinout as the display's description. v110 states what is open (and that every P0/P1 was fixed when
 none is), reads the film's height, and keeps bought-part descriptions to one line.
+
+## rpi-ai-cam-lc i1: 4 layers could not fit the slow nets (3 Nov, 13:20)
+
+On v106 the high-speed pairs routed and passed `board.high_speed`, but `kicad.drc` stayed at 12 unconnected slow nets
+(HDMI hot-plug/CEC/SCL, CC1/CC2, camera GPIO, I2C, power button, UART) through three 45-minute sessions; the agent
+ended up writing its own A* router. Root cause is the stack-up, not the agent: In1 is GND and In2 the split
++5 V/+3V3 planes, so only F.Cu and B.Cu carry signals, and B.Cu is mostly the two CM5 100-pin connectors and the
+spacers. No pipeline change. The owner chose 6 layers (Lion Custom, published 6-layer 1.6 mm stack-up); resumed on v110
+with `--owner-feedback examples/rpi-ai-cam-lc/owner-feedback-6layer.md` (signal/GND/signal/power/GND/signal, every
+high-speed pair next to unbroken GND, antenna keepout on all six layers).
