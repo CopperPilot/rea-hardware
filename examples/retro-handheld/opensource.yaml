@@ -18,7 +18,7 @@ landing:
   sub: KiCad 10 · 1 board · 0 review P0/P1 open · not yet built
 stills: ~/Projects/rea-hardware-media/retro-handheld-i7/stills-v108
 film: ~/Projects/rea-hardware-media/retro-handheld-i7/build-film-cinema-v107.mp4
-thumbnail: {start: 0, seconds: 8, width: 480, fps: 12}
+thumbnail: {start: 8, seconds: 9, width: 480, fps: 12}
 hw_status: not yet built
 hw_status_long: It has not been fabricated, assembled or powered on yet.
 human_note: >-
