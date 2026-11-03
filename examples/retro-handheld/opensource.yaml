@@ -1,0 +1,46 @@
+# Public open-source repo for this example (rea-hw opensource). Hand-written parts only; every number in the README
+# comes from the design files and reports.
+repo: CopperPilot/retro-handheld
+title: CopperPilot Retro Handheld
+tagline: >-
+  A vertical pocket game console, 63 x 81 x 17 mm, in a CNC-machined metal case: STM32F412 microcontroller, 2.4-inch
+  320x240 IPS screen, D-pad, ABXY, Start/Select and four shoulder buttons, a 1200 mAh LiPo and USB-C charging.
+  Designed end to end by CopperPilot from four photos and a two-line prompt.
+description: >-
+  A vertical pocket game console (63 x 81 x 17 mm): STM32F412, 2.4-inch IPS, 1200 mAh LiPo, USB-C charging, CNC metal
+  case. One KiCad board. Designed end to end by CopperPilot, open for review.
+topics: [open-hardware, kicad, handheld, game-console, stm32, jlcpcb, pcb-design, copperpilot, ai-hardware-design]
+landing:
+  name: Retro Handheld, vertical
+  blurb: >-
+    A pocket vertical game console designed end to end by CopperPilot: STM32F412 microcontroller, 2.4-inch 320x240
+    IPS screen, D-pad, ABXY and shoulder buttons, 1200 mAh LiPo with USB-C charging, CNC metal case.
+  sub: KiCad 10 · 1 board · 0 review P0/P1 open · not yet built
+stills: ~/Projects/rea-hardware-media/retro-handheld-i7/stills-v108
+film: ~/Projects/rea-hardware-media/retro-handheld-i7/build-film-cinema-v107.mp4
+thumbnail: {start: 0, seconds: 8, width: 480, fps: 12}
+hw_status: not yet built
+hw_status_long: It has not been fabricated, assembled or powered on yet.
+human_note: >-
+  Nobody edited the design files by hand. The whole prompt was two lines ("Build me a handheld retro game console like
+  the one in these photos. It should run simple 2D games and charge over USB-C."); the agents chose the parts,
+  drew and routed the board, modelled the case and fixed every review finding themselves.
+overview: |
+  One two-layer board fills the case behind the screen. It carries the STM32F412 microcontroller, the button matrix
+  (surface-mount tact switches under the D-pad, face and shoulder buttons), the display's 18-pin ZIF connector, the
+  USB-C port and the battery charger. The LiPo pack sits behind the board; the CNC case is a front and a rear shell
+  with machined button caps and a display window.
+inside: |
+  **Power path:** USB-C (5 V, ESD-protected) → TP4056 linear charger → 1S 1200 mAh LiPo (pack with its own protection
+  board) → P-FET/Schottky power path → RT6150 buck-boost to a steady 3.3 V across the whole battery range.
+  **Display:** 2.4-inch 320x240 IPS module (ILI9341 class) over SPI on a 0.5 mm FPC, backlight switched by a MOSFET.
+pending:
+  - "**Not built.** The board has not been fabricated or assembled and the case has not been machined."
+  - "**No firmware.** The game runtime, display driver, button scanning and battery monitoring for the STM32 are not
+    written or tested."
+  - "**Bought parts are specified from drawings.** The display module and the battery pack are modelled from their
+    published drawings; the exact supplier parts still have to be confirmed against those models."
+  - "**Thermal and battery life not measured.** No runtime estimate has been checked on hardware."
+manufacture: |
+  The case (`fab/mech/`) is designed for CNC-machined 6061 aluminium (anodised); STEP files are included for machining
+  quotes and STLs for test prints.

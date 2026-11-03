@@ -46,7 +46,7 @@ DONE = {
     "board.port_facing": "Every user-facing connector opens towards its case opening (checked on its 3D model)",
     "board.connector_mating": "Every connector mates from a known side, with a keep-clear zone KiCad DRC enforces",
     "board.cable_pinout": "Both ends of every board-to-board cable carry the same signal on each wire",
-    "review.design": "Datasheet-level design review: 0 P0 (must-fix) findings on every board",
+    "review.design": "Datasheet-level design review: 0 P0 and 0 P1 findings open on every board",
     "mech.meshes": "Enclosure parts are closed solids that fit the product envelope",
     "mech.dfm": "Every enclosure part is manufacturable by its process (wall thickness, build size)",
     "integration.assembly": "Full assembly with the real PCBAs: no collisions, seated or along any insertion path",
@@ -142,6 +142,21 @@ def _mp4(src: Path, dst: Path, max_bytes: int = 25_000_000) -> Path:
 
 def _duration(video: Path) -> float:
     return float(_sh("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)))
+
+
+def _height(video: Path) -> int:
+    return int(_sh("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height", "-of",
+                   "csv=p=0", str(video)))
+
+
+def short_description(text: str, limit: int = 160) -> str:
+    """A bought part's one-line description: the agents' spec descriptions carry pinouts and wiring notes (retro's
+    display ran to 600 characters), which belong in the spec, not the README's parts list."""
+    t = " ".join(text.split()).rstrip(".")
+    if len(t) <= limit:
+        return t
+    head = t.split(" (")[0].split("; ")[0]
+    return head if len(head) <= limit else head[: limit - 1].rsplit(" ", 1)[0] + "…"
 
 
 def _badge(label: str, msg: str, color: str, link: str = "") -> str:
@@ -462,13 +477,14 @@ def _readme(meta, specs, gates, status, sets, fid, boards, reviews, runs, stills
                     pend.append(f"{where} `{r['id']}` {r['status'].lower()}: {msgs[0][:240].rstrip('.')}")
     pend += meta.get("pending", [])
     L += [f"- [ ] {s}" for s in pend]
-    L += ["", f"{p0} P0 · {p1} P1 · {p2} P2 review findings in total; the full reviews with evidence and suggested "
-          "fixes are in [reviews/](reviews). The build pipeline only runs fix rounds while a P0 is open, so the P1s "
-          "above are still to do.", ""]
+    tail = ("Every P0 and P1 the reviews raised was fixed before release." if not (p0 or p1) else
+            "The open P0/P1 findings above are still to do.")
+    L += ["", f"{p0} P0 · {p1} P1 · {p2} P2 review findings open; the full reviews with evidence and suggested "
+          f"fixes are in [reviews/](reviews). {tail}", ""]
 
     # Media.
     L += ["## Build film", "",
-          f"[docs/build-film.mp4](docs/build-film.mp4) ({_duration(film):.0f} s, 1080p). Every part moves in the "
+          f"[docs/build-film.mp4](docs/build-film.mp4) ({_duration(film):.0f} s, {_height(film)}p). Every part moves in the "
           "assembly order and along the insertion path that the collision gates checked, and every cable is drawn "
           "along its real route.", ""]
     if stills:
@@ -493,7 +509,7 @@ def _readme(meta, specs, gates, status, sets, fid, boards, reviews, runs, stills
     bought = {p.id: p for sp in specs for p in sp.purchased}
     if bought:
         L += ["", "**Bought parts** (modelled from their drawings; the assembly checks use these models):", ""]
-        L += [f"- **{p.id.replace('_', ' ').capitalize()}**: {p.description.strip().rstrip('.')}" for p in bought.values()]
+        L += [f"- **{p.id.replace('_', ' ').capitalize()}**: {short_description(p.description)}" for p in bought.values()]
     L.append("")
 
     # Provenance.

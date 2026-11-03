@@ -2140,3 +2140,11 @@ def test_export_drops_the_reference_brand_list_from_the_spec():
     assert drop_brand_list(nested) == "fidelity:\n  must_match:\n  - x\n"
     assert drop_brand_list(flat) == "fidelity:\n  dims: 1\n"
     assert drop_brand_list(inline) == "fidelity:\n  next: 1\n"
+
+
+def test_export_shortens_long_bought_part_descriptions():
+    from rea_hardware.opensource import short_description
+
+    long = "2.4-inch IPS TFT module (18-pin 0.5 mm ZIF; " + "pin notes " * 60 + ")"
+    assert short_description(long) == "2.4-inch IPS TFT module"
+    assert short_description("1S 1200 mAh LiPo pack.") == "1S 1200 mAh LiPo pack"

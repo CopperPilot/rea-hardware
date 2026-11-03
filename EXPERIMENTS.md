@@ -3038,3 +3038,10 @@ as the battery in view). Laptop and watch choices are unchanged.
 names the gates keep out of the design: retro's export named the reference console and its maker, and the public
 laptop repo lists the reference laptop's names. v109 drops that list from the exported spec and refuses to finish an
 export in which any word of the workspace's brand denylist remains. The laptop repo is fixed with its next update.
+
+## v110: README text that was no longer true (3 Nov, 09:55)
+
+Retro's export said "the build pipeline only runs fix rounds while a P0 is open, so the P1s above are still to do"
+(false since v101, and it had none open), listed the review as "0 P0 (must-fix)", called a 720p film 1080p, and pasted
+a 600-character pinout as the display's description. v110 states what is open (and that every P0/P1 was fixed when
+none is), reads the film's height, and keeps bought-part descriptions to one line.
