@@ -1783,6 +1783,12 @@ def test_review_gate_does_not_report_an_old_designs_findings(tmp_path, monkeypat
     rec.write_text(json.dumps({"design_digest": design_digest(proj), "findings": [p0]}))
     res = run()
     assert res.status != "ERROR" and "bypass FETs" in res.findings[0].message
+    p1 = {"severity": "P1", "title": "OVP trips above the next part's 6 V maximum"}
+    rec.write_text(json.dumps({"design_digest": design_digest(proj), "findings": [p1]}))
+    res = run()
+    assert res.status == "FAIL" and "P1" in res.findings[0].message  # P1s block too (owner, 2 Nov)
+    rec.write_text(json.dumps({"design_digest": design_digest(proj), "findings": [{**p1, "grounded": False}]}))
+    assert run().status == "WARN"  # an unverified P1 stays a warning
 
 
 def test_owner_feedback_is_applied_once(tmp_path, monkeypatch):

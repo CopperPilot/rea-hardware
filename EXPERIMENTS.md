@@ -3004,3 +3004,12 @@ stderr). `AgentSession.prompt` retried network-type errors but not a dead proces
 closed` escaped to the pipeline and the build exited after 8.3 h with the revisions undone. v105 treats a lost agent
 process (ConnectionError, broken pipe, EOF) like an outage: close it, wait (30 s ... 8 min), start a fresh process and
 session, and resend the turn with "continue from the files on disk". Retro i7 resumes on v105.
+
+## v106: an open P1 fails the final review gate (3 Nov, 07:00)
+
+Watch i13 ended with a final PASS while its last review round had three open P1s (battery reverse-polarity FET,
+unclamped pogo charging input, an OVP trip point above the next part's 6 V maximum): `review.design` failed on P0s
+and only warned on P1s, so "PASS" did not mean what the owner decided on 2 Nov (fix every P1). v106 makes grounded P1s
+errors too; unverified ones stay warnings. Tablet i2 resumes on v106 (final review 2 P0 / 6 P1 after the judge's
+revisions). Its USB-C board's review reads "INCOMPLETE" by design: the pipeline runs only `arch.review` there and
+copper-pilot calls any run with skipped checks incomplete; it found nothing, and the gate treats it as reviewed.

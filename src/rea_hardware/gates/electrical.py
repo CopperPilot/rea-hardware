@@ -667,7 +667,7 @@ def cable_pinout_gate(ctx: Context, res: GateResult) -> None:
             res.info(f"cable {c.id}: {len(renamed)} wires are named differently at the two ends: {renamed[:3]}")
 
 
-@gate("review.design", "review", "Datasheet-level design review (CopperPilot validate): no P0 findings")
+@gate("review.design", "review", "Datasheet-level design review (CopperPilot validate): no open P0 or P1 findings")
 def review_gate(ctx: Context, res: GateResult) -> None:
     import json
 
@@ -706,11 +706,12 @@ def review_gate(ctx: Context, res: GateResult) -> None:
                 if x["severity"] in ("P0", "P1"):
                     res.warn(f"[{bid}] unverified {x['severity']}: {x['title'][:200]}")
                 continue
-            if x["severity"] == "P0":
-                res.error(f"[{bid}] {x['title']}", (x.get("locator") or {}).get("refs", "") and ",".join(x["locator"]["refs"]) or "",
+            if x["severity"] in ("P0", "P1"):
+                # P1s block too (owner, 2 Nov: fix every P1). Until v105 they were warnings, so watch i13 reached a
+                # final PASS with three open P1s and the build ended as if it were done.
+                res.error(f"[{bid}] {x['severity']}: {x['title']}",
+                          (x.get("locator") or {}).get("refs", "") and ",".join(x["locator"]["refs"]) or "",
                           (x.get("suggested_action") or "")[:300])
-            elif x["severity"] == "P1":
-                res.warn(f"[{bid}] {x['title']}")
 
 
 _DDR_PART = re.compile(r"LPDDR|DDR[2-5]|MT53|MT40|K4U|K4F|CXDB|NT6AN", re.I)
