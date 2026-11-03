@@ -80,6 +80,26 @@ def _scrub(text: str, ws: Path) -> str:
     return re.sub(r"/home/[^/\s\"']+/", "~/", text)
 
 
+BRAND_LIST_RE = re.compile(r"^(?P<ind>[ \t]*)brand_marks_excluded:[ \t]*(\[[^\]\n]*\])?[ \t]*\n"
+                           r"(?:(?P=ind)[ \t]*-[^\n]*\n)*", re.M)
+
+
+def drop_brand_list(text: str) -> str:
+    """The spec lists the reference product's brand names so the gates can keep them out of the design. Publishing
+    that list puts them in the public repo (retro i7: the reference console's maker and name; the laptop's), so the
+    export leaves it out."""
+    return BRAND_LIST_RE.sub("", text)
+
+
+def _brand_words(*workspaces: Path) -> list[str]:
+    words = set()
+    for ws in workspaces:
+        f = ws / "rea" / "brand_denylist.txt"
+        if f.exists():
+            words |= {w.strip().lower() for w in f.read_text().splitlines() if w.strip()}
+    return sorted(words)
+
+
 def _copy(src: Path, dst: Path, ws: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if src.suffix.lower() in TEXT_SUFFIXES:
@@ -295,6 +315,8 @@ def export(workspace: str | Path, out: str | Path, meta_file: str | Path) -> Pat
         for f in _tracked(u["ws"], "hardware", "case", "fab"):
             _copy(u["ws"] / f, out / u["prefix"] / f, u["ws"])
         _copy(u["ws"] / "rea" / "spec.yaml", out / u["prefix"] / "design" / "spec.yaml", u["ws"])
+        sp = out / u["prefix"] / "design" / "spec.yaml"
+        sp.write_text(drop_brand_list(sp.read_text()))
     if sys_ is not None:
         _copy(ws / "rea" / "system.yaml", out / "design" / "system.yaml", ws)
 
@@ -367,6 +389,12 @@ def export(workspace: str | Path, out: str | Path, meta_file: str | Path) -> Pat
     leaks = _sh("grep", "-rIl", "-e", "/home/", "-e", "t3-d3f20bea", str(out), cwd=out) if _has_leaks(out) else ""
     if leaks:
         raise RuntimeError(f"absolute paths left in the export:\n{leaks}")
+    words = _brand_words(ws, *(u["ws"] for u in units))
+    if words:
+        args = ["grep", "-rIil"] + [a for w in words for a in ("-e", w)] + [str(out)]
+        hits = subprocess.run(args, capture_output=True, text=True).stdout.strip()
+        if hits:
+            raise RuntimeError(f"excluded brand names left in the export:\n{hits}")
     return out
 
 

@@ -3031,3 +3031,10 @@ looked from above, "inside-under" hid the last and looked from below. That fits 
 last); retro lists its rear tray first and lies screen-up. v108 keeps that when the first layer is the top one and
 otherwise hides every layer above the board's middle (from above) or below it (from below, keeping bought parts such
 as the battery in view). Laptop and watch choices are unchanged.
+
+## v109: the open-source export published the excluded brand names (3 Nov, 09:45)
+
+`design/spec.yaml` in an export carried `fidelity.brand_marks_excluded`, the list of the reference product's brand
+names the gates keep out of the design: retro's export named the reference console and its maker, and the public
+laptop repo lists the reference laptop's names. v109 drops that list from the exported spec and refuses to finish an
+export in which any word of the workspace's brand denylist remains. The laptop repo is fixed with its next update.

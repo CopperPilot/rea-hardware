@@ -2129,3 +2129,14 @@ def test_inside_still_hides_the_side_that_faces_the_camera():
                                 "front": part(8, 10), "window": part(9, 10)})
     above, below = render._inside_hides(st, [["tray"], ["battery"], ["pcba"], ["front"], ["window"]], (0, 0, 1))
     assert above == ["front", "window"] and below == ["tray"]  # the battery stays in view from below
+
+
+def test_export_drops_the_reference_brand_list_from_the_spec():
+    from rea_hardware.opensource import drop_brand_list
+
+    nested = "fidelity:\n  brand_marks_excluded:\n    - maker\n    - console name\n  must_match:\n  - x\n"
+    flat = "fidelity:\n  brand_marks_excluded:\n  - maker\n  dims: 1\n"
+    inline = "fidelity:\n  brand_marks_excluded: [maker, name]\n  next: 1\n"
+    assert drop_brand_list(nested) == "fidelity:\n  must_match:\n  - x\n"
+    assert drop_brand_list(flat) == "fidelity:\n  dims: 1\n"
+    assert drop_brand_list(inline) == "fidelity:\n  next: 1\n"
