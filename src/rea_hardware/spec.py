@@ -204,6 +204,27 @@ class PartConnector(_M):
     pins: int
     pitch_mm: float = 0.0  # 0 for wire leads
     kind: str = ""  # e.g. "FPC tail, 0.5 mm, contacts down", "JST-SH 3-pin plug on 50 mm lead", "eDP 40-pin socket"
+    # Flat-cable sockets and tails (required when an ffc/fpc cable ends here): the world direction the cable leaves
+    # the part through the socket's mouth, and the socket's long axis (the ribbon's width runs along it). A 15-pin
+    # camera socket along a camera's edge: mouth out through that edge, long_axis along the edge.
+    mouth: list[float] | None = None
+    long_axis: list[float] | None = None
+    # Which way the plugged-in ribbon's exposed contacts face (a camera's underside socket: up, towards the camera
+    # board), and where pin 1's contact sits (world point): `integration.cables` checks the cable type joins the
+    # right faces and that pin 1 meets pin 1 (a mirrored camera cable puts 3.3 V on ground).
+    contacts_face: list[float] | None = None
+    pin1_mm: list[float] | None = None
+
+
+class Lens(_M):
+    """A camera's optics, for `integration.camera_view`: the view cone must leave the product without touching it."""
+    at_mm: list[float]  # world point at the centre of the lens front
+    axis: list[float]  # world direction the camera looks
+    h_axis: list[float]  # world direction of the image's horizontal (the sensor's long side)
+    hfov_deg: float  # from the datasheet (AI Camera: 66.3)
+    vfov_deg: float  # (AI Camera: 52.3)
+    tol_deg: float = 3.0  # datasheet tolerance added to each half-angle
+    diameter_mm: float = 0.0  # lens front diameter: rays start across it, not just at its centre
 
 
 class Purchased(_M):
@@ -225,6 +246,7 @@ class Purchased(_M):
     decor: str | None = None
     decor_color: str = "#f2f2f2"
     connectors: list[PartConnector] = Field(default_factory=list)
+    lens: Lens | None = None
     color: str = "#20242a"
 
 
@@ -286,11 +308,16 @@ class Articulation(_M):
 class CableEnd(_M):
     part: str  # scene id: "pcba", "pcba:<board id>", or a purchased part id
     connector: str  # board connector refdes (e.g. "J9") or the purchased part's connector id (e.g. "edp")
+    # A board flat-cable socket: which way the ribbon's contacts face in it (top-contact socket on a board's top:
+    # [0, 0, 1]; bottom-contact: [0, 0, -1]).
+    contacts_face: list[float] | None = None
 
 
 class Waypoint(_M):
     at_mm: list[float]  # world frame, closed pose
     follows: str = ""  # part id whose motion this point follows (a point on the lid moves with the lid)
+    # A flat cable's width direction here, to model a twist (only with the cable's max_twist_deg_per_mm set).
+    width_axis: list[float] | None = None
 
 
 class Cable(_M):
@@ -310,6 +337,14 @@ class Cable(_M):
     # Smallest radius the cable may bend to. When set, the route is the cable as it really lies: every turn fits an
     # arc of at least this radius (loops modelled with enough waypoints), and the route uses the whole length.
     min_bend_radius_mm: float | None = None
+    # Stiffener tape at each end of a flat cable that sits outside the socket: the route runs straight for this long
+    # from each end before it may bend (a 1 mm FFC with 10 mm stiffeners and 5 mm inserted: 5 mm).
+    stiff_end_mm: float = 0.0
+    # A flat cable may twist about its own length at most this fast (0: no twist). Twisted spans are modelled with
+    # waypoint width_axis values.
+    max_twist_deg_per_mm: float = 0.0
+    # Flat cable contact sides: "same" (both ends' contacts on one face; Type 1/A) or "opposite" (Type 2/B).
+    contacts: Literal["same", "opposite", ""] = ""
     mpn: str = ""
     lcsc: str | None = None
     url: str | None = None

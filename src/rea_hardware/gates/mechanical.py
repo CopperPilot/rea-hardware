@@ -449,6 +449,263 @@ def sideways_turns(pts, width_axis, max_deg: float = 15.0) -> list[int]:
     return bad
 
 
+END_ALIGN_DEG = 20.0  # a flat cable leaves a bought part's socket within this of the socket's mouth direction
+UNTWISTED_DEG = 15.0  # an untwisted ribbon's width direction may differ this much between its ends
+STIFF_TURN_DEG = 5.0  # a stiffened end may not turn more than this
+RIBBON_OWN_END_MM = 4.0  # the last mm of a ribbon sit inside its own socket (not a collision with that part)
+RIBBON_STEP_MM = 1.0
+RIBBON_ACROSS = 7  # samples across a ribbon's width
+
+
+def _unit(v) -> np.ndarray:
+    v = np.asarray(v, float)
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-9 else v
+
+
+def _arc(pts) -> np.ndarray:
+    p = np.asarray(pts, float)
+    return np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+
+
+def _end_frames(spec, c, pts) -> list[tuple[np.ndarray | None, np.ndarray | None]]:
+    """(width axis, mouth) at ends a and b in the world frame. A board connector's ribbon leaves parallel to the
+    board, its width across the exit direction; a bought part's socket declares both (PartConnector.mouth/long_axis)."""
+    out = []
+    for end, p0, p1 in ((c.a, pts[0], pts[1]), (c.b, pts[-1], pts[-2])):
+        if end.part.startswith("pcba"):
+            d = np.asarray(p1, float) - np.asarray(p0, float)
+            d[2] = 0.0
+            out.append((_unit(np.cross([0.0, 0.0, 1.0], d)) if np.linalg.norm(d) > 1e-6 else None, None))
+            continue
+        pp = next((p for p in spec.purchased if p.id == end.part), None)
+        k = next((k for k in pp.connectors if k.id == end.connector), None) if pp else None
+        out.append((_unit(k.long_axis) if k and k.long_axis else None, _unit(k.mouth) if k and k.mouth else None))
+    return out
+
+
+def ribbon_axes(pts, keys: list[tuple[int, np.ndarray]]) -> np.ndarray:
+    """The ribbon's width direction on each segment, interpolated by arc length between keyed points (ends and
+    width_axis waypoints). Axes are lines: each key is flipped to agree with the one before it."""
+    p = np.asarray(pts, float)
+    s = _arc(p)
+    ks: list[tuple[float, np.ndarray]] = []
+    for i, a in sorted(keys, key=lambda t: t[0]):
+        a = _unit(a)
+        if ks and float(np.dot(a, ks[-1][1])) < 0:
+            a = -a
+        ks.append((float(s[i]), a))
+    out = []
+    for j in range(len(p) - 1):
+        m = (s[j] + s[j + 1]) / 2
+        lo = max((k for k in ks if k[0] <= m), key=lambda k: k[0], default=ks[0])
+        hi = min((k for k in ks if k[0] >= m), key=lambda k: k[0], default=ks[-1])
+        t = 0.0 if hi[0] - lo[0] < 1e-9 else (m - lo[0]) / (hi[0] - lo[0])
+        out.append(_unit((1 - t) * lo[1] + t * hi[1]))
+    return np.asarray(out)
+
+
+def ribbon_problems(pts, frames, route_axes: list[tuple[int, list[float]]], stiff_end_mm: float = 0.0,
+                    max_twist_deg_per_mm: float = 0.0) -> list[tuple[str, str]]:
+    """How a flat cable's modelled route fails to lie like a real ribbon: [(message, fix)].
+    - it enters a declared socket straight along the mouth;
+    - its width direction matches each socket's long axis, changing only by a twist where one is allowed;
+    - it never turns sideways in its own plane;
+    - its stiffened ends run straight."""
+    p = np.asarray(pts, float)
+    s = _arc(p)
+    out: list[tuple[str, str]] = []
+    (wa, ma), (wb, mb) = frames
+    for name, m, p0, p1 in (("a", ma, p[0], p[1]), ("b", mb, p[-1], p[-2])):
+        if m is None:
+            continue
+        d = _unit(p1 - p0)
+        ang = float(np.degrees(np.arccos(np.clip(np.dot(d, m), -1, 1))))
+        if ang > END_ALIGN_DEG:
+            out.append((f"the route leaves end {name} towards {np.round(d, 2).tolist()}, {ang:.0f} deg off the "
+                        f"socket's mouth {np.round(m, 2).tolist()}; a flat cable goes straight into its socket",
+                        "start the route straight out of the mouth (the first waypoint along it), or turn the part"))
+    keys = ([(0, wa)] if wa is not None else []) + [(i, _unit(a)) for i, a in route_axes]
+    keys += [(len(p) - 1, wb)] if wb is not None else []
+    keys.sort(key=lambda t: t[0])
+    for (i0, a0), (i1, a1) in zip(keys, keys[1:], strict=False):
+        ang = float(np.degrees(np.arccos(min(1.0, abs(float(np.dot(a0, a1)))))))
+        span = float(s[i1] - s[i0])
+        if max_twist_deg_per_mm <= 0 and ang > UNTWISTED_DEG:
+            out.append((f"its width runs along {np.round(a0, 2).tolist()} at route point {i0} but along "
+                        f"{np.round(a1, 2).tolist()} at point {i1} ({ang:.0f} deg apart): an untwisted ribbon keeps one "
+                        "width direction, so a socket is turned the wrong way for this route",
+                        "turn the socket (or the part) so both long axes agree with the route, or allow a gentle "
+                        "twist (max_twist_deg_per_mm) and model it with width_axis waypoints"))
+            break
+        if max_twist_deg_per_mm > 0 and ang > 1.0 and ang > max_twist_deg_per_mm * max(span, 1e-6):
+            out.append((f"it twists {ang:.0f} deg in {span:.1f} mm between route points {i0} and {i1} (at most "
+                        f"{max_twist_deg_per_mm} deg/mm)", "spread the twist over more length"))
+            break
+    if keys:
+        axes = ribbon_axes(p, keys)
+        side = [j for j in range(len(p) - 1)
+                if np.linalg.norm(p[j + 1] - p[j]) > 1e-6
+                and abs(float(np.dot(_unit(p[j + 1] - p[j]), axes[j]))) > np.sin(np.radians(15.0))]
+        if side:
+            out.append((f"{len(side)} route segments turn sideways in the ribbon's own plane (first at point "
+                        f"{side[0]}); a flat cable bends only across its width",
+                        "keep the route in the plane square to the ribbon's width (loops fold over, never "
+                        "sideways), or rotate the connector"))
+    if stiff_end_mm > 0 and len(p) > 2:
+        for i, ang, _r in bend_radii(p):
+            from_end = min(float(s[i]), float(s[-1] - s[i]))
+            if ang > STIFF_TURN_DEG and from_end < stiff_end_mm - 1e-6:
+                out.append((f"it bends {ang:.0f} deg at route point {i}, {from_end:.1f} mm from an end, inside the "
+                            f"{stiff_end_mm} mm stiffened end", "run straight out of each socket for the stiffener's "
+                            "length before the first bend (and leave room for that)"))
+                break
+    return out
+
+
+def ribbon_polarity(pts, axes, ends, contacts: str = "") -> list[tuple[str, str]]:
+    """Which face of the ribbon the contacts are on, and which edge pin 1 is on, carried along the route.
+    ends: for a and b, (contacts face or None, pin 1 world point or None, the end's centre point). A ribbon keeps its
+    width coordinate and its faces as it bends; the face normal (tangent x width) turns over through a U-turn."""
+    p = np.asarray(pts, float)
+    out: list[tuple[str, str]] = []
+    t0, t1 = _unit(p[1] - p[0]), _unit(p[-1] - p[-2])
+    m0, m1 = _unit(np.cross(t0, axes[0])), _unit(np.cross(t1, axes[-1]))
+    (fa, pa, ca), (fb, pb, cb) = ends
+    if contacts and fa is not None and fb is not None:
+        sa, sb = np.sign(float(np.dot(m0, fa))), np.sign(float(np.dot(m1, fb)))
+        if sa and sb and ((sa == sb) != (contacts == "same")):
+            want = "opposite" if contacts == "same" else "same"
+            out.append((f"the route brings the ribbon's {'contact' if contacts == 'same' else 'plain'} face to the "
+                        f"second socket's contacts: as routed, this needs a cable with contacts on {want} sides, not "
+                        f"{contacts} (the wrong type leaves every pin open, or burns out a camera)",
+                        f"use a {want}-side cable, or a socket with contacts on the other side"))
+    if pa is not None and pb is not None:
+        ua = float(np.dot(np.asarray(pa, float) - ca, axes[0]))
+        ub = float(np.dot(np.asarray(pb, float) - cb, axes[-1]))
+        if abs(ua) > 0.3 and abs(ub) > 0.3 and np.sign(ua) != np.sign(ub):
+            out.append(("pin 1 at one end meets the conductor that lands on the last pin at the other (mirrored "
+                        "pinout: on a camera cable 3.3 V goes to ground)",
+                        "turn the board socket 180 deg (or renumber its pads) so pin 1 sits on the same edge of the "
+                        "ribbon as the part's pin 1"))
+    return out
+
+
+def _polarity_ends(conns, spec, c) -> list[tuple]:
+    out = []
+    for end in (c.a, c.b):
+        pt, info = conns.resolve(end)
+        if end.part.startswith("pcba"):
+            pads = info.get("pads_world") or {}
+            face = _unit(end.contacts_face) if end.contacts_face else None
+            out.append((face, pads.get("1"), np.asarray(pt, float)))
+        else:
+            pp = next(p for p in spec.purchased if p.id == end.part)
+            k = next(k for k in pp.connectors if k.id == end.connector)
+            out.append((_unit(k.contacts_face) if k.contacts_face else None,
+                        np.asarray(k.pin1_mm, float) if k.pin1_mm else None, np.asarray(pt, float)))
+    return out
+
+
+def _ribbon_lie(conns, spec, c, res: GateResult, row: dict) -> bool:
+    pts = mech.cable_points(conns, spec, c, 0.0)
+    if len(pts) < 2:
+        return True
+    frames = _end_frames(spec, c, pts)
+    route_axes = [(i + 1, w.width_axis) for i, w in enumerate(c.route) if w.width_axis]
+    probs = ribbon_problems(pts, frames, route_axes, c.stiff_end_mm, c.max_twist_deg_per_mm)
+    keys = ([(0, frames[0][0])] if frames[0][0] is not None else []) + [(i, _unit(a)) for i, a in route_axes]
+    keys += [(len(pts) - 1, frames[1][0])] if frames[1][0] is not None else []
+    if keys:
+        probs += ribbon_polarity(pts, ribbon_axes(pts, keys), _polarity_ends(conns, spec, c), c.contacts)
+    for msg, fix in probs:
+        res.error(f"cable {c.id}: {msg}", c.id, fix)
+    row["ribbon_problems"] = len(probs)
+    return not probs
+
+
+def ribbon_samples(pts, axes, width: float, step: float = RIBBON_STEP_MM,
+                   across: int = RIBBON_ACROSS) -> tuple[np.ndarray, np.ndarray]:
+    """Points across a ribbon's whole width along its route, and each one's arc position (mm from end a)."""
+    p = np.asarray(pts, float)
+    s = _arc(p)
+    half = max(width / 2 - 0.2, 0.0)
+    pts_out, arc = [], []
+    for j in range(len(p) - 1):
+        d = p[j + 1] - p[j]
+        n = max(1, int(np.ceil(np.linalg.norm(d) / step)))
+        dn = _unit(d)
+        a = axes[j] - np.dot(axes[j], dn) * dn  # square to the segment
+        a = _unit(a) if np.linalg.norm(a) > 1e-6 else axes[j]
+        for k in range(n + (1 if j == len(p) - 2 else 0)):
+            c0 = p[j] + d * k / n
+            for t in np.linspace(-half, half, across):
+                pts_out.append(c0 + t * a)
+                arc.append(s[j] + (s[j + 1] - s[j]) * k / n)
+    return np.asarray(pts_out), np.asarray(arc)
+
+
+def _ribbon_collision(ctx: Context, conns, spec, c, solids) -> tuple[str, list[float]] | None:
+    pts = mech.cable_points(conns, spec, c, 0.0)
+    frames = _end_frames(spec, c, pts)
+    keys = ([(0, frames[0][0])] if frames[0][0] is not None else [])
+    keys += [(i + 1, _unit(w.width_axis)) for i, w in enumerate(c.route) if w.width_axis]
+    keys += [(len(pts) - 1, frames[1][0])] if frames[1][0] is not None else []
+    if not keys:
+        return None
+    q, arc = ribbon_samples(pts, ribbon_axes(pts, keys), c.width())
+    from_end = np.minimum(arc, arc[-1] - arc)
+    ends = {c.a.part, c.b.part}
+    for pid, mesh in solids:
+        mask = from_end > (RIBBON_OWN_END_MM if pid in ends else 1.0)
+        if mask.any():
+            inside = contains_any(mesh, q[mask])
+            if inside.any():
+                return pid, np.round(q[mask][inside][0], 1).tolist()
+    # The boards' own components (not the cable's own connector).
+    lo, hi = q.min(axis=0) - 1.0, q.max(axis=0) + 1.0
+    boards = ["pcba"] + [f"pcba:{sb.id}" for sb in spec.sub_boards]
+    for part in boards:
+        comps = mech.board_components_mesh(ctx.workspace, spec, part, ctx.build)
+        if comps is None:
+            continue
+        mask = from_end > 1.0
+        for end in (c.a, c.b):
+            if end.part == part:
+                own = mech.component_mesh(ctx.workspace, spec, part, end.connector, ctx.build)
+                if own is not None:
+                    b0, b1 = own.bounds[0] - 0.3, own.bounds[1] + 0.3
+                    mask &= ~np.all((q >= b0) & (q <= b1), axis=1)
+        if not mask.any():
+            continue
+        for body in comps.split(only_watertight=False):
+            b0, b1 = body.bounds
+            if np.any(b1 < lo) or np.any(b0 > hi):
+                continue
+            sel = mask & np.all((q >= b0) & (q <= b1), axis=1)
+            if not sel.any():
+                continue
+            if body.is_watertight:
+                inside = contains_any(body, q[sel])
+            else:  # an open shell (many KiCad models): its box, shrunk a little
+                inside = np.all((q[sel] >= b0 + 0.05) & (q[sel] <= b1 - 0.05), axis=1)
+            if inside.any():
+                where = q[sel][inside][0]
+                return f"a component on {part} ({_nearest_ref(conns, part, where)})", np.round(where, 1).tolist()
+    return None
+
+
+def _nearest_ref(conns, part: str, world) -> str:
+    try:
+        board, tf = conns._board(part)
+    except Exception:  # noqa: BLE001
+        return "?"
+    x0, y0 = (board.outline_bbox or (0, 0, 0, 0))[:2]
+    w = np.linalg.inv(tf) @ np.r_[np.asarray(world, float), 1.0]
+    best = min(board.footprints, key=lambda fp: (fp.x - x0 - w[0]) ** 2 + (-(fp.y - y0) - w[1]) ** 2, default=None)
+    return f"nearest footprint {best.ref}" if best is not None else "?"
+
+
 CABLE_LENGTH_TOL = 0.08  # a cable with a bend radius models its whole length: route within 8 % of it
 
 
@@ -517,6 +774,14 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
         lengths = {f: mech.polyline_length(mech.cable_points(conns, spec, c, f)) for f in (0.0, 0.5, 1.0)}
         need = max(lengths.values())
         row.update(route_mm={str(k): round(v, 1) for k, v in lengths.items()}, length_mm=c.length_mm)
+        if c.kind in ("ffc", "fpc"):
+            for end in (c.a, c.b):
+                pp = next((p for p in spec.purchased if p.id == end.part), None)
+                k = next((k for k in pp.connectors if k.id == end.connector), None) if pp else None
+                if k is not None and (not k.mouth or not k.long_axis):
+                    res.error(f"cable {c.id}: {end.part}.{end.connector} does not say which way its socket opens "
+                              "(mouth) and which way it runs (long_axis)", c.id,
+                              "read both off the part's drawing and add them to the connector (world frame)")
         if c.min_bend_radius_mm:
             for f_ in sorted(lengths):
                 bends = bend_radii(mech.cable_points(conns, spec, c, f_))
@@ -530,22 +795,8 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
                               "model the curve with more waypoints along an arc of at least that radius, and give "
                               "it room in the case")
                     break
-            if c.kind in ("ffc", "fpc") and "pcba" in (c.a.part, c.b.part):
-                # The ribbon leaves the main board parallel to it: its width axis is in the board plane, across
-                # the exit direction.
-                p0 = mech.cable_points(conns, spec, c, 0.0)
-                if c.b.part == "pcba" and c.a.part != "pcba":
-                    p0 = p0[::-1]
-                d0 = np.asarray(p0[1], float) - np.asarray(p0[0], float)
-                d0[2] = 0.0
-                if np.linalg.norm(d0) > 1e-6:
-                    wax = np.cross([0.0, 0.0, 1.0], d0)
-                    bad = sideways_turns(p0, wax)
-                    if bad:
-                        res.error(f"cable {c.id}: {len(bad)} route segments turn sideways in the ribbon's own plane "
-                                  f"(first at point {bad[0]}); a flat cable bends only across its width", c.id,
-                                  "keep the route in the plane square to the ribbon's width (loops fold over, "
-                                  "never sideways), or rotate the connector")
+            if c.kind in ("ffc", "fpc"):
+                ok = _ribbon_lie(conns, spec, c, res, row) and ok
             if abs(need - c.length_mm) > CABLE_LENGTH_TOL * c.length_mm:
                 res.error(f"cable {c.id}: the route is {need:.1f} mm but the cable is {c.length_mm} mm; with a bend "
                           f"radius set the route must lay out the whole cable (within "
@@ -557,19 +808,27 @@ def cables_gate(ctx: Context, res: GateResult) -> None:
                       c.id, "use a longer cable or route it closer to the hinge axis")
         elif c.length_mm > 1.6 * need + 10 and not c.min_bend_radius_mm:
             res.warn(f"cable {c.id}: {c.length_mm} mm for a {need:.1f} mm route leaves a lot of slack to fold away")
-        # The route must run through free space, not through walls or other parts (ends excepted).
+        # The route must run through free space, not through walls or other parts (ends excepted). A flat cable is
+        # checked across its whole width (camera i1: a 16 mm ribbon was modelled as a centre line through a 5.6 mm
+        # pocket), against the board's own components as well.
         pts = mech.resample(mech.cable_points(conns, spec, c, 0.0), 2.0)
         ends = np.asarray([pts[0], pts[-1]])
         far = np.min(np.linalg.norm(pts[:, None, :] - ends[None], axis=2), axis=1) > 4.0
-        for pid, mesh in solids:
-            if pid in (c.a.part, c.b.part):
-                continue
-            inside = contains_any(mesh, pts[far]) if far.any() else np.array([], bool)
-            if inside.any():
-                q = pts[far][inside][0]
-                res.error(f"cable {c.id}: route passes through {pid} near {np.round(q, 1).tolist()}", c.id,
-                          "add waypoints that go around it")
-                break
+        if c.kind in ("ffc", "fpc"):
+            hit = _ribbon_collision(ctx, conns, spec, c, solids)
+            if hit:
+                res.error(f"cable {c.id}: the {c.width():.1f} mm wide ribbon passes through {hit[0]} near {hit[1]}",
+                          c.id, "route it around (the whole width, not just its centre line), or move the part")
+        else:
+            for pid, mesh in solids:
+                if pid in (c.a.part, c.b.part):
+                    continue
+                inside = contains_any(mesh, pts[far]) if far.any() else np.array([], bool)
+                if inside.any():
+                    q = pts[far][inside][0]
+                    res.error(f"cable {c.id}: route passes through {pid} near {np.round(q, 1).tolist()}", c.id,
+                              "add waypoints that go around it")
+                    break
         # ... and stay inside the product: from inside, a ray in every axis direction hits the case. A cable that
         # runs along the outside of a bezel or deck has at least one open side.
         if shell is not None and far.any():
@@ -861,6 +1120,26 @@ def mating_gate(ctx: Context, res: GateResult) -> None:
                         res.error(f"{where}: a vertical connector needs {VERTICAL_CLEAR_MM:.0f} mm clear above it "
                                   "for the cable; a part sits over it", c.id)
                 continue
+            # A cable to a part mounted on this same board (a camera on standoffs above it) does not leave the
+            # board: its socket faces the cable's route instead of an edge (owner, 3 Nov), and integration.cables
+            # checks the full-width path from mouth to mouth.
+            other = c.b if end is c.a else c.a
+            op = next((p for p in spec.purchased if p.id == other.part), None)
+            if op is not None and op.connects_to == end.part:
+                pts = mech.cable_points(mech.Connectors(ctx.workspace, spec), spec, c, 0.0)
+                if end is c.b:
+                    pts = pts[::-1]
+                d = inv[:3, :3] @ (np.asarray(pts[1], float) - np.asarray(pts[0], float))
+                d[2] = 0.0
+                res.metrics[f"{c.id}:{end.connector}"] = {"edge": "on-board part", "mouth_sure": sure}
+                if sure and np.linalg.norm(d) > 1e-6 and float(mouth @ (d / np.linalg.norm(d))) < 0.7:
+                    res.error(f"{where} opens towards {np.round(mouth, 2).tolist()}, but its cable's route leaves "
+                              f"towards {np.round(d / np.linalg.norm(d), 2).tolist()}", c.id,
+                              f"rotate {end.connector} so it opens along the route, or start the route out of its "
+                              "mouth")
+                elif not sure:
+                    res.warn(f"{where}: its model does not show which way it opens; check it faces its route")
+                continue
             edges = {"left": (x0, np.array([-1.0, 0, 0])), "right": (W - x1, np.array([1.0, 0, 0])),
                      "top": (-y1, np.array([0.0, 1, 0])), "bottom": (H + y0, np.array([0.0, -1, 0]))}
             name, (dist, out_dir) = min(edges.items(), key=lambda kv: kv[1][0])
@@ -1142,3 +1421,51 @@ def battery_fill_gate(ctx: Context, res: GateResult) -> None:
                   f"{r['battery_mm2'] + r['free_mm2']} mm2); the largest empty area is {w} x {h} mm", "battery",
                   "use bigger or more identical Li-ion/Li-Po cells, joined into one pack with one protection board, to "
                   f"fill the free floor: at least {100 * BATTERY_MIN_FILL:.0f}%, as in the reference")
+
+
+def view_rays(lens, rings: int = 2, grid: tuple[int, int] = (9, 7)) -> tuple[np.ndarray, np.ndarray]:
+    """Rays of a camera's view cone: from points across the lens front, through the datasheet's horizontal and
+    vertical field of view widened by its tolerance (corners included, so the diagonal is covered)."""
+    ax = _unit(lens.axis)
+    h = _unit(np.asarray(lens.h_axis, float) - np.dot(lens.h_axis, ax) * ax)
+    v = np.cross(ax, h)
+    th = np.tan(np.radians(lens.hfov_deg / 2 + lens.tol_deg))
+    tv = np.tan(np.radians(lens.vfov_deg / 2 + lens.tol_deg))
+    dirs = np.array([_unit(ax + a * th * h + b * tv * v)
+                     for a in np.linspace(-1, 1, grid[0]) for b in np.linspace(-1, 1, grid[1])])
+    c0 = np.asarray(lens.at_mm, float) + 0.05 * ax
+    origins = [c0]
+    r = lens.diameter_mm / 2 * 0.95
+    for k in range(1, rings + 1) if r > 0 else ():
+        for t in np.linspace(0, 2 * np.pi, 8, endpoint=False):
+            origins.append(c0 + (r * k / rings) * (np.cos(t) * h + np.sin(t) * v))
+    o = np.repeat(np.asarray(origins), len(dirs), axis=0)
+    d = np.tile(dirs, (len(origins), 1))
+    return o, d
+
+
+@gate("integration.camera_view", "integration", "Every camera sees out: its whole field of view clears the case")
+def camera_view_gate(ctx: Context, res: GateResult) -> None:
+    spec = ctx.spec()
+    cams = [pp for pp in spec.purchased if pp.lens is not None]
+    if not cams:
+        raise NotApplicable("no camera with a lens in the spec")
+    parts = _scene(ctx, res, require_pcba=False)
+    for pp in cams:
+        o, d = view_rays(pp.lens)
+        blockers = [(pid, p.mesh) for pid, p in parts.items()
+                    if pid != pp.id and not (p.kind == "enclosure" and p.role == "window")]
+        hits = []
+        for pid, mesh in blockers:
+            blocked = rays_any(mesh, o, d)
+            if blocked.any():
+                hits.append((pid, int(blocked.sum())))
+        res.metrics[pp.id] = {"rays": len(o), "blocked": dict(hits),
+                              "fov_deg": [pp.lens.hfov_deg, pp.lens.vfov_deg], "tol_deg": pp.lens.tol_deg}
+        if hits:
+            pid, n = max(hits, key=lambda t: t[1])
+            res.error(f"{pp.id}: {n} of {len(o)} view rays ({pp.lens.hfov_deg} x {pp.lens.vfov_deg} deg + "
+                      f"{pp.lens.tol_deg} deg) hit {pid}{' and others' if len(hits) > 1 else ''}: the case crops "
+                      "the picture", pp.id,
+                      "open the lens window into a cone (or a rectangle aligned with the image) that clears the field "
+                      "of view from the lens front, or bring the lens up to the window")

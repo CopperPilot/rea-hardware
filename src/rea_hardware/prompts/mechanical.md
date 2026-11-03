@@ -58,8 +58,15 @@ Requirements:
   encoder's shaft (a bore that fits the shaft), coaxial with it; windows and light pipes sit on their sensor's axis
   within range. Check `$rhw gates . --only integration.actuators` once the boards exist.
 - Cables: you own `cables[].route` and `length_mm` (not the ends). Route each one through free space (the
-  gate samples it every 2 mm against every wall and part), add waypoints around obstacles, and check
-  `$rhw gates . --only integration.cables` once the boards exist.
+  gate samples it every 2 mm against every wall and part, and a flat cable across its whole width, the boards'
+  components included), add waypoints around obstacles, and check `$rhw gates . --only integration.cables` once the
+  boards exist. A flat cable leaves each socket straight along its mouth, keeps one width direction (the sockets'
+  long axes) and runs straight for its stiffeners before bending.
+- Cameras: the lens window clears the datasheet's full field of view from the lens front (`integration.camera_view`).
+  The Raspberry Pi AI Camera is modelled from its product brief in `rea_hardware.parts.ai_camera(center, z_underside,
+  rot_deg)`: export its `.solid` as the purchased model and copy `.purchased_fields()` (box, connector with mouth,
+  long axis, contact face and pin 1, lens) into the spec; use `.holes`, `.socket_rect` and `.outline_rect` for the
+  spacers, keepouts and height zones. Do not draw your own.
 - A bought band (`role: strap`, `process: purchased`) is modelled as the real product from its listing: two straps
   with their connector bars, buckle and keeper loop - not a closed ring. Each lug has a channel that captures the
   band's connector bar (a slot with an undercut, open only along the slide axis): `mech.assembly` nudges the band

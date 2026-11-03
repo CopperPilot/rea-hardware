@@ -227,7 +227,17 @@ reaches. A laptop or a handheld is ONE product (with
    lies. Every turn must fit an arc of at least that radius (model curves and loops with waypoints along the arc),
    no segment may turn sideways in the ribbon's own plane (a flat cable bends only across its width; loops fold
    over, never sideways), and the route must lay out the whole length within 8 % (spare length is modelled
-   where it lies, not assumed away).
+   where it lies, not assumed away). A flat cable is checked across its whole width against every part, the
+   board's own components included. A bought part's flat-cable socket declares `mouth` (the world direction the
+   cable leaves it) and `long_axis` (the ribbon's width runs along it), read off its drawing: the route leaves the
+   mouth straight, and the width direction must agree at both sockets (an untwisted ribbon cannot join two sockets
+   turned 90 deg to each other). `stiff_end_mm` is the stiffener tape outside each socket (measured from the
+   connector point; a board connector's point is its footprint centre): the route runs straight that long before
+   it bends. A gentle twist is allowed only with `max_twist_deg_per_mm` and `width_axis` waypoints. A cable to a part
+   mounted on the same board (`connects_to`) need not reach a board edge: its socket faces the route instead.
+   A bought camera declares `lens: {at_mm, axis, h_axis, hfov_deg, vfov_deg, tol_deg, diameter_mm}` from its
+   datasheet: `integration.camera_view` fires its whole field of view (plus tolerance) from the lens front, and
+   nothing of the product may crop it.
 8c2. **Height zones.** Where a part sits over the board on standoffs (a camera, a module), add
    `board.height_zones`: `{id, side, rect_mm: [x0, y0, x1, y1], max_height_mm, allow_refs, reason, source}`. The
    limit is the stack-up arithmetic written out in `reason` (standoff + washer - tallest part on the overhead

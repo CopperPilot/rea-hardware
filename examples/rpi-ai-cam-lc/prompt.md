@@ -21,10 +21,11 @@ expected: the USB-A, HDMI and USB-C parts below are surface mount).
   the data lines.
 - **HDMI ×1, full size:** Amphenol 10029449-111RLF, from the CM5's HDMI0, through a TPD12S016PWR (HPD/DDC/CEC level
   shifting, ESD and the 5 V supply to the port).
-- **Camera:** Raspberry Pi AI Camera (SC1174, a bought module, Lion stocks it). Board socket: Amphenol
-  F32Q-1A7H1-11022, the exact 22-pin 0.5 mm socket a Raspberry Pi 5 uses, wired with the Raspberry Pi 5 22-pin
-  camera pinout from a CM5 MIPI port (CSI), so the 22-to-15-pin cable in the camera box fits with its contacts the
-  way they face on a Pi 5.
+- **Camera:** Raspberry Pi AI Camera (SC1174, a bought module, Lion stocks it), on its own 15-pin, 1.0 mm, 2-lane
+  standard (what the camera itself uses). Board socket J5: Amphenol SFW15R-1STE1LF (15-pin 1.0 mm right-angle,
+  bottom contact, Lion stock), wired to the CM5's camera port 0 exactly as the CM5 IO board's CAM/DISP 0: 1 GND,
+  2/3 MIPI0_D0_N/P, 4 GND, 5/6 MIPI0_D1_N/P, 7 GND, 8/9 MIPI0_C_N/P, 10 GND, 11 CAM_GPIO0 (camera power enable),
+  12 CAM_GPIO1, 13 SCL0, 14 SDA0, 15 +3V3 (`dtoverlay=imx500,cam0`).
 - **Power button:** one momentary surface-mount push button on the CM5's PWR_BUT (short press on/off, hold 5 s to
   force off; plugging in power starts it). No slide switch.
 - **BOOT button:** a small surface-mount button on nRPIBOOT behind a pinhole in the case (hold it with a paperclip
@@ -58,49 +59,39 @@ expected: the USB-A, HDMI and USB-C parts below are surface mount).
   55 x 40 mm board with corner screw heads. A workable arrangement: the two USB-A on one long edge, HDMI and USB-C
   on one short edge, the camera socket next to the camera; check it against the real 3D models.
 
-## Camera mounting (study done with the owner; be exact)
-- Camera board (Raspberry Pi drawing, AI Camera product brief p.4 and Camera Module 3 drawing; the AI Camera's
-  "PCB outline and mounting hole locations are identical to those of Raspberry Pi Camera Module 3"): 25 x 23.862 mm.
-  Four Ø2.2 mm holes (M2) with Ø4.75 mm pads, 21 mm apart across and 12.5 mm apart along: centres 2.0 mm in from
-  each side and 2.0 mm and 14.5 mm in from the edge opposite the cable socket. Lens Ø5.75 mm, centred across,
-  in line with the second hole row (14.5 mm). Overall depth 11.9 mm.
-- Its underside (facing our board): the 15-pin cable socket along the far edge, a strip about 7 mm deep and
-  **2.6 mm** tall; every other part at most **1.85 mm** (both measured from Raspberry Pi's Camera Module 3 STEP,
-  https://datasheets.raspberrypi.com/camera/camera-module-3-step.zip; the AI Camera has no published 3D model and
-  its drawing re-uses Camera Module 3's depth figures, so treat these as the best available and keep the margins).
-  Front: lens assembly about 7.7-8.3 mm above the camera board.
-- **Mounting stack:** four Würth WA-SMSI M2 surface-mount threaded spacers, 3.0 mm (9774030243R, Lion stock; their
-  1.4 mm peg sits in a 3.0 mm non-plated hole and never reaches the underside of our 1.6 mm board), a 0.5 mm flat
-  M2 washer on each, the camera, and M2 x 4 mm nylon screws (Essentra 50M020040N003, Lion stock: about 1 mm camera
-  board + 0.5 mm washer leaves about 2.5 mm of thread inside the 3 mm spacer, the tip never reaching our board). The
-  camera underside is therefore 3.5 mm above our top surface.
-- **Height zones (enforced by `board.height_zones`, 0.5 mm safety margin agreed with the owner):**
-  - `camera_socket_strip`: the camera's socket strip plus 0.5 mm all round: **no parts at all**, with a KiCad rule
-    area (keepout, footprints not allowed) on F.Cu over it. Clearance there is 3.5 - 2.6 = 0.9 mm, which must stay
-    at least the 0.5 mm margin.
-  - `camera_body`: the rest of the camera outline plus 0.5 mm all round: parts at most **1.15 mm** tall
-    (3.5 spacer + washer - 1.85 camera parts - 0.5 margin): 0402/0603 passives and thin packages only.
-    `allow_refs`: the four camera spacers.
-- The AI Camera's purchased model (`case/purchased/ai_camera.stl`) is built from these numbers on the cautious side:
-  the whole underside as a 1.85 mm slab plus the 2.6 mm socket strip, so the 3D collision checks use the worst
-  case. Its pair floor with the PCBA is 0.5 mm.
-- An assembly check on the first unit (write it into the assembly notes and the pending list): the camera sits on
-  all four spacers without rocking, and a 0.5 mm feeler gauge slides under the socket strip.
+## Camera mounting (owner, 3 Nov, checked against the AI Camera product brief p.4; be exact)
+- The camera is modelled from its product brief by `rea_hardware.parts.ai_camera(center, z_underside, rot_deg)`:
+  25 x 23.862 mm board, 1.12 mm thick; four Ø2.2 mm holes (Ø4.75 mm pads) 21 x 12.5 mm apart, 2.0 mm in from the
+  sides and 2.0 / 14.5 mm in from the edge opposite the cable socket; lens Ø5.75 mm centred across, on the second
+  hole row; the 15-pin 1.0 mm socket 19.61 mm wide, 5.71 mm deep and 2.75 mm below the board, centred on the cable
+  edge; 11.9 mm overall; field of view 66.3 x 52.3 deg ±3. Use it (solid, connector, lens, holes, zones); do not
+  draw your own.
+- **Turned 90 deg** (`rot_deg=90`): the cable leaves through the camera's right edge (+x). Images are portrait,
+  rotated in software (owner accepts). The camera stays clear of the antenna zone.
+- **Fold-under:** four Würth 9774080243R M2 x 8 mm SMT spacers (Lion stock), flat M2 washers (one or two each, so the
+  U-turn below fits), the camera, M2 x 4 mm nylon screws (Essentra 50M020040N003, Lion stock). The ribbon leaves the
+  camera heading +x, makes one 180 deg U-turn of at least 3 mm radius to the right of the camera, and runs back under
+  the camera into J5, which sits under the camera facing +x with its pin 1 on the same edge of the ribbon as the
+  camera's pin 1 (lens down, connector right: pin 1 is the pin nearest you).
+- **Height zones (`board.height_zones`, 0.5 mm margin):** under the camera's socket strip and under the rest of the
+  camera, from the real heights (camera underside - 2.75 mm, and - 1.85 mm for the parts Camera Module 3 has under
+  the same board), board top 1.6 mm. J5 and the ribbon are checked by the cable gates.
+- Assembly: cable into the camera first, J5's latch closed with the camera lifted, then fold and screw down. First
+  unit: the camera sits on all four spacers without rocking, and a meter shows J5 pin 1 to camera pin 1 and pin 15
+  to pin 15 before power.
 
-## Camera cable (owner's choice: the official cable from the camera box)
-- The Raspberry Pi 22-pin (0.5 mm) to 15-pin (1 mm) cable that comes with the AI Camera, **200 mm** long, 16 mm wide
-  at the camera end: `cables` entry kind fpc, `pins: 22`, `pitch_mm: 0.5` at our socket and `pins_b: 15`,
-  `pitch_b_mm: 1.0` at the camera, `min_bend_radius_mm: 3.0`.
-- The spare length (about 17 cm) is modelled as it really lies: smooth loops, never a crease, never a sharp
-  90-degree turn, every bend at least 3 mm radius, curvature changing gradually, and never turning sideways in the
-  ribbon's own plane (a flat cable only bends across its width). The route must lay out the full 200 mm
-  (`integration.cables` checks all of this). Give it a pocket or channel in the front half of the case beside the
-  camera, with room for the loops and nothing sharp near it.
+## Camera cable (owner, 3 Nov)
+- Würth 686615050001: 15-way, 1.0 mm, 50 mm, contacts on the same side (the U-turn turns the ribbon over, which is
+  why J5 is bottom-contact), 16 mm wide, 10 mm stiffeners. `cables` entry kind ffc, `pins: 15`, `pitch_mm: 1.0`,
+  `length_mm: 50`, `width_mm: 16`, `min_bend_radius_mm: 3.0`, `stiff_end_mm` about 6, `contacts: same`.
+- Modelled as it really lies: straight out of each socket for its stiffener, the U-turn as an arc of at least 3 mm,
+  never a crease, never sideways in its own plane, and clear of every part across its whole width.
 
 ## Case
 - Basic FDM case around the device: a **front** half and a **back** half that **clip into each other** (snap fits
   sized for FDM). Front: the camera's lens window (aim the camera straight out of the front face), the power button
-  reachable, the BOOT pinhole, the cable pocket. Back: M2.5 heat-set inserts for the four CM5 screws, and vents over
+  reachable, the BOOT pinhole, room for the cable's U-turn; the lens window clears the full field of view
+  (`integration.camera_view`). Back: M2.5 heat-set inserts for the four CM5 screws, and vents over
   the CM5 (it sits against the back half and needs airflow).
 - Openings at the exact connector mouths: USB-C, both USB-A, HDMI.
 - CM5 mounting: four plain (unthreaded) 1.5 mm Würth WA-SMST surface-mount spacers on our bottom side at the CM5
@@ -112,5 +103,6 @@ expected: the USB-A, HDMI and USB-C parts below are surface mount).
 Flash Raspberry Pi OS with rpiboot / Raspberry Pi Imager over the USB-C port (hold BOOT while plugging in);
 `dtparam=ant1` for the CM5's PCB antenna; the AI Camera works with the standard IMX500 overlay.
 
-Open items to carry into the release notes: AI Camera dimensions unverified against a real unit; Lion to confirm
+Open items to carry into the release notes: AI Camera heights checked only against its product brief (its side
+view reuses Camera Module 3's figures), not a real unit; Lion to confirm
 final assembly (fitting the CM5 and camera, the case); impedance stack-up to be confirmed with Lion's quote.

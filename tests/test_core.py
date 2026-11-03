@@ -217,18 +217,22 @@ def test_spec_view_and_articulation_validation():
     assert "perpendicular" in probs and "articulation lid: part 'nope'" in probs
 
 
-def _cable_workspace(tmp: Path, length: float = 20.0, waypoint=None, spare: bool = False) -> Path:
+def _cable_workspace(tmp: Path, length: float = 20.0, waypoint=None, spare: bool = False,
+                     declared: bool = True) -> Path:
     """Two bought parts inside the fixture shell, joined by one 8-pin FFC."""
     ws = _mech_workspace(tmp)
     spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
-    conn_a = [{"id": "tail", "at_mm": [12, -23, 0], "pins": 8, "pitch_mm": 0.5}]
+    conn_a = [{"id": "tail", "at_mm": [12, -23, 0], "pins": 8, "pitch_mm": 0.5}
+              | ({"mouth": [1, 0, 0], "long_axis": [0, 1, 0]} if declared else {})]
     if spare:
         conn_a.append({"id": "spare", "at_mm": [12, -25, 0], "pins": 4, "pitch_mm": 0.5})
     spec["purchased"] = [
         {"id": "mod_a", "description": "a", "url": "https://example.com/a", "dims_mm": [10, 10, 2],
          "position_mm": [2, -28, -1], "connectors": conn_a},
         {"id": "mod_b", "description": "b", "url": "https://example.com/b", "dims_mm": [10, 10, 2],
-         "position_mm": [28, -28, -1], "connectors": [{"id": "fpc", "at_mm": [28, -23, 0], "pins": 8, "pitch_mm": 0.5}]}]
+         "position_mm": [28, -28, -1], "connectors": [{"id": "fpc", "at_mm": [28, -23, 0], "pins": 8, "pitch_mm": 0.5}
+                                                     | ({"mouth": [-1, 0, 0], "long_axis": [0, 1, 0]} if declared
+                                                        else {})]}]
     # A back cover: the fixture shell is open underneath, and a cable there is in plain sight (v88 sight-line rule).
     cad.export(cad.rounded_box(45, 35, 0.6, r=3, at=(-2.5, -32.5, -2.6)), ws / "case/out/back_cover.stl")
     spec["enclosure"]["parts"].append({"id": "back_cover", "file": "case/out/back_cover.stl", "role": "shell"})
@@ -249,6 +253,7 @@ def test_cables_good_route_passes(tmp_path):
     ({"waypoint": [20, -23, 6.4]}, "passes through front_shell"),
     ({"waypoint": [20, -23, 14.0], "length": 40.0}, "outside the case"),
     ({"spare": True}, "mod_a.spare"),
+    ({"declared": False}, "does not say which way its socket opens"),
 ])
 def test_cables_must_fail(tmp_path, kw, needle):
     r = _gate(_cable_workspace(tmp_path, **kw), "integration.cables")
@@ -2013,6 +2018,79 @@ def test_ribbon_bends_need_a_real_radius_and_never_turn_sideways():
     assert sideways_turns(flat_l, width_axis=(0, 1, 0)) == [1]
 
 
+def test_fold_under_camera_ribbon_lies_like_a_real_one():
+    """Camera i1 (3 Nov): the model fed a 16 mm ribbon into the camera's 15-pin socket along the socket's length.
+    The fold-under the owner chose: out of the camera's +x edge, one 3 mm U-turn, back under it into J5."""
+    from rea_hardware.gates.mechanical import ribbon_problems
+
+    t = np.linspace(0, np.pi, 25)
+    u_turn = np.c_[38.4 + 3 * np.sin(t), 0 * t, 5.8 + 3 * np.cos(t)]  # from z 8.8 down to z 2.8
+    pts = np.r_[[(32.4, 0, 8.8)], u_turn, [(32.4, 0, 2.8)]]
+    cam = (np.array([0.0, 1, 0]), np.array([1.0, 0, 0]))  # socket runs along y, opens towards +x
+    board = (np.array([0.0, 1, 0]), None)
+    assert ribbon_problems(pts, [cam, board], [], stiff_end_mm=6.0) == []
+    # the same route into a socket turned 90 deg (the old model): the width directions disagree
+    turned = (np.array([1.0, 0, 0]), np.array([1.0, 0, 0]))
+    assert any("width runs along" in m for m, _ in ribbon_problems(pts, [turned, board], []))
+    # a straight 20 mm run whose sockets are turned 90 deg about it: only a twist joins them
+    run = np.array([(0, 0, 0), (10, 0, 0), (20, 0, 0)], float)
+    ends = [(np.array([0.0, 1, 0]), None), (np.array([0.0, 0, 1]), None)]
+    assert any("width runs along" in m for m, _ in ribbon_problems(run, ends, []))
+    assert ribbon_problems(run, ends, [], max_twist_deg_per_mm=10.0) == []
+    assert any("twists" in m for m, _ in ribbon_problems(run, ends, [], max_twist_deg_per_mm=1.0))
+    # leaving the socket sideways, and bending inside the stiffener
+    back = (np.array([0.0, 1, 0]), np.array([-1.0, 0, 0]))
+    assert any("off the socket's mouth" in m for m, _ in ribbon_problems(pts, [back, board], []))
+    assert any("stiffened end" in m for m, _ in ribbon_problems(pts, [cam, board], [], stiff_end_mm=8.0))
+
+
+def test_fold_under_needs_same_side_contacts_and_pin1_on_pin1():
+    """Through a U-turn the ribbon's upper face becomes its lower face: a camera socket whose contacts face up joins a
+    bottom-contact board socket with a same-side cable; pin 1 stays on the same edge of the ribbon."""
+    from rea_hardware.gates.mechanical import ribbon_axes, ribbon_polarity
+
+    t = np.linspace(0, np.pi, 25)
+    pts = np.r_[[(32.4, 0, 8.8)], np.c_[38.4 + 3 * np.sin(t), 0 * t, 5.8 + 3 * np.cos(t)], [(32.4, 0, 2.8)]]
+    axes = ribbon_axes(pts, [(0, np.array([0.0, 1, 0])), (len(pts) - 1, np.array([0.0, 1, 0]))])
+    up, down = np.array([0.0, 0, 1]), np.array([0.0, 0, -1])
+    cam = (up, np.array([32.4, 7.0, 8.8]), pts[0])
+    j5 = (down, np.array([30.0, 7.0, 2.8]), np.array([30.0, 0, 2.8]))
+    assert ribbon_polarity(pts, axes, [cam, j5], "same") == []
+    assert any("opposite" in m for m, _ in ribbon_polarity(pts, axes, [cam, j5], "opposite"))
+    assert any("same" in m for m, _ in ribbon_polarity(pts, axes, [cam, (up, j5[1], j5[2])], "same"))
+    mirrored = (down, np.array([30.0, -7.0, 2.8]), j5[2])
+    assert any("pin 1" in m for m, _ in ribbon_polarity(pts, axes, [cam, mirrored], "same"))
+
+
+def test_ribbon_samples_cover_the_whole_width():
+    from rea_hardware.gates.mechanical import ribbon_samples
+
+    q, arc = ribbon_samples(np.array([(0, 0, 0), (10, 0, 0)], float), np.array([[0, 1, 0]], float), 16.0)
+    assert q[:, 1].min() == pytest.approx(-7.8) and q[:, 1].max() == pytest.approx(7.8)
+    assert arc.max() == pytest.approx(10.0) and np.ptp(q[:, 2]) == 0
+
+
+def test_camera_view_rays_span_the_datasheet_fov():
+    from rea_hardware.gates.mechanical import view_rays
+    from rea_hardware.spec import Lens
+
+    lens = Lens(at_mm=[0, 0, 10], axis=[0, 0, 1], h_axis=[0, 1, 0], hfov_deg=66.3, vfov_deg=52.3, diameter_mm=5.75)
+    o, d = view_rays(lens)
+    half_h = np.degrees(np.arctan2(np.abs(d[:, 1]), d[:, 2])).max()
+    half_v = np.degrees(np.arctan2(np.abs(d[:, 0]), d[:, 2])).max()
+    assert half_h == pytest.approx(66.3 / 2 + 3, abs=0.01) and half_v == pytest.approx(52.3 / 2 + 3, abs=0.01)
+    assert np.linalg.norm(o[:, :2], axis=1).max() == pytest.approx(5.75 / 2 * 0.95, abs=1e-6)
+    # a 4 mm window 3 mm above the lens crops it; a 20 mm one does not
+    import trimesh
+    plate = trimesh.creation.box((40, 40, 1)).difference(trimesh.creation.cylinder(radius=2, height=3))
+    plate.apply_translation((0, 0, 13.5))
+    from rea_hardware.gates.mechanical import rays_any
+    assert rays_any(plate, o, d).any()
+    wide = trimesh.creation.box((60, 60, 1)).difference(trimesh.creation.cylinder(radius=10, height=3))
+    wide.apply_translation((0, 0, 13.5))
+    assert not rays_any(wide, o, d).any()
+
+
 def test_batched_ray_casts_match_one_shot():
     from rea_hardware.gates.mechanical import contains_any, rays_any
 
@@ -2148,3 +2226,21 @@ def test_export_shortens_long_bought_part_descriptions():
     long = "2.4-inch IPS TFT module (18-pin 0.5 mm ZIF; " + "pin notes " * 60 + ")"
     assert short_description(long) == "2.4-inch IPS TFT module"
     assert short_description("1S 1200 mAh LiPo pack.") == "1S 1200 mAh LiPo pack"
+
+
+def test_ai_camera_model_matches_the_product_brief():
+    from rea_hardware import cad, parts
+
+    p = parts.ai_camera(center=(20.0, -15.0), z_underside=10.0, rot_deg=90)
+    m = cad.to_trimesh(p.solid)
+    assert m.is_watertight
+    assert np.allclose(m.bounds[1] - m.bounds[0], [23.862, 25.0, 11.9], atol=1e-3)
+    assert m.bounds[0][2] == pytest.approx(10.0 - 2.75) and p.lens["at_mm"][2] == pytest.approx(10.0 + 9.15)
+    # pin 1 (lens down, connector right: the pin nearest you) is at the +y end once turned 90 deg
+    assert p.connector["pin1_mm"][1] == pytest.approx(-15.0 + 7.0)
+    holes = np.array(p.holes)
+    assert np.ptp(holes[:, 1]) == pytest.approx(21.0) and np.ptp(holes[:, 0]) == pytest.approx(12.5)
+    # turned 90 deg the cable leaves towards +x, the socket runs along y, the lens sits on the second hole row
+    assert p.connector["mouth"] == [1.0, 0.0, 0.0] and p.connector["long_axis"] == [0.0, 1.0, 0.0]
+    assert p.lens["at_mm"][0] == pytest.approx(holes[:, 0].max()) and p.lens["at_mm"][1] == pytest.approx(-15.0)
+    assert p.socket_rect[2] == pytest.approx(m.bounds[1][0]) and p.socket_rect[2] - p.socket_rect[0] == pytest.approx(5.71)

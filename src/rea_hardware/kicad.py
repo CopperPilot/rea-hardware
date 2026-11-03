@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import json
 import os
 import re
@@ -129,6 +131,20 @@ def render(project: Project, out: Path, side: str = "top", width: int = 1600, he
 # ----------------------------------------------------------------------------- board model
 
 
+def _pad_xy(fp, x: float, y: float, rot: float) -> dict[str, tuple[float, float]]:
+    """Board coordinates of a footprint's numbered pads (KiCad: y down, rotation counter-clockwise on screen)."""
+    t = math.radians(rot)
+    out: dict[str, tuple[float, float]] = {}
+    for pad in sx.children(fp, "pad"):
+        num = str(pad[1]) if len(pad) > 1 else ""
+        pat = sx.child(pad, "at")
+        if not num or pat is None:
+            continue
+        px, py = sx.num(pat, 1), sx.num(pat, 2)
+        out.setdefault(num, (x + px * math.cos(t) + py * math.sin(t), y - px * math.sin(t) + py * math.cos(t)))
+    return out
+
+
 @dataclass
 class Footprint:
     ref: str
@@ -144,6 +160,7 @@ class Footprint:
     model_xforms: list[tuple] = field(default_factory=list)
     attrs: list[str] = field(default_factory=list)
     pads: int = 0
+    pad_xy: dict[str, tuple[float, float]] = field(default_factory=dict)  # numbered pads, board coordinates
 
     @property
     def side(self) -> str:
@@ -229,6 +246,7 @@ def load_board(pcb: str | Path) -> Board:
                 model_xforms=xforms,
                 attrs=attrs,
                 pads=sum(1 for _ in sx.children(fp, "pad")),
+                pad_xy=_pad_xy(fp, sx.num(at, 1), sx.num(at, 2), sx.num(at, 3, 0.0)),
             )
         )
 

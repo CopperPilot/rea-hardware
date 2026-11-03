@@ -3055,3 +3055,33 @@ ended up writing its own A* router. Root cause is the stack-up, not the agent: I
 spacers. No pipeline change. The owner chose 6 layers (Lion Custom, published 6-layer 1.6 mm stack-up); resumed on v110
 with `--owner-feedback examples/rpi-ai-cam-lc/owner-feedback-6layer.md` (signal/GND/signal/power/GND/signal, every
 high-speed pair next to unbroken GND, antenna keepout on all six layers).
+
+## v111: the camera cable could not be built, and no gate knew (3 Nov, 15:40)
+
+The owner found the AI Camera's drawing (product brief p.4) and a screenshot where J5 looked blocked. Checking it:
+- **The model was impossible.** The 16 mm ribbon entered the camera's 15-pin socket along the socket's length, and
+  left J5 backwards (J5 opened +x, the route left -x). J5's mouth faced the USB-C protection parts and J1 6 mm away.
+  `integration.cables` saw a centre line only: not the width (a 5.6 mm pocket for a 16 mm ribbon), not the boards'
+  own components, not which way a bought part's socket opens or runs, not the stiffened ends.
+- **The pinout mixed two camera ports.** MIPI1's lanes with port 0's I2C (SCL0/SDA0) and CAM_GPIO0/1: the stock
+  driver would look on the wrong bus, and the AI Camera loads its firmware over I2C. No gate compares a camera
+  socket with the CM5 IO board's port pairing (the owner's brief now states it).
+- **No ribbon fits at the camera's old height.** Each end has about 6 mm of stiffener outside its socket, so a
+  socket facing the camera needs about 15 mm, which is where USB-C/HDMI sit.
+
+The owner chose: the camera turned 90 deg on 8 mm spacers with the ribbon folding under it (one 3 mm U-turn) into a
+bottom-contact SFW15R-1STE1LF; the camera's own 15-pin 2-lane standard on CM5 port 0; a 50 mm same-side Würth FFC.
+
+v111 (every product):
+- Bought-part flat-cable sockets declare `mouth`, `long_axis`, `contacts_face`, `pin1_mm`. The route leaves straight
+  out of the mouth; the width direction agrees at both ends (or twists at most `max_twist_deg_per_mm`, modelled
+  with `width_axis` waypoints); `stiff_end_mm` runs straight; the cable type (`contacts: same|opposite`) joins the
+  right faces through every fold, and pin 1 meets pin 1 (a mirrored camera cable puts 3.3 V on ground).
+- Flat cables are checked across their whole width against every part, including the boards' components.
+- `integration.mating`: a cable to a part mounted on the same board faces its route, not a board edge.
+- `integration.camera_view`: a camera's datasheet field of view (plus tolerance) leaves the case untouched.
+- `rea_hardware.parts.ai_camera`: the AI Camera from its product brief (holes, socket, pin 1, lens, 11.9 mm depth).
+- Board footprints now carry pad positions (checked against pcbnew).
+
+Camera i1 resumed on v111 with `owner-feedback-camera.md` (the 6-layer change plus the camera change; the 6-layer
+round had not finished, so both go in one round).

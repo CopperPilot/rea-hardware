@@ -328,7 +328,9 @@ class Connectors:
                 raise LookupError(f"{end.part} has no footprint {end.connector}")
             x0, y0 = (board.outline_bbox or (0, 0, 0, 0))[:2]
             z = board.thickness if fp.layer.startswith("F") else 0.0
-            return _apply(tf, [fp.x - x0, -(fp.y - y0), z]), {"pins": fp.pads, "pitch_mm": 0.0, "kind": fp.lib_id}
+            pads = {n: _apply(tf, [px - x0, -(py - y0), z]) for n, (px, py) in fp.pad_xy.items()}
+            return _apply(tf, [fp.x - x0, -(fp.y - y0), z]), {"pins": fp.pads, "pitch_mm": 0.0, "kind": fp.lib_id,
+                                                               "pads_world": pads}
         pp = next((p for p in self.spec.purchased if p.id == end.part), None)
         if pp is None:
             raise LookupError(f"unknown part {end.part}")

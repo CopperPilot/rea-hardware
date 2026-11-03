@@ -54,6 +54,7 @@ DONE = {
     "integration.mating": "Every connector faces what mates with it; every screw hole sits on a boss",
     "integration.ports": "Every port opening has its connector right behind it",
     "integration.actuators": "Every button and control physically reaches the switch it works",
+    "integration.camera_view": "Every camera's whole field of view clears the case",
     "integration.retention": "Every part is held by something real (screw, snap, clip, adhesive, press fit)",
     "fab.package": "Gerbers, drill, BOM and CPL exist and agree with the PCB",
 }
