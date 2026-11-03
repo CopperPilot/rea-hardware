@@ -335,6 +335,8 @@ def export(workspace: str | Path, out: str | Path, meta_file: str | Path) -> Pat
         sp.write_text(drop_brand_list(sp.read_text()))
     if sys_ is not None:
         _copy(ws / "rea" / "system.yaml", out / "design" / "system.yaml", ws)
+        sy = out / "design" / "system.yaml"  # desktop i18: a system carries the brand list here too
+        sy.write_text(drop_brand_list(sy.read_text()))
 
     # Evidence.
     rv = out / "reviews"

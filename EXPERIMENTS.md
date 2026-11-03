@@ -3125,3 +3125,13 @@ then renders the system in-process: it sat at 4.0 GB of its 6 GB MemoryHigh (1.9
 the system render tipped the user slice over oomd's limit. v103 moved gates into a spawned child; v113 does the same
 for every render: module stills, module films and the system render/film (`run_isolated`). The first system fix
 round had not cleared system.modules or system.cables (the turn hit its 45 min cap). Resumed on v113.
+
+## v114: a system's export kept the brand list in system.yaml (4 Nov, 01:30)
+
+Desktop i18 passed on v113 (final gates PASS, every board's latest review 0 P0 / 0 P1 on its current design, system
+fidelity 8). Its export stopped at the v109 brand check: `design/system.yaml` still carried
+`fidelity.brand_marks_excluded`, because only module spec.yaml files were cleaned. v114 cleans system.yaml too.
+
+Also 4 Nov, 00:58: the CopperPilot account reached its weekly usage limit (blocked until 08:26 IST). Every review
+since then ERRORs ("weekly usage limit") and agent turns stop: watch i13 ended FAIL on that (review ERROR plus one
+kicad.drc error); tablet and camera hit the same. Not a design or pipeline fault; they resume after the reset.

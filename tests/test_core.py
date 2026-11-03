@@ -2255,3 +2255,10 @@ def test_kicad_strings_with_raw_line_breaks_are_named(tmp_path):
     sch.write_text('(kicad_sch\n  (text "one\\ntwo")\n  (text "three\nfour")\n)\n')
     assert kicad.raw_newline_strings(sch) == [3, 4]
     assert "line(s) 3, 4" in kicad.load_hint(sch)
+
+
+def test_system_export_drops_the_brand_list_from_system_yaml():
+    from rea_hardware.opensource import drop_brand_list
+
+    text = "fidelity:\n  brand_marks_excluded:\n    - acme\n    - acme plus\n  must_match: []\n"
+    assert drop_brand_list(text) == "fidelity:\n  must_match: []\n"
