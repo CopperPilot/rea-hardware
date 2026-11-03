@@ -31,9 +31,10 @@ from .spec import load_spec, validate_file
 
 PROMPTS = resources.files("rea_hardware") / "prompts"
 REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
+SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v111"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v112"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -1057,25 +1058,70 @@ class Pipeline:
                 summary[m.id] = {"status": r[1].get("status"), "elapsed_s": r[1].get("elapsed_s")}
         self.rec.metrics["modules"] = summary
         self.rec.event("modules", "done", summary=summary)
-        with self.rec.timed("system"):
-            rep = await self.gates(["system"])
-            self.rec.gate_round("system", rep)
+        films = [self.ws / "modules" / m.id / "docs" / "build-video.mp4" for m, _ in mods]
+
+        async def integrate() -> None:
             try:
                 seg = await asyncio.to_thread(render.system_render, self.ws, sys_)
-                films = [self.ws / "modules" / m.id / "docs" / "build-video.mp4" for m, _ in mods]
                 await asyncio.to_thread(S.concat_videos, films + [Path(seg["segment"])],
                                         self.ws / "docs" / "build-video.mp4")
             except Exception as exc:  # noqa: BLE001
                 self.rec.event("system", "render_error", error=f"{type(exc).__name__}: {exc}"[:300])
             await asyncio.to_thread(readme.generate_system, self.ws)
+
+        with self.rec.timed("system"):
+            rep = await self.gates(["system"])
+            self.rec.gate_round("system", rep)
+            await integrate()
         if self.cfg.judge:
             await self._system_judge(sys_)
         rep = await self.gates(["system"], ["fidelity.judge"])
+        rep = await self._system_fix(sys_, rep, integrate)
         self.rec.gate_round("final", rep)
         self.rec.stage("final").update(verdict=rep["verdict"], counts=rep["counts"])
         await asyncio.to_thread(readme.generate_system, self.ws)
         _git_commit(self.ws, f"rea: system build complete ({rep['verdict']})")
         return "pass" if rep["verdict"] == "PASS" else "fail"
+
+    async def _system_fix(self, sys_, rep: dict, integrate) -> dict:
+        """System gates and the system judge get fix rounds too. Until v112 the system stage only reported: desktop
+        i18 ended with the keyboard cable routed through the keyboard and a fidelity score of 5 (the standing
+        keyboard hid the media slot), and every resume would have ended the same way."""
+        stage = "system_fix"
+        for k in range(SYSTEM_FIX_ROUNDS):
+            if rep["verdict"] == "PASS":
+                break
+            failing = [x for x in rep["results"] if x["status"] in ("FAIL", "ERROR")]
+            judge = ""
+            with contextlib.suppress(OSError):
+                judge = (self.ws / "rea" / "fidelity.json").read_text()[:6000]
+            before = _work_digest(self.ws) + "".join(_work_digest(self.ws / "modules" / m.id) for m in sys_.modules
+                                                     if (self.ws / "modules" / m.id).exists())
+            text = (f"This product is a system of separately built modules (rea/system.yaml; each module is its own "
+                    f"rea workspace under modules/<id>/). The system gates or the system judge failed (round {k + 1}"
+                    f" of {SYSTEM_FIX_ROUNDS}). Fix the causes, not the checks:\n\n{_short_report(rep)}\n\n"
+                    + (f"The system judge (rea/fidelity.json):\n{judge}\n\n" if judge else "")
+                    + "- Desk layout, cables between modules and how the modules sit together: rea/system.yaml. "
+                    f"Check with `{self.rhw} gates . --stage system`.\n"
+                    "- A module's own design (its case, its boards): edit it in modules/<id>/ and re-run "
+                    f"`{self.rhw} gates modules/<id>` until it passes, so system.modules reads a current verdict.\n"
+                    "- Make the system renders show what the photos show (nothing hiding a must-match feature).\n"
+                    "The pipeline re-renders, re-judges and re-runs the gates after your turn.")
+            async with AgentSession(self.cfg.agent, self.ws, self.run_dir / f"{stage}-{k}.jsonl",
+                                    effort=self.cfg.effort, label=stage) as sess:
+                r = await sess.prompt(text, timeout_s=FIX_TURN_S)
+            self.rec.agent_result(stage, r)
+            changed = before != _work_digest(self.ws) + "".join(
+                _work_digest(self.ws / "modules" / m.id) for m in sys_.modules if (self.ws / "modules" / m.id).exists())
+            await integrate()
+            if self.cfg.judge:
+                await self._system_judge(sys_)
+            rep = await self.gates(["system"], ["fidelity.judge"])
+            self.rec.gate_round(stage, rep)
+            if not changed:
+                self.rec.event(stage, "fix_stalled", round=k)
+                break
+        return rep
 
     async def _system_judge(self, sys_) -> None:
         stage = "judge"

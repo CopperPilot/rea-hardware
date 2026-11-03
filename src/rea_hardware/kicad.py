@@ -84,16 +84,50 @@ def find_projects(workspace: str | Path, slug: str | None = None, sub_ids: list[
     return out
 
 
+def raw_newline_strings(path: Path) -> list[int]:
+    """Line numbers where a quoted string runs on past the end of the line. KiCad writes a line break inside a
+    string as \\n; a literal one makes KiCad 10 refuse the whole file ("Failed to load schematic")."""
+    bad = []
+    try:
+        lines = Path(path).read_text().split("\n")
+    except OSError:
+        return bad
+    for i, line in enumerate(lines, 1):
+        q, k = False, 0
+        while k < len(line):
+            c = line[k]
+            if c == "\\" and q:
+                k += 2
+                continue
+            if c == '"':
+                q = not q
+            k += 1
+        if q:
+            bad.append(i)
+    return bad
+
+
+def load_hint(path: Path) -> str:
+    bad = raw_newline_strings(path)
+    if not bad:
+        return ""
+    return (f" -- {Path(path).name} has a quoted string that runs over a line break at line(s) "
+            f"{', '.join(map(str, bad[:5]))}: write line breaks inside text as \\n (a literal newline makes KiCad "
+            "refuse the file)")
+
+
 def erc(project: Project, out: Path) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)  # desktop i18: a stale erc.json passed a mouse schematic KiCad could not load
     proc = run_cli("sch", "erc", "--format", "json", "--severity-all", "-o", str(out), str(project.sch))
     if not out.exists():
-        raise KiCadError(f"ERC failed: {proc.stderr[-2000:]}")
+        raise KiCadError(f"ERC failed: {proc.stderr[-2000:]}{load_hint(project.sch)}")
     return json.loads(out.read_text())
 
 
 def drc(project: Project, out: Path, parity: bool = True, refill: bool = True) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
     args = ["pcb", "drc", "--format", "json", "--severity-all", "-o", str(out)]
     if parity:
         args.append("--schematic-parity")
@@ -107,6 +141,7 @@ def drc(project: Project, out: Path, parity: bool = True, refill: bool = True) -
 
 def export_3d(project: Project, out: Path, fmt: str = "stl", extra: list[str] | None = None) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
     args = ["pcb", "export", fmt, "-f", "-o", str(out)]
     if fmt in {"stl", "glb", "step", "ply"}:
         args += ["--subst-models"]
@@ -120,6 +155,7 @@ def export_3d(project: Project, out: Path, fmt: str = "stl", extra: list[str] | 
 def render(project: Project, out: Path, side: str = "top", width: int = 1600, height: int = 1200,
            quality: str = "basic", extra: list[str] | None = None) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
     args = ["pcb", "render", "-o", str(out), "--side", side, "--width", str(width), "--height", str(height),
             "--quality", quality, *(extra or []), str(project.pcb)]
     proc = run_cli(*args)

@@ -2244,3 +2244,14 @@ def test_ai_camera_model_matches_the_product_brief():
     assert p.connector["mouth"] == [1.0, 0.0, 0.0] and p.connector["long_axis"] == [0.0, 1.0, 0.0]
     assert p.lens["at_mm"][0] == pytest.approx(holes[:, 0].max()) and p.lens["at_mm"][1] == pytest.approx(-15.0)
     assert p.socket_rect[2] == pytest.approx(m.bounds[1][0]) and p.socket_rect[2] - p.socket_rect[0] == pytest.approx(5.71)
+
+
+def test_kicad_strings_with_raw_line_breaks_are_named(tmp_path):
+    """Desktop i18's mouse: a design note written with literal line breaks made KiCad 10 refuse the schematic, and a
+    stale erc.json kept kicad.erc passing."""
+    from rea_hardware import kicad
+
+    sch = tmp_path / "x.kicad_sch"
+    sch.write_text('(kicad_sch\n  (text "one\\ntwo")\n  (text "three\nfour")\n)\n')
+    assert kicad.raw_newline_strings(sch) == [3, 4]
+    assert "line(s) 3, 4" in kicad.load_hint(sch)

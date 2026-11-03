@@ -3097,3 +3097,22 @@ round had not finished, so both go in one round).
 - Laptop i12 (v110): main board gates PASS after a timed-out session; review round 1 was 4 P0 / 4 P1.
 - Tablet i2 (v106): main board still on kicad.drc (3 errors) after a 45 min turn.
 - Camera i1: v111 owner round (6 layers + camera fold-under) running.
+
+## v112: a system build could never fix itself, and a stale ERC passed an unreadable schematic (3 Nov, 17:30)
+
+Desktop i18 (v106) ended FAIL on `fidelity.judge` (5.0: the system render stood the keyboard upright in front of
+the desktop, hiding the media slot; the slot itself was a shallow groove with the PCB showing), `system.cables`
+(the keyboard cable's desk route ran through the keyboard), and `system.modules` (desktop: 2 front_io P1s;
+mouse: review ERROR).
+
+- **System stage had no fix loop.** `run_system` ran the system gates and the system judge once and stopped, so no
+  resume could ever clear a system-level failure. v112 adds up to 3 system fix rounds: an agent gets the failing
+  gates and the judge's fidelity.json, may edit rea/system.yaml and the modules (re-running their gates), and the
+  pipeline re-renders, re-judges and re-gates after each turn.
+- **Mouse review ERROR.** A design note in mouse.kicad_sch was written with literal line breaks inside the quoted
+  string; KiCad 10 refuses the file ("Failed to load schematic"), so the review's intake errored. `kicad.erc`
+  still PASSED: `kicad.erc()` only checked that erc.json existed, and the one from before the edit did. v112
+  deletes every KiCad output (ERC, DRC, 3D export, render) before running, and names the offending lines
+  (`kicad.load_hint`). No other workspace has the problem.
+
+Desktop i18 resumed on v112 (modules resume their own review rounds; the system then gets its fix rounds).
