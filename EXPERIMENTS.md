@@ -3135,3 +3135,10 @@ fidelity 8). Its export stopped at the v109 brand check: `design/system.yaml` st
 Also 4 Nov, 00:58: the CopperPilot account reached its weekly usage limit (blocked until 08:26 IST). Every review
 since then ERRORs ("weekly usage limit") and agent turns stop: watch i13 ended FAIL on that (review ERROR plus one
 kicad.drc error); tablet and camera hit the same. Not a design or pipeline fault; they resume after the reset.
+
+## Published: CopperPilot/desktop-computer-retro (4 Nov, 01:50)
+
+Desktop i18 exported on v114 (142 gates pass, 6 warn, 0 fail; 0 P0 / 0 P1 on all four boards; judge 8/10) and
+published at https://github.com/CopperPilot/desktop-computer-retro; tile added by CopperPilot/.github#7 (merged).
+The film is the v113 run's (system segment and desktop/keyboard modules rendered on v113, mouse on v112 with the same
+render code). Watch i13 is scheduled to resume on v114 at 08:35 IST, after the usage limit resets.
