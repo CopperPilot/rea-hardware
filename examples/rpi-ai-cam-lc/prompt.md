@@ -49,7 +49,7 @@ expected: the USB-A, HDMI and USB-C parts below are surface mount).
 ## Board
 - Exactly the CM5 outline: 55 x 40 mm, rounded corners matching the module (the reference board used 3.0 mm),
   with the CM5's four M2.5 holes (3.5 mm in from the edges).
-- 4 layers, 1.6 mm, Lion Circuits Custom tier with impedance control: 100 ohm differential for HDMI TMDS and the
+- 6 layers, 1.6 mm (owner, 3 Nov: 4 layers left 12 slow nets unroutable), Lion Circuits Custom tier with impedance control: 100 ohm differential for HDMI TMDS and the
   camera CSI lanes, 90 ohm for USB, length-matched within each pair per the CM5 datasheet. Lion's limits (from
   the fab profile): 6 mil tracks and gaps, vias at least 0.35 mm drill with 0.152 mm rings.
 - Lion only machine-assembles boards of at least 50 x 100 mm, so the fab package includes a 2-up assembly panel
