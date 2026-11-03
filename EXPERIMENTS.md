@@ -3085,3 +3085,15 @@ v111 (every product):
 
 Camera i1 resumed on v111 with `owner-feedback-camera.md` (the 6-layer change plus the camera change; the 6-layer
 round had not finished, so both go in one round).
+
+## Check-in 3 Nov, 16:00
+
+- Watch i13 (v105) ended with every gate passing but 2 P1s open after its 3 review-fix rounds (F2 fuse rated 12 V /
+  2 A trip; U6's over-voltage cutoff reaching U8's 6.0 V absolute maximum). Not publishable. Resumed on v111 with
+  `examples/rugged-smartwatch/owner-feedback-p1.md`. The P1s need a design choice, not more rounds: no divider alone
+  keeps a ±4 % OVP both above 5.25 V USB and below 5.5 V.
+- Desktop i18 (v106): final gates FAIL on review.design (1 P1 on the whole board, 2 on front_io at the last
+  reviews); still running its fix turn.
+- Laptop i12 (v110): main board gates PASS after a timed-out session; review round 1 was 4 P0 / 4 P1.
+- Tablet i2 (v106): main board still on kicad.drc (3 errors) after a 45 min turn.
+- Camera i1: v111 owner round (6 layers + camera fold-under) running.
