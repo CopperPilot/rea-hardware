@@ -1239,9 +1239,21 @@ def _stem(pid: str, kind: str) -> str:
     return re.sub(r"([_:]?(left|right|front|rear|top|bottom|module|\d+))+$", "", pid) or pid
 
 
-def _explode_plan(st, spec) -> tuple[list[list[str]], list[list[str]]]:
+def _explode_plan(st, spec, ride: bool = True) -> tuple[list[list[str]], list[list[str]]]:
     """(base layers, lid layers) in assembly order. A part fitted into an earlier one from its open side
-    (keyboard into the deck) rides with it; consecutive parts of one kind share a layer."""
+    (keyboard into the deck) rides with it; consecutive parts of one kind share a layer. When riding would put the
+    whole product into one layer (retro i7: a rear tray that every part drops into from the same side), nothing would
+    hover in the film and the inside still would hide everything, so each step gets its own layer instead (v107)."""
+    if ride:
+        base, lid = _explode_plan(st, spec, ride=False)
+        riding = _explode_plan_ride(st, spec)
+        if len(riding[0]) == 1 and len(base) > 1:
+            return base, lid
+        return riding
+    return _explode_plan_ride(st, spec, ride=False)
+
+
+def _explode_plan_ride(st, spec, ride: bool = True) -> tuple[list[list[str]], list[list[str]]]:
     moving = {p for a in spec.articulations for p in a.parts}
     base: list[list[str]] = []
     lid: list[list[str]] = []
@@ -1253,7 +1265,7 @@ def _explode_plan(st, spec) -> tuple[list[list[str]], list[list[str]]]:
         d = tuple(np.round(_unit(step.direction), 3)) if any(step.direction) else None
         kind = st.parts[step.part].kind if step.part in st.parts else ""
         key = _stem(step.part, kind)
-        if group is base and base and first_dir is not None and d == first_dir and len(base) == 1:
+        if ride and group is base and base and first_dir is not None and d == first_dir and len(base) == 1:
             base[0].append(step.part)  # fitted into the first part from the other side: rides with it
             continue
         if group is base and not base:

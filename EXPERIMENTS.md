@@ -3013,3 +3013,13 @@ and only warned on P1s, so "PASS" did not mean what the owner decided on 2 Nov (
 errors too; unverified ones stay warnings. Tablet i2 resumes on v106 (final review 2 P0 / 6 P1 after the judge's
 revisions). Its USB-C board's review reads "INCOMPLETE" by design: the pipeline runs only `arch.review` there and
 copper-pilot calls any run with skipped checks incomplete; it found nothing, and the gate treats it as reviewed.
+
+## v107: the cinema explode collapsed into one layer (3 Nov, 09:20)
+
+Publishing retro i7, its v106 film never opened (the "Battery" and "Every connection" beats showed the closed case),
+the exploded still showed the closed product and the inside still showed two loose cable ends. `_explode_plan` lets a
+part fitted into the first part from its open side ride with it (the laptop's keyboard into its deck). Retro's first
+step is the rear tray (travel 0, so its direction is the default +Z) and every later part drops in along -Z, so all
+ten parts rode with the tray: one layer, nothing to hover, and "hide the first layer" hid everything. Latent since
+v90; retro only switched from the classic film to cinema in v99. v107 keeps the rule but, when it would leave one
+layer, gives each step its own layer. The laptop's and watch's plans are unchanged (checked on their workspaces).

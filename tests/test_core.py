@@ -2094,3 +2094,22 @@ def test_a_dead_agent_process_is_restarted_and_the_turn_resent(tmp_path, monkeyp
     r = asyncio.run(client.AgentSession.prompt(s, "fix the case"))
     assert r.stop_reason == "end_turn" and starts == [1] and r.session_id == "s2"
     assert "restarted" in sent[-1] and "fix the case" in sent[-1]
+
+
+def test_explode_never_collapses_the_whole_product_into_one_layer():
+    """Retro i7: a rear tray (travel 0, default +Z) that every part drops into along -Z made every part 'ride with'
+    the tray, so the film's exploded stack never opened and the inside still hid the whole product."""
+    from rea_hardware import render
+
+    def plan(steps):
+        spec = SimpleNamespace(articulations=[], assembly=[SimpleNamespace(part=p, direction=d, travel_mm=t)
+                                                          for p, d, t in steps])
+        parts = {p: SimpleNamespace(kind="enclosure") for p, _, _ in steps}
+        return render._explode_plan(SimpleNamespace(parts=parts, actors=parts), spec)[0]
+
+    tray = plan([("rear_shell", [0, 0, 1], 0), ("battery", [0, 0, -1], 20), ("board", [0, 0, -1], 25),
+                 ("front_shell", [0, 0, -1], 30)])
+    assert len(tray) == 4 and tray[0] == ["rear_shell"]
+    deck = plan([("deck", [0, 0, 1], 0), ("keyboard", [0, 0, -1], 10), ("board", [0, 0, 1], 20),
+                 ("bottom", [0, 0, 1], 20)])
+    assert deck[0] == ["deck", "keyboard"] and len(deck) == 3  # a keyboard fitted into the deck still rides with it
