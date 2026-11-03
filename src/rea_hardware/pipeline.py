@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v112"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v113"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -51,6 +51,25 @@ def run_gates_isolated(ws: Path, stages=None, only=None, board=None) -> dict:
 
     with ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
         return pool.submit(_gates_child, Path(ws), stages, only, board).result()
+def _system_film(ws: Path, films: list[str]) -> None:
+    from . import render
+    from . import system as S
+
+    seg = render.system_render(Path(ws), S.load_system(Path(ws)))
+    S.concat_videos([Path(f) for f in films] + [Path(seg["segment"])], Path(ws) / "docs" / "build-video.mp4")
+
+
+def run_isolated(fn, *args):
+    """``fn(*args)`` in a fresh spawned process. Desktop i18 (3 Nov, 21:33): the system render ran inside an
+    orchestrator that had already built three modules in-process (4 GB of its 6 GB MemoryHigh); the render pushed
+    the user slice's memory pressure past systemd-oomd's 50 % and the build was killed. A child gives it all back."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    with ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
+        return pool.submit(fn, *args).result()
+
+
 BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
@@ -736,10 +755,10 @@ class Pipeline:
             try:
                 from . import render
 
-                await asyncio.to_thread(render.stills, self.ws)
+                await asyncio.to_thread(run_isolated, render.stills, self.ws)
                 if self.cfg.video:
                     t = time.time()
-                    await asyncio.to_thread(render.build_video, self.ws)
+                    await asyncio.to_thread(run_isolated, render.build_video, self.ws)
                     self.rec.event(stage, "video", seconds=round(time.time() - t, 1))
             except Exception as exc:  # noqa: BLE001
                 self.rec.event(stage, "render_error", error=f"{type(exc).__name__}: {exc}"[:400])
@@ -953,9 +972,9 @@ class Pipeline:
                 await self._revise_from_judge(res["data"], k, electrical_only=judged_ok)
                 # re-review boards the revision changed, so the next check sees which P0s are really closed
                 await self._ensure_reviews(stage)
-                await asyncio.to_thread(render.stills, self.ws)
+                await asyncio.to_thread(run_isolated, render.stills, self.ws)
                 if self.cfg.video:
-                    await asyncio.to_thread(render.build_video, self.ws)
+                    await asyncio.to_thread(run_isolated, render.build_video, self.ws)
                 res = await self._judge_once(k + 2)
             self.rec.stage(stage)["verdict"] = res["report"]["verdict"]
 
@@ -1062,9 +1081,7 @@ class Pipeline:
 
         async def integrate() -> None:
             try:
-                seg = await asyncio.to_thread(render.system_render, self.ws, sys_)
-                await asyncio.to_thread(S.concat_videos, films + [Path(seg["segment"])],
-                                        self.ws / "docs" / "build-video.mp4")
+                await asyncio.to_thread(run_isolated, _system_film, self.ws, [str(f) for f in films])
             except Exception as exc:  # noqa: BLE001
                 self.rec.event("system", "render_error", error=f"{type(exc).__name__}: {exc}"[:300])
             await asyncio.to_thread(readme.generate_system, self.ws)

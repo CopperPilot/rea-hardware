@@ -3116,3 +3116,12 @@ mouse: review ERROR).
   (`kicad.load_hint`). No other workspace has the problem.
 
 Desktop i18 resumed on v112 (modules resume their own review rounds; the system then gets its fix rounds).
+
+## v113: renders leave the orchestrator (3 Nov, 23:15)
+
+Desktop i18 (v112) was killed by systemd-oomd at 21:33 ("memory pressure for user@1000.service 50.49% > 50%
+for > 20 s") at the start of its second system fix round. Its orchestrator builds all three modules in-process and
+then renders the system in-process: it sat at 4.0 GB of its 6 GB MemoryHigh (1.9 GB left), throttling itself, and
+the system render tipped the user slice over oomd's limit. v103 moved gates into a spawned child; v113 does the same
+for every render: module stills, module films and the system render/film (`run_isolated`). The first system fix
+round had not cleared system.modules or system.cables (the turn hit its 45 min cap). Resumed on v113.
