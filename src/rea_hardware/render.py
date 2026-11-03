@@ -448,7 +448,8 @@ def _cinema_stills(workspace: Path, spec: Spec, build: Path, out_dir: Path) -> l
             # lifted away, every cable drawn; from below, the bottom cover lifted away.
             for cid in [c.id for c in spec.cables]:
                 _studio_cable(st, cid, 1.0)
-            for name, hide, el in (("inside", base[0], 55), ("inside-under", base[-1] if len(base) > 1 else [], -50)):
+            top_hide, under_hide = _inside_hides(st, base, table_up)
+            for name, hide, el in (("inside", top_hide, 55), ("inside-under", under_hide, -50)):
                 for pid in hide:
                     st.place(pid, visible=False)
                 under = None
@@ -1237,6 +1238,30 @@ def _stem(pid: str, kind: str) -> str:
     if kind == "pcba" or re.search(r"cm\d|compute.?module|som\b", pid, re.I):
         return "boards"
     return re.sub(r"([_:]?(left|right|front|rear|top|bottom|module|\d+))+$", "", pid) or pid
+
+
+def _inside_hides(st, base: list[list[str]], up) -> tuple[list[str], list[str]]:
+    """Parts to hide for the inside still seen from above, and for the one seen from below. The laptop lists its top
+    deck first and its bottom cover last, so hiding the first and the last layer opened it. Retro i7 lists its rear tray
+    first and lies screen-up, so that hid the bottom and the camera above still saw the closed front (v107). When the
+    first layer is not the top one, hide every layer above the board's middle (from above) or below it (from below)."""
+    if not base:
+        return [], []
+    up = np.asarray(up, float)
+
+    def mid(pids):
+        zs = [float(np.dot(st.parts[p].mesh.bounds.mean(axis=0), up)) for p in pids if p in st.parts]
+        return float(np.mean(zs)) if zs else 0.0
+
+    mids = [mid(layer) for layer in base]
+    if len(base) < 2 or mids[0] >= max(mids) - 1e-6:
+        return base[0], base[-1] if len(base) > 1 else []
+    boards = [p for p in st.parts if st.parts[p].kind == "pcba"]
+    level = mid(boards) if boards else float(np.median(mids))
+    above = [p for layer, m in zip(base, mids, strict=True) if m > level + 1e-6 for p in layer]
+    below = [p for layer, m in zip(base, mids, strict=True) if m < level - 1e-6 for p in layer
+             if st.parts.get(p) is None or st.parts[p].kind != "purchased"]
+    return above, below
 
 
 def _explode_plan(st, spec, ride: bool = True) -> tuple[list[list[str]], list[list[str]]]:

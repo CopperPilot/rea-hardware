@@ -2113,3 +2113,19 @@ def test_explode_never_collapses_the_whole_product_into_one_layer():
     deck = plan([("deck", [0, 0, 1], 0), ("keyboard", [0, 0, -1], 10), ("board", [0, 0, 1], 20),
                  ("bottom", [0, 0, 1], 20)])
     assert deck[0] == ["deck", "keyboard"] and len(deck) == 3  # a keyboard fitted into the deck still rides with it
+
+
+def test_inside_still_hides_the_side_that_faces_the_camera():
+    from rea_hardware import render
+
+    def part(z0, z1, kind="enclosure"):
+        return SimpleNamespace(kind=kind, mesh=trimesh.creation.box(bounds=[[0, 0, z0], [10, 10, z1]]))
+
+    # Laptop order: the deck (top) first, the bottom cover last.
+    st = SimpleNamespace(parts={"deck": part(8, 10), "pcba": part(4, 5, "pcba"), "bottom": part(0, 2)})
+    assert render._inside_hides(st, [["deck"], ["pcba"], ["bottom"]], (0, 0, 1)) == (["deck"], ["bottom"])
+    # Retro order: the rear tray (bottom) first; the screen side is on top.
+    st = SimpleNamespace(parts={"tray": part(0, 3), "battery": part(1, 2, "purchased"), "pcba": part(4, 5, "pcba"),
+                                "front": part(8, 10), "window": part(9, 10)})
+    above, below = render._inside_hides(st, [["tray"], ["battery"], ["pcba"], ["front"], ["window"]], (0, 0, 1))
+    assert above == ["front", "window"] and below == ["tray"]  # the battery stays in view from below

@@ -3023,3 +3023,11 @@ step is the rear tray (travel 0, so its direction is the default +Z) and every l
 ten parts rode with the tray: one layer, nothing to hover, and "hide the first layer" hid everything. Latent since
 v90; retro only switched from the classic film to cinema in v99. v107 keeps the rule but, when it would leave one
 layer, gives each step its own layer. The laptop's and watch's plans are unchanged (checked on their workspaces).
+
+## v108: the inside stills looked at the closed side (3 Nov, 09:35)
+
+With v107 retro's film opens, but both inside stills still showed a closed case: "inside" hid the first layer and
+looked from above, "inside-under" hid the last and looked from below. That fits the laptop (deck first, bottom cover
+last); retro lists its rear tray first and lies screen-up. v108 keeps that when the first layer is the top one and
+otherwise hides every layer above the board's middle (from above) or below it (from below, keeping bought parts such
+as the battery in view). Laptop and watch choices are unchanged.
