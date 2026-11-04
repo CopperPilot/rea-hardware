@@ -619,6 +619,31 @@ def test_review_record_is_tied_to_the_design(tmp_path):
     assert review.review_state(tmp_path, proj, "main") == "stale"
 
 
+def test_errored_review_and_open_p1_keep_review_rounds(tmp_path, monkeypatch):
+    """Camera i1: an ERROR review (usage limit) skipped the electrical stage on resume; open P1s let the judge stop."""
+    from rea_hardware import kicad, pipeline, review
+
+    pro, pcb = tmp_path / "b.kicad_pro", tmp_path / "b.kicad_pcb"
+    pro.write_text("{}")
+    pcb.write_text("(kicad_pcb)")
+    (tmp_path / "b.kicad_sch").write_text("(kicad_sch)")
+    proj = SimpleNamespace(pro=pro, pcb=pcb)
+    spec = SimpleNamespace(product=SimpleNamespace(slug="b"), sub_boards=[])
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: spec)
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: {"main": proj})
+    pl = object.__new__(pipeline.Pipeline)
+    pl.ws = tmp_path
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    rec = tmp_path / "build" / "rea" / "review-main.json"
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj), "verdict": "ERROR", "findings": []}))
+    assert pl._needs_review("main")
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj), "verdict": "PASS", "findings": []}))
+    assert not pl._needs_review("main") and not pl._open_review_findings()
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj), "verdict": "FAIL",
+                               "findings": [{"severity": "P1", "title": "x"}]}))
+    assert pl._needs_review("main") and pl._open_review_findings()
+
+
 def test_review_snapshot_carries_project_local_libraries(tmp_path):
     from rea_hardware.review import _copy_board
 

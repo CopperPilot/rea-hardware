@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v114"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v115"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -458,10 +458,24 @@ class Pipeline:
             return int(d.get("p0") or 0) + int(d.get("p1") or 0)
         return sum(1 for x in found if x.get("severity") in ("P0", "P1") and x.get("grounded", True))
 
+    def _review_unusable(self, bid: str) -> bool:
+        """The board's last review ended in ERROR (camera i1: the usage limit), so it records nothing."""
+        from . import kicad
+        from .review import review_state
+
+        try:
+            spec = load_spec(self.ws)
+            proj = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards]).get(bid)
+        except Exception:  # noqa: BLE001
+            return False
+        return proj is not None and review_state(self.ws, proj, bid) == "error"
+
     def _needs_review(self, bid: str) -> bool:
         # Laptop i12's last resumes edited the boards with reviews off; the final gate then reported four P0s from
-        # reviews of an older design, two of them already fixed. Since v101 open P1s count as well.
-        return bool(self._board_review_open(bid)) or self._review_stale(bid)
+        # reviews of an older design, two of them already fixed. Since v101 open P1s count as well. Since v115 an
+        # errored review does too: camera i1 resumed after the usage limit with an ERROR review, skipped the
+        # electrical stage, and its 3 P1s only surfaced at the final gate, which has no fix rounds.
+        return bool(self._board_review_open(bid)) or self._review_stale(bid) or self._review_unusable(bid)
 
     async def _already_done(self, stage: str, stages: list[str]) -> bool:
         if not self.cfg.resume:
@@ -834,10 +848,11 @@ class Pipeline:
             self.rec.event(stage, "review", round="final", board=bid, verdict=summary.get("verdict"),
                            p0=summary.get("p0"), p1=summary.get("p1"))
 
-    def _open_review_p0(self) -> bool:
+    def _open_review_findings(self) -> bool:
         for f in (self.ws / "build" / "rea").glob("review-*.json"):
             rv = json.loads(f.read_text())
-            if any(x.get("severity") == "P0" and x.get("grounded", True) for x in rv.get("findings", [])):
+            # P1s too since v115: camera i1's judge liked the design and stopped with 3 review P1s open
+            if any(x.get("severity") in ("P0", "P1") and x.get("grounded", True) for x in rv.get("findings", [])):
                 return True
         return False
 
@@ -858,8 +873,8 @@ class Pipeline:
             rv = json.loads(f.read_text())
             bid = rv.get("board", f.stem.removeprefix("review-"))
             for x in rv.get("findings", []):
-                if x.get("severity") == "P0" and x.get("grounded", True):
-                    per_board.setdefault(bid, []).append(f"- [design review] {x.get('title')}: "
+                if x.get("severity") in ("P0", "P1") and x.get("grounded", True):  # P1s too since v115 (owner, 2 Nov)
+                    per_board.setdefault(bid, []).append(f"- [design review {x.get('severity')}] {x.get('title')}: "
                                                          f"{(x.get('suggested_action') or '')[:300]}")
         diffs = "\n".join(f"- {d}" for d in data.get("top_differences", []))
         head = head or (f"An independent reviewer compared renders of the design with the input photos and the user's request "
@@ -967,7 +982,7 @@ class Pipeline:
                 judged_ok = res["report"]["verdict"] == "PASS"
                 # A design the judge likes can still have open datasheet-review P0s: keep revising (electrical only).
                 # (sessions are opened on demand: a resumed run has none, and must still revise)
-                if judged_ok and not self._open_review_p0():
+                if judged_ok and not self._open_review_findings():
                     break
                 await self._revise_from_judge(res["data"], k, electrical_only=judged_ok)
                 # re-review boards the revision changed, so the next check sees which P0s are really closed
