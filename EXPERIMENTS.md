@@ -3173,3 +3173,19 @@ did not finish either), so the electrical stage ended on an ERROR review; the de
 The judge stage's re-review found 4 P1s, and v114's judge loop only continued for P0s: the case v115 fixed. Resumed
 on v115 at 15:10; it went straight back to the review-fix rounds (`resume_open_review`, main: 4). Camera i1 (v115)
 review rounds went 4 → 2 → 3 P1; tablet i2 (v114) main went 1/5 → 2/3 P0/P1 and is still fixing.
+
+## v116: the reviewer judged the camera against the old prompt (4 Nov, 17:10)
+
+Camera i1's P1s moved 4 → 2 → 3 → 2 over four v115 rounds; a new one each round, mostly on the parallel U4/U5 eFuse
+input, plus "architecture diverges from prompt.md on the eFuses, J5 camera connector/cable and stackup". Cause: the
+agents' prompts come from `examples/<name>/prompt.md` (rewritten after the owner's camera and 6-layer decisions), but
+the design review's `--context` read the workspace's `inputs/prompt.md`, written when the workspace was made (22-pin
+socket, 4 layers), and never saw `rea/owner_feedback.applied.md`. The open-source export publishes the same file. v116:
+a resumed build rewrites `inputs/prompt.md` from the example prompt (committed), and the review gets the applied owner
+feedback as `build/rea/owner-decisions.md` ("where they differ from the prompt, they win"). Watch and desktop exports
+were checked: their workspace prompts match the examples.
+
+The camera was stopped mid judge-revision (its v115 reviews could have pushed the agent to undo the owner's J5 or
+stack-up) and resumed on v116: the interrupted turn left `board.high_speed` (USB pairs off their reference plane) and
+`spec.locked` failing, so the electrical stage runs again before its review rounds. Laptop i12 (v115) and tablet i2
+(v114) continue; their prompts match the examples, and they get the owner-decision context on their next resume.
