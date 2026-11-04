@@ -3198,3 +3198,14 @@ The machine stopped at 18:26 (the journal ends mid-stream, no OOM, kernel or mem
 after round 2) and laptop i12 (v115, 0 P0 / 3 P1 after round 1) all died with it. Each workspace's WIP was committed
 (git fsck clean) and all three resumed on v116 at 21:57-21:59: tablet and camera straight into their review rounds,
 laptop into the electrical stage (its main board's gates fail on the interrupted fix turn).
+
+## v117: a net-class fix looked like no change (5 Nov, 04:00)
+
+Camera i1 (v116) went 2 → 1 P1, then review rounds 2 and 3 took 1.5 s and 1.3 s: cache hits. The open P1 ("USB 2.0
+and HDMI differential impedance, stackup and net classes diverge from the 6-layer Lion spec") is fixed largely in
+`.kicad_pro` (Diff90/Diff100 net classes), but `design_digest` hashed only the schematic sheets and the PCB. The
+fix turn's edits did not change the digest, so the review was served from the old design and the pipeline's
+`design_unchanged` check (same digest) treated the agent's work as no change; the electrical stage ended with the P1
+open. v117 hashes the project file too (every existing review becomes stale once, so resumed builds re-review).
+The camera is in its judge stage on v116 with a real (stale-triggered) review running; it and the tablet/laptop
+move to v117 at their next exit rather than losing their in-flight turns.
