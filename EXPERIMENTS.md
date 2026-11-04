@@ -3148,3 +3148,20 @@ render code). Watch i13 is scheduled to resume on v114 at 08:35 IST, after the u
 Camera i1, tablet i2 and laptop i12 also ended FAIL on the usage limit (final reviews ERROR). The laptop's review
 rounds had been converging (4/4 → 1/4 → 1/2 P0/P1 by round 3). All four open builds resume on v114 from systemd
 timers after the 08:26 reset, staggered: watch 08:35, camera 08:40, tablet 08:45, laptop 08:50.
+
+## v115: an errored review skipped the review-fix rounds on resume (4 Nov, 09:10)
+
+Extra usage was bought at about 06:55; all four builds restarted on v114 at 07:00 instead of the timers. Camera i1
+ended FAIL with 3 review P1s: its last review before the limit had ERRORed, and `_needs_review` only counted open
+findings or a stale review, so the resume skipped the electrical stage and its fix rounds. The review then ran in the
+judge stage, whose loop only kept revising for open P0s, so the P1s reached the final gate unfixed. v115 counts an
+errored review as needing review on resume, keeps the judge revising while review P1s are open, and feeds P1s (not
+just P0s) into the judge's electrical revision. Camera resumed on v115 at 09:10.
+
+## Published: CopperPilot/smartwatch (4 Nov, 09:15)
+
+Watch i13 passed on v114 (final gates PASS; review 0 P0 / 0 P1, INCOMPLETE on arch.review PASS; judge 8/10, both
+owner P1s fixed: F2 0603L050SLYR 0.5 A hold / 1.0 A trip, U8 TPS2553 rated 6.5 V / 7 V abs max). Re-checked on v115
+(41 pass, 2 warn), stills and cinema film re-rendered on v115, exported and published at
+https://github.com/CopperPilot/smartwatch; tile added by CopperPilot/.github#8 (merged). "Ocean-style" was changed to
+"sport-style" in the exported prompt, spec and case script.
