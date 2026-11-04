@@ -644,6 +644,33 @@ def test_errored_review_and_open_p1_keep_review_rounds(tmp_path, monkeypatch):
     assert pl._needs_review("main") and pl._open_review_findings()
 
 
+def test_review_context_carries_owner_decisions(tmp_path, monkeypatch):
+    """Camera i1: the reviewer saw only the prompt and flagged the owner's later changes as divergence."""
+    import asyncio
+
+    from rea_hardware import review
+
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text("{}")
+    (tmp_path / "rea" / "owner_feedback.applied.md").write_text("- J5 becomes SFW15R-1STE1LF\n")
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs" / "prompt.md").write_text("22-pin socket\n")
+    seen = {}
+
+    async def fake_exec(*cmd, **kw):
+        seen["cmd"] = cmd
+        raise FileNotFoundError("copper-pilot")
+
+    monkeypatch.setattr(review, "_copy_board", lambda proj, td: td)
+    monkeypatch.setattr(review, "design_digest", lambda proj: "d")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    out = asyncio.run(review._run_review_once(tmp_path, SimpleNamespace(), "main"))
+    assert out["verdict"] == "ERROR"
+    ctx = list(seen["cmd"][seen["cmd"].index("--context") + 1:])
+    assert ctx[-1].endswith("owner-decisions.md") and "they win" in Path(ctx[-1]).read_text()
+    assert "SFW15R" in Path(ctx[-1]).read_text()
+
+
 def test_review_snapshot_carries_project_local_libraries(tmp_path):
     from rea_hardware.review import _copy_board
 

@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v115"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v116"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -1026,6 +1026,14 @@ class Pipeline:
             (self.ws / "rea" / "video.yaml").write_text(f"style: {cfg.video_style}\n")
         if not cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
             cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
+        elif cfg.prompt and cfg.resume:
+            # Camera i1: the example prompt was rewritten after the owner's camera and 6-layer decisions, the agents got
+            # the new text but the design review (and the open-source export) read the workspace's old copy, so every
+            # review round raised "diverges from prompt.md" against the owner's own changes.
+            cur = self.ws / "inputs" / "prompt.md"
+            if cur.exists() and cur.read_text().strip() != cfg.prompt.strip():
+                cur.write_text(cfg.prompt.strip() + "\n")
+                _git_commit(self.ws, "rea: inputs/prompt.md refreshed from the example prompt")
         self.rec = Recorder(self.run_dir, cfg)
         if relaxed:
             self.rec.event("scope", "via_ring_rule_relaxed", projects=relaxed)

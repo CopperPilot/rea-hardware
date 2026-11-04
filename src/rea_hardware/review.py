@@ -148,6 +148,13 @@ async def _run_review_once(workspace: Path, project, board_id: str, checks: str 
     build.mkdir(parents=True, exist_ok=True)
     out_dir = build / f"validate-{board_id}"
     context = [str(p) for p in (workspace / "rea" / "spec.yaml", workspace / "inputs" / "prompt.md") if p.exists()]
+    owner = workspace / "rea" / "owner_feedback.applied.md"
+    if owner.exists():  # since v116: the reviewer judged camera i1 against the prompt alone and flagged the owner's changes
+        decisions = build / "owner-decisions.md"
+        decisions.write_text("# Owner decisions made after the prompt\n\nThe product owner asked for these changes "
+                             "after reviewing an earlier build. Where they differ from the prompt, they win and are "
+                             "not a divergence to report.\n\n" + owner.read_text())
+        context.append(str(decisions))
     summary: dict = {"board": board_id, "checks": checks, "design_digest": design_digest(project)}
     with tempfile.TemporaryDirectory(prefix=f"rea-review-{board_id}-") as td:
         snap = _copy_board(project, Path(td))
