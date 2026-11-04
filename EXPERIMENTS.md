@@ -3189,3 +3189,12 @@ The camera was stopped mid judge-revision (its v115 reviews could have pushed th
 stack-up) and resumed on v116: the interrupted turn left `board.high_speed` (USB pairs off their reference plane) and
 `spec.locked` failing, so the electrical stage runs again before its review rounds. Laptop i12 (v115) and tablet i2
 (v114) continue; their prompts match the examples, and they get the owner-decision context on their next resume.
+
+## Check-in 4 Nov, 21:55: machine reset at 18:26, all three resumed on v116
+
+The machine stopped at 18:26 (the journal ends mid-stream, no OOM, kernel or memory-pressure message before it; at
+17:07 38 GB was available) and came back at 21:38, so this was a power loss or hard freeze, not the builds. Camera i1
+(v116, round 0 of its new review: 0 P0 / 2 P1, the old-prompt divergence finding gone), tablet i2 (v114, 1 P0 / 4 P1
+after round 2) and laptop i12 (v115, 0 P0 / 3 P1 after round 1) all died with it. Each workspace's WIP was committed
+(git fsck clean) and all three resumed on v116 at 21:57-21:59: tablet and camera straight into their review rounds,
+laptop into the electrical stage (its main board's gates fail on the interrupted fix turn).
