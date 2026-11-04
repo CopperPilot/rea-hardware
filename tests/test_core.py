@@ -617,6 +617,9 @@ def test_review_record_is_tied_to_the_design(tmp_path):
     pcb.write_text("(kicad_pcb (edited))")
     rec.write_text(json.dumps({"design_digest": "old"}))
     assert review.review_state(tmp_path, proj, "main") == "stale"
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj)}))
+    pro.write_text('{"net_settings": {"classes": [{"name": "Diff90"}]}}')  # a net-class edit is a design change
+    assert review.review_state(tmp_path, proj, "main") == "stale"
 
 
 def test_errored_review_and_open_p1_keep_review_rounds(tmp_path, monkeypatch):

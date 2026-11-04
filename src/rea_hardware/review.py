@@ -103,11 +103,13 @@ def _claims_sibling_missing(finding: dict, siblings: dict[str, set[str]], own_re
 
 
 def design_digest(project) -> str:
-    """Hash of a board's schematic sheets and PCB: which design a review summary belongs to."""
+    """Hash of a board's project file, schematic sheets and PCB: which design a review summary belongs to. The
+    project file holds the net classes and rules (since v117: camera i1's net-class fix for a review P1 left the
+    digest unchanged, so two review rounds were cache hits on the old design and the loop ended)."""
     import hashlib
 
     h = hashlib.sha1()
-    for f in sorted(project.pro.parent.glob("*.kicad_sch")) + [project.pcb]:
+    for f in [project.pro] + sorted(project.pro.parent.glob("*.kicad_sch")) + [project.pcb]:
         if f.exists():
             h.update(f.read_bytes())
     return h.hexdigest()
