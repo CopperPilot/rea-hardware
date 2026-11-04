@@ -3165,3 +3165,11 @@ owner P1s fixed: F2 0603L050SLYR 0.5 A hold / 1.0 A trip, U8 TPS2553 rated 6.5 V
 (41 pass, 2 warn), stills and cinema film re-rendered on v115, exported and published at
 https://github.com/CopperPilot/smartwatch; tile added by CopperPilot/.github#8 (merged). "Ocean-style" was changed to
 "sport-style" in the exported prompt, spec and case script.
+
+## Check-in 4 Nov, 15:07: laptop i12 resumed on v115
+
+Laptop i12 (v114) ended FAIL with 0 P0 / 4 P1. Its round-2 review hit the hosted reviewer's 3600 s timeout (the retry
+did not finish either), so the electrical stage ended on an ERROR review; the design was kept (`best_kept_on_error`).
+The judge stage's re-review found 4 P1s, and v114's judge loop only continued for P0s: the case v115 fixed. Resumed
+on v115 at 15:10; it went straight back to the review-fix rounds (`resume_open_review`, main: 4). Camera i1 (v115)
+review rounds went 4 → 2 → 3 P1; tablet i2 (v114) main went 1/5 → 2/3 P0/P1 and is still fixing.
