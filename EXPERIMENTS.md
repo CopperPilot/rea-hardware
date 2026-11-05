@@ -3217,3 +3217,17 @@ the camera, socket, cable and 6-layer owner changes. Re-checked on v117: 40 pass
 fab.package), 0 fail. Not one of the five open-source targets and no repo name was given, so it is not published; it
 waits for the owner. Laptop i12 rounds (v116) on main: 1/5 → 0/4 → 0/4 with mostly new findings each round (two
 themes recur: the unfused CM5 +3V3 on the off-board FPCs, and the charger's 6 A BATFET limit at low-battery peak load).
+
+## v118: a judge revision broke the assembly and nobody was asked to fix it (5 Nov, 12:05)
+
+Laptop i12 (v116) ended FAIL: review 2 P0 / 5 P1 plus `mech.assembly`/`integration.assembly` (PCBA 0.39 mm into the
+CM5 module). The judge's second electrical revision (90 min, timed out) moved a part under the module; the board agent
+was held only to the electrical gates and BOARD_FIT_GATES, which did not include the assembly; the post-revision check
+saw it, but the integration fix only ran `if self.sessions.get("mechanical")`, and a resumed build has no enclosure
+session. v118 adds `integration.assembly` to BOARD_FIT_GATES and opens an enclosure session when needed. Resumed on
+v118 at 12:05.
+
+Laptop review history on main since 4 Nov: 1/2 → 1/5 → 0/4 → 0/3 → 1/5 → 0/4 → 0/4 → 0/5 → 0/5 → 2/5 (P0/P1). Most
+findings are new each round, but one recurs in every review since round 1 on v116: peak discharge at low 2S voltage
+(6.2-7.2 A) exceeds the BQ25798's 6 A internal BATFET. That is an architecture limit (external BATFET / power path, a
+load cap, or a bigger cell voltage) and goes to the owner.
