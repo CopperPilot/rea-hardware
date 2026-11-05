@@ -3209,3 +3209,11 @@ fix turn's edits did not change the digest, so the review was served from the ol
 open. v117 hashes the project file too (every existing review becomes stale once, so resumed builds re-review).
 The camera is in its judge stage on v116 with a real (stale-triggered) review running; it and the tablet/laptop
 move to v117 at their next exit rather than losing their in-flight turns.
+
+## Camera i1 PASS (5 Nov, 04:30)
+
+rpi-ai-cam-lc i1 finished on v116: final gates PASS, final review 0 P0 / 0 P1 (INCOMPLETE on arch.review PASS), after
+the camera, socket, cable and 6-layer owner changes. Re-checked on v117: 40 pass, 3 warn (kicad.drc, kicad.parts,
+fab.package), 0 fail. Not one of the five open-source targets and no repo name was given, so it is not published; it
+waits for the owner. Laptop i12 rounds (v116) on main: 1/5 → 0/4 → 0/4 with mostly new findings each round (two
+themes recur: the unfused CM5 +3V3 on the off-board FPCs, and the charger's 6 A BATFET limit at low-battery peak load).
