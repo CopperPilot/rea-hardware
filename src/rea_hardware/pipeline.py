@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v117"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v118"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -70,7 +70,10 @@ def run_isolated(fn, *args):
         return pool.submit(fn, *args).result()
 
 
-BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band"]
+# integration.assembly since v118: laptop i12's judge revision put a part 0.39 mm into the CM5 module, the board agent
+# was never held to the assembly, and the build ended FAIL on it.
+BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band",
+                   "integration.assembly"]
 BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
 
 
@@ -938,7 +941,7 @@ class Pipeline:
         await asyncio.gather(*jobs)
         rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.mating", "integration.band", "integration.retention", "integration.battery_fill", "integration.rf", "integration.camera_view", "spec.locked", "spec.valid"])
         self.rec.gate_round(stage, rep)
-        if rep["verdict"] == "FAIL" and self.sessions.get("mechanical"):
+        if rep["verdict"] == "FAIL":  # a resumed build has no enclosure session yet: open one (v118, laptop i12)
             r = await self._mech_prompt(await self._mech_session("mechanical-int"),
                                         _render("integrate", **self.kw(report=_short_report(rep))))
             self.rec.agent_result(stage, r)
