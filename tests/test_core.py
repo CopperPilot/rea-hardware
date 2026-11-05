@@ -674,6 +674,27 @@ def test_review_context_carries_owner_decisions(tmp_path, monkeypatch):
     assert "SFW15R" in Path(ctx[-1]).read_text()
 
 
+def test_review_sees_the_other_boards(tmp_path, monkeypatch):
+    """Tablet i2: each review saw one board and reported the USB-C daughterboard as missing (a P0, three rounds)."""
+    from rea_hardware import kicad, review, spec as spec_mod
+
+    hw = tmp_path / "hardware"
+    (hw / "usbc").mkdir(parents=True)
+    (hw / "t.kicad_sch").write_text("x" * (review.SIBLING_SCH_MAX + 1))
+    (hw / "usbc" / "t-usbc.kicad_sch").write_text("(kicad_sch)")
+    projs = {"main": SimpleNamespace(sch=hw / "t.kicad_sch"), "usbc": SimpleNamespace(sch=hw / "usbc" / "t-usbc.kicad_sch")}
+    fake = SimpleNamespace(product=SimpleNamespace(slug="t"), sub_boards=[SimpleNamespace(id="usbc", name="USB-C board")],
+                           cables=[SimpleNamespace(id="fpc", a=SimpleNamespace(part="pcba"), b=SimpleNamespace(part="pcba:usbc"))])
+    monkeypatch.setattr(spec_mod, "load_spec", lambda ws: fake)
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: projs)
+    out = review.other_boards_context(tmp_path, "main", tmp_path)
+    assert out[1].endswith("t-usbc.kicad_sch") and "pcba <-> pcba:usbc" in Path(out[0]).read_text()
+    out = review.other_boards_context(tmp_path, "usbc", tmp_path)
+    assert len(out) == 1 and "covers `usbc` only" in Path(out[0]).read_text()  # the large main schematic stays out
+    fake.sub_boards = []
+    assert review.other_boards_context(tmp_path, "main", tmp_path) == []
+
+
 def test_review_snapshot_carries_project_local_libraries(tmp_path):
     from rea_hardware.review import _copy_board
 

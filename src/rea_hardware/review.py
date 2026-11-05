@@ -129,6 +129,46 @@ def review_state(workspace: Path, project, board_id: str) -> str:
     return "current" if d.get("design_digest") == design_digest(project) else "stale"
 
 
+SIBLING_SCH_MAX = 500_000  # bytes: daughterboard schematics ride along; a large main-board one does not
+
+
+def other_boards_context(workspace: Path, board_id: str, build: Path) -> list[str]:
+    """A multi-board product's other boards, for the reviewer: since v119 (tablet i2's reviews raised "the USB-C
+    daughterboard design files are missing" as a P0 in three of five rounds, and laptop i12's the same for its
+    usb_left and audio_right boards: each review saw one board and took functions on the others as absent)."""
+    from . import kicad
+    from .spec import load_spec
+
+    try:
+        spec = load_spec(workspace)
+        if not spec.sub_boards:
+            return []
+        projects = kicad.find_projects(workspace, spec.product.slug, [b.id for b in spec.sub_boards])
+    except Exception:  # noqa: BLE001 - no readable spec: nothing to add
+        return []
+    names = {"main": "main board"} | {b.id: b.name or b.id for b in spec.sub_boards}
+    lines = [f"# This product has {len(projects)} boards; this review covers `{board_id}` only",
+             "", "The other boards are separate KiCad projects with their own design reviews. A function that sits on "
+             "another board (named below) is not missing from the product; check the interface to it instead.", ""]
+    extra: list[str] = []
+    for bid, proj in projects.items():
+        if bid == board_id:
+            continue
+        lines.append(f"- `{bid}` ({names.get(bid, bid)}): {proj.sch.relative_to(workspace)}")
+        if proj.sch.exists() and proj.sch.stat().st_size <= SIBLING_SCH_MAX:
+            extra.append(str(proj.sch))
+    links = []
+    for c in spec.cables:
+        ends = [getattr(e, "part", "") for e in (getattr(c, "a", None), getattr(c, "b", None)) if e is not None]
+        if any(":" in e for e in ends):
+            links.append(f"- cable `{c.id}`: {' <-> '.join(ends)}")
+    if links:
+        lines += ["", "Board-to-board cables (`pcba` is the main board, `pcba:<id>` another board):", *links]
+    note = build / f"other-boards-{board_id}.md"
+    note.write_text("\n".join(lines) + "\n")
+    return [str(note), *extra]
+
+
 async def run_review(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
                      timeout_s: float = REVIEWER_TIMEOUT_S + 600, attempts: int = 2) -> dict:
     """Run the review; a hosted failure of the check itself (no findings, check ERROR) is retried once."""
@@ -150,6 +190,7 @@ async def _run_review_once(workspace: Path, project, board_id: str, checks: str 
     build.mkdir(parents=True, exist_ok=True)
     out_dir = build / f"validate-{board_id}"
     context = [str(p) for p in (workspace / "rea" / "spec.yaml", workspace / "inputs" / "prompt.md") if p.exists()]
+    context += other_boards_context(workspace, board_id, build)
     owner = workspace / "rea" / "owner_feedback.applied.md"
     if owner.exists():  # since v116: the reviewer judged camera i1 against the prompt alone and flagged the owner's changes
         decisions = build / "owner-decisions.md"
