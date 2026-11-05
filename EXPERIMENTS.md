@@ -3231,3 +3231,15 @@ Laptop review history on main since 4 Nov: 1/2 → 1/5 → 0/4 → 0/3 → 1/5 �
 findings are new each round, but one recurs in every review since round 1 on v116: peak discharge at low 2S voltage
 (6.2-7.2 A) exceeds the BQ25798's 6 A internal BATFET. That is an architecture limit (external BATFET / power path, a
 load cap, or a bigger cell voltage) and goes to the owner.
+
+## v119: each review saw one board of a multi-board product (5 Nov, 18:10)
+
+Tablet i2 (v116) ended FAIL on review.design (1 P0 / 6 P1; every other gate PASS). Across its last five reviews of
+main, "the USB-C daughterboard (usbc_board) design files are missing ... no CC Rd termination" was a P0 in three;
+laptop i12's main reviews raise the same for usb_left and audio_right (marked unverified). The review snapshot holds
+one board, and the context was only the spec and prompt, so functions that live on another board read as absent.
+v119 adds `build/rea/other-boards-<board>.md` (the other boards, their schematics' paths, the board-to-board cables;
+"a function on another board is not missing, check the interface") and the sibling schematics up to 500 KB
+(daughterboards; a 1-2 MB main schematic stays out of a daughterboard's review). The rest of the tablet's findings
+are new each round (RTL8723DS strap/wake wiring, VBUS detect divider, LPDDR4X sequencing, crystal loading, pull-ups).
+Tablet resumed on v119 at 18:10; laptop i12 (v118, main 0/5 after round 1) moves at its next exit.
