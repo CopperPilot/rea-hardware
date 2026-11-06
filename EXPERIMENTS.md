@@ -3258,3 +3258,16 @@ CopperPilot/.github#9 (merged). The smartwatch's published stills predate v120 (
 
 Laptop i12 (v118) ended FAIL with main 0/2 and usb_left 0/3 P1 (the BQ25798 BATFET finding no longer raised);
 resumed on v119 at 05:57.
+
+## Laptop i12 passes; CopperPilot/laptop updated; all five open-source rebuilds done (6 Nov, 08:20)
+
+Laptop i12 resumed on v119 and its first review round came back 0 P0 / 0 P1 on main and usb_left (audio_right was
+already clean); final gates PASS. On v120: 41 pass, 2 warn; judge 8/10. The battery-current finding (peak load near the
+2S cut-off vs the BQ25798's 6 A internal switch), raised in several earlier reviews but not the last, stays in the
+README's pending list as a bring-up check. Stills and film re-rendered on v120, re-exported, and pushed to
+CopperPilot/laptop as an update commit (cc4decd, no force push); the tile's "9 P1 open" became "0 review P0/P1 open"
+with a new animation (CopperPilot/.github#10, merged).
+
+All five: retro-handheld (i7), smartwatch (i13), desktop-computer-retro (i18) and tablet (i2) published; laptop
+(i12) updated. The scheduled check-in is removed. rpi-ai-cam-lc i1 also passes and waits for the owner's decision on
+publishing.

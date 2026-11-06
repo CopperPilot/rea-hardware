@@ -14,9 +14,9 @@ landing:
   blurb: >-
     A 13-inch aluminium laptop around a Raspberry Pi CM5. Three boards, 66 Wh 2S pack, 20 V USB-C charging,
     scissor keyboard and glass trackpad.
-  sub: KiCad 10 · 3 boards · 0 review P0 · 9 P1 open · not yet built
-stills: ~/Projects/rea-hardware-media/thin-laptop-i12/stills-v98
-film: ~/Projects/rea-hardware-media/thin-laptop-i12/build-film-cinema-v99.mp4
+  sub: KiCad 10 · 3 boards · 0 review P0/P1 open · not yet built
+stills: ~/Projects/rea-hardware-media/thin-laptop-i12/stills-v120
+film: ~/Projects/rea-hardware-media/thin-laptop-i12/build-film-cinema-v120.mp4
 thumbnail: {start: 0, seconds: 8, width: 480, fps: 12}
 hw_status: not yet built
 hw_status_long: It has not been fabricated, assembled or powered on yet.
@@ -41,10 +41,17 @@ pending:
     and the models checked against them."
   - "**Thermal design not analysed.** No thermal simulation or heat-spreading plan for the CM5 inside the closed
     aluminium case."
+  - "**Peak battery current to verify.** Several earlier design reviews estimated that peak load near the 2S cut-off
+    (CM5, display, speakers and USB-C together) can exceed the BQ25798's 6 A internal battery switch; the final review
+    did not raise it. Measure the peak load budget at bring-up, and add an external battery switch or a load cap if it
+    holds."
   - "**Thickness:** the assembly measures 13.45 mm against the 12.7 mm target (within the ±1 mm tolerance the
     design contract allows)."
-  - "**Judge notes:** shallow 0.75 mm bosses under the bottom shell (the reference is flat); small gaps between the
-    centre hinge barrel and the torque hinges; the webcam sits in the bezel margin outside the panel outline."
+  - "**Judge notes (8/10):** separate left and right torque-hinge barrels with a centre cable cover, where the reference
+    has one full-width clutch cover; full-height arrow keys instead of a half-height inverted-T cluster; the webcam
+    window is a rectangular cutout rather than a flush glass hole."
+  - "**DRC warnings:** 245 across the boards (mostly footprints that differ from their library copy and silkscreen
+    over copper or overlapping); 0 errors."
 manufacture: |
   The enclosure (`fab/mech/`) is designed for CNC-machined 6061 aluminium; STEP files are included for machining
   quotes, STLs for test prints.
