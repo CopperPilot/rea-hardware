@@ -3243,3 +3243,18 @@ v119 adds `build/rea/other-boards-<board>.md` (the other boards, their schematic
 (daughterboards; a 1-2 MB main schematic stays out of a daughterboard's review). The rest of the tablet's findings
 are new each round (RTL8723DS strap/wake wiring, VBUS detect divider, LPDDR4X sequencing, crystal loading, pull-ups).
 Tablet resumed on v119 at 18:10; laptop i12 (v118, main 0/5 after round 1) moves at its next exit.
+
+## Published: CopperPilot/tablet (6 Nov, 06:15); v120 face stills
+
+Tablet i2 passed on v119 (final gates PASS; main and usbc_board reviews 0 P0 / 0 P1, INCOMPLETE on arch.review
+PASS; judge 9/10): v119's other-boards context removed the recurring "daughterboard missing" P0. Re-checked on v119
+(40 pass, 3 warn). Checked by hand before release: the touch controller role is held by an MPR121 grip/proximity
+sensor, but the touchscreen controller is on the bought chip-on-flex sensor (I2C + INT + RST over the 10-pin FPC), so
+not a defect; stated in the pending list. v120: the cinema stills showed a slab lying screen-up only edge-on as
+"front" and "rear", and its back (camera ring, flash, microphone) nowhere; a hinge-less product thinner than 0.35 x
+its smaller plan size now gets a high face view and an under view (lit from below). Tablet stills re-rendered on v120,
+film from v119 (film code unchanged). Exported, published at https://github.com/CopperPilot/tablet, tile added by
+CopperPilot/.github#9 (merged). The smartwatch's published stills predate v120 (edge-on front/rear).
+
+Laptop i12 (v118) ended FAIL with main 0/2 and usb_left 0/3 P1 (the BQ25798 BATFET finding no longer raised);
+resumed on v119 at 05:57.

@@ -18,7 +18,7 @@ landing:
     An 8.4-inch tablet designed end to end by CopperPilot: chip-down RK3566 with 4 GB LPDDR4X and 64 GB eMMC on an
     8-layer strip mainboard, 1600 x 2560 dual-DSI display, two cameras, stereo speakers and a 21 Wh battery.
   sub: KiCad 10 · 8-layer · 2 boards · 0 review P0/P1 open · not yet built
-stills: ~/Projects/rea-hardware-media/compact-tablet-i2/stills-v119
+stills: ~/Projects/rea-hardware-media/compact-tablet-i2/stills-v120
 film: ~/Projects/rea-hardware-media/compact-tablet-i2/build-film-cinema-v119.mp4
 thumbnail: {start: 0, seconds: 9, width: 480, fps: 12}
 hw_status: not yet built
