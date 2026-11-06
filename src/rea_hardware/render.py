@@ -416,6 +416,30 @@ def _visible_bounds(st) -> tuple[np.ndarray, np.ndarray]:
     return np.array(b[0::2], float), np.array(b[1::2], float)
 
 
+FLAT_FACE_EL = 62.0  # degrees above (front) or below (rear) the table for a flat product's face stills
+FLAT_RATIO = 0.35  # thickness / smaller plan size below which a hinge-less product is a slab lying on its back
+
+
+def flat_on_table(spec: Spec, lo, hi, table_up) -> bool:
+    """A hinge-less product much thinner than it is wide (tablet, phone, watch) lies face-up on the studio table."""
+    if spec.articulations:
+        return False
+    ext = np.asarray(hi, float) - np.asarray(lo, float)
+    up = np.abs(_unit(table_up))
+    depth = float(ext @ up)
+    plan = sorted(float(v) for v, u in zip(ext, up, strict=True) if u < 0.5)
+    return bool(plan) and depth < FLAT_RATIO * plan[0]
+
+
+def _under_light(st, table_up):
+    """The studio is lit from above: a soft light from below for an underside view."""
+    light = st.pv.Light(position=tuple(-table_up + 0.3 * st.front), focal_point=(0, 0, 0), intensity=0.55,
+                        color="#ffffff", light_type="scene light")
+    light.positional = False
+    st.plotter.add_light(light)
+    return light
+
+
 def _cinema_stills(workspace: Path, spec: Spec, build: Path, out_dir: Path) -> list[Path]:
     st = Stage(workspace, spec, build, size=(1500, 1000))
     paths: list[Path] = []
@@ -433,12 +457,19 @@ def _cinema_stills(workspace: Path, spec: Spec, build: Path, out_dir: Path) -> l
 
         straps = [pid for pid, p in st.parts.items() if p.role == "strap"]
         views = [("front", 0, 16), ("rear", 180, 16), ("iso", 34, 22)]
+        if flat_on_table(spec, lo, hi, table_up):
+            # Tablet i2 (v120): a slab lying screen-up showed its bottom and top edges as "front" and "rear", and
+            # its back (camera ring, flash, microphone) in no still at all. Look down at the face and up at the back.
+            views = [("front", 0, FLAT_FACE_EL), ("rear", 180, -FLAT_FACE_EL), ("iso", 34, 22)]
         sides = {f.view for f in spec.fidelity.must_match if f.kind in ("port", "button", "switch")}
         views += [(v, az, 8) for v, az in (("left", -90), ("right", 90)) if v in sides]
         for name, az, el in views:
             for pid in straps:
                 st.place(pid, visible=(name != "rear"))
+            under = _under_light(st, table_up) if el < 0 else None
             shot(name, az, el)
+            if under is not None:
+                st.plotter.renderer.RemoveLight(under)
         for pid in straps:
             st.place(pid, visible=True)
 

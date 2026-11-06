@@ -695,6 +695,16 @@ def test_review_sees_the_other_boards(tmp_path, monkeypatch):
     assert review.other_boards_context(tmp_path, "main", tmp_path) == []
 
 
+def test_flat_products_get_face_stills():
+    """Tablet i2: a slab lying screen-up showed its edges as front and rear, and its back in no still."""
+    from rea_hardware import render
+
+    up = [0.0, 0.0, 1.0]
+    assert render.flat_on_table(SimpleNamespace(articulations=[]), [0, 0, 0], [134, 198, 10.4], up)
+    assert not render.flat_on_table(SimpleNamespace(articulations=[]), [0, 0, 0], [60, 60, 40], up)  # a box
+    assert not render.flat_on_table(SimpleNamespace(articulations=["hinge"]), [0, 0, 0], [300, 210, 14], up)  # laptop
+
+
 def test_review_snapshot_carries_project_local_libraries(tmp_path):
     from rea_hardware.review import _copy_board
 
