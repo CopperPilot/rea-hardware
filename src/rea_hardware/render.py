@@ -1568,16 +1568,17 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
                 a.SetVisibility(True)
             film_.caption = None
 
-    # 5. reassemble in assembly order; the layers over the boards (a laptop's deck, a handheld's front) lift away
-    # and fade so each cable can draw on along its real route (owner: show how each ribbon and battery lead
-    # connects), then come back down over them. Shells hide the cables in the end, as in the real product.
+    # 5. reassemble in assembly order; the layers over the boards (a laptop's deck, a handheld's front) fade out
+    # where they hover so each cable can draw on along its real route (owner: show how each ribbon and battery lead
+    # connects), then fade back in and come down over them. Shells hide the cables in the end, as in the real product.
     phase = "settle"
     cable_ids = [c.id for c in spec.cables if c.kind != "direct"]
     covers = set(P.covers)
     cover_pids = {pid for i in covers for pid in P.layers[i].pids}
     rest = [i for i in P.moving() if i not in covers]
     side = P.side if P.side is not None else table_up
-    lift_off = side * 0.5 * size_mm
+    # The covers fade where they hover (v121): lifting them on (half the product's size, as v98 lifted the deck)
+    # carried laptop i12's deck up through the bottom of its open lid. Where they hover is clear of everything.
     c_az, c_el = film.view_from(side, st.up, st.front)
 
     def cover_fade(op):
@@ -1607,8 +1608,6 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
         lift_e = max([es[i] for i in rest], default=0.0)
         offs = film.offsets(P, es, lift_e)
         x = _smooth((t - 0.45) / 0.55)
-        for pid in cover_pids:
-            offs[pid] = offs[pid] + lift_off * x
         _apply_offsets(st, offs)
         cover_fade(1 - x)
         e = _smooth(t)
@@ -1643,8 +1642,6 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
             for i in order:
                 es[i] = sub_es[i]
         offs = film.offsets(P, es, 0.0)
-        for pid in cover_pids:
-            offs[pid] = offs[pid] + lift_off * (1 - e)
         _apply_offsets(st, offs)
         op = min(1.0, e * 2.5)
         cover_fade(op)
