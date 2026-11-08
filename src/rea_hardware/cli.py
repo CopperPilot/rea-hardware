@@ -253,7 +253,7 @@ def cmd_film(a) -> int:
             rep = film.check(w)
             print(_json.dumps({k: rep.get(k) for k in ("errors", "warnings", "metrics")}, indent=1))
             return {"status": "pass" if not rep.get("errors") else "fail"}
-        return asyncio.run(Pipeline(cfg).film_only())
+        return asyncio.run(Pipeline(cfg).film_only(render=not a.reuse))
 
     results = {}
     if (ws / S.SYSTEM_PATH).exists():
@@ -262,7 +262,8 @@ def cmd_film(a) -> int:
         for m in mods:
             results[m.id] = one(ws / "modules" / m.id).get("status")
         films = [ws / "modules" / m.id / "docs" / "build-video.mp4" for m in sys_.modules if m.kind == "build"]
-        run_isolated(_system_film, ws, [str(f) for f in films])
+        if not a.reuse:
+            run_isolated(_system_film, ws, [str(f) for f in films])
         results["system"] = "rendered"
     else:
         results[ws.name] = one(ws).get("status")
@@ -556,6 +557,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--echo", action="store_true")
     s.add_argument("--modules", nargs="*", help="system: only these modules' films (the rest are reused)")
     s.add_argument("--no-critic", action="store_true", help="render and run the automatic checks only")
+    s.add_argument("--reuse", action="store_true", help="review the film already rendered (no re-render)")
     s.set_defaults(fn=cmd_film)
 
     s = sub.add_parser("kicad-project", help="(re)generate the KiCad project skeleton from rea/spec.yaml")

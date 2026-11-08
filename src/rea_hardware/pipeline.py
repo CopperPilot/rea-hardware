@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v124"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v125"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -856,6 +856,11 @@ class Pipeline:
                     direction=fy.read_text().strip() if fy.exists() else "{}", checks=checks, previous=previous,
                     round=rnd)).split("## Ground rules")[0]
                 before = F.direction_digest(self.ws)
+                old = self.ws / F.FILM_REVIEW
+                if old.exists():
+                    # v125: the critic read the last build's review from disk and repeated it word for word (desktop
+                    # i18's "board deep in the case" after v123 had brought the board out); it starts from the frames
+                    old.replace(self.run_dir / f"film_review-before-{rnd}.json")
                 async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws,
                                         self.run_dir / f"film-critic-{rnd}.jsonl", effort=self.cfg.effort,
                                         label="film") as sess:
@@ -891,8 +896,9 @@ class Pipeline:
             self.rec.gate_round(stage, rep)
             self.rec.stage(stage)["verdict"] = rep["verdict"]
 
-    async def film_only(self) -> dict:
-        """rea-hw film: re-render a finished build's stills and film and run the film critic on it."""
+    async def film_only(self, render: bool = True) -> dict:
+        """rea-hw film: re-render a finished build's stills and film (unless ``render`` is off and a film log exists)
+        and run the film critic on it."""
         self.rec = Recorder(self.run_dir, self.cfg)
         self.sessions = {}
         if not self.cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
@@ -900,7 +906,7 @@ class Pipeline:
         status = "ok"
         try:
             async with self.stack:
-                await self.film(render_first=True)
+                await self.film(render_first=render)
             status = "pass" if self.rec.stage("film").get("verdict") == "PASS" else "fail"
         except Exception as exc:  # noqa: BLE001
             self.rec.event("film", "error", error=f"{type(exc).__name__}: {exc}")
