@@ -124,3 +124,16 @@ def system_cables(ctx: Context, res: GateResult) -> None:
         if c.length_mm < need:
             res.error(f"cable {c.id} ({c.kind}): {c.length_mm:.0f} mm is shorter than the desk route ({need:.0f} mm)",
                       c.id, "use a longer cable or move the modules closer")
+
+
+@gate("system.film", "system", "System film: the camera never inside a module")
+def system_film(ctx: Context, res: GateResult) -> None:
+    """Desktop i18's system segment framed the power supply from inside the computer (owner review, 8 Nov)."""
+    from .. import film
+
+    _sys(ctx)
+    if not (ctx.workspace / film.SYSTEM_FILM_LOG).exists():
+        raise Skip("system film not rendered yet")
+    rep = film.check_system(ctx.workspace)
+    for e in rep["errors"]:
+        res.error(e)

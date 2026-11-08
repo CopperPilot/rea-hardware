@@ -6,6 +6,7 @@ generated STLs; purchased parts from their datasheet boxes. Requires the ``video
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -14,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from . import kicad, mech
+from . import film, kicad, mech
 from .spec import Spec, load_spec
 
 W, H = 1280, 720
@@ -164,6 +165,16 @@ def placement_offset(world: np.ndarray | None, side: str, lift: float) -> np.nda
     return board_normal(world) * (lift if side == "top" else -lift)
 
 
+def _pull_forward(actor) -> None:
+    """Draw a see-through part (a cover glass, a window, a translucent band) a hair in front of whatever shares its
+    plane. Tablet i2's cover glass sat exactly on the panel and the touch sensor (z = 5.5 mm), the depth test flipped
+    between them from frame to frame and the screen striped (v121; 1612 unstable pixels before, 0 after)."""
+    import vtk
+
+    vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
+    actor.GetMapper().SetRelativeCoincidentTopologyPolygonOffsetParameters(-4, -40)
+
+
 class Stage:
     """A pyvista plotter with every part added once; parts are moved by updating actor positions."""
 
@@ -171,6 +182,7 @@ class Stage:
         pv = _pv()
         self.pv = pv
         self.spec = spec
+        self.workspace = Path(workspace)
         self.plotter = pv.Plotter(off_screen=True, window_size=list(size))
         self.plotter.set_background(BG)
         self.plotter.enable_anti_aliasing("ssaa")
@@ -201,7 +213,9 @@ class Stage:
             opacity = 0.55 if p.role == "window" else (0.35 if p.role == "strap" and not worn_band else 1.0)
             self.actors[pid] = [self._add(p.mesh, color, opacity)]
             if p.decor is not None:  # legends etc. move and pose with their part
-                self.actors[pid].append(self._add(p.decor, _hex(p.decor_color)))
+                legend = self._add(p.decor, _hex(p.decor_color))
+                _pull_forward(legend)  # printed on the key top, in its plane (laptop i12's legends flickered)
+                self.actors[pid].append(legend)
         self.parts = parts
         self.conns = mech.Connectors(workspace, spec)
         self.cable_actors: dict[str, list] = {}
@@ -292,8 +306,11 @@ class Stage:
 
     def _add(self, mesh: trimesh.Trimesh, color, opacity: float = 1.0):
         pm = self.pv.wrap(mesh).compute_normals(feature_angle=35, split_vertices=True, auto_orient_normals=False)
-        return self.plotter.add_mesh(pm, color=color, smooth_shading=True, specular=0.25, specular_power=20,
-                                     opacity=opacity, show_scalar_bar=False)
+        actor = self.plotter.add_mesh(pm, color=color, smooth_shading=True, specular=0.25, specular_power=20,
+                                      opacity=opacity, show_scalar_bar=False)
+        if opacity < 1.0:
+            _pull_forward(actor)
+        return actor
 
     def place(self, pid: str, offset=(0.0, 0.0, 0.0), visible: bool = True) -> None:
         # VTK applies Position before UserMatrix, so a product-frame offset is turned with the product by G already
@@ -473,7 +490,8 @@ def _cinema_stills(workspace: Path, spec: Spec, build: Path, out_dir: Path) -> l
         for pid in straps:
             st.place(pid, visible=True)
 
-        base, lid = _explode_plan(st, spec)
+        P = _film_plan(st, spec, table_up)
+        base = [ly.pids for ly in sorted((ly for ly in P.layers if ly.group == "base"), key=lambda ly: ly.order)]
         if spec.cables and base:
             # Inside: the open product with the layer everything is fitted into (the top deck with its keyboard)
             # lifted away, every cable drawn; from below, the bottom cover lifted away.
@@ -499,10 +517,9 @@ def _cinema_stills(workspace: Path, spec: Spec, build: Path, out_dir: Path) -> l
                     st.plotter.remove_actor(a)
             st.cable_shown.clear()
         # Exploded: the film's hovering layers, lid open
-        base_h, lid_h = _explode_heights(base, lid, lo, hi)
-        _set_stack(st, table_up, base, lid, base_h, lid_h)
+        _apply_offsets(st, film.offsets(P, 1.0))
         shot("exploded", 36, 16)
-        _set_stack(st, table_up, base, lid, [0.0] * len(base), [0.0] * len(lid))
+        _apply_offsets(st, film.offsets(P, 0.0, 0.0))
     finally:
         st.close()
     return paths
@@ -1259,7 +1276,9 @@ def _cinema_setup(st) -> None:
             pr.SetSpecularPower(40)
             pr.SetAmbient(0.06)
     try:
-        p.enable_ssao(radius=6, bias=0.4, kernel_size=64, blur=True)  # contact darkening where parts meet
+        # contact darkening where parts meet. Bias 1 mm (was 0.4): laptop i12's palm rest sits 0.1 mm under the
+        # keyboard and trackpad tops, and its occlusion flickered with every camera move (3759 px in the probe, v121)
+        p.enable_ssao(radius=6, bias=1.0, kernel_size=64, blur=True)
     except Exception:  # noqa: BLE001 - an older VTK without SSAO still renders
         pass
 
@@ -1295,69 +1314,30 @@ def _inside_hides(st, base: list[list[str]], up) -> tuple[list[str], list[str]]:
     return above, below
 
 
-def _explode_plan(st, spec, ride: bool = True) -> tuple[list[list[str]], list[list[str]]]:
-    """(base layers, lid layers) in assembly order. A part fitted into an earlier one from its open side
-    (keyboard into the deck) rides with it; consecutive parts of one kind share a layer. When riding would put the
-    whole product into one layer (retro i7: a rear tray that every part drops into from the same side), nothing would
-    hover in the film and the inside still would hide everything, so each step gets its own layer instead (v107)."""
-    if ride:
-        base, lid = _explode_plan(st, spec, ride=False)
-        riding = _explode_plan_ride(st, spec)
-        if len(riding[0]) == 1 and len(base) > 1:
-            return base, lid
-        return riding
-    return _explode_plan_ride(st, spec, ride=False)
-
-
-def _explode_plan_ride(st, spec, ride: bool = True) -> tuple[list[list[str]], list[list[str]]]:
-    moving = {p for a in spec.articulations for p in a.parts}
-    base: list[list[str]] = []
-    lid: list[list[str]] = []
-    first_dir = None
-    for step in spec.assembly:
-        if step.part not in st.actors:
-            continue
-        group = lid if step.part in moving else base
-        d = tuple(np.round(_unit(step.direction), 3)) if any(step.direction) else None
-        kind = st.parts[step.part].kind if step.part in st.parts else ""
-        key = _stem(step.part, kind)
-        if ride and group is base and base and first_dir is not None and d == first_dir and len(base) == 1:
-            base[0].append(step.part)  # fitted into the first part from the other side: rides with it
-            continue
-        if group is base and not base:
-            first_dir = tuple(-x for x in d) if d else None
-        if group and _stem(group[-1][-1], st.parts[group[-1][-1]].kind if group[-1][-1] in st.parts else "") == key:
-            group[-1].append(step.part)
-        else:
-            group.append([step.part])
-    return base, lid
-
-
 def _cinema_frame(st, spec) -> np.ndarray:
-    """The studio frame: the product sits on its table (spec.view.front is the table normal), the viewer on the
-    user's side. Returns the table normal."""
-    table_up = _unit(spec.view.front)
-    st.up, st.front = table_up, -_unit(spec.view.up)
+    """The studio frame: how the product rests on its table and where the viewer stands (film.frame: a first guess
+    that the film critic can change in rea/film.yaml). Returns the table normal."""
+    ws = getattr(st, "workspace", None)
+    direction = film.load_direction(ws) if ws is not None else {}
+    table_up, facing, why = film.frame(spec, st.parts, direction)
+    st.up, st.front = table_up, facing
     st.right = np.cross(st.up, st.front)
+    st.frame_why = why
     return table_up
 
 
-def _explode_heights(base: list, lid: list, lo, hi) -> tuple[list[float], list[float]]:
-    """How far each layer hovers: the base opens upward from its bottom cover, the lid fans back from its bezel."""
-    gap = float(np.max(np.asarray(hi) - np.asarray(lo))) * 0.11
-    base_h = [(len(base) - 1 - i) * gap for i in range(len(base))]  # deck highest, bottom cover stays
-    if len(base_h) > 2:
-        base_h[0] += 1.6 * gap  # the deck rises clear so the boards beneath it can be seen
-    return base_h, [i * gap * 0.8 for i in range(len(lid))]
+def _film_plan(st, spec, table_up) -> film.Plan:
+    ws = getattr(st, "workspace", None)
+    parts = {pid: st.parts[pid] for pid in st.actors if pid in st.parts}
+    p = film.plan(spec, parts, table_up, film.load_direction(ws) if ws is not None else {}, stem=_stem)
+    p.rot = {pid: tf[:3, :3] for pid, tf in film._pose_tfs(spec, 1.0).items()}
+    return p
 
 
-def _set_stack(st, table_up, base, lid, bo, lo_) -> None:
-    for layer, h in zip(base, bo, strict=True):
-        for pid in layer:
-            st.place(pid, tuple(table_up * h), True)
-    for layer, h in zip(lid, lo_, strict=True):
-        for pid in layer:
-            st.place(pid, tuple(table_up * h), True)  # lid frame: +up is the lid's back, open or closed
+def _apply_offsets(st, offs: dict) -> None:
+    for pid, off in offs.items():
+        for a in st.actors.get(pid, []):
+            a.SetPosition(*np.asarray(off, float))
 
 
 def _studio_cable(st, cid: str, fraction: float, drawn: float = 1.0) -> None:
@@ -1370,84 +1350,153 @@ def _studio_cable(st, cid: str, fraction: float, drawn: float = 1.0) -> None:
         pr.SetAmbient(0.06)
 
 
-def _cable_layers(spec, base: list, lid: list) -> dict[str, tuple[int, int]]:
-    """cable id -> (base layer index or -1, lid layer index or -1) of the parts at its two ends; a cable can be
-    shown once every layer it touches has settled."""
-    where = {pid: ("b", i) for i, layer in enumerate(base) for pid in layer}
-    where.update({pid: ("l", i) for i, layer in enumerate(lid) for pid in layer})
-    out = {}
-    for c in spec.cables:
-        if c.kind == "direct":
-            continue
-        b = [where[e.part][1] for e in (c.a, c.b) if where.get(e.part, ("", 0))[0] == "b"]
-        l_ = [where[e.part][1] for e in (c.a, c.b) if where.get(e.part, ("", 0))[0] == "l"]
-        out[c.id] = (min(b) if b else -1, max(l_) if l_ else -1)
+ZFIGHT_VIEWS = (("hero", 30.0, None), ("face", 0.0, 60.0), ("low", -25.0, 10.0))
+
+
+def _zfight_probe(st, fit_at, out_dir: Path | None = None) -> list[dict]:
+    """Z-fighting shows as pixels that change when the camera moves by a hair (tablet i2's cover glass and panel
+    shared a plane and striped the screen). Render each view twice, 0.05 degrees apart, and count pixels that change
+    a lot away from edges."""
+    from scipy.ndimage import binary_dilation
+
+    out = []
+    for name, az, el in ZFIGHT_VIEWS:
+        imgs = []
+        for k in range(2):
+            fit_at(az, el, k)  # k = 1: the camera moved by a hair
+            imgs.append(st.snap().astype(np.int16))
+        diff = np.abs(imgs[0] - imgs[1]).sum(axis=2)
+        gray = imgs[0].mean(axis=2)
+        gy, gx = np.gradient(gray)
+        edge = binary_dilation(np.hypot(gx, gy) > 6, iterations=2)
+        bad = (diff > 30) & ~edge
+        out.append({"view": name, "px": int(bad.sum())})
+        if out_dir is not None and bad.sum() > film.ZFIGHT_MAX_PX:  # where it flickers, in red over the frame
+            from PIL import Image
+
+            im = imgs[0].astype(np.uint8).copy()
+            im[binary_dilation(bad, iterations=2)] = (255, 30, 30)
+            Image.fromarray(im).save(out_dir / f"zfight-{name}.png")
     return out
 
 
 def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size) -> None:
-    """Hero, explode, glide, board interlude, reassemble, hero (owner feedback on laptop i12's line film)."""
-    film = _Film(writer, size)
+    """Hero, explode, glide, board interlude, reassemble, hero (owner feedback on laptop i12's line film). v121: every
+    part backs out along its own assembly direction (film.plan), the camera is fitted to what is on screen, and every
+    frame's part offsets and camera go to build/rea/film-log.json for film.check and the film critic."""
+    film_ = _Film(writer, size)
+    direction = film.load_direction(workspace)
     table_up = _cinema_frame(st, spec)
     _cinema_setup(st)
     lens = 20.0  # degrees: a longer lens, less wide-angle distortion
+    aspect = size[0] / size[1]
+    flat = st.frame_why.startswith("a slab") and not spec.articulations
+    hero_el = float(direction.get("hero_elevation", 30.0 if flat else 17.0))
+    ex_el = float(direction.get("explode_elevation", 24.0 if flat else 16.0))
+    log = {"version": 1, "size": list(size), "fps": fps, "pose": 1.0, "table_up": table_up.tolist(),
+           "facing": st.front.tolist(), "why": st.frame_why, "direction": direction, "skip_phases": ["boards"],
+           "frames": [], "zfight": []}
+    phase = ""
 
     def eye(look, dist, az, el):
         st._eye(np.asarray(look, float), dist, az, el)
         st.plotter.camera.view_angle = lens
 
+    def record():
+        vis, off, opac = [], {}, {}
+        for pid, acts in st.actors.items():
+            a = acts[0]
+            if not a.GetVisibility():
+                continue
+            vis.append(pid)
+            p = a.GetPosition()
+            if any(abs(x) > 1e-9 for x in p):
+                off[pid] = [round(float(x), 4) for x in p]
+            base_op = getattr(a, "_rea_film_op", None)
+            if base_op:
+                op = a.GetProperty().GetOpacity() / base_op
+                if op < 0.999:
+                    opac[pid] = round(op, 3)
+        cam = st.plotter.camera
+        log["frames"].append({"phase": phase, "visible": vis, "off": off, "opacity": opac,
+                              "cam": {"pos": [float(x) for x in cam.position],
+                                      "focal": [float(x) for x in cam.focal_point],
+                                      "up": [float(x) for x in cam.up], "angle": float(cam.view_angle)}})
+
     def shoot(n, fn):
         for k in range(n):
             fn(k / max(n - 1, 1))
-            film.put(st.snap())
+            film_.put(st.snap())
+            record()
 
-    lo, hi = _bounds_of(st.parts)
-    olo, ohi = _bounds_of(mech.posed(st.parts, spec, 1.0)) if spec.articulations else (lo, hi)
-    fit = lambda a, b: float(np.linalg.norm(b - a)) / 2 / math.tan(math.radians(lens / 2))  # noqa: E731
-    c_open, d_open = (olo + ohi) / 2, fit(olo, ohi)
+    pose = film._pose_tfs(spec, 1.0)
+    V = {pid: film._sample_vertices(st.parts[pid].mesh, 80) for pid in st.actors if pid in st.parts}
+
+    def points(offs, only=None):
+        out = []
+        for pid, v in V.items():
+            if only is not None and pid not in only:
+                continue
+            tf = film._tf(pose.get(pid), offs.get(pid, (0, 0, 0)))
+            out.append(v @ tf[:3, :3].T + tf[:3, 3])
+        return np.vstack(out)
+
+    def fit(pts, az, el, pad=1.1):
+        return film.fit(pts, st.up, st.front, az, el, lens, aspect, pad)
+
+    def lerp_eye(a, b, s, az, el):
+        (ca, da), (cb, db) = a, b
+        eye(ca + (cb - ca) * s, da + (db - da) * s, az, el)
+
+    P = _film_plan(st, spec, table_up)
+    zero = {pid: np.zeros(3) for pid in V}
+    full = film.offsets(P, 1.0)
     for pid in st.actors:
         st.place(pid, visible=True)
+    st.pose(1.0, refit=False)
+    seated_pts = points(zero)
+    size_mm = float(np.max(seated_pts.max(axis=0) - seated_pts.min(axis=0)))
 
     # 1. hero: the finished product, open, slow push-in
-    st.pose(1.0, refit=False)
+    phase = "hero"
     sub = (spec.product.summary or "").split(",")[0]
     if len(sub) > 64:
         sub = sub[:64].rsplit(" ", 1)[0]
-    film.caption = (spec.product.name, sub)
+    film_.caption = (spec.product.name, sub)
 
     def hero_in(t):
-        film.fade = min(1.0, t * 4)
-        film.cap_alpha = _smooth((t - 0.2) / 0.3) * (1 - _smooth((t - 0.85) / 0.15))
-        eye(c_open, d_open * (1.18 - 0.2 * _smooth(t)), 38 - 12 * _smooth(t), 14 + 4 * _smooth(t))
+        e = _smooth(t)
+        film_.fade = min(1.0, t * 4)
+        film_.cap_alpha = _smooth((t - 0.2) / 0.3) * (1 - _smooth((t - 0.85) / 0.15))
+        az, el = 38 - 12 * e, hero_el - 4 + 4 * e
+        c, d = fit(seated_pts, az, el)
+        eye(c, d * (1.16 - 0.12 * e), az, el)
     shoot(int(5.0 * fps), hero_in)
-    film.caption = None
+    film_.caption = None
 
-    # 3. explode, lid open: the base opens upward from its bottom cover (last fitted = lowest), the lid fans out
-    # backwards from its bezel. Every part moves along its own assembly axis and the layers keep their order, so
-    # nothing passes through anything.
-    base, lid = _explode_plan(st, spec)
-    base_h, lid_h = _explode_heights(base, lid, lo, hi)
-    st.pose(1.0, refit=False)
-    xlo, xhi = olo.copy(), ohi.copy()
-    xhi = xhi + table_up * (base_h[0] if base_h else 0.0)
-    xd = fit(xlo, xhi) * 0.98
-    xc = (lo + hi + table_up * (base_h[0] if base_h else 0.0)) / 2  # aim at the base stack, not the open lid
-
-    def set_stack(bo, lo_):
-        _set_stack(st, table_up, base, lid, bo, lo_)
+    # 2. explode: every layer backs out along its own assembly axis, clearing the parts fitted before it
+    phase = "explode"
+    hero_end = fit(seated_pts, 26, hero_el)
+    hero_end = (hero_end[0], hero_end[1] * 1.04)
 
     def explode(t):
         e = _smooth(t)
-        set_stack([h * e for h in base_h], [h * e for h in lid_h])
-        eye(c_open + (xc - c_open) * e, d_open * 1.05 + (xd - d_open * 1.05) * e, 32 + 6 * e, 22 - 10 * e)
+        offs = film.offsets(P, e)
+        _apply_offsets(st, offs)
+        az, el = 26 + 10 * e, hero_el + (ex_el - hero_el) * e
+        now = fit(points(offs), az, el)
+        lerp_eye(hero_end, now, min(1.0, e * 1.5), az, el)
     shoot(int(4.5 * fps), explode)
 
-    # 4. a slow orbit round the hovering parts, a caption for each named layer in turn (bottom to top, then lid)
-    named = []
-    used = set()
-    for layer in list(reversed(base)) + lid[:2]:  # the lid's thin layers read edge-on: name the display only
+    # 3. a slow orbit round the hovering parts, a caption for each named layer in turn (bottom to top, then lid)
+    phase = "glide"
+    named, used = [], set()
+    base_layers = sorted((ly for ly in P.layers if ly.group == "base"),
+                         key=lambda ly: float(np.mean(points(full, set(ly.pids)) @ table_up)))
+    lid_layers = [ly for ly in P.layers if ly.group == "lid"][:2]  # thin lid layers read edge-on: the display
+    for ly in base_layers + lid_layers:
         text = " ".join(f"{pid} {getattr(next((pp for pp in spec.purchased if pp.id == pid), None), 'description', '')}"
-                        for pid in layer).lower()
+                        for pid in ly.pids).lower()
         for pat, cap in _CAPTIONS:
             if cap not in used and re.search(pat, text):
                 named.append(cap)
@@ -1456,18 +1505,20 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
 
     def glide(t):
         e = _smooth(t)
-        eye(xc, xd * 0.74, 38 - 76 * e, 12 + 5 * math.sin(math.pi * e))  # low, to see between the layers
-        film.caption, film.cap_alpha = None, 0.0
+        az, el = 36 - 76 * e, ex_el + 5 * math.sin(math.pi * e)
+        c, d = fit(points(full), az, el)
+        eye(c, d, az, el)
+        film_.caption, film_.cap_alpha = None, 0.0
         if named:
             slot = 1.0 / len(named)
             k = min(int(t / slot), len(named) - 1)
             u = (t - k * slot) / slot
-            film.caption = (named[k], "")
-            film.cap_alpha = _smooth(u / 0.25) * (1 - _smooth((u - 0.75) / 0.25))
+            film_.caption = (named[k], "")
+            film_.cap_alpha = _smooth(u / 0.25) * (1 - _smooth((u - 0.75) / 0.25))
     shoot(int(max(9.0, 1.8 * len(named)) * fps), glide)
-    film.caption = None
+    film_.caption = None
 
-    # 5. board interlude: the main board populating, under the same light
+    # 4. board interlude: the main board populating, under the same light
     boards = _board_list(workspace, spec)
     if boards:
         pid, project, world, label = boards[0]
@@ -1476,7 +1527,8 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
         except Exception:  # noqa: BLE001
             stages = []
         if stages:
-            shoot(int(0.5 * fps), lambda t: setattr(film, "fade", 1 - t))
+            phase = "boards"
+            shoot(int(0.5 * fps), lambda t: setattr(film_, "fade", 1 - t))
             hidden = [a for acts in st.actors.values() for a in acts if a.GetVisibility()]
             for a in hidden:
                 a.SetVisibility(False)
@@ -1486,15 +1538,19 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
                     a.GetProperty().SetSpecular(0.45)
             blo = np.min([m.bounds[0] for _, ms, _ in stages for m, _ in ms], axis=0)
             bhi = np.max([m.bounds[1] for _, ms, _ in stages for m, _ in ms], axis=0)
-            bc, bd = (blo + bhi) / 2, fit(blo, bhi) * 0.62
+            bc = (blo + bhi) / 2
+            bd = float(np.linalg.norm(bhi - blo)) / 2 / math.tan(math.radians(lens / 2)) * 0.62
             n_parts = sum(int("".join(ch for ch in lbl.split("(")[-1] if ch.isdigit()) or 0) for lbl, _, _ in stages[1:])
             normal = board_normal(world)
-            film.caption = (label[0].upper() + label[1:], f"{n_parts} parts, for JLCPCB assembly")
+            film_.caption = (label[0].upper() + label[1:], f"{n_parts} parts, for JLCPCB assembly")
             n_groups = len(acts)
+            # look at the face being populated (desktop i18's main board stands upright at the back: v120 filmed it
+            # edge-on from above)
+            b_az, b_el = film.view_from(normal, st.up, st.front, high=40.0, turn=0.0)
 
             def populate(t):
-                film.fade = min(1.0, t * 6)
-                film.cap_alpha = _smooth((t - 0.25) / 0.2) * (1 - _smooth((t - 0.88) / 0.12))
+                film_.fade = min(1.0, t * 6)
+                film_.cap_alpha = _smooth((t - 0.25) / 0.2) * (1 - _smooth((t - 0.88) / 0.12))
                 for g, (al, sd) in enumerate(acts):
                     start = 0.08 + 0.55 * g / max(n_groups, 1)
                     u = 1.0 if g == 0 else _smooth((t - start) / 0.25)
@@ -1502,95 +1558,128 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
                     for a in al:
                         a.SetVisibility(g == 0 or t >= start)
                         a.SetPosition(*off)
-                eye(bc, bd, -20 + 40 * _smooth(t), 40 - 8 * _smooth(t))
+                eye(bc, bd, b_az - 20 + 40 * _smooth(t), b_el - 8 * _smooth(t))
             shoot(int(7.0 * fps), populate)
-            shoot(int(0.5 * fps), lambda t: setattr(film, "fade", 1 - t))
+            shoot(int(0.5 * fps), lambda t: setattr(film_, "fade", 1 - t))
             for al, _ in acts:
                 for a in al:
                     st.plotter.remove_actor(a)
             for a in hidden:
                 a.SetVisibility(True)
-            film.caption = None
+            film_.caption = None
 
-    # 6. reassemble: the lowest moving layer settles first, and no layer ever drops below the one under it
-    def collapse(hs, t):
-        prev = 0.0
-        order = sorted(range(len(hs)), key=lambda i: hs[i])
-        res = [0.0] * len(hs)
-        for rank, i in enumerate(order):
-            start = 0.55 * rank / max(len(hs), 1)
-            h = max(hs[i] * (1 - _smooth((t - start) / 0.45)), prev)
-            res[i] = h
-            prev = h
-        return res
+    # 5. reassemble in assembly order; the layers over the boards (a laptop's deck, a handheld's front) lift away
+    # and fade so each cable can draw on along its real route (owner: show how each ribbon and battery lead
+    # connects), then come back down over them. Shells hide the cables in the end, as in the real product.
+    phase = "settle"
+    cable_ids = [c.id for c in spec.cables if c.kind != "direct"]
+    covers = set(P.covers)
+    cover_pids = {pid for i in covers for pid in P.layers[i].pids}
+    rest = [i for i in P.moving() if i not in covers]
+    side = P.side if P.side is not None else table_up
+    lift_off = side * 0.5 * size_mm
+    c_az, c_el = film.view_from(side, st.up, st.front)
 
-    # Cables go in as the parts at their ends settle: each draws on along its real route once every layer it
-    # touches is home (owner: show how each ribbon and battery lead connects). Shells hide them in the end, as in
-    # the real product.
-    # Then the cables get a beat of their own (owner: show how each ribbon and battery lead connects): everything
-    # under the deck settles, the deck lifts away and fades, each cable draws on along its real route over the open
-    # base, and the deck comes back down over them. Shells hide them in the end, as in the real product.
-    cable_ids = list(_cable_layers(spec, base, lid))
-    deck = base[0] if len(base) > 1 else []
-    rest_h = base_h[1:] if deck else base_h
-
-    def deck_at(h, opacity):
-        for pid in deck:
+    def cover_fade(op):
+        for pid in cover_pids:
             for a in st.actors.get(pid, []):
-                a.SetPosition(*(table_up * h))
                 pr = a.GetProperty()
                 a._rea_film_op = getattr(a, "_rea_film_op", pr.GetOpacity())
-                pr.SetOpacity(a._rea_film_op * opacity)
-                a.SetVisibility(opacity > 0.02)
+                pr.SetOpacity(a._rea_film_op * op)
+                a.SetVisibility(op > 0.02)
 
-    cv_c = (lo + hi) / 2
-    cv_d = fit(lo, hi) * 0.78
+    open_ids = set(V) - cover_pids
+    cable_view = fit(points(zero, open_ids), c_az, c_el, 1.12)
+
+    def blend_eye(offs, op, az, el, k_open=1.0, pad_all=1.1):
+        """The camera holds every solid part while the covers are solid and closes in on the open product as they
+        fade (v121: retro's lifted front left the frame before it faded)."""
+        w = _smooth((0.6 - op) / 0.6)
+        a_ = fit(points(offs), az, el, pad_all)
+        b_ = fit(points(offs, open_ids), az, el, 1.12)
+        lerp_eye(a_, (b_[0], b_[1] * k_open), w, az, el)
 
     def settle(t):
-        film.fade = min(1.0, t * 8)
-        bh = collapse(rest_h, t)
-        set_stack(([base_h[0]] if deck else []) + bh, collapse(lid_h, t))
-        lift = _smooth((t - 0.45) / 0.55)
-        if deck:
-            deck_at(base_h[0] * (1 + 1.2 * lift), 1 - lift)
+        film_.fade = min(1.0, t * 8)
+        es = film.settle(P, t, _smooth, rest)
+        for i in covers:
+            es[i] = 1.0 if not P.layers[i].anchor else 0.0
+        lift_e = max([es[i] for i in rest], default=0.0)
+        offs = film.offsets(P, es, lift_e)
+        x = _smooth((t - 0.45) / 0.55)
+        for pid in cover_pids:
+            offs[pid] = offs[pid] + lift_off * x
+        _apply_offsets(st, offs)
+        cover_fade(1 - x)
         e = _smooth(t)
-        eye(xc + (cv_c - xc) * e, xd + (cv_d - xd) * e, -38 + 50 * e, 12 + 40 * e)
+        blend_eye(offs, 1 - x, -40 + (c_az + 40) * e, ex_el + (c_el - ex_el) * e)
     shoot(int(5.0 * fps), settle)
 
-    film.caption = ("Every connection", f"{len(cable_ids)} cables, routed inside the case" if cable_ids else "")
+    phase = "wire"
+    film_.caption = ("Every connection", f"{len(cable_ids)} cables, routed inside the case" if cable_ids else "")
 
     def wire(t):
-        film.cap_alpha = _smooth(t / 0.15) * (1 - _smooth((t - 0.85) / 0.15))
+        film_.cap_alpha = _smooth(t / 0.15) * (1 - _smooth((t - 0.85) / 0.15))
         for k, cid in enumerate(cable_ids):
             start = 0.05 + 0.6 * k / max(len(cable_ids), 1)
             if t >= start:
                 _studio_cable(st, cid, 1.0, 0.05 + 0.95 * _smooth((t - start) / 0.3))
-        eye(cv_c, cv_d * (1 - 0.06 * _smooth(t)), 12 + 8 * _smooth(t), 52)
+        c, d = cable_view
+        eye(c, d * (1 - 0.06 * _smooth(t)), c_az + 8 * _smooth(t), c_el)
     if cable_ids:
         shoot(int(max(4.0, 0.5 * len(cable_ids)) * fps), wire)
         for cid in cable_ids:
             _studio_cable(st, cid, 1.0)
-    film.caption = None
+    film_.caption = None
+
+    phase = "close_up"
+    order = [i for i in P.moving() if i in covers]
 
     def close_up(t):
         e = _smooth(t)
-        if deck:
-            deck_at(base_h[0] * 2.2 * (1 - e), min(1.0, e * 2.5))
-        eye(cv_c + (c_open - cv_c) * e, cv_d + (d_open * 1.02 - cv_d) * e, 20 + 12 * e, 52 - 34 * e)
+        es = [0.0] * len(P.layers)
+        if order:
+            sub_es = film.settle(P, t, _smooth, order)
+            for i in order:
+                es[i] = sub_es[i]
+        offs = film.offsets(P, es, 0.0)
+        for pid in cover_pids:
+            offs[pid] = offs[pid] + lift_off * (1 - e)
+        _apply_offsets(st, offs)
+        op = min(1.0, e * 2.5)
+        cover_fade(op)
+        blend_eye(offs, op, c_az + 8 + (32 - c_az - 8) * e, c_el + (hero_el - c_el) * e, k_open=0.94,
+                  pad_all=1.1 * 1.04)
     shoot(int(4.5 * fps), close_up)
-    set_stack([0.0] * len(base), [0.0] * len(lid))
-    if deck:
-        deck_at(0.0, 1.0)
+    _apply_offsets(st, zero)
+    cover_fade(1.0)
 
-    # 7. open, and a slow orbit to the end card
-    film.caption = (spec.product.name, "Designed by CopperPilot. Made for JLCPCB.")
+    # 6. a slow orbit to the end card
+    phase = "finale"
+    film_.caption = (spec.product.name, "Designed by CopperPilot. Made for JLCPCB.")
 
     def finale(t):
         e = _smooth(t)
-        film.cap_alpha = _smooth((t - 0.5) / 0.2)
-        film.fade = 1 - _smooth((t - 0.9) / 0.1)
-        eye(c_open, d_open * (1.02 - 0.12 * e), 32 - 64 * e, 18 - 6 * e)
+        film_.cap_alpha = _smooth((t - 0.5) / 0.2)
+        film_.fade = 1 - _smooth((t - 0.9) / 0.1)
+        az, el = 32 - 64 * e, hero_el - 6 * e
+        c, d = fit(seated_pts, az, el)
+        eye(c, d * (1.04 - 0.06 * e), az, el)
     shoot(int(8.0 * fps), finale)
+
+    # z-fight probe on the finished product (not part of the film)
+    for cid in list(st.cable_actors):
+        for a in st.cable_actors.pop(cid):
+            st.plotter.remove_actor(a)
+
+    def fit_at(az, el, k):
+        el = hero_el if el is None else el
+        c, d = fit(seated_pts, az, el)
+        eye(c, d * (1 + 0.0005 * k), az + 0.05 * k, el + 0.03 * k)
+    log["zfight"] = _zfight_probe(st, fit_at, Path(workspace) / "build" / "rea")
+    out = Path(workspace) / film.FILM_LOG
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(log))
 
 
 # ----------------------------------------------------------------------------- systems of modules
@@ -1674,14 +1763,30 @@ def _system_cable(st, c, drawn: float = 1.0):
     return pts, (st._add(mesh, _hex("#e8e6df")) if mesh is not None else None)
 
 
+def _safe_eye(st, c, d: float, az: float, el: float, boxes: list, lens: float) -> None:
+    """Camera at (az, el), ``d`` from ``c``, backed off along its ray until it is outside every module box (desktop
+    i18's system film framed the small power supply from inside the computer, v121)."""
+    for _ in range(40):
+        st._eye(np.asarray(c, float), d, az, el)
+        pos = np.asarray(st.plotter.camera.position, float)
+        if not any(np.all(pos >= lo - 5) and np.all(pos <= hi + 5) for lo, hi in boxes):
+            break
+        d *= 1.08
+    st.plotter.camera.view_angle = lens
+
+
 def system_render(workspace: Path, sys_, fps: int = 30, size=(W, H)) -> dict:
-    """System stills (+ comparisons) and the system-assembly video segment."""
+    """System stills (+ comparisons) and the system-assembly video segment (dark studio like the module films, v121)."""
     import imageio.v2 as imageio
 
     workspace = Path(workspace)
     docs = workspace / "docs"
     docs.mkdir(parents=True, exist_ok=True)
+    dark = video_style(workspace) == "cinema"
+    lens = 20.0 if dark else 30.0
     st = SystemStage(workspace, sys_, size=(1200, 1200))
+    if dark:
+        _cinema_setup(st)
     for c in getattr(sys_, "cables", []):
         try:
             _system_cable(st, c)
@@ -1705,38 +1810,67 @@ def system_render(workspace: Path, sys_, fps: int = 30, size=(W, H)) -> dict:
     seg = workspace / "build" / "rea" / "system-assembly.mp4"
     seg.parent.mkdir(parents=True, exist_ok=True)
     st = SystemStage(workspace, sys_, size=size)
+    if dark:
+        _cinema_setup(st)
     writer = imageio.get_writer(seg, fps=fps, codec="libx264", quality=8, macro_block_size=8)
-    title_actor = None
+    film_ = _Film(writer, size)
+    aspect = size[0] / size[1]
+    log = {"fps": fps, "size": list(size), "boxes": {k: [lo.tolist(), hi.tolist()] for k, (lo, hi) in st.bounds.items()},
+           "frames": []}
+    offs: dict[str, np.ndarray] = {}
+    phase = ""
 
-    def title(text):
-        nonlocal title_actor
-        if title_actor is not None:
-            st.plotter.remove_actor(title_actor)
-        title_actor = st.plotter.add_text(text, position="upper_left", font_size=14, color="#202020")
+    def snap():
+        film_.put(st.snap())
+        cam = st.plotter.camera
+        vis = [m for m, acts in st.actors.items() if acts and acts[0].GetVisibility()]
+        log["frames"].append({"phase": phase, "visible": vis,
+                              "off": {m: [float(x) for x in offs.get(m, np.zeros(3))] for m in vis},
+                              "cam": {"pos": [float(x) for x in cam.position]}})
+
+    def boxes(mods):
+        return [(st.bounds[m][0] + offs.get(m, 0), st.bounds[m][1] + offs.get(m, 0)) for m in mods]
+
+    def shot_of(pts, az, el, pad, mods):
+        c, d = film.fit(np.asarray(pts, float), st.up, st.front, az, el, lens, aspect, pad)
+        _safe_eye(st, c, d, az, el, boxes(mods), lens)
+
+    def corners(lo, hi):
+        return [[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
 
     try:
         steps = [s for s in sys_.assembly if s.module in st.actors]
         for s in steps:
             st.place(s.module, visible=False)
         names = {m.id: m.name for m in sys_.modules}
+        shown: list[str] = []
         for i, step in enumerate(steps):
+            phase = f"system:{step.module}"
             d = np.asarray(step.direction, float)
             d = d / (np.linalg.norm(d) or 1)
             travel = max(step.travel_mm, 40.0) if i else 0.0
-            title(f"System {i + 1}/{len(steps)}: {names.get(step.module, step.module)}" + (f" - {step.note[:60]}" if step.note else ""))
+            film_.caption = (f"{i + 1}/{len(steps)}  {names.get(step.module, step.module)}", step.note[:80] if step.note else "")
             lo, hi = st.bounds[step.module]
+            shown.append(step.module)
+            # frame everything placed so far and the moving module's whole path: never a close-up from inside a module
+            pts = [p for m in shown for p in corners(*st.bounds[m])] + corners(lo - d * travel, hi - d * travel)
             n = int(1.6 * fps) if travel else int(0.8 * fps)
             for k in range(n + 1):
                 t = _ease(k / max(n, 1))
-                st.place(step.module, tuple(-d * travel * (1 - t)), True)
-                st.frame(np.minimum(lo, lo - d * travel), np.maximum(hi, hi - d * travel), 30, 22, margin=1.6)
-                writer.append_data(st.snap())
+                film_.cap_alpha = min(1.0, k / max(n * 0.3, 1))
+                offs[step.module] = -d * travel * (1 - t)
+                st.place(step.module, tuple(offs[step.module]), True)
+                shot_of(pts, 30, 22, 1.15, shown)
+                snap()
             for _ in range(int(0.4 * fps)):
-                writer.append_data(st.snap())
+                snap()
+        film_.caption = None
         names_ = {m.id: m.name for m in sys_.modules}
         for c in getattr(sys_, "cables", []):
-            title(f"{c.kind}: {names_.get(c.a.module, c.a.module)} -> {names_.get(c.b.module, c.b.module)} "
-                  f"({c.length_mm / 1000:.1f} m)")
+            phase = f"cable:{c.id}" if getattr(c, "id", "") else "cable"
+            film_.caption = (f"{names_.get(c.a.module, c.a.module)} to {names_.get(c.b.module, c.b.module)}",
+                             f"{c.kind}, {c.length_mm / 1000:.1f} m")
+            film_.cap_alpha = 1.0
             actor = None
             n = int(1.4 * fps)
             try:
@@ -1744,28 +1878,37 @@ def system_render(workspace: Path, sys_, fps: int = 30, size=(W, H)) -> dict:
                 st.plotter.remove_actor(_a)
             except LookupError:
                 continue
-            lo_c, hi_c = full.min(axis=0) - 30, full.max(axis=0) + 30
             # Look from the side the ports face (rear ports are filmed from behind).
             from . import system as S
 
             nrm = sum(S.cable_end(st.workspace, sys_, e, st._place_cache)[1] for e in (c.a, c.b))
             az = math.degrees(math.atan2(float(nrm @ st.right), float(nrm @ st.front))) if np.linalg.norm(nrm) > 0.2 else 25
+            pts = np.vstack([full.min(axis=0) - 30, full.max(axis=0) + 30])
             for k in range(n + 1):
                 if actor is not None:
                     st.plotter.remove_actor(actor)
                 _, actor = _system_cable(st, c, drawn=_ease(k / n))
-                st.frame(lo_c, hi_c, az + 20, 40, margin=1.4)
-                writer.append_data(st.snap())
+                if actor is not None and dark:
+                    actor.GetProperty().SetSpecular(0.45)
+                shot_of(pts, az + 20, 40, 1.3, shown)
+                snap()
             for _ in range(int(0.4 * fps)):
-                writer.append_data(st.snap())
-        title(f"{sys_.product.name} - every module built, checked and assembled")
+                snap()
+        phase = "system:orbit"
+        film_.caption = (sys_.product.name, "Every module built, checked and assembled. Designed by CopperPilot.")
+        allpts = [p for m in shown for p in corners(*st.bounds[m])]
         n = int(6 * fps)
         for k in range(n):
-            st.camera(30 + 360.0 * k / n, 18 + 8 * math.sin(2 * math.pi * k / n), 1.2)
-            writer.append_data(st.snap())
+            film_.cap_alpha = _smooth(k / max(n * 0.2, 1))
+            film_.fade = 1 - _smooth((k / n - 0.9) / 0.1)
+            shot_of(allpts, 30 + 360.0 * k / n, 18 + 8 * math.sin(2 * math.pi * k / n), 1.1, shown)
+            snap()
     finally:
         writer.close()
         st.close()
+        out = workspace / film.SYSTEM_FILM_LOG
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(log))
     return {"segment": str(seg)}
 
 
