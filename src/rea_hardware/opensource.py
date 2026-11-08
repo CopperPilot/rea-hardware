@@ -81,7 +81,10 @@ def _tracked(ws: Path, *tops: str) -> list[str]:
 def _scrub(text: str, ws: Path) -> str:
     for p in sorted({str(ws), str(ws.resolve()), str(ROOT)}, key=len, reverse=True):
         text = text.replace(p + "/", "").replace(p, ".")
-    return re.sub(r"/home/[^/\s\"']+/", "~/", text)
+    text = re.sub(r"/home/[^/\s\"']+/", "~/", text)
+    # an agent's sys.path line into a dev worktree (laptop i12's case script; ROOT is the frozen venv's, not the
+    # worktree's, when the export runs from runs/.venv-vNNN)
+    return re.sub(r"~/\.t3/worktrees/[^/\s\"']+/[^/\s\"']+/", "~/rea-hardware/", text)
 
 
 BRAND_LIST_RE = re.compile(r"^(?P<ind>[ \t]*)brand_marks_excluded:[ \t]*(\[[^\]\n]*\])?[ \t]*\n"
@@ -521,9 +524,11 @@ def _readme(meta, specs, gates, status, sets, fid, boards, reviews, runs, stills
 
     # Media.
     L += ["## Build film", "",
-          f"[docs/build-film.mp4](docs/build-film.mp4) ({_duration(film):.0f} s, {_height(film)}p). Every part moves in the "
-          "assembly order and along the insertion path that the collision gates checked, and every cable is drawn "
-          "along its real route.", ""]
+          f"[docs/build-film.mp4](docs/build-film.mp4) ({_duration(film):.0f} s, {_height(film)}p). Every part backs "
+          "out along the direction it was fitted and goes back in assembly order, and every cable is drawn along its "
+          "real route. Every frame is replayed against the 3D models (no part passes through another, the camera "
+          "stays outside, the product stays in frame and faces you, no flicker), and a separate critic watches the "
+          "film ([notes](reviews/film.md)).", ""]
     if stills:
         L += ["## Renders", ""]
         rows = [stills[i:i + 2] for i in range(0, len(stills), 2)]
