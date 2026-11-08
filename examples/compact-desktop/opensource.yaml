@@ -17,8 +17,8 @@ landing:
     A 1980s-style all-in-one desktop designed end to end by CopperPilot: Raspberry Pi CM5, 8-inch 4:3 IPS screen,
     front SD slot, plus its own 58-key mechanical keyboard (RP2040) and one-button optical mouse, all on USB-C.
   sub: KiCad 10 · 3 modules, 4 boards · 0 review P0/P1 open · not yet built
-stills: ~/Projects/rea-hardware-media/compact-desktop-i18/stills-v113
-film: ~/Projects/rea-hardware-media/compact-desktop-i18/build-film-cinema-v113.mp4
+stills: ~/Projects/rea-hardware-media/compact-desktop-i18/stills-v128
+film: ~/Projects/rea-hardware-media/compact-desktop-i18/build-film-cinema-v128.mp4
 thumbnail: {start: 0, seconds: 9, width: 480, fps: 12}
 hw_status: not yet built
 hw_status_long: It has not been fabricated, assembled or powered on yet.

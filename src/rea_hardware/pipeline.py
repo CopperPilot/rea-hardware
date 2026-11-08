@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v120"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v128"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -57,6 +57,23 @@ def _system_film(ws: Path, films: list[str]) -> None:
 
     seg = render.system_render(Path(ws), S.load_system(Path(ws)))
     S.concat_videos([Path(f) for f in films] + [Path(seg["segment"])], Path(ws) / "docs" / "build-video.mp4")
+
+
+FILM_ROUNDS = 3  # film critic rounds: look, change rea/film.yaml, re-render
+
+
+def _render_film(ws: Path) -> None:
+    from . import render
+
+    render.stills(Path(ws))
+    render.build_video(Path(ws))
+
+
+def _film_material(ws: Path, out_dir: Path) -> tuple[dict, list[str]]:
+    from . import film
+
+    rep = film.check(Path(ws))
+    return rep, [str(p) for p in film.critic_sheets(Path(ws), Path(out_dir))]
 
 
 def run_isolated(fn, *args):
@@ -806,6 +823,105 @@ class Pipeline:
         self.rec.stage(stage)["score"] = data.get("overall_score")
         return {"report": rep, "data": data}
 
+    async def film(self, render_first: bool = False) -> None:
+        """The film critic (owner, 8 Nov: someone has to watch the film). The deterministic checks (film.check) replay
+        every frame against the meshes; a fresh CopperPilot session per round looks at the frames, says what would
+        confuse a viewer and changes rea/film.yaml (rest pose, viewer side, explode directions); the film is
+        re-rendered and looked at again. A design cause goes to the enclosure session; a renderer cause fails
+        film.review with the critic's report."""
+        from . import film as F
+        from . import render
+
+        if not self.cfg.video or render.video_style(self.ws) != "cinema":
+            return
+        stage = "film"
+        with self.rec.timed(stage):
+            if render_first or not (self.ws / F.FILM_LOG).exists():
+                await asyncio.to_thread(run_isolated, _render_film, self.ws)
+            previous = ""
+            for rnd in range(1, FILM_ROUNDS + 1):
+                rep, sheets = await asyncio.to_thread(run_isolated, _film_material, self.ws, self.run_dir / f"film-{rnd}")
+                self.rec.event(stage, "checks", round=rnd, errors=rep.get("errors"), warnings=rep.get("warnings"),
+                               metrics=rep.get("metrics"))
+                log = json.loads((self.ws / F.FILM_LOG).read_text())
+                spec = load_spec(self.ws)
+                checks = "\n".join([f"- ERROR: {e}" for e in rep.get("errors", [])]
+                                    + [f"- warning: {w}" for w in rep.get("warnings", [])]) or "- all pass"
+                fy = self.ws / F.FILM_YAML
+                text = _render("film_critic", **self.kw(
+                    product_name=spec.product.name, product_summary=spec.product.summary or "",
+                    frame_why=log.get("why", ""), table_up=[round(x, 3) for x in log.get("table_up", [])],
+                    facing=[round(x, 3) for x in log.get("facing", [])],
+                    view=f"spec.view up {spec.view.up}, front {spec.view.front}",
+                    direction=fy.read_text().strip() if fy.exists() else "{}", checks=checks, previous=previous,
+                    round=rnd)).split("## Ground rules")[0]
+                before = F.direction_digest(self.ws)
+                old = self.ws / F.FILM_REVIEW
+                if old.exists():
+                    # The critic read the last build's review from disk and repeated it word for word (desktop i18's
+                    # "board deep in the case" after v123 had brought the board out); v125 moved it into the run
+                    # folder and the critic found it there. v126: it is deleted (git keeps it); only its verdict is
+                    # logged, and the critic starts from the frames.
+                    try:
+                        prev = json.loads(old.read_text())
+                        self.rec.event(stage, "previous_review", verdict=prev.get("verdict"),
+                                       findings=len(prev.get("findings", []) or []))
+                    except (OSError, ValueError):
+                        pass
+                    old.unlink()
+                async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws,
+                                        self.run_dir / f"film-critic-{rnd}.jsonl", effort=self.cfg.effort,
+                                        label="film") as sess:
+                    r = await sess.prompt(text, images=[Path(x) for x in sheets], timeout_s=FIX_TURN_S)
+                self.rec.agent_result(stage, r)
+                try:
+                    review = json.loads((self.ws / F.FILM_REVIEW).read_text())
+                except (OSError, ValueError):
+                    review = {}
+                findings = review.get("findings", []) or []
+                self.rec.event(stage, "critic", round=rnd, verdict=review.get("verdict"),
+                               findings=[f"{f.get('severity')} {f.get('time_s')}s {f.get('shot')}: {f.get('issue')}"
+                                         for f in findings][:20])
+                changed = F.direction_digest(self.ws) != before
+                design = [f for f in findings if f.get("severity") == "P0" and f.get("cause") == "design"]
+                if design and rnd < FILM_ROUNDS:
+                    items = "\n".join(f"- {f.get('issue')} (fix: {f.get('fix', '')})" for f in design)
+                    r = await self._mech_prompt(await self._mech_session("mechanical-film"), (
+                        "The build film's critic found these problems that come from the design (the 3D models or the "
+                        "assembly directions in rea/spec.yaml), not from the film:\n" + items + "\n\nFix them in the "
+                        "enclosure, the purchased-part models or the assembly steps, and keep every integration gate "
+                        f"passing ({self.rhw} gates <workspace> --stage integration)."))
+                    self.rec.agent_result(stage, r)
+                    changed = True
+                if not changed:
+                    break
+                _git_commit(self.ws, f"rea: film direction, critic round {rnd}")
+                await asyncio.to_thread(run_isolated, _render_film, self.ws)
+                previous = ("**Last round you found** (and changed rea/film.yaml; this is the re-render):\n"
+                            + "\n".join(f"- {f.get('severity')} at {f.get('time_s')} s ({f.get('shot')}): "
+                                         f"{f.get('issue')} -> {f.get('fix', '')}" for f in findings))
+            rep = await self.gates(None, ["video.build", "film.motion", "film.review"])
+            self.rec.gate_round(stage, rep)
+            self.rec.stage(stage)["verdict"] = rep["verdict"]
+
+    async def film_only(self, render: bool = True) -> dict:
+        """rea-hw film: re-render a finished build's stills and film (unless ``render`` is off and a film log exists)
+        and run the film critic on it."""
+        self.rec = Recorder(self.run_dir, self.cfg)
+        self.sessions = {}
+        if not self.cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
+            self.cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
+        status = "ok"
+        try:
+            async with self.stack:
+                await self.film(render_first=render)
+            status = "pass" if self.rec.stage("film").get("verdict") == "PASS" else "fail"
+        except Exception as exc:  # noqa: BLE001
+            self.rec.event("film", "error", error=f"{type(exc).__name__}: {exc}")
+            status = "error"
+        _git_commit(self.ws, f"rea: build film re-rendered and reviewed ({status})")
+        return self._finish(status)
+
     async def _mech_session(self, name: str):
         """The mechanical agent's session, replaced (and re-briefed) when its conversation is full."""
         sess = self.sessions.get("mechanical")
@@ -1068,6 +1184,7 @@ class Pipeline:
                 await self.package()
                 if cfg.judge:
                     await self.judge()
+                await self.film()
                 rep = await self.final()
                 status = "pass" if rep["verdict"] == "PASS" else "fail"
         except Exception as exc:  # noqa: BLE001

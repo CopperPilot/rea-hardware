@@ -16,8 +16,8 @@ landing:
     A pocket vertical game console designed end to end by CopperPilot: STM32F412 microcontroller, 2.4-inch 320x240
     IPS screen, D-pad, ABXY and shoulder buttons, 1200 mAh LiPo with USB-C charging, CNC metal case.
   sub: KiCad 10 · 1 board · 0 review P0/P1 open · not yet built
-stills: ~/Projects/rea-hardware-media/retro-handheld-i7/stills-v108
-film: ~/Projects/rea-hardware-media/retro-handheld-i7/build-film-cinema-v107.mp4
+stills: ~/Projects/rea-hardware-media/retro-handheld-i7/stills-v123
+film: ~/Projects/rea-hardware-media/retro-handheld-i7/build-film-cinema-v123.mp4
 thumbnail: {start: 8, seconds: 9, width: 480, fps: 12}
 hw_status: not yet built
 hw_status_long: It has not been fabricated, assembled or powered on yet.

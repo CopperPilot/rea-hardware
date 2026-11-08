@@ -57,6 +57,9 @@ DONE = {
     "integration.camera_view": "Every camera's whole field of view clears the case",
     "integration.retention": "Every part is held by something real (screw, snap, clip, adhesive, press fit)",
     "fab.package": "Gerbers, drill, BOM and CPL exist and agree with the PCB",
+    "film.motion": "Build film: no part passes through another, the camera stays outside, the product stays in frame "
+                   "and faces the viewer, no flicker",
+    "film.review": "Build film reviewed frame by frame by an independent critic: a viewer understands the product",
 }
 
 
@@ -78,7 +81,10 @@ def _tracked(ws: Path, *tops: str) -> list[str]:
 def _scrub(text: str, ws: Path) -> str:
     for p in sorted({str(ws), str(ws.resolve()), str(ROOT)}, key=len, reverse=True):
         text = text.replace(p + "/", "").replace(p, ".")
-    return re.sub(r"/home/[^/\s\"']+/", "~/", text)
+    text = re.sub(r"/home/[^/\s\"']+/", "~/", text)
+    # an agent's sys.path line into a dev worktree (laptop i12's case script; ROOT is the frozen venv's, not the
+    # worktree's, when the export runs from runs/.venv-vNNN)
+    return re.sub(r"~/\.t3/worktrees/[^/\s\"']+/[^/\s\"']+/", "~/rea-hardware/", text)
 
 
 BRAND_LIST_RE = re.compile(r"^(?P<ind>[ \t]*)brand_marks_excluded:[ \t]*(\[[^\]\n]*\])?[ \t]*\n"
@@ -241,6 +247,32 @@ def _gates_md(g: dict, label: str = "") -> str:
     return "\n".join(out) + "\n"
 
 
+def _film_md(units: list[dict]) -> str:
+    """The film critic's last review for each unit (a product, or each module of a system)."""
+    out = ["# Build film review", "",
+           "A separate agent watches the build film frame by frame and says what would confuse a viewer: parts "
+           "passing through each other or flying the wrong way, the product resting upside down or with its face "
+           "hidden, flicker, a camera inside a part. It can change the film's direction (how the product rests, where "
+           "the viewer stands, which way parts back out), and the film is re-rendered and watched again. Automatic "
+           "checks replay every frame against the 3D models as well.", ""]
+    for u in units:
+        p = u["ws"] / "rea" / "film_review.json"
+        if not p.exists():
+            continue
+        r = json.loads(p.read_text())
+        if len(units) > 1:
+            out += [f"## {u['id']}", ""]
+        out += [f"**Verdict:** {r.get('verdict')} (round {r.get('round')}). {r.get('summary', '')}", ""]
+        fs = r.get("findings", []) or []
+        if fs:
+            out += ["| Severity | Time | Shot | What a viewer sees | Fix |", "|---|---|---|---|---|"]
+            out += [f"| {f.get('severity')} | {f.get('time_s')} s | {f.get('shot')} | "
+                    f"{str(f.get('issue', '')).replace('|', '/')} | {str(f.get('fix', '')).replace('|', '/')} |"
+                    for f in fs]
+            out.append("")
+    return "\n".join(out) + "\n"
+
+
 def _judge_md(fid: dict) -> str:
     def _list(v):
         if isinstance(v, str):
@@ -344,6 +376,9 @@ def export(workspace: str | Path, out: str | Path, meta_file: str | Path) -> Pat
     (rv / "gates.md").write_text("\n".join(_gates_md(g, label if len(sets) > 1 else "") for label, g in sets))
     if fid:
         (rv / "judge.md").write_text(_judge_md(fid))
+    film_units = [u for u in units if (u["ws"] / "rea" / "film_review.json").exists()]
+    if film_units:
+        (rv / "film.md").write_text(_film_md(film_units))
     reviews = {}
     for b in boards:
         reviews[b["id"]] = r = _review(b["ws"], b["bid"])
@@ -358,6 +393,8 @@ def export(workspace: str | Path, out: str | Path, meta_file: str | Path) -> Pat
             f"{reviews[b['id']].get('p1', 0)} P1, {reviews[b['id']].get('p2', 0)} P2" for b in boards]
     if fid:
         idx.append("- [Independent judge](judge.md): the build compared with the reference photos.")
+    if film_units:
+        idx.append("- [Build film review](film.md): the film watched frame by frame by a separate critic.")
     idx.append("- [KiCad ERC and DRC](kicad): the raw JSON reports for every board.")
     (rv / "README.md").write_text("\n".join(idx) + "\n")
 
@@ -487,9 +524,11 @@ def _readme(meta, specs, gates, status, sets, fid, boards, reviews, runs, stills
 
     # Media.
     L += ["## Build film", "",
-          f"[docs/build-film.mp4](docs/build-film.mp4) ({_duration(film):.0f} s, {_height(film)}p). Every part moves in the "
-          "assembly order and along the insertion path that the collision gates checked, and every cable is drawn "
-          "along its real route.", ""]
+          f"[docs/build-film.mp4](docs/build-film.mp4) ({_duration(film):.0f} s, {_height(film)}p). Every part backs "
+          "out along the direction it was fitted and goes back in assembly order, and every cable is drawn along its "
+          "real route. Every frame is replayed against the 3D models (no part passes through another, the camera "
+          "stays outside, the product stays in frame and faces you, no flicker), and a separate critic watches the "
+          "film ([notes](reviews/film.md)).", ""]
     if stills:
         L += ["## Renders", ""]
         rows = [stills[i:i + 2] for i in range(0, len(stills), 2)]

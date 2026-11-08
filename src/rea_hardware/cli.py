@@ -231,6 +231,46 @@ def cmd_video(a) -> int:
     return 0
 
 
+def cmd_film(a) -> int:
+    """Re-render a finished build's stills and film, run the film checks and the film critic (v121). A system
+    re-renders each module's film, then its own segment, and joins them."""
+    import asyncio
+
+    from . import system as S
+    from .pipeline import BuildConfig, Pipeline, _render_film, _system_film, run_isolated
+
+    ws = Path(a.workspace).resolve()
+
+    def one(w: Path) -> dict:
+        cfg = BuildConfig(workspace=w, agent=a.agent, judge_agent=a.judge_agent, mech_agent=a.mech_agent,
+                          effort=a.effort, label=a.label or "film", resume=True, echo=a.echo)
+        if a.no_critic:
+            import json as _json
+
+            from . import film
+
+            run_isolated(_render_film, w)
+            rep = film.check(w)
+            print(_json.dumps({k: rep.get(k) for k in ("errors", "warnings", "metrics")}, indent=1))
+            return {"status": "pass" if not rep.get("errors") else "fail"}
+        return asyncio.run(Pipeline(cfg).film_only(render=not a.reuse))
+
+    results = {}
+    if (ws / S.SYSTEM_PATH).exists():
+        sys_ = S.load_system(ws)
+        mods = [m for m in sys_.modules if m.kind == "build" and (not a.modules or m.id in a.modules)]
+        for m in mods:
+            results[m.id] = one(ws / "modules" / m.id).get("status")
+        films = [ws / "modules" / m.id / "docs" / "build-video.mp4" for m in sys_.modules if m.kind == "build"]
+        if not a.reuse:
+            run_isolated(_system_film, ws, [str(f) for f in films])
+        results["system"] = "rendered"
+    else:
+        results[ws.name] = one(ws).get("status")
+    print(json.dumps(results, indent=2))
+    return 0 if all(v in ("pass", "rendered") for v in results.values()) else 1
+
+
 def cmd_readme(a) -> int:
     from . import readme
 
@@ -506,6 +546,19 @@ def main(argv: list[str] | None = None) -> int:
                    help="classic, or line: on a table, turned over for parts fitted from below, steady camera "
                         "(default: the workspace's rea/video.yaml)")
     s.set_defaults(fn=cmd_video)
+
+    s = sub.add_parser("film", help="re-render stills + build film, check every frame, and run the film critic")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--agent", default="copper-pilot")
+    s.add_argument("--judge-agent", default=None, help="ACP agent for the film critic (default: --agent)")
+    s.add_argument("--mech-agent", default=None)
+    s.add_argument("--effort", default="auto")
+    s.add_argument("--label", default="")
+    s.add_argument("--echo", action="store_true")
+    s.add_argument("--modules", nargs="*", help="system: only these modules' films (the rest are reused)")
+    s.add_argument("--no-critic", action="store_true", help="render and run the automatic checks only")
+    s.add_argument("--reuse", action="store_true", help="review the film already rendered (no re-render)")
+    s.set_defaults(fn=cmd_film)
 
     s = sub.add_parser("kicad-project", help="(re)generate the KiCad project skeleton from rea/spec.yaml")
     s.add_argument("workspace", nargs="?", default=".")

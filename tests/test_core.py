@@ -695,6 +695,126 @@ def test_review_sees_the_other_boards(tmp_path, monkeypatch):
     assert review.other_boards_context(tmp_path, "main", tmp_path) == []
 
 
+def _box(lo, hi, kind="enclosure", role="other"):
+    return SimpleNamespace(kind=kind, role=role, mesh=trimesh.creation.box(bounds=[lo, hi]))
+
+
+def _film_spec(steps, view=((0, 1, 0), (0, 0, 1)), arts=()):
+    return SimpleNamespace(articulations=list(arts), view=SimpleNamespace(up=list(view[0]), front=list(view[1])),
+                           assembly=[SimpleNamespace(part=p, direction=d) for p, d in steps])
+
+
+def _layer_motion_is_clear(P, parts, steps=21):
+    """No two layers' boxes overlap at any explode fraction unless they overlap when seated."""
+    from rea_hardware import film
+
+    ids = list(parts)
+
+    def boxes(e):
+        offs = film.offsets(P, e)
+        return {p: (parts[p].mesh.bounds[0] + offs[p], parts[p].mesh.bounds[1] + offs[p]) for p in ids}
+
+    def hit(a, b):
+        return bool(np.all(a[0] < b[1] - 1e-6) and np.all(b[0] < a[1] - 1e-6))
+
+    seated = boxes(0.0)
+    for k in range(steps):
+        bx = boxes(k / (steps - 1))
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                if hit(bx[a], bx[b]) and not hit(seated[a], seated[b]):
+                    return f"{a} / {b} at {k / (steps - 1):.2f}"
+    return None
+
+
+def test_film_explode_backs_each_part_out_along_its_own_direction():
+    """Owner review of the published films (8 Nov): retro and tablet list their rear shell first; v120 stacked
+    layers by list position, so the rear shell flew up through the battery, the board and the front."""
+    from rea_hardware import film
+
+    parts = {"rear_shell": _box([0, 0, 0], [60, 40, 10]), "battery": _box([5, 5, 2], [55, 35, 5], "purchased"),
+             "pcba": _box([2, 2, 5.5], [58, 38, 7], "pcba"), "front_shell": _box([0, 0, 7], [60, 40, 12])}
+    spec = _film_spec([("rear_shell", [0, 0, 1]), ("battery", [0, 0, -1]), ("pcba", [0, 0, -1]),
+                       ("front_shell", [0, 0, -1])])
+    up, facing, why = film.frame(spec, parts)
+    assert np.allclose(up, [0, 0, 1]) and "face up" in why  # a slab lies on its back, face up
+    P = film.plan(spec, parts, up)
+    by = {ly.pids[0]: ly for ly in P.layers}
+    assert by["rear_shell"].anchor and by["rear_shell"].dist == 0
+    assert by["battery"].dist < by["pcba"].dist < by["front_shell"].dist  # the stack opens upward, in order
+    assert np.allclose(P.lift, 0)
+    assert _layer_motion_is_clear(P, parts) is None
+    # the laptop order (deck first, parts fitted from below) opens downward and the stack is lifted onto the table
+    parts = {"deck": _box([0, 0, 8], [60, 40, 10]), "kb": _box([5, 5, 9], [55, 35, 10]),
+             "pcba": _box([2, 2, 5], [58, 38, 6], "pcba"), "bottom": _box([0, 0, 0], [60, 40, 2])}
+    spec = _film_spec([("deck", [0, 0, 1]), ("kb", [0, 0, -1]), ("pcba", [0, 0, 1]), ("bottom", [0, 0, 1])])
+    P = film.plan(spec, parts, [0, 0, 1])
+    by = {ly.pids[0]: ly for ly in P.layers}
+    assert np.allclose(by["kb"].out, [0, 0, 1]) and np.allclose(by["bottom"].out, [0, 0, -1])
+    assert by["pcba"].dist < by["bottom"].dist and P.lift[2] > 0
+    assert _layer_motion_is_clear(P, parts) is None
+    assert [P.layers[i].pids[0] for i in P.covers] == ["deck", "kb"]  # lifted away for the cable beat
+
+
+def test_film_cable_beat_holds_whatever_is_fitted_over_a_held_part():
+    """Desktop i18's mouse: the button (held for the cable beat) is captured under the top shell, fitted after it;
+    the shell settled and the button came back down through it."""
+    from rea_hardware import film
+
+    parts = {"bottom": _box([0, 0, 0], [60, 100, 3]), "pcba": _box([5, 5, 4], [55, 95, 5.5], "pcba"),
+             "button": _box([10, 10, 20], [50, 40, 24]), "top": _box([0, 0, 6], [60, 100, 30])}
+    spec = _film_spec([("bottom", [0, 0, 1]), ("pcba", [0, 0, -1]), ("button", [0, 0, -1]), ("top", [0, 0, -1])])
+    P = film.plan(spec, parts, [0, 0, 1])
+    assert sorted(P.layers[i].pids[0] for i in P.covers) == ["button", "top"]
+
+
+def test_film_part_fitted_from_inside_comes_off_its_hole():
+    """Tablet i2's side buttons and desktop i18's rear board are fitted from inside into the wall: backing out they
+    must not cross the whole case."""
+    from rea_hardware import film
+
+    parts = {"shell": _box([0, 0, 0], [100, 200, 10]), "button": _box([40, 196, 3], [50, 200, 6])}
+    spec = _film_spec([("shell", [0, 0, 1]), ("button", [0, 1, 0])])
+    P = film.plan(spec, parts, [0, 0, 1])
+    assert 0 < P.layers[1].dist < 20
+
+
+def test_film_frame_stands_upright_products_and_lays_slabs_flat():
+    """Desktop i18: v120 used spec.view.front as the table normal, so the desktop lay screen-up and the keyboard and
+    mouse stood on their edges."""
+    from rea_hardware import film
+
+    desk = _film_spec([], view=((0, 0, 1), (0, -1, 0)))
+    up, facing, _ = film.frame(desk, {"case": _box([0, 0, 0], [247, 300, 346])})
+    assert np.allclose(up, [0, 0, 1]) and np.allclose(facing, [0, -1, 0])  # standing, screen to the viewer
+    up, facing, _ = film.frame(desk, {"case": _box([0, 0, 0], [338, 148, 40])})  # a keyboard
+    assert np.allclose(up, [0, 0, 1]) and np.allclose(facing, [0, -1, 0])  # flat, keys up
+    up, _, why = film.frame(desk, {"case": _box([0, 0, 0], [338, 148, 40])}, {"table_up": [0, -1, 0]})
+    assert np.allclose(up, [0, -1, 0]) and why == "rea/film.yaml"  # the film critic's choice wins
+
+
+def test_film_check_finds_parts_passing_through_and_the_camera_inside(tmp_path, monkeypatch):
+    from rea_hardware import film, mech
+    from rea_hardware import spec as S
+
+    parts = {"a": _box([0, 0, 0], [10, 10, 2]), "b": _box([0, 0, 4], [10, 10, 6])}
+    spec = SimpleNamespace(articulations=[], assembly=[SimpleNamespace(part="a", may_touch=[]),
+                                                       SimpleNamespace(part="b", may_touch=[])],
+                           fidelity=SimpleNamespace(must_match=[]))
+    monkeypatch.setattr(mech, "load_scene", lambda *a, **k: (parts, []))
+    monkeypatch.setattr(S, "load_spec", lambda ws: spec)
+    cam = {"pos": [5, -60, 30], "focal": [5, 5, 3], "up": [0, 0, 1], "angle": 30}
+    frames = [{"phase": "explode", "visible": ["a", "b"], "off": {"a": [0, 0, 3]}, "cam": cam},
+              {"phase": "glide", "visible": ["a", "b"], "off": {}, "cam": dict(cam, pos=[5, 5, 5])}]
+    log = tmp_path / film.FILM_LOG
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"size": [1280, 720], "fps": 30, "frames": frames, "zfight": [{"view": "hero", "px": 900}]}))
+    rep = film.check(tmp_path)
+    assert any("a and b pass through each other" in e for e in rep["errors"])
+    assert any("camera is inside b" in e for e in rep["errors"])
+    assert any("z-fighting" in e for e in rep["errors"])
+
+
 def test_flat_products_get_face_stills():
     """Tablet i2: a slab lying screen-up showed its edges as front and rear, and its back in no still."""
     from rea_hardware import render
@@ -1701,25 +1821,6 @@ def test_video_style_comes_from_the_workspace(tmp_path):
     assert render.video_style(tmp_path) == "line"
 
 
-def test_cinema_explode_plan_follows_assembly_order():
-    """Owner feedback on laptop i12's film: parts fitted into the deck ride with it; one layer per kind of part."""
-    from rea_hardware import render
-
-    steps = [("top_deck", [0, 0, 1]), ("keyboard_module", [0, 0, -1]), ("hinge_left", [0, 0, -1]),
-             ("cm5_module", [0, 0, 1]), ("pcba", [0, 0, 1]), ("pcba:usb_left", [0, 0, 1]),
-             ("battery_cell_1", [0, 0, 1]), ("battery_cell_2", [0, 0, 1]), ("bottom_shell", [0, 0, 1]),
-             ("display_bezel", [0, 0, -1]), ("lid_shell", [0, 0, -1])]
-    kinds = {"pcba": "pcba", "pcba:usb_left": "pcba"}
-    st = SimpleNamespace(actors={p: 1 for p, _ in steps},
-                         parts={p: SimpleNamespace(kind=kinds.get(p, "enclosure")) for p, _ in steps})
-    spec = SimpleNamespace(assembly=[SimpleNamespace(part=p, direction=d) for p, d in steps],
-                           articulations=[SimpleNamespace(parts=["display_bezel", "lid_shell"])])
-    base, lid = render._explode_plan(st, spec)
-    assert base == [["top_deck", "keyboard_module", "hinge_left"], ["cm5_module", "pcba", "pcba:usb_left"],
-                    ["battery_cell_1", "battery_cell_2"], ["bottom_shell"]]
-    assert lid == [["display_bezel"], ["lid_shell"]]
-
-
 _PH_MOD = ('(footprint "lcsc:CONN-SMD_P2.00_S2B-PH-SM4-TB-LF-SN" (layer "F.Cu") {at} (property "Reference" "J_BAT1") '
            '(property "Value" "S2B-PH-SM4-TB") (pad "1" smd rect (at -1 -1.9) (size 1 2) (layers "F.Cu")) '
            '(pad "2" smd rect (at 1 -1.9) (size 1 2) (layers "F.Cu")) (pad "3" smd rect (at 3.35 1.9) (size 1.5 2) '
@@ -1905,22 +2006,6 @@ def test_owner_feedback_is_applied_once(tmp_path, monkeypatch):
     asyncio.run(p._apply_owner_feedback())
     asyncio.run(p._apply_owner_feedback())
     assert calls == [(["electrical", "mechanical", "scope"], True, False, True)]
-
-
-def test_film_cable_waits_for_the_layers_at_both_ends():
-    """Owner: cables go in during reassembly. A battery lead waits for its cell's layer and the board's; a display
-    ribbon also waits for the lid layer it plugs into."""
-    from rea_hardware.render import _cable_layers
-
-    end = lambda p: SimpleNamespace(part=p)  # noqa: E731
-    spec = SimpleNamespace(cables=[
-        SimpleNamespace(id="bat", kind="harness", a=end("battery_cell_1"), b=end("pcba")),
-        SimpleNamespace(id="dsi", kind="ffc", a=end("pcba"), b=end("display_panel")),
-        SimpleNamespace(id="b2b", kind="direct", a=end("pcba"), b=end("cm5_module")),
-    ])
-    base = [["top_deck", "keyboard_module"], ["pcba", "cm5_module"], ["battery_cell_1"], ["bottom_shell"]]
-    lid = [["display_bezel"], ["display_panel"], ["lid_shell"]]
-    assert _cable_layers(spec, base, lid) == {"bat": (1, -1), "dsi": (1, 1)}
 
 
 def test_opensource_scrubs_local_paths_and_writes_reviews(tmp_path):
@@ -2258,25 +2343,6 @@ def test_a_dead_agent_process_is_restarted_and_the_turn_resent(tmp_path, monkeyp
     r = asyncio.run(client.AgentSession.prompt(s, "fix the case"))
     assert r.stop_reason == "end_turn" and starts == [1] and r.session_id == "s2"
     assert "restarted" in sent[-1] and "fix the case" in sent[-1]
-
-
-def test_explode_never_collapses_the_whole_product_into_one_layer():
-    """Retro i7: a rear tray (travel 0, default +Z) that every part drops into along -Z made every part 'ride with'
-    the tray, so the film's exploded stack never opened and the inside still hid the whole product."""
-    from rea_hardware import render
-
-    def plan(steps):
-        spec = SimpleNamespace(articulations=[], assembly=[SimpleNamespace(part=p, direction=d, travel_mm=t)
-                                                          for p, d, t in steps])
-        parts = {p: SimpleNamespace(kind="enclosure") for p, _, _ in steps}
-        return render._explode_plan(SimpleNamespace(parts=parts, actors=parts), spec)[0]
-
-    tray = plan([("rear_shell", [0, 0, 1], 0), ("battery", [0, 0, -1], 20), ("board", [0, 0, -1], 25),
-                 ("front_shell", [0, 0, -1], 30)])
-    assert len(tray) == 4 and tray[0] == ["rear_shell"]
-    deck = plan([("deck", [0, 0, 1], 0), ("keyboard", [0, 0, -1], 10), ("board", [0, 0, 1], 20),
-                 ("bottom", [0, 0, 1], 20)])
-    assert deck[0] == ["deck", "keyboard"] and len(deck) == 3  # a keyboard fitted into the deck still rides with it
 
 
 def test_inside_still_hides_the_side_that_faces_the_camera():

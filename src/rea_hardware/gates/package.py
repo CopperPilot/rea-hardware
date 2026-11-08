@@ -141,3 +141,50 @@ def fidelity_gate(ctx: Context, res: GateResult) -> None:
     res.metrics["requirements_score"] = data.get("requirements_score")
     if score < threshold:
         res.error(f"fidelity score {score} < {threshold}")
+
+
+def _cinema(ctx: Context) -> bool:
+    from ..render import video_style
+
+    return video_style(ctx.workspace) == "cinema"
+
+
+@gate("film.motion", "package", "Build film: no part passes through another, camera outside every part, product "
+                                "in frame and facing the viewer, no z-fighting")
+def film_motion_gate(ctx: Context, res: GateResult) -> None:
+    """Owner review of the published films (8 Nov): retro, tablet and watch exploded their rear shell up through the
+    stack, the desktop lay on its back with its screen to the sky, the tablet's glass striped. Replays the film log
+    against the meshes (film.check)."""
+    from .. import film
+
+    if not _cinema(ctx):
+        raise Skip("not a cinema film")
+    if not (ctx.workspace / film.FILM_LOG).exists():
+        raise Skip("build/rea/film-log.json not written yet (render the film with rea-hw video)")
+    rep = film.check(ctx.workspace)
+    res.metrics.update(rep.get("metrics", {}))
+    for e in rep.get("errors", []):
+        res.error(e, fix="change rea/film.yaml (table_up, facing, explode_out) or the assembly direction; "
+                         "see the film critic's notes in rea/film_review.json")
+    for w in rep.get("warnings", []):
+        res.warn(w)
+
+
+@gate("film.review", "release", "Film critic: a viewer understands the product from the build film")
+def film_review_gate(ctx: Context, res: GateResult) -> None:
+    from .. import film
+
+    if not _cinema(ctx):
+        raise Skip("not a cinema film")
+    p = ctx.workspace / film.FILM_REVIEW
+    if not p.exists():
+        raise Skip("rea/film_review.json not produced yet (film stage)")
+    data = json.loads(p.read_text())
+    findings = data.get("findings", []) or []
+    res.metrics.update(verdict=data.get("verdict"), findings=len(findings), rounds=data.get("round"))
+    for f in findings:
+        msg = f"{f.get('time_s', '?')} s ({f.get('shot', '')}): {f.get('issue', '')}"
+        if f.get("severity") == "P0":
+            res.error(msg, fix=f.get("fix", ""))
+        elif f.get("severity") == "P1":
+            res.warn(msg, fix=f.get("fix", ""))
