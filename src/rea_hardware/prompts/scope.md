@@ -178,6 +178,12 @@ reaches. A laptop or a handheld is ONE product (with
    modules, a CM5) needs an RF-transparent path: no metal all around it (a ceramic/sapphire/plastic back, a
    plastic antenna window or slot). An external-antenna module (`...U`, `...UE`) needs its antenna in the BOM
    (u.FL lead + bought antenna, or a chip antenna). `integration.rf` checks both.
+   A phone (LTE) needs more than one antenna: the LTE main and diversity antennas, Wi-Fi/Bluetooth and GNSS,
+   each a bought flex/FPC antenna (or an LDS/stamped one) on a plastic carrier or window away from the battery,
+   display and metal, fed by a U.FL coax lead or a spring contact. A metal phone body needs plastic antenna
+   bands or a plastic end cap where they sit. Use a smart module (Quectel SC200E-EM: Android, LTE with the Indian
+   bands, Wi-Fi, Bluetooth, GNSS), not a chip-down SoC plus modem; its pinout is a verified part (`rea-hw ref
+   sc200e`). Payments and SMS need a nano-SIM holder, wired to the module's USIM1.
 8a. **Wearables with standard bands**: "fits the same bands" means a bought standard band. Model it from the
    listing's drawing as an enclosure part (`role: strap`, `process: purchased`, the band's name and URL in
    `description`, `in_envelope: false`), with its connector bars, and size the lug channels to those bars. Bands
