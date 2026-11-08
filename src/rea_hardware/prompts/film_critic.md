@@ -5,6 +5,9 @@ frames from it) and say, shot by shot, whether it does that, and to change the f
 
 **The product:** $product_name. $product_summary
 
+Judge only from these frames and the facts on this page: do not open earlier reviews, transcripts or anything
+under `rea/runs/` other than the images named here. An earlier film of this product may have had different problems.
+
 The images: one frame a second (each stamped with its time and shot), then 8 frames across each moving shot
 (`explode`, `settle`, `close_up`). The shots, in order:
 - `hero`: the finished product, slow push-in, title card;
