@@ -161,13 +161,20 @@ def _basis(out: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return u, np.cross(out, u)
 
 
-INSIDE_FRACTION = 0.25  # a layer this far (of the anchor's depth) behind the anchor's middle was fitted from inside
-
-
-def _from_inside(layer: np.ndarray, anchor: np.ndarray, out: np.ndarray) -> bool:
-    """Backing out along ``out`` would carry the layer through the anchor's middle: it went in from inside."""
-    depth = float(np.ptp(anchor @ out))
-    return float((anchor.mean(axis=0) - layer.mean(axis=0)) @ out) > INSIDE_FRACTION * depth
+def _from_inside(layer: np.ndarray, anchor_meshes: list, out: np.ndarray) -> bool:
+    """Backing out along ``out`` would run the layer into a wall of the anchor: it was fitted from inside into the
+    opposite wall (tablet i2's side buttons). A ray from the layer's middle along ``out`` decides; one that leaves
+    through the anchor's open side (desktop i18's rear board, out of the case's open front) is not held (v123: the
+    v121 rule, by position alone, left that board deep in the case behind the display, film critic P1)."""
+    origin = np.asarray(layer, float).mean(axis=0)
+    for m in anchor_meshes:
+        try:
+            locs, _, _ = m.ray.intersects_location([origin], [np.asarray(out, float)])
+        except Exception:  # noqa: BLE001 - no ray engine: treat the way out as open
+            return False
+        if len(locs) and np.any((np.asarray(locs) - origin) @ out > 1e-3):
+            return True
+    return False
 
 
 def plan(spec, parts: dict, table_up, direction: dict | None = None, stem=None) -> Plan:
@@ -230,7 +237,7 @@ def plan(spec, parts: dict, table_up, direction: dict | None = None, stem=None) 
                 pj = layers[j]
                 if pj.group != ly.group:
                     continue
-                if pj.anchor and _from_inside(c, corners[j], ly.out):
+                if pj.anchor and _from_inside(c, [parts[q].mesh for q in pj.pids], ly.out):
                     # fitted from inside the anchor into its wall (tablet i2's side buttons, desktop i18's rear
                     # board): it comes off its hole into the empty case, not out through the far wall
                     need = max(need, 0.5 * gap)

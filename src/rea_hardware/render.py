@@ -1539,7 +1539,11 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
             blo = np.min([m.bounds[0] for _, ms, _ in stages for m, _ in ms], axis=0)
             bhi = np.max([m.bounds[1] for _, ms, _ in stages for m, _ in ms], axis=0)
             bc = (blo + bhi) / 2
-            bd = float(np.linalg.norm(bhi - blo)) / 2 / math.tan(math.radians(lens / 2)) * 0.62
+            b_pts = np.array([[x, y, z] for x in (blo[0], bhi[0]) for y in (blo[1], bhi[1]) for z in (blo[2], bhi[2])])
+            # a light from the camera: the studio lights graze an upright board (desktop i18's rear carrier was
+            # nearly black in v121, film critic P1)
+            head = st.pv.Light(light_type="headlight", intensity=0.35)
+            st.plotter.add_light(head)
             n_parts = sum(int("".join(ch for ch in lbl.split("(")[-1] if ch.isdigit()) or 0) for lbl, _, _ in stages[1:])
             normal = board_normal(world)
             film_.caption = (label[0].upper() + label[1:], f"{n_parts} parts, for JLCPCB assembly")
@@ -1558,9 +1562,12 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
                     for a in al:
                         a.SetVisibility(g == 0 or t >= start)
                         a.SetPosition(*off)
-                eye(bc, bd, b_az - 20 + 40 * _smooth(t), b_el - 8 * _smooth(t))
+                az_, el_ = b_az - 20 + 40 * _smooth(t), b_el - 8 * _smooth(t)
+                c_, d_ = fit(b_pts, az_, el_, 0.98)  # the whole board, filling the frame (v121 cropped it)
+                eye(c_, d_, az_, el_)
             shoot(int(7.0 * fps), populate)
             shoot(int(0.5 * fps), lambda t: setattr(film_, "fade", 1 - t))
+            st.plotter.renderer.RemoveLight(head)
             for al, _ in acts:
                 for a in al:
                     st.plotter.remove_actor(a)
