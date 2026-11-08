@@ -3271,3 +3271,86 @@ with a new animation (CopperPilot/.github#10, merged).
 All five: retro-handheld (i7), smartwatch (i13), desktop-computer-retro (i18) and tablet (i2) published; laptop
 (i12) updated. The scheduled check-in is removed. rpi-ai-cam-lc i1 also passes and waits for the owner's decision on
 publishing.
+
+## v121-v128: the build film is checked frame by frame and watched by a film critic (owner review, 8 Nov)
+
+**Owner review of the published films.**
+- Retro and tablet exploded their bottom plate, battery and board upward, through the top plate and each other.
+- The tablet's glass flickered.
+- The desktop lay with its screen to the sky, and the keyboard and mouse were oriented strangely.
+- The owner asked for an internal check in which an agent watches the film and criticises it.
+
+**Causes (from the code and the published films).**
+- **Explode direction.** The cinema film (v90, made for the laptop) stacked layers along the table normal, ranked by
+  their place in `spec.assembly`: first listed = highest. The laptop lists its top deck first. Retro, tablet and
+  watch list their rear shell first, so it rose through everything. The docstring claimed "every part moves along
+  its own assembly axis"; no test checked it.
+- **Orientation.** The studio's table normal was `spec.view.front`. The laptop's spec happens to set front to its
+  keyboard face. The desktop, keyboard and mouse set `up=[0,0,1], front=[0,-1,0]` as documented, so their faces
+  pointed at the sky.
+- **Flicker.** The tablet's cover glass (see-through), touch sensor and panel all had a face at z = 5.5 mm, and the
+  depth test flipped between them from frame to frame.
+- **Why it regressed.** The step film before v90 moved each part along the insertion path that
+  `integration.assembly` collision-checks. The cinema film replaced that with its own motion, and v99 turned it on
+  for every example, checked only for rendering without error. Nothing looked at the film afterwards: the judge sees
+  stills only.
+
+**Fix (owner decisions: lie flat products face up; no frozen orientation, an agent looks and iterates; critic =
+CopperPilot session on the judge pattern; P0 blocks; dark system segment; tablet design files untouched).**
+- **`film.plan`.** Each part backs out opposite its assembly direction, clearing every earlier part whose footprint
+  it crosses. The motion is linear, so layers clear at both ends never cross. The stack is lifted so nothing sinks
+  below the table.
+  - A part fitted from inside is held near its hole only when a ray along its way out hits the anchor's wall
+    (tablet side buttons). v121 used position alone, which also held desktop i18's rear board deep in the case
+    (critic P1, fixed in v123).
+- **`film.frame`.** A first guess at the rest pose. Slabs and hinged bases lie on a face; everything else stands as
+  it is used. The critic overrides it in `rea/film.yaml` (`table_up`, `facing`, elevations, `explode_scale`,
+  `explode_out`).
+- **`film.check` (gate `film.motion`).** The renderer logs every frame's part offsets and camera
+  (`build/rea/film-log.json`). The check replays the log against the meshes:
+  - collisions (pairs that do not touch when seated);
+  - the camera inside a part's hull;
+  - the product cut off by the frame for more than 0.3 s;
+  - the product's face turned away in the hero and finale shots;
+  - a z-fight probe: 3 views rendered twice, a hair apart. Unstable pixels away from edges: tablet 1612 before,
+    0 after.
+- **Rendering.**
+  - See-through parts and legends get a polygon offset.
+  - SSAO bias goes from 0.4 to 1 mm. Laptop i12's palm rest, 0.1 mm under the keyboard, gave 3759 px in the probe;
+    desktop i18's top 4941.
+  - The probe threshold is 500 px: keycap gaps and a case seam alias to 85 and 270.
+  - The cable beat looks in from the side the product opens to; the parts over the boards fade where they hover.
+    v121 lifted them on, and laptop i12's deck went through its open lid: `film.motion` caught it, fixed in v122.
+  - A part fitted over a held one is held too. Desktop i18's mouse button came back down through its top shell:
+    the critic's P0, fixed in v128.
+  - The board interlude looks along the board's normal, lit from the camera, framed whole.
+- **Film critic stage (gate `film.review`).** Per round, a fresh CopperPilot session watches contact sheets
+  (1 frame/s plus 8 frames per moving shot), writes `rea/film_review.json` and may change `rea/film.yaml`. Then the
+  film is re-rendered, up to 3 rounds. Design causes go to the enclosure session.
+  - The critic read the previous review from disk and repeated it word for word. v125 moved the file into the run
+    folder and it read it there; v126 deletes it; v127 tells it to judge from these frames only.
+- **System segment.** Dark studio, captions, and the camera never inside a module (gate `system.film`). v120
+  framed the power supply from inside the computer.
+- **Export.** `rea-hw film <ws> [--reuse]` re-renders and reviews a finished build. The export gains
+  `reviews/film.md`, scrubs dev-worktree paths (laptop i12's case script carried one) and says how the film is
+  checked.
+
+**Results on v123 renders, fresh critics on v127.** Every film passes `film.motion` with 0 collisions, 0 camera
+inside, 0 s cut off.
+- Retro: critic pass, no findings.
+- Tablet: pass, 1 P2 (cover glass near the frame at the orbit's apex).
+- Watch: pass, 2 P2.
+- Laptop: pass, 1 P2 (trackpad ribbon visible for 0.7 s as the deck comes down).
+- Desktop i18:
+  - The desktop now stands facing you; the critic passed it with 1 P1 (the CM5 hard to see behind the display while
+    its caption shows) and 2 P2.
+  - The keyboard lies flat, keys up: pass, 2 P2.
+  - The mouse on v128: the critic's round 1 found it facing away (palm end to the camera, button and USB-C at the far
+    edge). It set `facing: [0, 1, 0]`, the film was re-rendered, and round 2 passed. This is the loop the owner asked
+    for: the rest pose is not frozen, the agent looks and changes it.
+  - The system segment has the camera outside every module.
+
+**Published (all via PR, merged):**
+- Film updates: CopperPilot/retro-handheld#1, smartwatch#1, tablet#1, laptop#1, desktop-computer-retro#1.
+- Fresh film reviews: retro-handheld#2, smartwatch#2, tablet#2, laptop#2.
+- Tiles: CopperPilot/.github#11.

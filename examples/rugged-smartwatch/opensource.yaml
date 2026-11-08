@@ -17,8 +17,8 @@ landing:
     A rugged 49 mm smartwatch designed end to end by CopperPilot: ESP32-S3, 1.9-inch IPS screen, rotary crown, optical
     heart-rate sensor and magnetic rear charging, on a standard 49 mm sport band.
   sub: KiCad 10 · 1 board · 0 review P0/P1 open · not yet built
-stills: ~/Projects/rea-hardware-media/rugged-smartwatch-i13/stills-v115
-film: ~/Projects/rea-hardware-media/rugged-smartwatch-i13/build-film-cinema-v115.mp4
+stills: ~/Projects/rea-hardware-media/rugged-smartwatch-i13/stills-v123
+film: ~/Projects/rea-hardware-media/rugged-smartwatch-i13/build-film-cinema-v123.mp4
 thumbnail: {start: 0, seconds: 9, width: 480, fps: 12}
 hw_status: not yet built
 hw_status_long: It has not been fabricated, assembled or powered on yet.
