@@ -1,0 +1,8 @@
+name: flip-phone
+description: Android touchscreen flip phone (clamshell, inner 3.8-4 in touch display, full working keypad, LTE + Wi-Fi + Bluetooth on a Quectel SC200E-EM smart module, rear and front cameras, USB-C charging, nano-SIM + microSD).
+# Product photos are third-party images: they are not committed. Put your own photos here, or point
+# images_dir at a local folder.
+images_dir: ~/Projects/rea-hardware-inputs/flip-phone
+brand_denylist: [samsung, galaxy, "galaxy folder", folder2, gsmarena]
+# Build video: the cinema film (dark studio, exploded stack, board interlude, cables, reassembly).
+video_style: cinema

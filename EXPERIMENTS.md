@@ -3354,3 +3354,66 @@ inside, 0 s cut off.
 - Film updates: CopperPilot/retro-handheld#1, smartwatch#1, tablet#1, laptop#1, desktop-computer-retro#1.
 - Fresh film reviews: retro-handheld#2, smartwatch#2, tablet#2, laptop#2.
 - Tiles: CopperPilot/.github#11.
+
+## v129: flip phone; the Quectel SC200E LTE smart module as a verified part; `board.cellular_module` (owner request, 8 Nov)
+
+The owner asked for a new product: an Android touchscreen flip phone that looks and works like the reference
+photos (clamshell, full working keypad, Wi-Fi/Bluetooth, USB-C, a camera, because UPI payments in Google Pay need
+one). Agreed with the owner before building:
+- **LTE + SIM.** UPI apps register by sending an SMS from the phone's own SIM, so the phone needs LTE with Indian
+  bands. It uses a Quectel SC200E-EM smart module (QCM2290, Android 12; LTE-FDD B1/2/3/4/5/7/8/20/28, LTE-TDD
+  B38/40/41; Wi-Fi 5, BT 5.0, GNSS), not a chip-down SoC.
+- **Recorded risk:** Google Pay checks for Google-certified Android, which a one-off device cannot get. The
+  hardware covers what UPI needs; the app's checks are a software/certification task.
+- **Size:** stay within the reference (about 122 x 60.2 x 15.4 mm closed). It may grow only if real parts force
+  it, by at most 15% per axis.
+
+**The module as a verified part.** There is no KiCad or EasyEDA part for the SC200E (LCSC lists it without one).
+Agents guessing module pinouts caused most of the CM5 P0s, so rea builds the part from Quectel's public
+"SC200E Series Hardware Design" v1.0 (FCC exhibit XMR2022SC200ENA):
+- **Pin table:** `rea_hardware.quectel` reads Table 7 from the PDF: 274 pins, 86 GND, 14 RESERVED. It handles
+  three row shapes: names wrapped round their row, pin lists wrapped round the name, and single-space columns.
+- **Checks against the PDF:**
+  - 61 rows in the per-interface tables agree, with no disagreements;
+  - Figure 2's LGA pads sit in the exact 12 x 12 spiral of the footprint drawing (124 pads, centre 4 x 4 left
+    for the four 4.5 mm ground pads);
+  - the LCC numbering runs counter-clockwise from pin 1 on all four sides;
+  - the names on Figure 2's bottom row match Table 7.
+- **What is committed:** the pin table, as data (`data/quectel_sc200e.json`, interface facts only).
+- **What is generated from it:**
+  - the symbol: power/USB/SIM/SD/UART/audio on the left, RF/display/touch/cameras/GPIO on the right, 86 GND pins
+    stacked, RESERVED marked no-connect;
+  - the footprint, from Figures 41-42 (146 LCC pads at 1.0 mm pitch, 0.65 x 2.25 mm, 1.0 mm past the body;
+    124 LGA pads 1.5 mm on a 3.0 mm grid; four 4.5 mm ground pads with windowed paste);
+  - a STEP model (1.2 mm module board plus the shield can, 2.85 mm overall);
+  - `pinout-sc200e.md`, with the maker's wiring rules.
+- **How to use it:**
+  - `rea-hw ref sc200e <dir>` installs it; the pipeline auto-installs it when the spec names the SC200E;
+  - `rea-hw ref sc200e --verify [PDF]` re-checks it;
+  - `kicad.refs` rejects a hand-drawn SC200E symbol.
+
+**`board.cellular_module`** (new gate) checks the board as wired. ERC sees none of this:
+- every GND pad is on ground and RESERVED pads are left open;
+- all four VBAT pads share one supply;
+- ANT_MAIN and ANT_WIFI/BT each reach an antenna or U.FL connector through at most three series parts of a
+  matching network, never across ground; ANT_DRX gets a warning, ANT_GNSS a note;
+- one (U)SIM interface reaches a SIM holder on CLK/DATA/RST/VDD;
+- USB_DP/DM, USB_VBUS and PWRKEY are connected.
+
+**Tests:** 43 new (`tests/test_flip_phone.py`):
+- the pin table and spot pins;
+- the parser on synthetic rows (including the wrap cases that broke the first version);
+- a full re-read of the PDF when it is present;
+- footprint geometry and pad spacing (at least 0.3 mm apart);
+- the symbol's pins and stacking;
+- KiCad reading both;
+- installation and its idempotence;
+- part detection;
+- the gate on a correct board and on eight separate wiring faults.
+
+The scope and electrical prompts now cover phones:
+- several bought FPC antennas on plastic windows;
+- the smart module instead of a SoC;
+- the SIM on USIM1.
+
+`examples/flip-phone` is the new product.
