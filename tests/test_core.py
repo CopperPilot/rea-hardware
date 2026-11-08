@@ -756,6 +756,18 @@ def test_film_explode_backs_each_part_out_along_its_own_direction():
     assert [P.layers[i].pids[0] for i in P.covers] == ["deck", "kb"]  # lifted away for the cable beat
 
 
+def test_film_cable_beat_holds_whatever_is_fitted_over_a_held_part():
+    """Desktop i18's mouse: the button (held for the cable beat) is captured under the top shell, fitted after it;
+    the shell settled and the button came back down through it."""
+    from rea_hardware import film
+
+    parts = {"bottom": _box([0, 0, 0], [60, 100, 3]), "pcba": _box([5, 5, 4], [55, 95, 5.5], "pcba"),
+             "button": _box([10, 10, 20], [50, 40, 24]), "top": _box([0, 0, 6], [60, 100, 30])}
+    spec = _film_spec([("bottom", [0, 0, 1]), ("pcba", [0, 0, -1]), ("button", [0, 0, -1]), ("top", [0, 0, -1])])
+    P = film.plan(spec, parts, [0, 0, 1])
+    assert sorted(P.layers[i].pids[0] for i in P.covers) == ["button", "top"]
+
+
 def test_film_part_fitted_from_inside_comes_off_its_hole():
     """Tablet i2's side buttons and desktop i18's rear board are fitted from inside into the wall: backing out they
     must not cross the whole case."""

@@ -310,7 +310,23 @@ def _covers(p: Plan, parts: dict, corners: list[np.ndarray]) -> list[int]:
         # watch i13's battery backs out downward: held out while the board settled, they passed through each other
         if float(np.min(corners[i] @ side)) > level - 1e-6 and (ly.anchor or float(ly.out @ side) > 0.5):
             out.append(i)
-    return out
+    # A part fitted later over a held one, the same way, is held too: desktop i18's mouse button (its flange caught
+    # under the top shell) was held while the shell settled, then came back down through it (film critic P0, v128).
+    for i in sorted(out, key=lambda k: p.layers[k].order):
+        ci = corners[i]
+        for j, ly in enumerate(p.layers):
+            if j in out or j in boards or ly.group != "base" or ly.order < p.layers[i].order:
+                continue
+            if float(ly.out @ side) <= 0.5:
+                continue
+            u, v = _basis(side)
+            cj = corners[j]
+            if (min(float(np.max(ci @ u)), float(np.max(cj @ u)))
+                    - max(float(np.min(ci @ u)), float(np.min(cj @ u))) > 0.5
+                    and min(float(np.max(ci @ v)), float(np.max(cj @ v)))
+                    - max(float(np.min(ci @ v)), float(np.min(cj @ v))) > 0.5):
+                out.append(j)
+    return sorted(set(out))
 
 
 def offsets(p: Plan, e, lift_e: float | None = None) -> dict[str, np.ndarray]:
