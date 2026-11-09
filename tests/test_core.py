@@ -2417,3 +2417,21 @@ def test_system_export_drops_the_brand_list_from_system_yaml():
 
     text = "fidelity:\n  brand_marks_excluded:\n    - acme\n    - acme plus\n  must_match: []\n"
     assert drop_brand_list(text) == "fidelity:\n  must_match: []\n"
+
+
+def test_unpromoted_staging_names_staged_work_newer_than_hardware(tmp_path):
+    """A staged schematic with symbols, newer than the empty one in hardware/, is named in the fix prompt."""
+    import os
+    from rea_hardware.pipeline import _unpromoted_staging
+    live = tmp_path / "hardware" / "x.kicad_sch"
+    live.parent.mkdir(parents=True)
+    live.write_text("(kicad_sch)")
+    os.utime(live, (1000, 1000))
+    staged = tmp_path / ".copperpilot" / "tmp" / "staging" / "s1" / "candidate" / "hardware" / "x.kicad_sch"
+    staged.parent.mkdir(parents=True)
+    staged.write_text("(kicad_sch (symbol (lib_id \"a:b\")) (symbol (lib_id \"a:c\")))")
+    out = _unpromoted_staging(tmp_path)
+    assert len(out) == 1 and "(2 symbols)" in out[0] and "hardware/x.kicad_sch (0 symbols)" in out[0]
+    os.utime(live, None)  # hardware/ caught up: nothing to report
+    os.utime(staged, (2000, 2000))
+    assert _unpromoted_staging(tmp_path) == []

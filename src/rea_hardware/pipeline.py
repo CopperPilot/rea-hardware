@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v132"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v133"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -215,6 +215,36 @@ def _work_digest(ws: Path) -> str:
     return h.hexdigest()
 
 
+
+def _unpromoted_staging(ws: Path) -> list[str]:
+    """Staged KiCad files newer than their hardware/ counterpart (or with no counterpart), with how much they hold.
+
+    Flip phone, VR puck and RK3588 (10 Nov): agents built schematics in .copperpilot/tmp/**/candidate/hardware/
+    for several 45-minute turns and never copied them back. The puck's 29-symbol schematic passed ERC while
+    hardware/ held an empty sheet, and every gate kept reporting "missing from PCB". The fix prompt names them."""
+    import re
+
+    out = []
+    tmp = ws / ".copperpilot" / "tmp"
+    if not tmp.exists():
+        return out
+    for f in sorted(tmp.rglob("candidate/hardware/**/*.kicad_*")):
+        if f.suffix not in (".kicad_sch", ".kicad_pcb"):
+            continue
+        rel = Path(*f.parts[f.parts.index("candidate") + 1:])
+        live = ws / rel
+        if live.exists() and live.stat().st_mtime >= f.stat().st_mtime:
+            continue
+        text = f.read_text(errors="ignore")
+        n = len(re.findall(r"\(lib_id ", text)) if f.suffix == ".kicad_sch" else len(re.findall(r"\n\s*\(footprint ", text))
+        n_live = 0
+        if live.exists():
+            lt = live.read_text(errors="ignore")
+            n_live = len(re.findall(r"\(lib_id ", lt)) if f.suffix == ".kicad_sch" else len(re.findall(r"\n\s*\(footprint ", lt))
+        what = "symbols" if f.suffix == ".kicad_sch" else "footprints"
+        out.append(f"{f.relative_to(ws)} ({n} {what}) is newer than {rel} ({n_live} {what})")
+    return out
+
 def _render(name: str, **kw) -> str:
     common = Template((PROMPTS / "common.md").read_text()).safe_substitute(**kw)
     body = Template((PROMPTS / f"{name}.md").read_text()).safe_substitute(**kw)
@@ -382,6 +412,10 @@ class Pipeline:
             if unchanged:
                 fix = ("Your last turn changed nothing under hardware/, case/ or rea/, so the failures below still "
                        "stand. Edits in a staging copy do not count: copy the result back now.\n\n" + fix)
+            staged = _unpromoted_staging(self.ws)
+            if staged:
+                fix = ("Work that is not in hardware/ yet (the gates only see hardware/): " + "; ".join(staged[:6])
+                       + ". If it checks out, copy it into hardware/ first, then continue there.\n\n" + fix)
             before = _work_digest(self.ws)
             r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)

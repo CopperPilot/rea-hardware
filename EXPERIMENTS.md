@@ -3487,3 +3487,16 @@ layout yet. Before launching it:
   - Coverage: every DDR net must be in a group, and byte lanes stay together.
   - Package pin delays are not in the board file; the gate reports them as info.
 - Tests: `tests/test_rk3588.py` and `tests/test_ddr.py` (251 pass).
+
+## v133: unsaved staging work named; cable pin count; fab-house captions (10 Nov)
+
+- **Staged work named in fix prompts.** Flip phone, the VR puck and the RK3588 all built work in
+  `.copperpilot/tmp/**/candidate/hardware/` for several turns and never copied it back. The puck had a 29-symbol
+  schematic passing ERC while `hardware/` held an empty sheet, and every gate kept saying "missing from PCB".
+  Each fix prompt now lists staged KiCad files newer than their `hardware/` copy, with symbol and footprint counts.
+  (Owner workaround the same night: the puck's staged schematic was copied in by hand, and it grew to 86 symbols
+  the next turn.)
+- **`board.cable_pinout` counts conductors from `cables[].pins`.** FPC sockets number their solder tabs past the
+  last contact (AFC01-S45: tabs 46 and 47). With a grounded tab, the 45-way hinge flex compared pin 1 with pin 47.
+- **Film captions name the board's fab house from its profile.** The Lion Circuits camera said "Made for JLCPCB".
+- Tests: 254 pass.
