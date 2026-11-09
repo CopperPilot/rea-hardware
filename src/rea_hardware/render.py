@@ -22,6 +22,17 @@ W, H = 1280, 720
 BG = "#f4f1ea"
 
 
+
+def fab_house(spec) -> str:
+    """The fab house's short name for captions ("JLCPCB", "Lion Circuits"), from the board's fab profile. The film
+    said "Made for JLCPCB" on the camera built for Lion Circuits (camera i1, 10 Nov)."""
+    from .gates import load_fab_profile
+    try:
+        prof = load_fab_profile(spec.fab.profile) or {}
+    except Exception:  # noqa: BLE001 - a caption must not stop the film
+        prof = {}
+    return str(prof.get("name") or spec.fab.profile or "the fab").split(" (")[0]
+
 def _pv():
     import pyvista as pv
 
@@ -1546,7 +1557,7 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
             st.plotter.add_light(head)
             n_parts = sum(int("".join(ch for ch in lbl.split("(")[-1] if ch.isdigit()) or 0) for lbl, _, _ in stages[1:])
             normal = board_normal(world)
-            film_.caption = (label[0].upper() + label[1:], f"{n_parts} parts, for JLCPCB assembly")
+            film_.caption = (label[0].upper() + label[1:], f"{n_parts} parts, for {fab_house(spec)} assembly")
             n_groups = len(acts)
             # look at the face being populated (desktop i18's main board stands upright at the back: v120 filmed it
             # edge-on from above)
@@ -1660,7 +1671,7 @@ def _cinema_video(st, spec, workspace: Path, build: Path, writer, fps: int, size
 
     # 6. a slow orbit to the end card
     phase = "finale"
-    film_.caption = (spec.product.name, "Designed by CopperPilot. Made for JLCPCB.")
+    film_.caption = (spec.product.name, f"Designed by CopperPilot. Made for {fab_house(spec)}.")
 
     def finale(t):
         e = _smooth(t)
