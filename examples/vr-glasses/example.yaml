@@ -1,0 +1,8 @@
+name: vr-glasses
+description: Tethered VR glasses (slim wrap-around visor with two 1.03 in 2560x2560 micro-OLED + pancake eyepieces, manual per-eye IPD, outward/downward/eye-tracking cameras, IMU, mics, open-ear speakers) and a clip-on compute puck (Particle Tachyon, 35 Wh battery, fan), joined by a detachable micro-coax tether.
+# Product photos are third-party images: they are not committed. Put your own photos here, or point
+# images_dir at a local folder.
+images_dir: ~/Projects/rea-hardware-inputs/vr-glasses
+brand_denylist: [meta, oculus, quest, "horizon os", "reality labs", mkbhd, zenni]
+# Build video: the cinema film (dark studio, exploded stack, board interlude, cables, reassembly).
+video_style: cinema
