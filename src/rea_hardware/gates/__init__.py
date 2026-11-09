@@ -138,15 +138,26 @@ class Context:
         return self.cache.get("boards", ([], []))[1]
 
 
+def _merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
 def load_fab_profile(name: str, workspace: Path | None = None) -> dict:
+    """The packaged profile, with the workspace's copy (fab/<name>.yaml, written at init and possibly edited for
+    this design) laid over it: keys the package gained later (camera i1: Lion's BOM format) still apply."""
+    path = Path(__file__).resolve().parent.parent / "fab_profiles" / f"{name}.yaml"
+    base = yaml.safe_load(path.read_text()) if path.exists() else None
     if workspace is not None:
         local = workspace / "fab" / f"{name}.yaml"
         if local.exists():
-            return yaml.safe_load(local.read_text())
-    path = Path(__file__).resolve().parent.parent / "fab_profiles" / f"{name}.yaml"
-    if not path.exists():
+            over = yaml.safe_load(local.read_text()) or {}
+            return _merge(base, over) if base else over
+    if base is None:
         raise FileNotFoundError(f"unknown fab profile '{name}'")
-    return yaml.safe_load(path.read_text())
+    return base
 
 
 GateFn = Callable[[Context, GateResult], None]

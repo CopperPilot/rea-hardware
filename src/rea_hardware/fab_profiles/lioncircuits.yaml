@@ -43,6 +43,10 @@ assembly:
   bom_columns: ["Designator", "Quantity", "Value", "Footprint", "MPN", "Manufacturer", "Description"]
   cpl_columns: ["Designator", "Mid X", "Mid Y", "Layer", "Rotation"]
   part_library: [stock, consigned]
+  # Lion's own BOM columns (their sample BOM) and KiCad position files, one per side (their KiCad FAQ); the
+  # generic BOM/CPL above are written too.
+  bom_format: lioncircuits
+  pos_per_side: true
 recommended:
   track_mm: 0.20
   clearance_mm: 0.20

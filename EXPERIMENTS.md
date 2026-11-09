@@ -3417,3 +3417,36 @@ The scope and electrical prompts now cover phones:
 - the SIM on USIM1.
 
 `examples/flip-phone` is the new product.
+
+## v130: Lion Circuits order files, from a real upload (9 Nov)
+
+The owner asked for the camera (rpi-ai-cam-lc i1) to be ready to order at Lion Circuits. Re-checking it live:
+- **Stock had moved.** Three BOM lines are out of stock at Lion: two MLCCs on 8 placements and the 10k pull-up. So
+  is the CM5104016; the owner accepts any eMMC CM5, bought outside Lion, since it is press-fit after assembly.
+- **The Nov 5 review is stale under v117.**
+- **The run predates the film checks.**
+
+**Discovery upload.** The CopperPilot agent (test.copperpilot.ai, LionCircuits skill, Chrome) took the unchanged
+6-layer design through Lion's portal to the cart (project 254370). It did not order.
+- **Layers:** 6 layers are orderable online (Custom or Rush tier), with impedance control and ENIG. The owner's
+  fallback (drop HDMI, go to 4 layers) only applied if Lion refused 6, so it is not needed.
+- **PCB quantity:** multiples of 5.
+- **Inner copper:** 0.5 oz by default; the design assumes 1 oz.
+- **Panelising:** "Panel by LC" panelises the single board and costs less than our own panel.
+- **Out-of-stock lines:** the portal found no alternates, even for MPNs the public search endpoint (`rea-hw
+  lion-parts`) reports as in stock. **The portal, not the search API, is the truth for stock.**
+- **Placement viewer:** it shows no pin-1 or polarity marks.
+- **Our files:**
+  - KiCad's drill maps in the Gerber zip read as a second outline and drill layer;
+  - the 2-up panel CPL repeated designators.
+
+Fixed in the pipeline:
+- the Gerber zip leaves out `*-drl_map.*`;
+- the panel CPL names each instance (`C1_1`, `C1_2`);
+- `fab/<board>-bom-lioncircuits.csv` uses Lion's own sample-BOM columns (S.No, Manufacturing Part No, Designator,
+  Quantity, Description (VALUE), Package (Case), Top/Bottom, Points (No. of Pins), Comments);
+- the pick-and-place also comes as KiCad position files, one per side and zipped, as Lion's KiCad FAQ asks;
+- `fab/ASSEMBLY.md` is generated from the spec's assembly steps, bought parts and enclosure parts;
+- a workspace's frozen copy of the fab profile now overlays the packaged one, so old workspaces get new keys.
+
+Tests: 5 new (`tests/test_lion_order.py`).

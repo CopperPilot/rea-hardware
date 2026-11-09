@@ -90,10 +90,14 @@ def _panel(proj: kicad.Project, fab: dict, board: kicad.Board, out: Path) -> dic
     wr = csv.writer(buf)
     wr.writerow(cols_)
     n = 0
+    seen: dict[str, int] = {}
     for f in sorted(pb.footprints, key=lambda f: (f.ref, f.x, f.y)):
         if f.ref not in keep or f.dnp:
             continue
-        row = {"Designator": f.ref, "Mid X": f"{f.x - x0:.4f}mm", "Mid Y": f"{-(f.y - y1):.4f}mm",
+        # one row per board instance, each with its own designator (C1_1, C1_2): Lion's uploader keys rows by
+        # designator, and a repeated C1 reads as one part placed twice (camera i1 discovery, 9 Nov)
+        seen[f.ref] = seen.get(f.ref, 0) + 1
+        row = {"Designator": f"{f.ref}_{seen[f.ref]}", "Mid X": f"{f.x - x0:.4f}mm", "Mid Y": f"{-(f.y - y1):.4f}mm",
                "Layer": "Top" if f.side == "top" else "Bottom", "Rotation": f"{f.rot % 360:.1f}"}
         wr.writerow([row.get(c, "") for c in cols_])
         n += 1
@@ -102,6 +106,12 @@ def _panel(proj: kicad.Project, fab: dict, board: kicad.Board, out: Path) -> dic
     return {"panel": {"grid": f"{rows}x{cols}", "size_mm": [pw, ph], "boards": rows * cols, "placements": n,
                       "files": [zpath.name, cpl.name], "reason": f"board {w:.1f} x {h:.1f} mm is below the "
                       f"{min_wh[0]} x {min_wh[1]} mm machine-assembly minimum"}}
+
+
+def _drill_map(f: Path) -> bool:
+    """KiCad's drill maps (*-drl_map.gbr) are drawings for people, not fab data. Lion Circuits' uploader read them as
+    a second board outline and a second drill layer (camera i1, 9 Nov), so they stay in gerbers/ but out of the zip."""
+    return "-drl_map." in f.name
 
 
 def _rows_for_bom(board: kicad.Board) -> list[kicad.Footprint]:
@@ -130,6 +140,12 @@ def build_package(workspace: Path, profile: str = "jlcpcb") -> dict:
         main["mech"] = build_mech_package(workspace, spec)
     except Exception as exc:  # noqa: BLE001 - the PCB package is still valid without it
         main["mech_error"] = f"{type(exc).__name__}: {exc}"[:300]
+    try:
+        from . import assembly_guide
+
+        main["assembly_guide"] = assembly_guide.write(workspace, spec, logs.get("main", {})).name
+    except Exception as exc:  # noqa: BLE001 - the fab files are still valid without it
+        main["assembly_guide_error"] = f"{type(exc).__name__}: {exc}"[:300]
     return main
 
 
@@ -153,7 +169,8 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
     zpath = out / f"{proj.name}-gerbers.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(gerb.iterdir()):
-            z.write(f, f.name)
+            if not _drill_map(f):
+                z.write(f, f.name)
     log["files"].append(zpath.name)
 
     x0, y0 = (board.outline_bbox or (0, 0, 0, 0))[:2]
@@ -194,6 +211,11 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
     bom.write_text(buf.getvalue())
     log["files"].append(bom.name)
 
+    if fab["assembly"].get("bom_format") == "lioncircuits":
+        log["files"] += lion_bom(parts, out / f"{proj.name}-bom-lioncircuits.csv")
+    if fab["assembly"].get("pos_per_side"):
+        log["files"] += pos_per_side(proj, out)
+
     step = out / f"{proj.name}.step"
     try:
         kicad.export_3d(proj, step, "step")
@@ -207,3 +229,56 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
     log["gerber_files"] = sorted(f.name for f in gerb.iterdir())
     log.update(_panel(proj, fab, board, out))
     return log
+
+
+# Lion Circuits' sample BOM (https://order-lioncircuits.s3-us-west-1.amazonaws.com/resources/public/BOM/sample_bom.xlsx,
+# linked from their "standardized format" FAQ), row 2 of the sheet.
+LION_BOM_COLUMNS = ["S.No", "Manufacturing Part No", "Designator", "Quantity", "Description (VALUE)", "Package (Case)",
+                    "Top/Bottom", "Points (No. of Pins)", "Comments"]
+
+
+def _ref_key(r: str) -> tuple:
+    return (r.rstrip("0123456789"), int("0" + "".join(c for c in r if c.isdigit())))
+
+
+def lion_bom(parts: list[kicad.Footprint], path: Path) -> list[str]:
+    """The BOM in Lion's own columns, one line per manufacturer part number (their BOM upload matches by MPN):
+    the side each line sits on and its pin count, which their sample asks for and the generic BOM lacks."""
+    groups: dict[str, list[kicad.Footprint]] = defaultdict(list)
+    for f in parts:
+        mpn = f.field_ci("MPN", "Manufacturer_Part_Number", "MFR") or ""
+        groups[mpn or f"(no MPN) {f.value} {f.lib_id.split(':')[-1]}"].append(f)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(LION_BOM_COLUMNS)
+    rows = sorted(groups.items(), key=lambda kv: min(_ref_key(f.ref) for f in kv[1]))
+    for i, (mpn, fps) in enumerate(rows, 1):
+        refs = ", ".join(sorted((f.ref for f in fps), key=_ref_key))
+        sides = sorted({"Top" if f.side == "top" else "Bottom" for f in fps}, reverse=True)
+        f0 = fps[0]
+        desc = f0.field_ci("Description", "Desc") or ""
+        value = f"{f0.value} - {desc}" if desc and f0.value and f0.value not in desc else (desc or f0.value)
+        maker = f0.field_ci("Manufacturer", "MFR Name") or ""
+        w.writerow([i, "" if mpn.startswith("(no MPN)") else mpn, refs, len(fps), value,
+                    f0.lib_id.split(":")[-1], ", ".join(sides), f0.pads, f"Manufacturer: {maker}" if maker else ""])
+    path.write_text(buf.getvalue())
+    return [path.name]
+
+
+def pos_per_side(proj: kicad.Project, out: Path) -> list[str]:
+    """Pick-and-place as Lion's KiCad FAQ asks: KiCad's own position file, CSV, mm, one file per side, only
+    footprints with the SMD (insert) attribute, zipped together."""
+    files = []
+    for side, tag in (("front", "top"), ("back", "bottom")):
+        dst = out / f"{proj.name}-pos-{tag}.csv"
+        p = kicad.run_cli("pcb", "export", "pos", "--format", "csv", "--units", "mm", "--side", side,
+                          "--smd-only", "--exclude-dnp", "-o", str(dst), str(proj.pcb))
+        if p.returncode == 0 and dst.exists():
+            files.append(dst)
+    if not files:
+        return []
+    zpath = out / f"{proj.name}-pos.zip"
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in files:
+            z.write(f, f.name)
+    return [f.name for f in files] + [zpath.name]
