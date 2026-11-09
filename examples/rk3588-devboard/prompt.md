@@ -82,3 +82,7 @@ Record these as bring-up risks in `decisions`:
   rail map.
 - **Documents:** Rockchip's full design guide and layout rules come from unofficial mirrors.
 - **Bring-up order:** power, UART, DRAM, boot, then HDMI, Ethernet and USB.
+
+**The input image** is an indicative top-view layout sketch drawn for this brief, not a photo. Use it for which
+edge each connector goes on and the rough positions of the SoC, DRAM, PMIC and storage. Exact positions, and the
+mounting-hole clearances around the connectors, are the layout's to decide.
