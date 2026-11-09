@@ -1,0 +1,1346 @@
+"""The build pipeline: photos + prompt -> gated design repo + build video, with per-stage metrics.
+
+    scope (1 agent) -> [electrical || mechanical] (2 agents, contract = rea/spec.yaml)
+      -> integration (real KiCad PCBA vs enclosure) -> package (deterministic: fab, renders, video)
+      -> judge (independent agent vs the input photos) -> final gates + pytest + commit
+
+Every agent phase ends only when its deterministic gates pass (or its fix budget runs out).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from importlib import resources
+from pathlib import Path
+from string import Template
+
+import yaml
+
+from . import gates as G
+from .acp import AgentSession, TaskResult
+from .scaffold import create_kicad_project, init_workspace
+from .spec import load_spec, validate_file
+
+PROMPTS = resources.files("rea_hardware") / "prompts"
+REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and continued fresh
+SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
+FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
+DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
+PIPELINE_VERSION = "v128"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+
+
+def _gates_child(ws: Path, stages, only, board) -> dict:
+    return G.run_gates(ws, stages, only, False, True, board)
+
+
+def run_gates_isolated(ws: Path, stages=None, only=None, board=None) -> dict:
+    """Run gates in a fresh spawned process and return its report. Until v103 the orchestrator ran them in its own
+    process: meshes, OCP shapes and caches were never handed back, and after 8 h the laptop's orchestrator held 7 GB,
+    sat at 95 % memory pressure under its 6 GB MemoryHigh, and pushed the user session past systemd-oomd's limit,
+    which killed the camera build (2-3 Nov). A spawned child gives all of it back when it exits."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    with ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
+        return pool.submit(_gates_child, Path(ws), stages, only, board).result()
+def _system_film(ws: Path, films: list[str]) -> None:
+    from . import render
+    from . import system as S
+
+    seg = render.system_render(Path(ws), S.load_system(Path(ws)))
+    S.concat_videos([Path(f) for f in films] + [Path(seg["segment"])], Path(ws) / "docs" / "build-video.mp4")
+
+
+FILM_ROUNDS = 3  # film critic rounds: look, change rea/film.yaml, re-render
+
+
+def _render_film(ws: Path) -> None:
+    from . import render
+
+    render.stills(Path(ws))
+    render.build_video(Path(ws))
+
+
+def _film_material(ws: Path, out_dir: Path) -> tuple[dict, list[str]]:
+    from . import film
+
+    rep = film.check(Path(ws))
+    return rep, [str(p) for p in film.critic_sheets(Path(ws), Path(out_dir))]
+
+
+def run_isolated(fn, *args):
+    """``fn(*args)`` in a fresh spawned process. Desktop i18 (3 Nov, 21:33): the system render ran inside an
+    orchestrator that had already built three modules in-process (4 GB of its 6 GB MemoryHigh); the render pushed
+    the user slice's memory pressure past systemd-oomd's 50 % and the build was killed. A child gives it all back."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    with ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
+        return pool.submit(fn, *args).result()
+
+
+# integration.assembly since v118: laptop i12's judge revision put a part 0.39 mm into the CM5 module, the board agent
+# was never held to the assembly, and the build ended FAIL on it.
+BOARD_FIT_GATES = ["integration.ports", "integration.mating", "integration.actuators", "integration.band",
+                   "integration.assembly"]
+BLOCKER_ROUNDS = 2  # PCB-side integration hand-offs (each: board fix, then one case pass)
+
+
+@dataclass
+class BuildConfig:
+    workspace: Path
+    images: list[Path] = field(default_factory=list)
+    prompt: str = ""
+    agent: str = "copper-pilot"
+    mech_agent: str | None = None
+    judge_agent: str | None = None
+    fab: str = "jlcpcb"
+    effort: str = "auto"
+    parallel: bool = True
+    scope_rounds: int = 3
+    fix_rounds: int = 5
+    integrate_rounds: int = 3
+    judge: bool = True
+    fidelity_rounds: int = 2
+    video: bool = True
+    echo: bool = False
+    stop_after: str | None = None  # scope | parallel | integration | package
+    label: str = ""
+    brand_denylist: list[str] = field(default_factory=list)
+    video_style: str = "classic"  # classic | line (examples/<name>/example.yaml: video_style)
+    resume: bool = False
+    review: bool = True  # CopperPilot validate design review per board after its gates pass
+    review_rounds: int = 3  # P1s are fixed too (owner, 2 Nov): one more round than the P0-only loop had
+    owner_feedback: str = ""  # resumed build: owner changes routed like judge items (scope, then boards + enclosure)
+
+
+class Recorder:
+    def __init__(self, run_dir: Path, cfg: BuildConfig):
+        self.run_dir = run_dir
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self.t0 = time.time()
+        self.metrics: dict = {
+            "pipeline": PIPELINE_VERSION, "label": cfg.label, "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "config": {k: (str(v) if isinstance(v, Path) else v) for k, v in asdict(cfg).items() if k not in ("images",)},
+            "stages": {}, "status": "running",
+        }
+        self.metrics["config"]["images"] = [str(p) for p in cfg.images]
+        self.flush()
+
+    def event(self, stage: str, kind: str, **data) -> None:
+        rec = {"t": round(time.time() - self.t0, 1), "stage": stage, "kind": kind, **data}
+        with open(self.run_dir / "events.jsonl", "a") as f:
+            f.write(json.dumps(rec, default=str) + "\n")
+        print(f"[{rec['t']:>7.1f}s] {stage:12} {kind} {json.dumps(data, default=str)[:300]}", flush=True)
+
+    def stage(self, name: str) -> dict:
+        return self.metrics["stages"].setdefault(name, {"rounds": [], "agent_turns": 0, "tool_calls": 0, "tokens": 0})
+
+    def agent_result(self, stage: str, r: TaskResult) -> None:
+        s = self.stage(stage)
+        s["agent_turns"] += 1
+        s["tool_calls"] += r.tool_calls
+        s["tokens"] += r.tokens
+        s.setdefault("agent_seconds", 0.0)
+        s["agent_seconds"] = round(s["agent_seconds"] + r.seconds, 1)
+        s["effort"] = r.effort
+        if r.error:
+            s.setdefault("errors", []).append(r.error[:300])
+        self.event(stage, "agent_done", seconds=r.seconds, tools=r.tool_calls, stop=r.stop_reason, error=r.error)
+        self.flush()
+
+    def gate_round(self, stage: str, report: dict) -> None:
+        fails = [r["id"] for r in report["results"] if r["status"] in ("FAIL", "ERROR")]
+        n_err = sum(sum(1 for f in r["findings"] if f["severity"] == "error") for r in report["results"])
+        self.stage(stage)["rounds"].append({"t": round(time.time() - self.t0, 1), "verdict": report["verdict"],
+                                            "failing": fails, "errors": n_err})
+        self.event(stage, "gates", verdict=report["verdict"], failing=fails, errors=n_err)
+        self.flush()
+
+    def timed(self, stage: str):
+        rec = self
+
+        class _T:
+            def __enter__(self):
+                self.t = time.time()
+                rec.event(stage, "start")
+                rec.stage(stage)["start_s"] = round(self.t - rec.t0, 1)
+
+            def __exit__(self, *exc):
+                s = rec.stage(stage)
+                s["seconds"] = round(time.time() - self.t, 1)
+                rec.event(stage, "end", seconds=s["seconds"])
+                rec.flush()
+
+        return _T()
+
+    def flush(self, **extra) -> None:
+        self.metrics.update(extra)
+        self.metrics["elapsed_s"] = round(time.time() - self.t0, 1)
+        (self.run_dir / "metrics.json").write_text(json.dumps(self.metrics, indent=2, default=str))
+
+
+def _design_digest(project) -> str:
+    from .review import design_digest
+
+    return design_digest(project)
+
+
+def missing_runtime(video: bool = True) -> list[str]:
+    """Modules a build needs before it starts: OCP for STEP alignment and CAD export, pyvista/imageio for renders."""
+    import importlib.util
+
+    need = ["OCP"] + (["pyvista", "imageio", "imageio_ffmpeg"] if video else [])
+    return [m for m in need if importlib.util.find_spec(m) is None]
+
+
+def _work_digest(ws: Path) -> str:
+    """What a fix turn can change: hardware/, case/ and rea/ (sizes and mtimes; build output is not work)."""
+    import hashlib
+
+    h = hashlib.sha256()
+    for top in ("hardware", "case", "rea"):
+        for f in sorted((ws / top).rglob("*")) if (ws / top).exists() else []:
+            if f.is_file():
+                st = f.stat()
+                h.update(f"{f.relative_to(ws)}:{st.st_size}:{st.st_mtime_ns}".encode())
+    return h.hexdigest()
+
+
+def _render(name: str, **kw) -> str:
+    common = Template((PROMPTS / "common.md").read_text()).safe_substitute(**kw)
+    body = Template((PROMPTS / f"{name}.md").read_text()).safe_substitute(**kw)
+    return body + "\n\n" + common
+
+
+def _install_refs(rec, ws: Path) -> list[dict]:
+    """Install the verified reference parts the locked spec needs (refs.auto_install) and log each one."""
+    from .refs import auto_install
+
+    out = auto_install(ws)
+    for r in out:
+        rec.event("scope", "reference_part", **r)
+    return out
+
+
+def _git_commit(ws: Path, msg: str) -> None:
+    """Commit the workspace; a failure is printed to the run log (laptop i7 had no commits at all for a day)."""
+    for attempt in range(2):
+        add = subprocess.run(["git", "add", "-A"], cwd=ws, capture_output=True, text=True)
+        com = subprocess.run(["git", "-c", "user.name=rea-hardware", "-c",
+                              "user.email=rea-hardware@users.noreply.github.com", "commit", "-q", "-m", msg],
+                             cwd=ws, capture_output=True, text=True)
+        out = (add.stderr + com.stdout + com.stderr).strip()
+        if com.returncode == 0 or "nothing to commit" in out:
+            return
+        if attempt == 0 and "index.lock" in out:
+            time.sleep(5)  # an agent's git command was mid-flight
+            continue
+        print(f"[git] commit failed in {ws}: {out[-400:]}", flush=True)
+        return
+
+
+def _short_report(report: dict, limit: int = 40) -> str:
+    text = G.format_report({**report, "results": [r for r in report["results"] if r["status"] not in ("PASS", "SKIP")]})
+    lines = text.splitlines()
+    return "\n".join(lines[:limit] + ([f"... ({len(lines) - limit} more lines in {report.get('report_path')})"] if len(lines) > limit else []))
+
+
+OLD_JLC_2L_VIA_RING = 0.18
+
+
+def relax_stale_via_ring(ws: Path) -> list[str]:
+    """Projects scaffolded before v101 carry JLCPCB's PTH ring (0.18 mm) as their via ring rule: lower it to the
+    profile's via minimum so KiCad DRC stops failing standard vias the fab accepts (retro i7: 62 vias)."""
+    from .gates import load_fab_profile
+
+    out = []
+    local = ws / "fab" / "jlcpcb.yaml"
+    if local.exists():
+        # The workspace's own copy of the profile (gates read it before the packaged one) carries the old value too.
+        text = local.read_text()
+        new_text = re.sub(r"^(\s*)min_annular_ring_mm: \{two_layer: 0\.18, multilayer: 0\.05\}.*$",
+                          r"\1min_annular_ring_mm: {two_layer: 0.05, multilayer: 0.05}  # vias (v101); 0.18 is the PTH ring",
+                          text, flags=re.M)
+        if new_text != text:
+            local.write_text(new_text)
+            out.append("fab/jlcpcb.yaml")
+    try:
+        fab = load_fab_profile((yaml.safe_load((ws / "rea" / "spec.yaml").read_text()) or {}).get("fab", {}).get(
+            "profile", "jlcpcb"), ws)
+    except (OSError, ValueError, AttributeError, KeyError):
+        return []
+    if fab.get("id") != "jlcpcb":
+        return []
+    ring = fab["pcb"]["min_annular_ring_mm"]
+    new = min(ring.values()) if isinstance(ring, dict) else ring
+    for pro in sorted((ws / "hardware").rglob("*.kicad_pro")) if (ws / "hardware").exists() else []:
+        try:
+            data = json.loads(pro.read_text())
+        except (OSError, ValueError):
+            continue
+        rules = data.get("board", {}).get("design_settings", {}).get("rules", {})
+        have = rules.get("min_via_annular_width")
+        if have is not None and abs(float(have) - OLD_JLC_2L_VIA_RING) < 1e-6 and new < have:
+            rules["min_via_annular_width"] = new
+            pro.write_text(json.dumps(data, indent=2) + "\n")
+            out.append(str(pro.relative_to(ws)))
+    return out
+
+
+class Pipeline:
+    def __init__(self, cfg: BuildConfig):
+        self.cfg = cfg
+        self.ws = Path(cfg.workspace).resolve()
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.run_dir = self.ws / "rea" / "runs" / (stamp + (f"-{cfg.label}" if cfg.label else ""))
+        self.rec: Recorder | None = None
+        self.python = sys.executable
+        self.rhw = f"{sys.executable} -m rea_hardware"
+        self.stack = contextlib.AsyncExitStack()
+
+    # --------------------------------------------------------------------------- helpers
+    def kw(self, **extra) -> dict:
+        brands = ""
+        try:
+            brands = ", ".join(load_spec(self.ws).fidelity.brand_marks_excluded) or "(see spec)"
+        except Exception:  # noqa: BLE001
+            brands = "(list them in the spec)"
+        base = {"workspace": str(self.ws), "python": self.python, "rhw": self.rhw, "brands": brands,
+                "user_prompt": self.cfg.prompt.strip().replace("\n", "\n> ")}
+        try:
+            spec = load_spec(self.ws)
+            base.update(slug=spec.product.slug, fab=spec.fab.profile, layers=spec.fab.layers)
+        except Exception:  # noqa: BLE001
+            pass
+        base.update(extra)
+        return base
+
+    def inputs(self) -> list[Path]:
+        return sorted(p for p in (self.ws / "inputs").iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+
+    async def gates(self, stages: list[str] | None = None, only: list[str] | None = None,
+                    board: str | None = None) -> dict:
+        return await asyncio.to_thread(run_gates_isolated, self.ws, stages, only, board)
+
+    async def session(self, agent: str, name: str) -> AgentSession:
+        s = AgentSession(agent, self.ws, self.run_dir / f"{name}.jsonl", effort=self.cfg.effort, label=name,
+                         echo=self.cfg.echo)
+        return await self.stack.enter_async_context(s)
+
+    async def replace_session(self, old: AgentSession | None, agent: str, name: str) -> AgentSession:
+        """A fresh session in place of ``old``, which is closed now. Until v101 a replaced session's agent process stayed
+        alive until the build ended: retro i7 held 8 copper-pilot processes, five builds about 25, and with an
+        uncapped FreeRouting JVM the machine ran out of memory (2 Nov, 15:34-16:20) and every build died."""
+        if old is not None:
+            try:
+                await old.__aexit__(None, None, None)
+            except Exception:  # noqa: BLE001 - closing a dead session must never stop the build
+                pass
+        return await self.session(agent, name)
+
+    async def agent_loop(self, stage: str, sess: AgentSession, first_prompt: str, images: list[Path],
+                         stages: list[str] | None, only: list[str] | None, rounds: int,
+                         board: str | None = None, first_timeout_s: float = DESIGN_TURN_S) -> dict:
+        r = await sess.prompt(first_prompt, images=images, timeout_s=first_timeout_s)
+        self.rec.agent_result(stage, r)
+        if stage == "scope" and (self.ws / "rea" / "system.yaml").exists():
+            # The scope agent decided this product is a system of separately built modules.
+            stages, only = None, ["system.valid", "inputs.present"]
+        report = await self.gates(stages, only, board)
+        self.rec.gate_round(stage, report)
+        gate_args = " ".join(x for x in (f"--stage {','.join(stages)}" if stages else "",
+                                         f"--only {','.join(only)}" if only else "") if x)
+        if board:
+            gate_args += f" --board {board}"
+        unchanged = 0
+        for _ in range(rounds):
+            if report["verdict"] == "PASS" or (report["verdict"] == "INCOMPLETE" and not any(
+                    x["status"] in ("FAIL", "ERROR") for x in report["results"])):
+                break
+            if r.error and "usage" in (r.error or "").lower():
+                self.rec.event(stage, "usage_limit", error=r.error)
+                break
+            fix = _render("fix", **self.kw(report=_short_report(report), gate_args=gate_args))
+            if r.error and "usage" not in r.error.lower():
+                # The hosted turn died (often context pressure on long sessions). Continue in a fresh session
+                # with the original brief; the work so far is on disk.
+                self.rec.event(stage, "fresh_session", reason=r.error[:120])
+                sess = await self.replace_session(sess, sess.spec.name, f"{stage}-r{sess.turns}")
+                if stage in self.sessions:
+                    self.sessions[stage] = sess
+                fix = (f"You are continuing an interrupted {stage} phase; the files on disk hold the work so far. "
+                       f"The original brief follows, then the current gate failures.\n\n{first_prompt}\n\n---\n\n{fix}")
+            if unchanged:
+                fix = ("Your last turn changed nothing under hardware/, case/ or rea/, so the failures below still "
+                       "stand. Edits in a staging copy do not count: copy the result back now.\n\n" + fix)
+            before = _work_digest(self.ws)
+            r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
+            self.rec.agent_result(stage, r)
+            report = await self.gates(stages, only, board)
+            self.rec.gate_round(stage, report)
+            if _work_digest(self.ws) == before and not (r.error and "usage" in r.error.lower()):
+                unchanged += 1
+                self.rec.event(stage, "work_unchanged", count=unchanged)
+                if unchanged >= 2:
+                    # Laptop i12 usb_left: three gate-fix turns (~3 h) stitched GND islands in a staging copy that
+                    # never reached hardware/. Twice with nothing changed: stop; the failures stay open honestly.
+                    self.rec.event(stage, "fix_stalled", where="gate_fix")
+                    break
+            else:
+                unchanged = 0
+        self.rec.stage(stage)["verdict"] = report["verdict"]
+        return report
+
+    # --------------------------------------------------------------------------- stages
+    async def scope(self) -> None:
+        stage = "scope"
+        with self.rec.timed(stage):
+            from .system import validate_system
+
+            sys_, sys_problems = validate_system(self.ws)
+            if sys_ is not None and not sys_problems and not (self.ws / "rea" / "spec.yaml").exists():
+                self.rec.event(stage, "reuse_existing_system")
+                self.rec.stage(stage)["verdict"] = "PASS"
+                self.is_system = True
+                return
+            spec, problems = validate_file(self.ws)
+            if spec is not None and not problems:
+                rep = await self.gates(["scope"])
+                if rep["verdict"] == "PASS":
+                    self.rec.event(stage, "reuse_existing_spec")
+                    self.rec.stage(stage)["verdict"] = "PASS"
+                    locked = self.ws / "rea" / "spec.locked.yaml"
+                    if not locked.exists():
+                        # A run stopped after writing its spec but before scope locked it (tablet i1, v67 -> v68)
+                        # resumed with no lock: spec.locked SKIPped and the contract could drift unchecked.
+                        shutil.copy(self.ws / "rea" / "spec.yaml", locked)
+                        self.rec.event(stage, "spec_locked_on_reuse")
+                    return
+            sess = await self.session(self.cfg.agent, "scope")
+            example = (PROMPTS / "spec_example.yaml").read_text()
+            text = _render("scope", **self.kw(spec_example=example,
+                                               system_example=(PROMPTS / "system_example.yaml").read_text()))
+            rep = await self.agent_loop(stage, sess, text, self.inputs(), ["scope"], None, self.cfg.scope_rounds)
+            if rep["verdict"] == "FAIL":
+                raise RuntimeError("scope gates still failing; see " + rep.get("report_path", ""))
+        if (self.ws / "rea" / "system.yaml").exists() and not (self.ws / "rea" / "spec.yaml").exists():
+            self.is_system = True
+            _git_commit(self.ws, "rea: system decomposition")
+            return
+        spec = load_spec(self.ws)
+        shutil.copy(self.ws / "rea" / "spec.yaml", self.ws / "rea" / "spec.locked.yaml")
+        create_kicad_project(self.ws, spec)
+        _install_refs(self.rec, self.ws)
+        _git_commit(self.ws, "rea: scope contract + generated KiCad project")
+
+    def _board_review_p0(self, bid: str) -> int:
+        """Grounded P0s open in a board's last design review (0 without a review record)."""
+        f = self.ws / "build" / "rea" / f"review-{bid}.json"
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, ValueError):
+            return 0
+        found = d.get("findings")
+        if found is None:
+            return int(d.get("p0") or 0)
+        return sum(1 for x in found if x.get("severity") == "P0" and x.get("grounded", True))
+
+    def _review_stale(self, bid: str) -> bool:
+        """The board changed since its last design review (a review that never ran is not stale, just missing)."""
+        from . import kicad
+        from .review import review_state
+
+        try:
+            spec = load_spec(self.ws)
+            proj = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards]).get(bid)
+        except Exception:  # noqa: BLE001 - no readable spec or project: nothing to compare the review with
+            return False
+        return proj is not None and review_state(self.ws, proj, bid) == "stale"
+
+    def _board_review_open(self, bid: str) -> int:
+        """Grounded P0s and P1s open in a board's last design review: the owner wants P1s fixed too (2 Nov)."""
+        f = self.ws / "build" / "rea" / f"review-{bid}.json"
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, ValueError):
+            return 0
+        found = d.get("findings")
+        if found is None:
+            return int(d.get("p0") or 0) + int(d.get("p1") or 0)
+        return sum(1 for x in found if x.get("severity") in ("P0", "P1") and x.get("grounded", True))
+
+    def _review_unusable(self, bid: str) -> bool:
+        """The board's last review ended in ERROR (camera i1: the usage limit), so it records nothing."""
+        from . import kicad
+        from .review import review_state
+
+        try:
+            spec = load_spec(self.ws)
+            proj = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards]).get(bid)
+        except Exception:  # noqa: BLE001
+            return False
+        return proj is not None and review_state(self.ws, proj, bid) == "error"
+
+    def _needs_review(self, bid: str) -> bool:
+        # Laptop i12's last resumes edited the boards with reviews off; the final gate then reported four P0s from
+        # reviews of an older design, two of them already fixed. Since v101 open P1s count as well. Since v115 an
+        # errored review does too: camera i1 resumed after the usage limit with an ERROR review, skipped the
+        # electrical stage, and its 3 P1s only surfaced at the final gate, which has no fix rounds.
+        return bool(self._board_review_open(bid)) or self._review_stale(bid) or self._review_unusable(bid)
+
+    async def _already_done(self, stage: str, stages: list[str]) -> bool:
+        if not self.cfg.resume:
+            return False
+        rep = await self.gates(stages)
+        done = rep["verdict"] == "PASS"
+        if done and stage == "electrical" and self.cfg.review:
+            open_p0 = {bid: self._board_review_open(bid) for bid, _, _ in load_spec(self.ws).boards()
+                       if self._needs_review(bid)}
+            if open_p0:
+                # Laptop i12 resumed on v79 with every gate passing and 3 + 2 review P0s open: v78 skipped the whole
+                # stage, and with it the review-fix rounds the owner asked to keep running.
+                self.rec.event(stage, "resume_open_review", p0=open_p0)
+                return False
+        if done:
+            self.rec.event(stage, "resume_skip")
+            self.rec.stage(stage)["verdict"] = "PASS (resumed)"
+        return done
+
+    async def electrical(self) -> None:
+        stage = "electrical"
+        if await self._already_done(stage, ["electrical", "sourcing"]):
+            return
+        spec = load_spec(self.ws)
+        with self.rec.timed(stage):
+            if not spec.sub_boards:
+                sess = await self.session(self.cfg.agent, "electrical")
+                self.sessions["electrical"] = sess
+                rep = await self.agent_loop(stage, sess, _render("electrical", **self.kw(**self._board_kw(spec, "main"))),
+                                            [], ["electrical", "sourcing"], None, self.cfg.fix_rounds)
+                await self._review_board(stage, sess, "main", rep, spec)
+                return
+            # One agent per PCB, in parallel; each one is held to its own board's gates.
+            async def one(bid: str) -> None:
+                if self.cfg.resume:
+                    rep = await self.gates(["electrical", "sourcing"], None, bid)
+                    if rep["verdict"] == "PASS":
+                        if not self.cfg.review or not self._needs_review(bid):
+                            self.rec.event(f"electrical:{bid}", "resume_skip")
+                            return
+                        # Gates pass and review P0s are open: go straight to the review-fix rounds (no design turn).
+                        sess = await self.session(self.cfg.agent, f"electrical-{bid}-review")
+                        self.sessions[f"electrical:{bid}"] = sess
+                        self.rec.event(f"electrical:{bid}", "resume_review", p0=self._board_review_p0(bid),
+                                       stale=self._review_stale(bid))
+                        await self._review_board(f"electrical:{bid}", sess, bid, rep, spec)
+                        return
+                sess = await self.session(self.cfg.agent, f"electrical-{bid}")
+                self.sessions[f"electrical:{bid}"] = sess
+                if bid == "main":
+                    self.sessions["electrical"] = sess
+                rep = await self.agent_loop(f"electrical:{bid}", sess,
+                                            _render("electrical", **self.kw(**self._board_kw(spec, bid))),
+                                            [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid)
+                await self._review_board(f"electrical:{bid}", sess, bid, rep, spec)
+
+            results = await asyncio.gather(*(one(bid) for bid, _, _ in spec.boards()), return_exceptions=True)
+            for (bid, _, _), r in zip(spec.boards(), results, strict=True):
+                if isinstance(r, Exception):
+                    # One board's agent failing must not take the others down; record it and retry it once.
+                    self.rec.event(stage, "board_agent_error", board=bid, error=f"{type(r).__name__}: {r}"[:200])
+                    try:
+                        await one(bid)
+                    except Exception as exc:  # noqa: BLE001
+                        self.rec.event(stage, "board_agent_failed", board=bid, error=str(exc)[:200])
+            rep = await self.gates(["electrical", "sourcing"])
+            self.rec.gate_round(stage, rep)
+            self.rec.stage(stage)["verdict"] = rep["verdict"]
+
+    async def _review_board(self, stage: str, sess: AgentSession, bid: str, rep: dict, spec) -> None:
+        """Datasheet-level review of a board that already passes its gates; P0/P1 findings go back to its agent."""
+        if not self.cfg.review or rep.get("verdict") == "FAIL" or not shutil.which("copper-pilot"):
+            return
+        multi = bool(spec.sub_boards)
+        best: dict = {}
+        try:
+            await self._review_rounds(stage, sess, bid, spec, multi, best)
+        finally:
+            self._restore_best(stage, bid, spec, best)
+
+    def _design_files(self, proj_dir: Path) -> list[Path]:
+        """The files a board agent edits: its KiCad files, project libraries and lib tables (not other boards')."""
+        out = [f for f in proj_dir.iterdir() if f.is_file() and (f.suffix in (".kicad_sch", ".kicad_pcb", ".kicad_pro",
+                                                                              ".kicad_sym") or f.name.endswith("lib-table"))]
+        out += [d for d in proj_dir.iterdir() if d.is_dir() and (d.suffix in (".pretty", ".3dshapes") or d.name == "3d")]
+        return out
+
+    def _snapshot_best(self, bid: str, proj_dir: Path, score: tuple, summary: dict, best: dict) -> None:
+        """Keep the design with the fewest open review findings so far (a fix round can make it worse: desktop
+        i15's mouse went 1 -> 2 P0s, laptop i9's usb_left 0 -> 2)."""
+        if best and score >= best["score"]:
+            return
+        snap = self.ws / "build" / "rea" / f"best-{bid}"
+        if snap.exists():
+            shutil.rmtree(snap)
+        snap.mkdir(parents=True)
+        for f in self._design_files(proj_dir):
+            (shutil.copytree if f.is_dir() else shutil.copy2)(f, snap / f.name)
+        best.update(score=score, summary=dict(summary), dir=proj_dir, snap=snap)
+
+    def _restore_best(self, stage: str, bid: str, spec, best: dict) -> None:
+        from . import kicad
+        from .review import design_digest
+
+        if not best:
+            return
+        projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        rv = self.ws / "build" / "rea" / f"review-{bid}.json"
+        try:
+            now = json.loads(rv.read_text())
+        except (OSError, ValueError):
+            return
+        if now.get("verdict") == "ERROR":
+            # An errored review says nothing about the design: keep it (the final stage re-reviews). Watch i11 lost
+            # its round-1 fixes to a hosted review error under v45-v64, restored to a 2-P0 design.
+            self.rec.event(stage, "best_kept_on_error", board=bid, best_p0_p1=list(best["score"]))
+            return
+        now_score = (int(now.get("p0") or 0) + int(now.get("ungrounded_p0") or 0), int(now.get("p1") or 0))
+        if now_score <= best["score"]:
+            return
+        for f in best["snap"].iterdir():
+            dst = best["dir"] / f.name
+            if dst.is_dir():
+                shutil.rmtree(dst)
+            (shutil.copytree if f.is_dir() else shutil.copy2)(f, dst)
+        summary = dict(best["summary"])
+        if bid in projects:
+            summary["design_digest"] = design_digest(projects[bid])
+        summary["restored_best"] = True
+        rv.write_text(json.dumps(summary, indent=1, default=str))
+        self.rec.event(stage, "restored_best", board=bid, best_p0_p1=list(best["score"]), last_p0_p1=list(now_score))
+        _git_commit(self.ws, f"rea: {bid} restored to its best reviewed design")
+
+    async def _review_rounds(self, stage: str, sess: AgentSession, bid: str, spec, multi: bool, best: dict) -> None:
+        from . import kicad
+        from .review import fix_prompt, open_items, run_review
+
+        for k in range(self.cfg.review_rounds + 1):
+            projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+            if bid not in projects:
+                return
+            t0 = time.time()
+            summary = await run_review(self.ws, projects[bid], bid)
+            if summary.get("verdict") != "ERROR":
+                score = (int(summary.get("p0") or 0) + int(summary.get("ungrounded_p0") or 0),
+                         int(summary.get("p1") or 0))
+                self._snapshot_best(bid, projects[bid].pro.parent, score, summary, best)
+            self.rec.event(stage, "review", round=k, verdict=summary.get("verdict"), p0=summary.get("p0"),
+                           p1=summary.get("p1"), seconds=round(time.time() - t0, 1))
+            self.rec.stage(stage).setdefault("reviews", []).append(
+                {k2: summary.get(k2) for k2 in ("verdict", "p0", "p1", "p2")})
+            # Rounds continue while P0s or P1s are open. v52-v100 stopped at 0 P0 to save time (P1-only rounds cost
+            # ~45 min of fixing plus a 20-40 min review); laptop i12 then shipped with 9 P1s and the owner asked for
+            # every finding to be fixed (2 Nov).
+            n_open = sum(summary.get(x) or 0 for x in ("p0", "ungrounded_p0", "p1"))
+            if k == self.cfg.review_rounds or summary.get("verdict") == "ERROR" or not n_open:
+                return
+            # Findings go out in batches of 3: a 2-hour, 200-tool-call turn dies to hosted errors and restarts; short
+            # turns save progress (and re-check the gates) between batches.
+            items = open_items(summary)
+            batches = [items[i:i + 3] for i in range(0, len(items), 3)][:5]
+            for bi, batch in enumerate(batches):
+                if getattr(sess, "exhausted", False):  # its conversation is full: start a new one for this batch
+                    self.rec.event(stage, "fresh_session", reason="conversation too large")
+                    sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}-fresh")
+                ask = fix_prompt(summary, self.rhw, f" --board {bid}" if multi else "", batch, (bi + 1, len(batches)))
+                before = _design_digest(projects[bid])
+                # Cap a fix turn at 45 min: past that, turns die to hosted errors or a full conversation anyway.
+                # The work is on disk; the error path below continues it in a fresh session.
+                r = await sess.prompt(ask, timeout_s=REVIEW_TURN_S)
+                self.rec.agent_result(stage, r)
+                if r.error:
+                    # A timed-out or failed hosted turn can keep running server-side ("A turn is already running"):
+                    # never reuse that session - and the new one needs the findings again, not just the gate report.
+                    self.rec.event(stage, "fresh_session", reason=r.error[:120])
+                    sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}")
+                    r = await sess.prompt("You are continuing an interrupted design-review fix; the files on disk hold "
+                                          "the work so far.\n\n" + ask, timeout_s=REVIEW_TURN_S)
+                    self.rec.agent_result(stage, r)
+                if _design_digest(projects[bid]) == before:
+                    # The turn did not touch the design: say so plainly and give it one more go.
+                    self.rec.event(stage, "design_unchanged", round=k, batch=bi)
+                    if r.error:  # the retry itself failed and may still be running: never nudge that session
+                        sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}-nudge")
+                    r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding "
+                                          "below still stands. Make the changes now.\n\n" + ask, timeout_s=REVIEW_TURN_S)
+                    self.rec.agent_result(stage, r)
+                    if not r.error and _design_digest(projects[bid]) == before:
+                        # (a nudge that errored never ran: laptop i11's was refused at once, "A turn is already
+                        # running", and v57 wrongly called that a stall.) Twice with nothing on the board: stop paying for it. Band i7 spent 6.4 h (~600 tool calls)
+                        # in a staging copy, hand-writing a router, without one edit reaching hardware/. The open
+                        # findings stay open (review.design fails honestly at the end).
+                        self.rec.event(stage, "fix_stalled", round=k, batch=bi)
+                        return
+                if r.error:
+                    # the same rule as above: a failed turn may still be running server-side (band i7 resume: the
+                    # re-check prompt hit "A turn is already running" on the nudged session)
+                    self.rec.event(stage, "fresh_session", reason=r.error[:120])
+                    sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}-check")
+                await self.agent_loop(stage, sess, _render("fix", **self.kw(
+                    report="Re-check after the design-review fixes.", gate_args="--stage electrical,sourcing")),
+                    [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid if multi else None,
+                    # a re-check is a fix turn, not a design turn (laptop i12 usb_left: 90-min caps, one ran 3 h)
+                    first_timeout_s=FIX_TURN_S)
+
+    def _board_kw(self, spec, bid: str) -> dict:
+        if bid == "main":
+            path = f"hardware/{spec.product.slug}"
+            layers, what = spec.fab.layers, "the main board"
+        else:
+            sb = next(b for b in spec.sub_boards if b.id == bid)
+            path = f"hardware/{bid}/{spec.product.slug}-{bid}"
+            layers, what = sb.layers or spec.fab.layers, f"the `{bid}` board ({sb.name or bid})"
+        others = [b for b, _, _ in spec.boards() if b != bid]
+        scope_note = ""
+        if others:
+            scope_note = (f"This product has several PCBs; you own only {what} (`board.placement` for it is under "
+                          f"{'`board`' if bid == 'main' else f'`sub_boards[id={bid}]`'}). Other agents build "
+                          f"{', '.join(others)} in parallel: do not touch their folders. Inter-board connections "
+                          "(cables, connectors) are in the spec; put your side's connector where the spec places it.")
+        return {"project": path, "board_id": bid, "layers": layers, "board_note": scope_note,
+                "board_flag": f" --board {bid}" if others else ""}
+
+    async def mechanical(self) -> None:
+        stage = "mechanical"
+        if await self._already_done(stage, ["mechanical"]):
+            return
+        with self.rec.timed(stage):
+            sess = await self.session(self.cfg.mech_agent or self.cfg.agent, "mechanical")
+            self.sessions["mechanical"] = sess
+            await self.agent_loop(stage, sess, _render("mechanical", **self.kw()), self.inputs(), ["mechanical"], None,
+                                  self.cfg.fix_rounds)
+
+    async def integrate(self) -> None:
+        stage = "integration"
+        with self.rec.timed(stage):
+            only = ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.mating", "integration.band", "integration.retention", "integration.battery_fill", "integration.rf", "integration.camera_view", "spec.locked", "spec.valid"]
+            rep = await self.gates(None, only)
+            self.rec.gate_round(stage, rep)
+            rounds = 0
+            while rep["verdict"] != "PASS" and rounds < self.cfg.integrate_rounds:
+                rounds += 1
+                sess = await self._mech_session("integration")
+                r = await self._mech_prompt(sess, _render("integrate", **self.kw(report=_short_report(rep))))
+                self.rec.agent_result(stage, r)
+                rep = await self.gates(None, only)
+                self.rec.gate_round(stage, rep)
+            # PCB-side blockers (a missing cable connector, a part on the wrong edge) go to the electrical agent.
+            # Judged by the integration gates, not the electrical ones: those already pass, so one board turn lost to
+            # a hosted error ended the hand-off with nothing done (desktop i15: four USB-C mouths still facing down).
+            blockers = self.ws / "rea" / "blockers.md"
+            for attempt in range(BLOCKER_ROUNDS):
+                if rep["verdict"] == "PASS" or not (blockers.exists() and blockers.read_text().strip()):
+                    break
+                sess = self.sessions.get("electrical") if attempt == 0 else None
+                if sess is None or getattr(sess, "exhausted", False):
+                    sess = await self.replace_session(sess, self.cfg.agent, f"electrical-blockers{attempt}")
+                    self.sessions["electrical"] = sess
+                msg = ("Integration with the enclosure found problems only the PCB can fix:\n\n" + blockers.read_text()
+                       + "\n\nThe integration gates still failing:\n\n```\n" + _short_report(rep) + "\n```\n\n"
+                       + f"Fix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing` passing. "
+                       "Change the part or its footprint placement, never its 3D model's rotation or offset: the model "
+                       "must show where the real part is (`kicad.models` checks it). Then re-check with "
+                       f"`{self.rhw} gates . --only {','.join(only)}`.")
+                self.rec.event(stage, "blockers_to_electrical", attempt=attempt)
+                await self.agent_loop("electrical", sess, msg, [], ["electrical", "sourcing"], None, self.cfg.fix_rounds)
+                if blockers.exists():  # the board agent may have cleared or renamed it itself (desktop i17 crashed here)
+                    blockers.replace(blockers.with_suffix(".done.md"))
+                rep = await self.gates(None, only)
+                self.rec.gate_round(stage, rep)
+                if rep["verdict"] != "PASS":  # the case may need to follow the board's change
+                    msess = await self._mech_session("integration")
+                    r = await self._mech_prompt(msess, _render("integrate", **self.kw(report=_short_report(rep))))
+                    self.rec.agent_result(stage, r)
+                    rep = await self.gates(None, only)
+                    self.rec.gate_round(stage, rep)
+            self.rec.stage(stage)["verdict"] = rep["verdict"]
+        _git_commit(self.ws, "rea: electrical + mechanical integrated")
+
+    async def package(self) -> None:
+        from . import fab, readme
+
+        stage = "package"
+        with self.rec.timed(stage):
+            spec = load_spec(self.ws)
+            try:
+                log = await asyncio.to_thread(fab.build_package, self.ws, spec.fab.profile)
+                self.rec.event(stage, "fab", files=log.get("files"))
+            except Exception as exc:  # noqa: BLE001
+                self.rec.event(stage, "fab_error", error=str(exc)[:400])
+            try:
+                from . import render
+
+                await asyncio.to_thread(run_isolated, render.stills, self.ws)
+                if self.cfg.video:
+                    t = time.time()
+                    await asyncio.to_thread(run_isolated, render.build_video, self.ws)
+                    self.rec.event(stage, "video", seconds=round(time.time() - t, 1))
+            except Exception as exc:  # noqa: BLE001
+                self.rec.event(stage, "render_error", error=f"{type(exc).__name__}: {exc}"[:400])
+            await asyncio.to_thread(readme.generate, self.ws)
+
+    async def _judge_once(self, round_no: int) -> dict:
+        stage = "judge"
+        renders = [self.ws / "docs" / f"render-{n}.png"
+                   for n in ("front", "rear", "iso", "exploded", "left", "right", "inside", "inside-under", "actuators", "ports")]
+        renders = [r for r in renders if r.exists()]
+        spec = load_spec(self.ws)
+        feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in spec.fidelity.must_match)
+        reqs = "\n".join(f"- {r.id}: {r.text} -> {r.how_met}" for r in spec.requirements) or "- (none listed)"
+        inputs = self.inputs()
+        # A fresh session each round: the judge never sees its own earlier verdicts.
+        async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws, self.run_dir / f"judge-{round_no}.jsonl",
+                                effort=self.cfg.effort, label="judge") as sess:
+            text = _render("judge", **self.kw(n_inputs=len(inputs), features=feats, requirements=reqs)).split("## Ground rules")[0]
+            r = await sess.prompt(text, images=inputs + renders, timeout_s=DESIGN_TURN_S)
+        self.rec.agent_result(stage, r)
+        rep = await self.gates(None, ["fidelity.judge"])
+        self.rec.gate_round(stage, rep)
+        try:
+            data = json.loads((self.ws / "rea" / "fidelity.json").read_text())
+        except Exception:  # noqa: BLE001
+            data = {}
+        self.rec.stage(stage).setdefault("scores", []).append(data.get("overall_score"))
+        self.rec.stage(stage)["score"] = data.get("overall_score")
+        return {"report": rep, "data": data}
+
+    async def film(self, render_first: bool = False) -> None:
+        """The film critic (owner, 8 Nov: someone has to watch the film). The deterministic checks (film.check) replay
+        every frame against the meshes; a fresh CopperPilot session per round looks at the frames, says what would
+        confuse a viewer and changes rea/film.yaml (rest pose, viewer side, explode directions); the film is
+        re-rendered and looked at again. A design cause goes to the enclosure session; a renderer cause fails
+        film.review with the critic's report."""
+        from . import film as F
+        from . import render
+
+        if not self.cfg.video or render.video_style(self.ws) != "cinema":
+            return
+        stage = "film"
+        with self.rec.timed(stage):
+            if render_first or not (self.ws / F.FILM_LOG).exists():
+                await asyncio.to_thread(run_isolated, _render_film, self.ws)
+            previous = ""
+            for rnd in range(1, FILM_ROUNDS + 1):
+                rep, sheets = await asyncio.to_thread(run_isolated, _film_material, self.ws, self.run_dir / f"film-{rnd}")
+                self.rec.event(stage, "checks", round=rnd, errors=rep.get("errors"), warnings=rep.get("warnings"),
+                               metrics=rep.get("metrics"))
+                log = json.loads((self.ws / F.FILM_LOG).read_text())
+                spec = load_spec(self.ws)
+                checks = "\n".join([f"- ERROR: {e}" for e in rep.get("errors", [])]
+                                    + [f"- warning: {w}" for w in rep.get("warnings", [])]) or "- all pass"
+                fy = self.ws / F.FILM_YAML
+                text = _render("film_critic", **self.kw(
+                    product_name=spec.product.name, product_summary=spec.product.summary or "",
+                    frame_why=log.get("why", ""), table_up=[round(x, 3) for x in log.get("table_up", [])],
+                    facing=[round(x, 3) for x in log.get("facing", [])],
+                    view=f"spec.view up {spec.view.up}, front {spec.view.front}",
+                    direction=fy.read_text().strip() if fy.exists() else "{}", checks=checks, previous=previous,
+                    round=rnd)).split("## Ground rules")[0]
+                before = F.direction_digest(self.ws)
+                old = self.ws / F.FILM_REVIEW
+                if old.exists():
+                    # The critic read the last build's review from disk and repeated it word for word (desktop i18's
+                    # "board deep in the case" after v123 had brought the board out); v125 moved it into the run
+                    # folder and the critic found it there. v126: it is deleted (git keeps it); only its verdict is
+                    # logged, and the critic starts from the frames.
+                    try:
+                        prev = json.loads(old.read_text())
+                        self.rec.event(stage, "previous_review", verdict=prev.get("verdict"),
+                                       findings=len(prev.get("findings", []) or []))
+                    except (OSError, ValueError):
+                        pass
+                    old.unlink()
+                async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws,
+                                        self.run_dir / f"film-critic-{rnd}.jsonl", effort=self.cfg.effort,
+                                        label="film") as sess:
+                    r = await sess.prompt(text, images=[Path(x) for x in sheets], timeout_s=FIX_TURN_S)
+                self.rec.agent_result(stage, r)
+                try:
+                    review = json.loads((self.ws / F.FILM_REVIEW).read_text())
+                except (OSError, ValueError):
+                    review = {}
+                findings = review.get("findings", []) or []
+                self.rec.event(stage, "critic", round=rnd, verdict=review.get("verdict"),
+                               findings=[f"{f.get('severity')} {f.get('time_s')}s {f.get('shot')}: {f.get('issue')}"
+                                         for f in findings][:20])
+                changed = F.direction_digest(self.ws) != before
+                design = [f for f in findings if f.get("severity") == "P0" and f.get("cause") == "design"]
+                if design and rnd < FILM_ROUNDS:
+                    items = "\n".join(f"- {f.get('issue')} (fix: {f.get('fix', '')})" for f in design)
+                    r = await self._mech_prompt(await self._mech_session("mechanical-film"), (
+                        "The build film's critic found these problems that come from the design (the 3D models or the "
+                        "assembly directions in rea/spec.yaml), not from the film:\n" + items + "\n\nFix them in the "
+                        "enclosure, the purchased-part models or the assembly steps, and keep every integration gate "
+                        f"passing ({self.rhw} gates <workspace> --stage integration)."))
+                    self.rec.agent_result(stage, r)
+                    changed = True
+                if not changed:
+                    break
+                _git_commit(self.ws, f"rea: film direction, critic round {rnd}")
+                await asyncio.to_thread(run_isolated, _render_film, self.ws)
+                previous = ("**Last round you found** (and changed rea/film.yaml; this is the re-render):\n"
+                            + "\n".join(f"- {f.get('severity')} at {f.get('time_s')} s ({f.get('shot')}): "
+                                         f"{f.get('issue')} -> {f.get('fix', '')}" for f in findings))
+            rep = await self.gates(None, ["video.build", "film.motion", "film.review"])
+            self.rec.gate_round(stage, rep)
+            self.rec.stage(stage)["verdict"] = rep["verdict"]
+
+    async def film_only(self, render: bool = True) -> dict:
+        """rea-hw film: re-render a finished build's stills and film (unless ``render`` is off and a film log exists)
+        and run the film critic on it."""
+        self.rec = Recorder(self.run_dir, self.cfg)
+        self.sessions = {}
+        if not self.cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
+            self.cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
+        status = "ok"
+        try:
+            async with self.stack:
+                await self.film(render_first=render)
+            status = "pass" if self.rec.stage("film").get("verdict") == "PASS" else "fail"
+        except Exception as exc:  # noqa: BLE001
+            self.rec.event("film", "error", error=f"{type(exc).__name__}: {exc}")
+            status = "error"
+        _git_commit(self.ws, f"rea: build film re-rendered and reviewed ({status})")
+        return self._finish(status)
+
+    async def _mech_session(self, name: str):
+        """The mechanical agent's session, replaced (and re-briefed) when its conversation is full."""
+        sess = self.sessions.get("mechanical")
+        if sess is None or getattr(sess, "exhausted", False) or getattr(sess, "failed", False):
+            sess = await self.session(self.cfg.mech_agent or self.cfg.agent, name)
+            # The brief rides on the session's first real prompt (_mech_prompt). As its own turn it ran the full 45
+            # minutes on laptop i12's resume, its result unused, and the integration prompt that followed hit "A turn
+            # is already running".
+            sess._brief = ("You are taking over the enclosure work on this product; the files on disk hold the work "
+                           "so far. Your brief:\n\n" + _render("mechanical", **self.kw()) + "\n\n---\n\n")
+            self.sessions["mechanical"] = sess
+        return sess
+
+    async def _mech_prompt(self, sess, text: str):
+        """Prompt the enclosure session (with its takeover brief the first time); a failed turn retires the session,
+        because the hosted turn may still be running."""
+        brief = getattr(sess, "_brief", "")
+        sess._brief = ""
+        r = await sess.prompt(brief + text, timeout_s=FIX_TURN_S)
+        if r.error:
+            sess.failed = True
+        return r
+
+    async def _ensure_reviews(self, stage: str) -> None:
+        """The pipeline, not an agent, owns the design review: before the final gates, every board whose review
+        summary is missing or was made for an older design is reviewed again (desktop i10's mouse agent deleted
+        build/rea/review-main.json so review.design skipped instead of failing)."""
+        import shutil as _sh
+
+        from . import kicad
+        from .review import review_state, run_review
+
+        if not self.cfg.review or not _sh.which("copper-pilot") or not (self.ws / "rea" / "spec.yaml").exists():
+            return
+        spec = load_spec(self.ws)
+        projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        for bid, proj in projects.items():
+            state = review_state(self.ws, proj, bid)
+            if state == "current":
+                continue
+            self.rec.event(stage, "review_refresh", board=bid, reason=state)
+            summary = await run_review(self.ws, proj, bid)
+            self.rec.event(stage, "review", round="final", board=bid, verdict=summary.get("verdict"),
+                           p0=summary.get("p0"), p1=summary.get("p1"))
+
+    def _open_review_findings(self) -> bool:
+        for f in (self.ws / "build" / "rea").glob("review-*.json"):
+            rv = json.loads(f.read_text())
+            # P1s too since v115: camera i1's judge liked the design and stopped with 3 review P1s open
+            if any(x.get("severity") in ("P0", "P1") and x.get("grounded", True) for x in rv.get("findings", [])):
+                return True
+        return False
+
+    async def _revise_from_judge(self, data: dict, k: int, electrical_only: bool = False, head: str | None = None,
+                                 stage: str = "judge", review_p0: bool = True, all_boards: bool = False) -> None:
+        """Route each failing verdict to its owner. Wrong/too-small parts go back to scope (spec amended and
+        re-locked), then electrical and mechanical fix in parallel, then integration."""
+        items = [x for x in data.get("requirements", []) if x.get("verdict") in ("not_met", "partial")]
+        items += [x for x in data.get("features", []) if x.get("verdict") in ("wrong", "missing", "approximate")]
+        by_owner: dict[str, list[str]] = {"mechanical": [], "electrical": [], "scope": []}
+        for x in items:
+            by_owner.get(x.get("owner", "mechanical"), by_owner["mechanical"]).append(
+                f"- {x.get('id')}: {x.get('verdict')} - {x.get('note', '')}")
+        # Datasheet-review P0s still open after the per-board review rounds ride along with the judge's electrical
+        # items, so they are fixed in this revision instead of only failing `review.design` at the end.
+        per_board: dict[str, list[str]] = {}
+        for f in sorted((self.ws / "build" / "rea").glob("review-*.json")) if review_p0 else []:
+            rv = json.loads(f.read_text())
+            bid = rv.get("board", f.stem.removeprefix("review-"))
+            for x in rv.get("findings", []):
+                if x.get("severity") in ("P0", "P1") and x.get("grounded", True):  # P1s too since v115 (owner, 2 Nov)
+                    per_board.setdefault(bid, []).append(f"- [design review {x.get('severity')}] {x.get('title')}: "
+                                                         f"{(x.get('suggested_action') or '')[:300]}")
+        diffs = "\n".join(f"- {d}" for d in data.get("top_differences", []))
+        head = head or (f"An independent reviewer compared renders of the design with the input photos and the user's request "
+                f"and scored it {data.get('overall_score')}/10 (form {data.get('form_score')}, requirements "
+                f"{data.get('requirements_score')}). Most important differences:\n{diffs}\n\n")
+        self.rec.event(stage, "revise", owners={o: len(v) for o, v in by_owner.items()})
+        if by_owner["scope"]:
+            sess = await self.session(self.cfg.agent, f"rescope-{k + 1}")
+            msg = (head + "These need a different part or architecture in `rea/spec.yaml` (you own the spec in this step):\n"
+                   + "\n".join(by_owner["scope"]) + "\n\nAmend the spec: change the parts/purchased modules/board/"
+                   "placement/requirements needed, keep everything else, record each change in `decisions`, check parts "
+                   f"with `{self.rhw} parts search`, and make `{self.rhw} gates . --stage scope` pass. Do not touch "
+                   "hardware/ or case/.")
+            r = await sess.prompt(msg, timeout_s=FIX_TURN_S)
+            self.rec.agent_result(stage, r)
+            rep = await self.gates(["scope"])
+            self.rec.gate_round(stage, rep)
+            if rep["verdict"] != "FAIL":
+                shutil.copy(self.ws / "rea" / "spec.yaml", self.ws / "rea" / "spec.locked.yaml")
+                self.rec.event(stage, "spec_relocked")
+                _git_commit(self.ws, f"rea: spec amended after review round {k + 1}")
+                by_owner["electrical"].append("- the spec was amended (see `decisions` and `git diff HEAD~1 rea/spec.yaml`); "
+                                              "bring the schematic and PCB in line with it")
+                by_owner["mechanical"].append("- the spec was amended (see `git diff HEAD~1 rea/spec.yaml`); "
+                                              "bring the enclosure in line with it")
+        jobs = []
+        # Electrical work goes to the agent that owns each board: judge items (no board named) to the main board,
+        # open design-review P0s to the board they were found on.
+        spec = load_spec(self.ws)
+        multi = bool(spec.sub_boards)
+        for bid in ([b for b, _, _ in spec.boards()] if all_boards else ["main"]):
+            per_board.setdefault(bid, [])[:0] = by_owner["electrical"]
+        for bid, lines in per_board.items():
+            if not lines:
+                continue
+            sess = self.sessions.get(f"electrical:{bid}") or (self.sessions.get("electrical") if bid == "main" else None)
+            full = sess if sess is not None and getattr(sess, "exhausted", False) else None
+            if full is not None:
+                sess = None  # full conversation: brief a new agent below
+            if sess is None:
+                sess = await self.replace_session(full, self.cfg.agent, f"electrical-{bid}-rev{k + 1}")
+                lines = [_render("electrical", **self.kw(**self._board_kw(spec, bid))), "", "---", ""] + lines
+            flag = f" --board {bid}" if multi else ""
+            fit = ",".join(BOARD_FIT_GATES)
+            msg = head + f"Electrical items for {'board ' + bid if multi else 'the board'}:\n" + "\n".join(lines) + (
+                f"\n\nFix them in hardware/ and keep `{self.rhw} gates . --stage electrical,sourcing --only {fit}{flag}` "
+                "passing: the enclosure is built around this board now, so a moved or swapped connector, contact or "
+                "switch must still meet its opening, cable, charger or button.")
+            # The fit gates ride along: band i7's review fix shortened its charging contacts and left the charger
+            # 6 mm away, and only the post-revision integration check (owned by the case agent) saw it.
+            jobs.append(self.agent_loop(f"electrical:{bid}" if multi else "electrical", sess, msg, [],
+                                        ["electrical", "sourcing"], BOARD_FIT_GATES, self.cfg.fix_rounds,
+                                        board=bid if multi else None))
+        if not electrical_only:
+            mech_items = by_owner["mechanical"] or ["- improve overall form towards the photos"]
+            msg = head + "Enclosure items:\n" + "\n".join(mech_items) + (
+                f"\n\nFix them in case/generate_case.py and keep `{self.rhw} gates . --stage mechanical` passing.")
+            jobs.append(self.agent_loop("mechanical", await self._mech_session(f"mechanical-rev{k + 1}"), msg,
+                                        self.inputs(), ["mechanical"],
+                                        None, self.cfg.fix_rounds))
+        await asyncio.gather(*jobs)
+        rep = await self.gates(None, ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.mating", "integration.band", "integration.retention", "integration.battery_fill", "integration.rf", "integration.camera_view", "spec.locked", "spec.valid"])
+        self.rec.gate_round(stage, rep)
+        if rep["verdict"] == "FAIL":  # a resumed build has no enclosure session yet: open one (v118, laptop i12)
+            r = await self._mech_prompt(await self._mech_session("mechanical-int"),
+                                        _render("integrate", **self.kw(report=_short_report(rep))))
+            self.rec.agent_result(stage, r)
+        from . import fab
+
+        spec = load_spec(self.ws)
+        await asyncio.to_thread(fab.build_package, self.ws, spec.fab.profile)
+
+    async def _apply_owner_feedback(self) -> None:
+        """Owner changes on a resumed build: the spec is amended first, then every board and the enclosure."""
+        text = self.cfg.owner_feedback.strip()
+        done = self.ws / "rea" / "owner_feedback.applied.md"
+        if not text or (done.exists() and done.read_text().strip() == text):
+            return  # already applied: a later resume of the same build must not redo it
+        stage = "owner"
+        with self.rec.timed(stage):
+            self.rec.event(stage, "owner_feedback", chars=len(text))
+            data = {"requirements": [{"id": "owner", "verdict": "not_met", "owner": o, "note": "see the owner's list above"}
+                                     for o in ("scope", "electrical", "mechanical")]}
+            head = ("The owner reviewed the last build and asks for these changes. They override earlier decisions; "
+                    "do the parts that concern you and leave the rest:\n\n" + text + "\n\n")
+            # Laptop i12: the owner moved the battery from 1S to 2S. The old review P0s were about the 1S power path,
+            # so they stay out of this round (the boards are re-reviewed afterwards).
+            await self._revise_from_judge(data, -1, head=head, stage=stage, review_p0=False, all_boards=True)
+            done.write_text(text + "\n")
+            _git_commit(self.ws, "rea: owner feedback applied")
+
+    async def judge(self) -> None:
+        from . import render
+
+        stage = "judge"
+        if not (self.ws / "docs" / "render-front.png").exists():
+            self.rec.event(stage, "skipped", reason="no renders")
+            return
+        with self.rec.timed(stage):
+            # a resumed run skips the electrical stage, and with it the per-board review: review now, so the
+            # revise loop below sees any open P0 (desktop i10's computer reached the judge never reviewed)
+            await self._ensure_reviews(stage)
+            res = await self._judge_once(1)
+            for k in range(self.cfg.fidelity_rounds):
+                judged_ok = res["report"]["verdict"] == "PASS"
+                # A design the judge likes can still have open datasheet-review P0s: keep revising (electrical only).
+                # (sessions are opened on demand: a resumed run has none, and must still revise)
+                if judged_ok and not self._open_review_findings():
+                    break
+                await self._revise_from_judge(res["data"], k, electrical_only=judged_ok)
+                # re-review boards the revision changed, so the next check sees which P0s are really closed
+                await self._ensure_reviews(stage)
+                await asyncio.to_thread(run_isolated, render.stills, self.ws)
+                if self.cfg.video:
+                    await asyncio.to_thread(run_isolated, render.build_video, self.ws)
+                res = await self._judge_once(k + 2)
+            self.rec.stage(stage)["verdict"] = res["report"]["verdict"]
+
+    async def final(self) -> dict:
+        from . import readme
+
+        stage = "final"
+        with self.rec.timed(stage):
+            await self._ensure_reviews(stage)
+            rep = await self.gates()
+            self.rec.gate_round(stage, rep)
+            await asyncio.to_thread(readme.generate, self.ws)
+            proc = await asyncio.to_thread(subprocess.run, [self.python, "-m", "pytest", "-q", "tests"], cwd=self.ws,
+                                           capture_output=True, text=True)
+            tail = proc.stdout.strip().splitlines()[-1:] if proc.stdout else []
+            self.rec.stage(stage).update(verdict=rep["verdict"], counts=rep["counts"], pytest=tail)
+        _git_commit(self.ws, f"rea: build complete ({rep['verdict']})")
+        return rep
+
+    # --------------------------------------------------------------------------- run
+    async def run(self) -> dict:
+        cfg = self.cfg
+        missing = missing_runtime(cfg.video)
+        if missing:
+            # v69-v82's frozen venvs were built with `uv pip install .` (no extras): tablet i2's package step had no
+            # renders and no video, and the judge was skipped ("no renders"), 13 hours into the run.
+            raise RuntimeError(f"missing runtime modules {missing}: install rea-hardware with the [video,cad] extras")
+        if not (cfg.resume and (self.ws / "rea" / "spec.yaml").exists()):
+            init_workspace(self.ws, cfg.images, cfg.prompt, fab=cfg.fab, force=True)
+        relaxed = relax_stale_via_ring(self.ws)
+        if cfg.brand_denylist:
+            (self.ws / "rea" / "brand_denylist.txt").write_text("\n".join(cfg.brand_denylist) + "\n")
+        if cfg.video_style != "classic":
+            (self.ws / "rea" / "video.yaml").write_text(f"style: {cfg.video_style}\n")
+        if not cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
+            cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
+        elif cfg.prompt and cfg.resume:
+            # Camera i1: the example prompt was rewritten after the owner's camera and 6-layer decisions, the agents got
+            # the new text but the design review (and the open-source export) read the workspace's old copy, so every
+            # review round raised "diverges from prompt.md" against the owner's own changes.
+            cur = self.ws / "inputs" / "prompt.md"
+            if cur.exists() and cur.read_text().strip() != cfg.prompt.strip():
+                cur.write_text(cfg.prompt.strip() + "\n")
+                _git_commit(self.ws, "rea: inputs/prompt.md refreshed from the example prompt")
+        self.rec = Recorder(self.run_dir, cfg)
+        if relaxed:
+            self.rec.event("scope", "via_ring_rule_relaxed", projects=relaxed)
+        self.sessions: dict[str, AgentSession] = {}
+        self.is_system = False
+        status = "ok"
+        try:
+            async with self.stack:
+                await self.scope()
+                if cfg.resume and cfg.owner_feedback and not self.is_system:
+                    await self._apply_owner_feedback()
+                if cfg.stop_after == "scope":
+                    return self._finish("stopped_after_scope")
+                if self.is_system:
+                    status = await self.run_system()
+                    return self._finish(status)
+                if cfg.parallel:
+                    res = await asyncio.gather(self.electrical(), self.mechanical(), return_exceptions=True)
+                    for name, r in zip(("electrical", "mechanical"), res, strict=True):
+                        if isinstance(r, Exception):
+                            self.rec.event(name, "stage_error", error=f"{type(r).__name__}: {r}"[:300])
+                            await (self.electrical() if name == "electrical" else self.mechanical())
+                else:
+                    await self.electrical()
+                    await self.mechanical()
+                if cfg.stop_after == "parallel":
+                    return self._finish("stopped_after_parallel")
+                await self.integrate()
+                await self.package()
+                if cfg.judge:
+                    await self.judge()
+                await self.film()
+                rep = await self.final()
+                status = "pass" if rep["verdict"] == "PASS" else "fail"
+        except Exception as exc:  # noqa: BLE001
+            self.rec.event("pipeline", "error", error=f"{type(exc).__name__}: {exc}")
+            status = "error"
+            self.rec.metrics["error"] = f"{type(exc).__name__}: {exc}"
+        return self._finish(status)
+
+    async def run_system(self) -> str:
+        """Build every module as its own full rea build, in parallel, then integrate the system."""
+        from dataclasses import replace
+
+        from . import readme, render
+        from . import system as S
+
+        sys_ = S.load_system(self.ws)
+        mods = S.init_modules(self.ws, sys_, self.cfg.prompt)
+        self.rec.event("modules", "start", modules=[m.id for m, _ in mods])
+
+        async def one(m, mws):
+            sub = replace(self.cfg, workspace=mws, images=[], prompt=(mws / "inputs" / "prompt.md").read_text(),
+                          label=f"{self.cfg.label}-{m.id}".strip("-"), brand_denylist=[], stop_after=None)
+            metrics = await Pipeline(sub).run()
+            return m.id, metrics
+
+        with self.rec.timed("modules"):
+            results = await asyncio.gather(*(one(m, w) for m, w in mods), return_exceptions=True)
+        summary = {}
+        for (m, _), r in zip(mods, results, strict=True):
+            if isinstance(r, Exception):
+                summary[m.id] = {"status": "error", "error": f"{type(r).__name__}: {r}"[:300]}
+            else:
+                summary[m.id] = {"status": r[1].get("status"), "elapsed_s": r[1].get("elapsed_s")}
+        self.rec.metrics["modules"] = summary
+        self.rec.event("modules", "done", summary=summary)
+        films = [self.ws / "modules" / m.id / "docs" / "build-video.mp4" for m, _ in mods]
+
+        async def integrate() -> None:
+            try:
+                await asyncio.to_thread(run_isolated, _system_film, self.ws, [str(f) for f in films])
+            except Exception as exc:  # noqa: BLE001
+                self.rec.event("system", "render_error", error=f"{type(exc).__name__}: {exc}"[:300])
+            await asyncio.to_thread(readme.generate_system, self.ws)
+
+        with self.rec.timed("system"):
+            rep = await self.gates(["system"])
+            self.rec.gate_round("system", rep)
+            await integrate()
+        if self.cfg.judge:
+            await self._system_judge(sys_)
+        rep = await self.gates(["system"], ["fidelity.judge"])
+        rep = await self._system_fix(sys_, rep, integrate)
+        self.rec.gate_round("final", rep)
+        self.rec.stage("final").update(verdict=rep["verdict"], counts=rep["counts"])
+        await asyncio.to_thread(readme.generate_system, self.ws)
+        _git_commit(self.ws, f"rea: system build complete ({rep['verdict']})")
+        return "pass" if rep["verdict"] == "PASS" else "fail"
+
+    async def _system_fix(self, sys_, rep: dict, integrate) -> dict:
+        """System gates and the system judge get fix rounds too. Until v112 the system stage only reported: desktop
+        i18 ended with the keyboard cable routed through the keyboard and a fidelity score of 5 (the standing
+        keyboard hid the media slot), and every resume would have ended the same way."""
+        stage = "system_fix"
+        for k in range(SYSTEM_FIX_ROUNDS):
+            if rep["verdict"] == "PASS":
+                break
+            failing = [x for x in rep["results"] if x["status"] in ("FAIL", "ERROR")]
+            judge = ""
+            with contextlib.suppress(OSError):
+                judge = (self.ws / "rea" / "fidelity.json").read_text()[:6000]
+            before = _work_digest(self.ws) + "".join(_work_digest(self.ws / "modules" / m.id) for m in sys_.modules
+                                                     if (self.ws / "modules" / m.id).exists())
+            text = (f"This product is a system of separately built modules (rea/system.yaml; each module is its own "
+                    f"rea workspace under modules/<id>/). The system gates or the system judge failed (round {k + 1}"
+                    f" of {SYSTEM_FIX_ROUNDS}). Fix the causes, not the checks:\n\n{_short_report(rep)}\n\n"
+                    + (f"The system judge (rea/fidelity.json):\n{judge}\n\n" if judge else "")
+                    + "- Desk layout, cables between modules and how the modules sit together: rea/system.yaml. "
+                    f"Check with `{self.rhw} gates . --stage system`.\n"
+                    "- A module's own design (its case, its boards): edit it in modules/<id>/ and re-run "
+                    f"`{self.rhw} gates modules/<id>` until it passes, so system.modules reads a current verdict.\n"
+                    "- Make the system renders show what the photos show (nothing hiding a must-match feature).\n"
+                    "The pipeline re-renders, re-judges and re-runs the gates after your turn.")
+            async with AgentSession(self.cfg.agent, self.ws, self.run_dir / f"{stage}-{k}.jsonl",
+                                    effort=self.cfg.effort, label=stage) as sess:
+                r = await sess.prompt(text, timeout_s=FIX_TURN_S)
+            self.rec.agent_result(stage, r)
+            changed = before != _work_digest(self.ws) + "".join(
+                _work_digest(self.ws / "modules" / m.id) for m in sys_.modules if (self.ws / "modules" / m.id).exists())
+            await integrate()
+            if self.cfg.judge:
+                await self._system_judge(sys_)
+            rep = await self.gates(["system"], ["fidelity.judge"])
+            self.rec.gate_round(stage, rep)
+            if not changed:
+                self.rec.event(stage, "fix_stalled", round=k)
+                break
+        return rep
+
+    async def _system_judge(self, sys_) -> None:
+        stage = "judge"
+        renders = [self.ws / "docs" / f"render-{n}.png"
+                   for n in ("front", "rear", "iso", "exploded", "left", "right", "inside", "inside-under", "actuators", "ports")]
+        renders = [r for r in renders if r.exists()]
+        with self.rec.timed(stage):
+            inputs = self.inputs()
+            feats = "\n".join(f"- {f.id}: {f.name} ({f.kind}, {f.view} view)" for f in sys_.fidelity.must_match)
+            reqs = "\n".join(f"- {r.id}: {r.text} -> {r.how_met}" for r in sys_.requirements) or "- (none)"
+            async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws, self.run_dir / "judge-system.jsonl",
+                                    effort=self.cfg.effort, label="judge") as sess:
+                text = _render("judge", **self.kw(n_inputs=len(inputs), features=feats, requirements=reqs)).split(
+                    "## Ground rules")[0]
+                text += ("\n\nThis product was built as separate modules; their own reports are in "
+                         "modules/<id>/rea/fidelity.json and modules/<id>/README.md. Judge the whole system: are all "
+                         "modules present, do they look like the photos together, is the power path complete?")
+                r = await sess.prompt(text, images=inputs + renders, timeout_s=DESIGN_TURN_S)
+            self.rec.agent_result(stage, r)
+            try:
+                self.rec.stage(stage)["score"] = json.loads((self.ws / "rea" / "fidelity.json").read_text()).get(
+                    "overall_score")
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _finish(self, status: str) -> dict:
+        self.rec.flush(status=status, finished=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        latest = self.ws / "rea" / "runs" / "latest"
+        with contextlib.suppress(OSError):
+            if latest.is_symlink() or latest.exists():
+                latest.unlink()
+            latest.symlink_to(self.run_dir.name)
+        return self.rec.metrics
+
+
+def build(cfg: BuildConfig) -> dict:
+    return asyncio.run(Pipeline(cfg).run())
+
+
+def load_example(name_or_path: str) -> tuple[list[Path], str, dict]:
+    """examples/<name>/{inputs/*, prompt.md, example.yaml} -> (images, prompt, meta)."""
+    p = Path(name_or_path).expanduser()
+    if not p.exists():
+        for root in (Path.cwd() / "examples", Path(__file__).resolve().parents[2] / "examples"):
+            if (root / name_or_path).exists():
+                p = root / name_or_path
+                break
+        else:
+            raise FileNotFoundError(f"example '{name_or_path}' not found (pass a path to an examples/<name> dir)")
+    meta = yaml.safe_load((p / "example.yaml").read_text()) if (p / "example.yaml").exists() else {}
+    images_dir = Path(meta.get("images_dir", p / "inputs")).expanduser()
+    if not images_dir.is_absolute():
+        images_dir = p / images_dir
+    images = sorted(x for x in images_dir.iterdir() if x.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+    prompt = (p / "prompt.md").read_text()
+    return images, prompt, meta
+
+
+def copy_tree(src: Path, dst: Path) -> None:
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)

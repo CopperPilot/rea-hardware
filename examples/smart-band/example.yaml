@@ -1,0 +1,6 @@
+name: smart-band
+description: Screenless wrist-worn health tracker (optical heart rate, motion, BLE) on a fabric strap.
+# Product photos are third-party images: they are not committed. Put your own photos here, or point
+# images_dir at a local folder.
+images_dir: ~/Projects/rea-hardware-inputs/smart-band
+brand_denylist: [whoop]

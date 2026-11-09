@@ -1,0 +1,190 @@
+"""Package and release gates: fab outputs consistent, build video real, tests untampered, fidelity judged."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+from pathlib import Path
+
+from .. import kicad
+from . import Context, GateResult, Skip, gate
+
+
+def _read_csv(path: Path) -> list[dict]:
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+@gate("fab.package", "package", "Gerbers, drill, BOM and CPL exist and agree with the PCB")
+def fab_gate(ctx: Context, res: GateResult) -> None:
+    from .electrical import per_board
+
+    if not (ctx.workspace / "fab").exists():
+        raise Skip("fab/ not generated yet (rea-hw fab)")
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _fab_board(ctx, r, proj,
+                                                                    ctx.workspace / "fab" / ("" if bid == "main" else bid)))
+
+
+def _fab_board(ctx: Context, res, proj, fab_dir: Path) -> None:
+    if not fab_dir.exists():
+        raise Skip(f"{fab_dir.relative_to(ctx.workspace)} not generated")
+    name = proj.name
+    zips = list(fab_dir.glob("*-gerbers.zip"))
+    bom_p, cpl_p = fab_dir / f"{name}-bom.csv", fab_dir / f"{name}-cpl.csv"
+    for p in (bom_p, cpl_p):
+        if not p.exists():
+            res.error(f"missing {p.name}")
+    if not zips:
+        res.error("missing gerber zip")
+    gerbers = list((fab_dir / "gerbers").glob("*")) if (fab_dir / "gerbers").exists() else []
+    board = kicad.load_board(proj.pcb)
+    need = len(board.copper_layers) + 5
+    if len(gerbers) < need:
+        res.error(f"only {len(gerbers)} gerber/drill files; expected at least {need}")
+    if not any(g.suffix.lower() in (".drl", ".xln") for g in gerbers):
+        res.error("no drill file")
+    if not (bom_p.exists() and cpl_p.exists() and zips):
+        return
+    bom, cpl = _read_csv(bom_p), _read_csv(cpl_p)
+    bom_refs = {r.strip() for row in bom for r in row.get("Designator", "").split(",") if r.strip()}
+    cpl_refs = {row.get("Designator", "").strip() for row in cpl}
+    missing_lcsc = [row.get("Designator") for row in bom if not row.get("LCSC Part #", "x").strip()]
+    if missing_lcsc:
+        res.error(f"BOM rows without LCSC Part #: {missing_lcsc[:8]}")
+    if bom_refs != cpl_refs:
+        res.error(f"BOM and CPL disagree: only in BOM {sorted(bom_refs - cpl_refs)[:10]}, "
+                  f"only in CPL {sorted(cpl_refs - bom_refs)[:10]}")
+    board_refs = {f.ref for f in board.footprints}
+    stray = bom_refs - board_refs
+    if stray:
+        res.error(f"BOM references not on the PCB: {sorted(stray)[:10]}")
+    fab = ctx.fab()
+    w, h = board.size
+    amin = fab.get("assembly", {}).get("min_board_mm")
+    if amin and (min(w, h) < min(amin) or max(w, h) < max(amin)):
+        res.warn(f"board {w:.1f}x{h:.1f} mm is below {fab['id']} assembly minimum {amin}; order with rails/panel")
+    res.metrics.update(bom_lines=len(bom), placements=len(cpl), gerber_files=len(gerbers))
+
+
+def _frame_stats(path: Path) -> tuple[float, int, float]:
+    import imageio.v3 as iio
+    import numpy as np
+
+    meta = iio.immeta(path)
+    fps = float(meta.get("fps", 30) or 30)
+    frames = []
+    count = 0
+    for i, frame in enumerate(iio.imiter(path)):
+        count += 1
+        if i % 15 == 0:
+            frames.append(np.asarray(frame[::8, ::8], dtype=np.float32))
+    duration = count / fps
+    if len(frames) < 3:
+        return duration, count, 0.0
+    diffs = [float(np.mean(np.abs(frames[k] - frames[k - 1]))) for k in range(1, len(frames))]
+    moving = sum(1 for d in diffs if d > 0.5) / len(diffs)
+    return duration, count, moving
+
+
+@gate("video.build", "package", "3D build video exists and actually shows motion")
+def video_gate(ctx: Context, res: GateResult) -> None:
+    vid = ctx.workspace / "docs" / "build-video.mp4"
+    if not vid.exists():
+        raise Skip("docs/build-video.mp4 not rendered yet (rea-hw video)")
+    try:
+        duration, frames, moving = _frame_stats(vid)
+    except ImportError as exc:
+        raise Skip(f"video extras not installed: {exc}") from exc
+    res.metrics.update(seconds=round(duration, 1), frames=frames, moving_fraction=round(moving, 2))
+    if duration < 8:
+        res.error(f"video is only {duration:.1f} s")
+    if moving < 0.5:
+        res.error(f"only {moving:.0%} of sampled frames differ from the previous one; parts are not moving")
+    stills = [ctx.workspace / "docs" / n for n in ("render-front.png", "render-rear.png", "render-iso.png")]
+    for s in stills:
+        if not s.exists():
+            res.warn(f"missing {s.relative_to(ctx.workspace)}")
+
+
+@gate("tests.integrity", "release", "Generated test suite is the rea template, unmodified")
+def tests_integrity(ctx: Context, res: GateResult) -> None:
+    lock = ctx.workspace / "rea" / "tests.lock.json"
+    if not lock.exists():
+        raise Skip("rea/tests.lock.json missing (created by rea-hw init)")
+    expected = json.loads(lock.read_text())
+    for rel, digest in expected.items():
+        p = ctx.workspace / rel
+        if not p.exists():
+            res.error(f"{rel} was deleted")
+            continue
+        have = hashlib.sha256(p.read_bytes()).hexdigest()
+        if have != digest:
+            res.error(f"{rel} was modified after scope; tests and tolerances only change with approval", rel)
+
+
+@gate("fidelity.judge", "release", "Independent visual judge: renders match the reference photos")
+def fidelity_gate(ctx: Context, res: GateResult) -> None:
+    p = ctx.workspace / "rea" / "fidelity.json"
+    if not p.exists():
+        raise Skip("rea/fidelity.json not produced yet (judge stage)")
+    data = json.loads(p.read_text())
+    score = float(data.get("overall_score", 0))
+    res.metrics.update(score=score, features=len(data.get("features", [])))
+    threshold = float(data.get("threshold", 7.0))
+    for f in data.get("features", []):
+        if f.get("verdict") in ("missing", "wrong"):
+            res.error(f"feature {f.get('id')}: {f.get('verdict')} - {f.get('note', '')}")
+    for r in data.get("requirements", []):
+        if r.get("verdict") == "not_met":
+            res.error(f"requirement {r.get('id')} not met - {r.get('note', '')}")
+    res.metrics["requirements_score"] = data.get("requirements_score")
+    if score < threshold:
+        res.error(f"fidelity score {score} < {threshold}")
+
+
+def _cinema(ctx: Context) -> bool:
+    from ..render import video_style
+
+    return video_style(ctx.workspace) == "cinema"
+
+
+@gate("film.motion", "package", "Build film: no part passes through another, camera outside every part, product "
+                                "in frame and facing the viewer, no z-fighting")
+def film_motion_gate(ctx: Context, res: GateResult) -> None:
+    """Owner review of the published films (8 Nov): retro, tablet and watch exploded their rear shell up through the
+    stack, the desktop lay on its back with its screen to the sky, the tablet's glass striped. Replays the film log
+    against the meshes (film.check)."""
+    from .. import film
+
+    if not _cinema(ctx):
+        raise Skip("not a cinema film")
+    if not (ctx.workspace / film.FILM_LOG).exists():
+        raise Skip("build/rea/film-log.json not written yet (render the film with rea-hw video)")
+    rep = film.check(ctx.workspace)
+    res.metrics.update(rep.get("metrics", {}))
+    for e in rep.get("errors", []):
+        res.error(e, fix="change rea/film.yaml (table_up, facing, explode_out) or the assembly direction; "
+                         "see the film critic's notes in rea/film_review.json")
+    for w in rep.get("warnings", []):
+        res.warn(w)
+
+
+@gate("film.review", "release", "Film critic: a viewer understands the product from the build film")
+def film_review_gate(ctx: Context, res: GateResult) -> None:
+    from .. import film
+
+    if not _cinema(ctx):
+        raise Skip("not a cinema film")
+    p = ctx.workspace / film.FILM_REVIEW
+    if not p.exists():
+        raise Skip("rea/film_review.json not produced yet (film stage)")
+    data = json.loads(p.read_text())
+    findings = data.get("findings", []) or []
+    res.metrics.update(verdict=data.get("verdict"), findings=len(findings), rounds=data.get("round"))
+    for f in findings:
+        msg = f"{f.get('time_s', '?')} s ({f.get('shot', '')}): {f.get('issue', '')}"
+        if f.get("severity") == "P0":
+            res.error(msg, fix=f.get("fix", ""))
+        elif f.get("severity") == "P1":
+            res.warn(msg, fix=f.get("fix", ""))

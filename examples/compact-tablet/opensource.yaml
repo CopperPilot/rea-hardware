@@ -1,0 +1,74 @@
+# Public open-source repo for this example (rea-hw opensource). Hand-written parts only; every number in the README
+# comes from the design files and reports.
+repo: CopperPilot/tablet
+title: CopperPilot Tablet
+tagline: >-
+  A compact 8.4-inch Android-class tablet around a chip-down Rockchip RK3566 with 4 GB LPDDR4X and 64 GB eMMC on an
+  8-layer, 0.8 mm mainboard strip, a 1600 x 2560 dual-DSI display, front and rear cameras with flash, stereo
+  speakers, a 21 Wh battery and USB-C on its own daughter board, in a CNC aluminium shell. Designed end to end by
+  CopperPilot from three photos and a prompt.
+description: >-
+  An 8.4-inch tablet around a chip-down RK3566 + LPDDR4X: 8-layer 0.8 mm mainboard, USB-C daughter board, 1600x2560
+  dual-DSI display, CNC aluminium shell. Designed end to end by CopperPilot, open for review.
+topics: [open-hardware, kicad, tablet, android, rk3566, lpddr4x, 8-layer-pcb, jlcpcb, pcb-design, copperpilot,
+  ai-hardware-design]
+landing:
+  name: Tablet
+  blurb: >-
+    An 8.4-inch tablet designed end to end by CopperPilot: chip-down RK3566 with 4 GB LPDDR4X and 64 GB eMMC on an
+    8-layer strip mainboard, 1600 x 2560 dual-DSI display, two cameras, stereo speakers and a 21 Wh battery.
+  sub: KiCad 10 · 8-layer · 2 boards · 0 review P0/P1 open · not yet built
+stills: ~/Projects/rea-hardware-media/compact-tablet-i2/stills-v123
+film: ~/Projects/rea-hardware-media/compact-tablet-i2/build-film-cinema-v123.mp4
+thumbnail: {start: 0, seconds: 9, width: 480, fps: 12}
+hw_status: not yet built
+hw_status_long: It has not been fabricated, assembled or powered on yet.
+human_note: >-
+  Nobody edited the design files by hand. The prompt asked for a compact 8-inch-class tablet like the one in three
+  photos (front, back and a teardown), set the display, the shell and a rough spec for the mainboard (SoC, memory,
+  stack-up, impedance targets, placement along the strip), and after the first build the owner gave measured rear
+  details (corner radius, camera ring, microphone and flash positions). The agents chose the parts, drew and routed
+  both boards, modelled the shell and fixed every review finding themselves.
+overview: |
+  A 134 x 198 x 9.4 mm tablet with 14 mm corners and a flat CNC aluminium back:
+  - **Front:** a Sharp LQ084R1SX01 8.4-inch 1600 x 2560 oxide TFT (dual-channel MIPI-DSI, 2 x 4 lanes) under a cover
+    glass with a bonded capacitive touch sensor.
+  - **Mainboard:** a 28 x 125 mm, 8-layer, 0.8 mm strip along one long edge under the display, with solder-down
+    shields over the SoC/RAM and the PMIC; the battery fills the rest of the interior.
+  - **USB-C daughter board:** 25 x 12 mm, centred on the bottom edge, joined to the mainboard by a 16-pin FPC.
+  - **Back:** one raised camera ring, a rear microphone hole and a flash window on one line in the top corner; the
+    Wi-Fi antenna sees out through a plastic insert in the top edge wall.
+inside: |
+  **Compute:** Rockchip RK3566 (chip-down) with 4 GB LPDDR4X x32 (K4FBE3D4HM) within 15 mm and 64 GB eMMC 5.1; RK809-5
+  PMIC for the SoC rails, with VDD_CPU on its own RK860 buck. High-speed groups (every DDR byte lane, the CA group, DSI0,
+  DSI1, camera CSI and USB 2.0) are declared with impedance targets and length tolerances and checked by the gates.
+  **Power:** BQ25895 1S charger for a 21.28 Wh (5600 mAh) pouch with NTC and protection board; 5 V / 3 A USB-C sink
+  with 5.1 kOhm CC pull-downs, surge and ESD protection on the daughter board.
+  **Peripherals:** RTL8723DS Wi-Fi/Bluetooth on SDIO with a chip antenna at the RF window; TPS61165 WLED boost for the
+  panel backlight; 8 MP rear and 5 MP front MIPI-CSI cameras; AW3641E flash driver; two NS4150B class-D amplifiers for
+  the top and bottom speakers; MEMS microphone; button flex for power and volume.
+pending:
+  - "**Not built.** Neither board has been fabricated or assembled and no shell has been machined."
+  - "**No software bring-up.** No device tree, kernel or Android image exists for this board; the dual-DSI panel, both
+    cameras, Wi-Fi/Bluetooth, the charger and audio are untested."
+  - "**Display bandwidth risk.** 1600 x 2560 is about 11% above the RK3566's listed dual-DSI limit (2560 x 1440 at
+    60 Hz), so the panel may need a reduced refresh rate (50-54 Hz); the RK3576 is the upgrade path."
+  - "**Display FPC pinout modelled from a sibling.** The 40-pin panel connector follows the closest Sharp dual-DSI
+    sibling (LQ101R1SX01); it must be checked against the LQ084R1SX01's own datasheet before fabrication."
+  - "**Touch controller comes with the sensor.** The touch sensor is a chip-on-flex part whose controller sits on its
+    flex (I2C + INT + RST through the 10-pin FPC); the exact sensor and controller still have to be chosen. The
+    MPR121 on the board is a grip/proximity sensor, not the touchscreen controller."
+  - "**Bought parts are specified from drawings.** The battery, both camera modules, the speakers and the button flex
+    are modelled from typical drawings; exact suppliers still have to be chosen and checked against those models."
+  - "**Judge notes (9/10):** 9.4 mm thick against about 6.3 mm for the reference (set by the 3.2 mm panel and the
+    battery stack, as the prompt asked); the reference's side stylus-charging strip is left out."
+  - "**DRC warnings:** 343 on the mainboard, mostly footprints that differ from their library copy (199), co-located
+    holes (95) and hole-to-hole spacing (15); 0 errors. The RAM's placed rotation differs from the spec's
+    (0 vs 90 degrees)."
+  - "**Thermal design not analysed.** The SoC shield is tied to a graphite sheet on the aluminium back through a
+    thermal pad; no thermal simulation was run."
+manufacture: |
+  The back shell, buttons and bezel are designed for CNC (6061 aluminium, PC/ABS for the bezel and the RF window), the
+  flash window for SLA; STEP files for each part are in `fab/mech/`, with STLs for test prints. Both boards are set up
+  for JLCPCB fabrication and assembly (Gerbers, BOM and CPL per board); the mainboard uses JLCPCB's 8-layer 0.8 mm
+  process with via-in-pad and impedance control.

@@ -1,0 +1,6 @@
+name: rpi-ai-cam-lc
+description: CM5-sized AI camera carrier (Raspberry Pi CM5 on the bottom, AI Camera on standoffs on top), fully
+  fabricated and assembled by Lion Circuits; USB-C power + flashing, 2 USB-A, full-size HDMI, two-part clip case.
+images_dir: ~/Projects/rea-hardware-inputs/rpi-ai-cam-lc
+brand_denylist: [sony, waveshare, arducam]
+video_style: cinema

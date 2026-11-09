@@ -1,0 +1,201 @@
+{
+ "metrics": {
+  "pipeline": "v62",
+  "label": "i17-v62-resume",
+  "started": "2026-10-28T12:00:12",
+  "config": {
+   "workspace": "compact-desktop-i17",
+   "prompt": "Build a compact all-in-one desktop computer like the one in these photos, with its keyboard and mouse.\nIt should boot a full desktop OS, so use a Raspberry Pi Compute Module 5 as the brain.\n",
+   "agent": "copper-pilot",
+   "mech_agent": null,
+   "judge_agent": null,
+   "fab": "jlcpcb",
+   "effort": "auto",
+   "parallel": true,
+   "scope_rounds": 3,
+   "fix_rounds": 5,
+   "integrate_rounds": 3,
+   "judge": true,
+   "fidelity_rounds": 2,
+   "video": true,
+   "echo": false,
+   "stop_after": null,
+   "label": "i17-v62-resume",
+   "brand_denylist": [
+    "apple",
+    "macintosh",
+    "mac plus",
+    "macintosh plus",
+    "macpaint"
+   ],
+   "resume": true,
+   "review": true,
+   "review_rounds": 2,
+   "images": [
+    "/home/aditya/Projects/rea-hardware-inputs/compact-desktop/front.png",
+    "/home/aditya/Projects/rea-hardware-inputs/compact-desktop/three_quarter_dark.png",
+    "/home/aditya/Projects/rea-hardware-inputs/compact-desktop/three_quarter_light.png"
+   ]
+  },
+  "stages": {
+   "scope": {
+    "rounds": [],
+    "agent_turns": 0,
+    "tool_calls": 0,
+    "tokens": 0,
+    "start_s": 0.0,
+    "verdict": "PASS",
+    "seconds": 0.7
+   },
+   "modules": {
+    "rounds": [],
+    "agent_turns": 0,
+    "tool_calls": 0,
+    "tokens": 0,
+    "start_s": 0.7,
+    "seconds": 42918.6
+   },
+   "system": {
+    "rounds": [
+     {
+      "t": 42953.2,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     }
+    ],
+    "agent_turns": 0,
+    "tool_calls": 0,
+    "tokens": 0,
+    "start_s": 42919.3,
+    "seconds": 506.4
+   },
+   "judge": {
+    "rounds": [],
+    "agent_turns": 1,
+    "tool_calls": 25,
+    "tokens": 119997,
+    "start_s": 43425.7,
+    "agent_seconds": 123.0,
+    "effort": "intelligence",
+    "score": 8,
+    "seconds": 123.8
+   },
+   "final": {
+    "rounds": [
+     {
+      "t": 43582.7,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     }
+    ],
+    "agent_turns": 0,
+    "tool_calls": 0,
+    "tokens": 0,
+    "verdict": "PASS",
+    "counts": {
+     "PASS": 5,
+     "WARN": 0,
+     "FAIL": 0,
+     "ERROR": 0,
+     "SKIP": 0
+    }
+   }
+  },
+  "status": "pass",
+  "elapsed_s": 43583.5,
+  "modules": {
+   "desktop": {
+    "status": "pass",
+    "elapsed_s": 42918.6
+   },
+   "keyboard": {
+    "status": "pass",
+    "elapsed_s": 1018.7
+   },
+   "mouse": {
+    "status": "pass",
+    "elapsed_s": 550.4
+   }
+  },
+  "finished": "2026-10-29T00:06:35"
+ },
+ "gates": {},
+ "fidelity": {
+  "overall_score": 8,
+  "form_score": 8,
+  "feature_score": 9,
+  "requirements_score": 9,
+  "threshold": 7,
+  "requirements": [
+   {
+    "id": "R1",
+    "verdict": "met",
+    "owner": "mechanical",
+    "note": "Vertical matte-beige all-in-one desktop enclosure (244 x 277 x 345 mm) replicates the iconic upright silhouette, tilted front bezel with recessed 4:3 display window, front floppy-style SD media slot, lower-left under-chin brightness thumbwheel, top carry handle pocket, and side cooling louvers."
+   },
+   {
+    "id": "R2",
+    "verdict": "met",
+    "owner": "electrical",
+    "note": "Raspberry Pi Compute Module 5 mounts on dual 100-pin Hirose DF40C mezzanine receptacles on the rear carrier PCB, powered from the external 65 W USB-C PD adapter (15 V stepped down to 5 V / 5 A), driving the 8.0-inch 4:3 IPS LCD over 4-lane MIPI DSI with a dedicated SY7201ABC backlight boost driver, and providing a direct USB 2.0 OTG flashing port with nRPIBOOT recovery button."
+   },
+   {
+    "id": "R3",
+    "verdict": "met",
+    "owner": "electrical",
+    "note": "Separate 58-key stepped mechanical keyboard (335 x 150 x 46 mm) integrates 58 MX-style mechanical switches in an 8x8 1N4148WS diode matrix scanned by an STM32F072CBT6 USB HID controller, sculpted keycaps with legends, and a USB-C cable supplying 5 V VBUS and USB 2.0 D+/D- from the desktop RP1 USB host port."
+   },
+   {
+    "id": "R4",
+    "verdict": "met",
+    "owner": "electrical",
+    "note": "Separate boxy single-button optical mouse (62 x 115 x 34 mm) integrates a wide top-front click button cap actuating tactile microswitch SW1, a bottom-mounted PMW3901MB optical sensor with dual 620 nm LEDs and collimating lens window, an STM32F072CBT6 MCU, and a USB-C cable supplying 5 V VBUS and USB 2.0 D+/D- from the desktop RP1 USB host port."
+   }
+  ],
+  "features": [
+   {
+    "id": "F1",
+    "verdict": "ok",
+    "owner": "mechanical",
+    "note": "Recessed 4:3 display bezel and 8.0-inch screen window on the upper front face match the proportions, framing, and placement in the reference photos."
+   },
+   {
+    "id": "F2",
+    "verdict": "ok",
+    "owner": "mechanical",
+    "note": "Front lower-right floppy-style recess houses the horizontal push-push SD card socket with its card slot opening facing straight out (+Z)."
+   },
+   {
+    "id": "F3",
+    "verdict": "ok",
+    "owner": "mechanical",
+    "note": "Lower-left brightness adjustment thumbwheel sits coaxially on the right-angle rotary encoder D-shaft with its knurled rim protruding through the under-chin slot."
+   },
+   {
+    "id": "F4",
+    "verdict": "ok",
+    "owner": "mechanical",
+    "note": "Recessed T-shaped key well contains all 58 sculpted mechanical keycaps with legends arranged in the 5-row compact layout shown in the primary reference photos."
+   },
+   {
+    "id": "F5",
+    "verdict": "ok",
+    "owner": "mechanical",
+    "note": "Wide rectangular taupe primary click button cap sits on the top-front deck of the mouse shell and directly actuates the internal tactile switch."
+   },
+   {
+    "id": "F6",
+    "verdict": "ok",
+    "owner": "electrical",
+    "note": "Rear lower-left USB-C PD power input receptacle aligns with the rear enclosure cutout with its oval mouth and tongue facing outward and connects via the USB-C PD cable to the external 65 W power adapter."
+   }
+  ],
+  "top_differences": [
+   "An external black 65 W USB-C PD power brick sits beside the desktop and connects to the rear USB-C PD port instead of an internal mains power supply.",
+   "The 8.0-inch 4:3 IPS LCD has a flat screen surface rather than the compound-curved glass bulb of the vintage CRT, and the rear panel replaces vintage DB/DIN/AC connectors with four USB-C ports and a recovery button.",
+   "The keyboard connects to the rear USB-C host port via a straight USB-C cable rather than a front-chin coiled RJ11 cord, and third-party brand logos are omitted."
+  ]
+ }
+}

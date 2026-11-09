@@ -1,0 +1,2416 @@
+"""Core unit tests: s-expressions, spec contract, CAD kit, collision engine (including must-fail cases)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+from importlib import resources
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import trimesh
+import yaml
+
+from rea_hardware import cad, mech, sexpr
+from rea_hardware.gates import run_gates
+from rea_hardware.spec import Spec, semantic_problems
+
+EXAMPLE = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+
+
+def test_sexpr_roundtrip_basics():
+    node = sexpr.parse('(kicad_pcb (version 1) (footprint "R:R_0603" (at 1.5 -2 90) (property "Reference" "R1")))')
+    fp = sexpr.child(node, "footprint")
+    assert fp[1] == "R:R_0603"
+    assert sexpr.num(sexpr.child(fp, "at"), 3) == 90
+    assert sexpr.prop(fp, "Reference") == "R1"
+    assert sexpr.parse('(a "esc\\"aped")')[1] == 'esc"aped'
+
+
+def test_example_spec_is_valid():
+    spec = Spec.model_validate(EXAMPLE)
+    assert semantic_problems(spec) == []
+
+
+@pytest.mark.parametrize("mutate,needle", [
+    (lambda s: s["board"].update(width_mm=500), "does not fit the envelope"),
+    (lambda s: s["assembly"].pop(), "never assembled"),
+    (lambda s: s["board"]["placement"][0].update(feature="F99"), "unknown feature"),
+    (lambda s: s["product"].update(name="Acmetime clone"), "brand mark"),
+])
+def test_spec_semantic_problems(mutate, needle):
+    data = copy.deepcopy(EXAMPLE)
+    mutate(data)
+    problems = semantic_problems(Spec.model_validate(data))
+    assert any(needle in p for p in problems), problems
+
+
+def test_cad_booleans_are_watertight_and_cut():
+    shell = cad.rounded_box(40, 30, 8, r=3) - cad.rounded_box(36, 26, 8, r=2, at=(2, 2, -1.5))
+    shell = shell - cad.slot(20, 15, 10, 6, r=1)
+    tm = cad.to_trimesh(shell)
+    assert tm.is_watertight
+    locs, _, _ = tm.ray.intersects_location(np.array([[20, 15, 50]]), np.array([[0, 0, -1]]))
+    assert len(locs) == 0, "slot did not cut through"
+
+
+def test_collision_self_test_detects_planted_overlap():
+    box = cad.to_trimesh(cad.box(10, 10, 10))
+    assert mech.self_test(box) is None
+
+
+# ----------------------------------------------------------------------------- mechanical fixture
+
+
+def _mech_workspace(tmp: Path, button_z: float = 3.5, order_ok: bool = True) -> Path:
+    """Board 40x30 at Z 0..1.6; a front shell with one bore; one button in the bore."""
+    (tmp / "rea").mkdir(parents=True)
+    (tmp / "case" / "out").mkdir(parents=True)
+    (tmp / "inputs").mkdir()
+    (tmp / "inputs" / "front.png").write_bytes(b"\x89PNG\r\n")
+    shell = cad.rounded_box(45, 35, 9, r=3, at=(-2.5, -32.5, -2)) - cad.rounded_box(43, 33, 9, r=1.5, at=(-1.5, -31.5, -3.3))
+    shell = shell - cad.hole(20, -15, 8.0)
+    cad.export(shell, tmp / "case/out/front_shell.stl")
+    cad.export(cad.button_cap("round", (7.0,), 4.0, flange=0.6, flange_t=0.8, at=(20, -15, button_z)),
+               tmp / "case/out/buttons.stl")
+    spec = {
+        "product": {"slug": "fixture", "name": "Fixture", "summary": "test"},
+        "envelope": {"width_mm": 44, "height_mm": 34, "depth_mm": 9, "front_origin_world_mm": [-2, 2, 7]},
+        "fidelity": {"brand_marks_excluded": ["acme"], "must_match": [
+            {"id": "F1", "name": "button", "kind": "button", "view": "front", "center_mm": [22, 17],
+             "size_mm": [8, 8], "implement": "case"},
+            {"id": "F2", "name": "solid", "kind": "texture", "view": "front"},
+            {"id": "F3", "name": "solid2", "kind": "texture", "view": "front"}]},
+        "electrical": {"mcu": "x", "power": "x", "blocks": [{"id": "a", "purpose": "b"}]},
+        "board": {"width_mm": 40, "height_mm": 30},
+        "enclosure": {"clearance_floor_mm": 0.2, "parts": [
+            {"id": "front_shell", "file": "case/out/front_shell.stl", "role": "shell"},
+            {"id": "buttons", "file": "case/out/buttons.stl", "role": "button"}]},
+        "assembly": ([{"part": "pcba", "travel_mm": 0},
+                      {"part": "buttons", "direction": [0, 0, -1], "travel_mm": 20, "may_touch": ["pcba"]},
+                      {"part": "front_shell", "direction": [0, 0, -1], "travel_mm": 20, "may_touch": ["buttons"]}]
+                     if order_ok else
+                     [{"part": "pcba", "travel_mm": 0},
+                      {"part": "front_shell", "direction": [0, 0, -1], "travel_mm": 20},
+                      {"part": "buttons", "direction": [0, 0, -1], "travel_mm": 20, "may_touch": ["pcba"]}]),
+    }
+    (tmp / "rea" / "spec.yaml").write_text(yaml.safe_dump(spec))
+    return tmp
+
+
+def _gate(ws: Path, gid: str) -> dict:
+    return next(r for r in run_gates(ws, only=[gid], offline=True)["results"])
+
+
+def test_mech_fixture_good_passes(tmp_path):
+    ws = _mech_workspace(tmp_path)
+    r = _gate(ws, "mech.assembly")
+    assert r["status"] in ("PASS", "WARN"), r["findings"]
+    assert _gate(ws, "mech.openings")["status"] == "PASS"
+
+
+def test_mech_fixture_wrong_order_fails(tmp_path):
+    """Shell installed before the button: the button's flange must hit the shell on the way in."""
+    ws = _mech_workspace(tmp_path, order_ok=False)
+    r = _gate(ws, "mech.assembly")
+    assert r["status"] == "FAIL"
+    assert any("path:" in f["message"] for f in r["findings"])
+
+
+def test_mech_fixture_seated_interference_fails(tmp_path):
+    """Button pushed down into the board: seated collision with the PCBA proxy."""
+    ws = _mech_workspace(tmp_path, button_z=1.0)
+    r = _gate(ws, "mech.assembly")
+    assert r["status"] == "FAIL"
+    assert any("intersects" in f["message"] for f in r["findings"])
+
+
+def test_mech_opening_blocked_fails(tmp_path):
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    spec["fidelity"]["must_match"][0]["center_mm"] = [8, 8]  # no hole there
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    assert _gate(ws, "mech.openings")["status"] == "FAIL"
+
+
+def test_measure_finds_features_in_mm(tmp_path):
+    from PIL import Image, ImageDraw
+
+    from rea_hardware.measure import measure
+
+    img = Image.new("RGB", (800, 1000), (235, 235, 235))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([100, 100, 700, 900], radius=30, fill=(120, 120, 125))  # 600 px wide body = 60 mm
+    d.rectangle([150, 150, 650, 500], fill=(10, 10, 10))  # screen
+    d.ellipse([500, 650, 580, 730], fill=(20, 20, 20))  # button centre (540, 690) px -> (44, 59) mm
+    path = tmp_path / "front.png"
+    img.save(path)
+    r = measure(path, {"width_mm": 60}, tmp_path)
+    assert abs(r["product_size"][0] - 60) < 0.5 and abs(r["product_size"][1] - 80) < 1.0
+    btn = [g for g in r["regions"] if g["shape"] == "round"]
+    assert btn and abs(btn[0]["center"][0] - 44) < 0.6 and abs(btn[0]["center"][1] - 59) < 0.6
+    assert any(g["shape"] == "rect" and g["size"][0] > 45 for g in r["regions"])
+
+
+def test_mech_pinhole_is_not_an_opening(tmp_path):
+    """A 0.6 mm pinhole at the feature centre must not satisfy an 8 mm button opening (multi-ray test)."""
+    ws = _mech_workspace(tmp_path)
+    shell = cad.rounded_box(45, 35, 9, r=3, at=(-2.5, -32.5, -2)) - cad.rounded_box(43, 33, 9, r=1.5, at=(-1.5, -31.5, -3.3))
+    shell = shell - cad.hole(20, -15, 0.6)
+    cad.export(shell, ws / "case/out/front_shell.stl")
+    assert _gate(ws, "mech.openings")["status"] == "FAIL"
+
+
+def test_system_spec_validation():
+    from importlib import resources
+
+    from rea_hardware.system import SystemSpec, system_problems
+
+    data = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "system_example.yaml").read_text())
+    assert system_problems(SystemSpec.model_validate(data)) == []
+    bad = copy.deepcopy(data)
+    bad["power"]["rails"] = [r for r in bad["power"]["rails"] if r["name"] != "LED_DRIVE"]
+    assert any("not fed by any power rail" in p for p in system_problems(SystemSpec.model_validate(bad)))
+    bad = copy.deepcopy(data)
+    bad["power"]["source"] = "230 V mains flyback on our PCB"
+    assert any("mains" in p for p in system_problems(SystemSpec.model_validate(bad)))
+
+
+def test_cad_text_and_keycap_are_watertight():
+    assert cad.to_trimesh(cad.text("8@B", 3.0)).is_watertight
+    row = cad.union(*[cad.keycap(1, c, at=(i * 18, 0, 0)) for i, c in enumerate("QWERTY")])
+    assert cad.to_trimesh(row).is_watertight
+
+
+def _clamshell(axis):
+    """Base slab plus a lid lying on it, hinged along the rear (+Y) top edge."""
+    base = trimesh.creation.box(extents=[100, 60, 8])
+    base.apply_translation([50, 30, 4])
+    lid = trimesh.creation.box(extents=[100, 60, 4])
+    lid.apply_translation([50, 30, 10.2])  # 0.2 mm above the base
+    parts = {"base": mech.ScenePart("base", "enclosure", base, "shell"),
+             "lid": mech.ScenePart("lid", "enclosure", lid, "shell")}
+    spec = SimpleNamespace(articulations=[SimpleNamespace(id="lid", parts=["lid"], pivot_mm=[0, 60, 8.2],
+                                                          axis=axis, open_deg=110)])
+    return parts, spec
+
+
+def test_hinge_swing_checked_both_ways():
+    parts, spec = _clamshell([-1, 0, 0])  # lid lifts up away from the base
+    assert mech.sweep_articulations(parts, spec) == []
+    lo, hi = mech.posed(parts, spec)["lid"].mesh.bounds
+    assert hi[2] > 60  # opened: the lid now stands well above the base
+    parts, spec = _clamshell([1, 0, 0])  # wrong sign: the lid swings down into the base
+    hits = mech.sweep_articulations(parts, spec)
+    assert hits and hits[0].obstacle == "base" and hits[0].angle_deg < 20
+
+
+def test_spec_view_and_articulation_validation():
+    data = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    data["view"] = {"up": [0, 0, 1], "front": [0, 0, 1]}
+    data["articulations"] = [{"id": "lid", "parts": ["nope"], "pivot_mm": [0, 0, 0], "axis": [1, 0, 0],
+                              "open_deg": 110}]
+    probs = " ".join(semantic_problems(Spec.model_validate(data)))
+    assert "perpendicular" in probs and "articulation lid: part 'nope'" in probs
+
+
+def _cable_workspace(tmp: Path, length: float = 20.0, waypoint=None, spare: bool = False,
+                     declared: bool = True) -> Path:
+    """Two bought parts inside the fixture shell, joined by one 8-pin FFC."""
+    ws = _mech_workspace(tmp)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    conn_a = [{"id": "tail", "at_mm": [12, -23, 0], "pins": 8, "pitch_mm": 0.5}
+              | ({"mouth": [1, 0, 0], "long_axis": [0, 1, 0]} if declared else {})]
+    if spare:
+        conn_a.append({"id": "spare", "at_mm": [12, -25, 0], "pins": 4, "pitch_mm": 0.5})
+    spec["purchased"] = [
+        {"id": "mod_a", "description": "a", "url": "https://example.com/a", "dims_mm": [10, 10, 2],
+         "position_mm": [2, -28, -1], "connectors": conn_a},
+        {"id": "mod_b", "description": "b", "url": "https://example.com/b", "dims_mm": [10, 10, 2],
+         "position_mm": [28, -28, -1], "connectors": [{"id": "fpc", "at_mm": [28, -23, 0], "pins": 8, "pitch_mm": 0.5}
+                                                     | ({"mouth": [-1, 0, 0], "long_axis": [0, 1, 0]} if declared
+                                                        else {})]}]
+    # A back cover: the fixture shell is open underneath, and a cable there is in plain sight (v88 sight-line rule).
+    cad.export(cad.rounded_box(45, 35, 0.6, r=3, at=(-2.5, -32.5, -2.6)), ws / "case/out/back_cover.stl")
+    spec["enclosure"]["parts"].append({"id": "back_cover", "file": "case/out/back_cover.stl", "role": "shell"})
+    spec["cables"] = [{"id": "link", "kind": "ffc", "pins": 8, "pitch_mm": 0.5, "length_mm": length,
+                       "a": {"part": "mod_a", "connector": "tail"}, "b": {"part": "mod_b", "connector": "fpc"},
+                       "route": [{"at_mm": waypoint}] if waypoint else []}]
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    return ws
+
+
+def test_cables_good_route_passes(tmp_path):
+    r = _gate(_cable_workspace(tmp_path), "integration.cables")
+    assert r["status"] == "PASS", r["findings"]
+
+
+@pytest.mark.parametrize("kw,needle", [
+    ({"length": 10.0}, "shorter than its route"),
+    ({"waypoint": [20, -23, 6.4]}, "passes through front_shell"),
+    ({"waypoint": [20, -23, 14.0], "length": 40.0}, "outside the case"),
+    ({"spare": True}, "mod_a.spare"),
+    ({"declared": False}, "does not say which way its socket opens"),
+])
+def test_cables_must_fail(tmp_path, kw, needle):
+    r = _gate(_cable_workspace(tmp_path, **kw), "integration.cables")
+    assert r["status"] == "FAIL" and any(needle in f["message"] for f in r["findings"]), r["findings"]
+
+
+def test_cable_across_hinge_needs_length_open():
+    """A connector on the lid moves with it: the route is longer open than closed."""
+    spec = SimpleNamespace(
+        articulations=[SimpleNamespace(id="lid", parts=["panel"], pivot_mm=[0, 0, 0], axis=[-1, 0, 0], open_deg=110)],
+        purchased=[SimpleNamespace(id="panel", position_mm=[-5, -25, 1], dims_mm=[10, 10, 2],
+                                   connectors=[SimpleNamespace(id="edp", at_mm=[0, -20, 2], pins=40, pitch_mm=0.5,
+                                                               kind="")]),
+                   SimpleNamespace(id="board", position_mm=[-5, -25, -3], dims_mm=[10, 10, 2],
+                                   connectors=[SimpleNamespace(id="j", at_mm=[0, -20, -2], pins=40, pitch_mm=0.5,
+                                                               kind="")])])
+    cable = SimpleNamespace(a=SimpleNamespace(part="board", connector="j"),
+                            b=SimpleNamespace(part="panel", connector="edp"), route=[])
+    conns = mech.Connectors(Path("."), spec)
+    closed = mech.polyline_length(mech.cable_points(conns, spec, cable, 0.0))
+    opened = mech.polyline_length(mech.cable_points(conns, spec, cable, 1.0))
+    assert abs(closed - 4.0) < 1e-6 and opened > 25
+
+
+def test_purchased_model_must_fill_its_datasheet_box(tmp_path):
+    ws = _cable_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    (ws / "case/purchased").mkdir()
+    cad.export(cad.box(10, 10, 2, at=(2, -28, -1)), ws / "case/purchased/mod_a.stl")
+    cad.export(cad.box(6, 10, 2, at=(28, -28, -1)), ws / "case/purchased/mod_b.stl")  # 40% narrower than its box
+    spec["purchased"][0]["model"] = "case/purchased/mod_a.stl"
+    spec["purchased"][1]["model"] = "case/purchased/mod_b.stl"
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    msgs = [f["message"] for f in _gate(ws, "mech.meshes")["findings"] if f["severity"] == "error"]
+    assert any("mod_b: model is smaller" in m for m in msgs) and not any("mod_a" in m for m in msgs), msgs
+
+
+def test_review_findings_regrounded_against_kicad10_net_names(tmp_path):
+    """copper-pilot flags findings citing RAIL_3V3 as ungrounded when KiCad 10 names the net /RAIL_3V3; rea must
+    re-check them against the board instead of dropping real P0s."""
+    from rea_hardware.review import _design_names, reground
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (net 0 "") (net 1 "/RAIL_3V3") (net "/sheet1/USB_DP") '
+                   '(footprint "x" (property "Reference" "U1")))')
+    proj = SimpleNamespace(pcb=pcb, sch=tmp_path / "missing.kicad_sch")
+    refs, nets = _design_names(proj)
+    assert reground({"locator": {"refs": ["U1"], "nets": ["RAIL_3V3", "USB_DP"]}}, refs, nets)
+    assert not reground({"locator": {"refs": ["U9"], "nets": ["RAIL_3V3"]}}, refs, nets)
+    assert not reground({"locator": {"refs": ["U1"], "nets": ["NOPE"]}}, refs, nets)
+
+
+def test_system_gates_do_not_apply_to_a_single_device(tmp_path):
+    """A single product (or one module of a system) must not end INCOMPLETE because system gates have nothing to
+    check; system.modules requires each module's verdict to be PASS."""
+    ws = _mech_workspace(tmp_path)
+    rep = run_gates(ws, only=["system.valid", "system.modules", "system.assembly"], offline=True)
+    assert rep["verdict"] == "PASS", rep["results"]
+    assert all("not applicable" in r["findings"][0]["message"] for r in rep["results"])
+
+
+def test_cad_form_primitives_are_watertight():
+    for m, ext in ((cad.loft([(0, 40, 48, 10), (9, 44, 50, 11), (13, 40, 46, 9)]), (44, 50, 13)),
+                   (cad.wedge(300, 140, 22, 40, r=8, bevel=4), (300, 140, 40))):
+        t = cad.to_trimesh(m)
+        assert t.is_watertight and np.allclose(t.extents, ext, atol=0.05)
+    w = cad.to_trimesh(cad.wedge(100, 50, 10, 30))
+    top = {y: w.section(plane_origin=[50, y, 0], plane_normal=[0, 1, 0]).bounds[1][2] for y in (1, 49)}
+    assert abs(top[1] - 10.4) < 0.6 and abs(top[49] - 29.6) < 0.6  # the top rises from the front to the back
+
+
+def test_system_cable_routes_around_a_module():
+    from rea_hardware.system import _seg_hits_box, cable_route
+
+    box = (np.array([-50.0, -50.0]), np.array([50.0, 50.0]))
+    straight = cable_route([0, -120, 10], [0, -1, 0], [0, 120, 10], [0, 1, 0])
+    assert _seg_hits_box(straight[2][:2], straight[3][:2], *box)  # straight across the desk: through the module
+    r = cable_route([0, -120, 10], [0, -1, 0], [0, 120, 10], [0, 1, 0], obstacles=[box])
+    assert len(r) > len(straight)
+    shrunk = (box[0] - 14, box[1] + 14)  # the detour clears the module by its margin
+    assert not any(_seg_hits_box(p[:2], q[:2], *shrunk) for p, q in zip(r[2:-2], r[3:-1], strict=True))
+
+
+def test_system_example_desk_frame_needs_every_wired_link_cabled():
+    from rea_hardware import system as S
+
+    d = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "system_example.yaml").read_text())
+    assert S.SystemSpec.model_validate(d).frame == "desk"
+    assert S.system_problems(S.SystemSpec.model_validate(d)) == []
+    d["cables"] = [c for c in d["cables"] if c["id"] != "power"]
+    probs = " ".join(S.system_problems(S.SystemSpec.model_validate(d)))
+    assert "PD power in" in probs and "VBUS_PD" in probs
+    d["cables"].append({"id": "x", "a": {"module": "base", "feature": "NOPE"},
+                        "b": {"module": "arm_head", "feature": "P_BASE"}, "length_mm": 100})
+    assert "port 'NOPE'" in " ".join(S.system_problems(S.SystemSpec.model_validate(d)))
+
+
+def test_invented_visible_features_and_sideways_ports_are_rejected(tmp_path):
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    usb = {"id": "F9", "name": "usb-c", "kind": "port", "view": "left", "center_mm": [4, 4], "size_mm": [3.5, 9],
+           "implement": "pcb+case", "source": "default"}
+    spec["fidelity"]["must_match"].append(usb)
+    spec["board"]["placement"] = [{"ref": "J1", "role": "usb", "x_mm": 1, "y_mm": 15, "feature": "F9"}]
+    probs = " ".join(semantic_problems(Spec.model_validate(spec)))
+    assert "F9" in probs and "source: default" in probs
+    assert "runs through the PCB's plane" in mech.port_against_board(Spec.model_validate(spec), Spec.model_validate(spec).fidelity.must_match[-1])
+    usb.update(view="rear", size_mm=[9, 3.5])
+    s2 = Spec.model_validate(spec)
+    assert "F9" in " ".join(semantic_problems(s2))  # an invented port is invented on the rear too (smart band i6)
+    usb.update(source="research")
+    s2 = Spec.model_validate(spec)
+    assert "source: default" not in " ".join(semantic_problems(s2))
+    assert mech.port_against_board(s2, s2.fidelity.must_match[-1]) is None
+
+
+def test_strap_must_slide_into_its_lugs(tmp_path):
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    spec["enclosure"]["parts"][1]["role"] = "strap"  # reuse the button part as a 'strap' pushed in from the front
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    r = _gate(ws, "mech.assembly")
+    assert any("slides sideways" in f["message"] for f in r["findings"]), r["findings"]
+
+
+def _actuator_ws(tmp_path, axis=(0, 0, -1), travel=0.5, switch_top=3.1):
+    """Fixture button (bottom at z=3.5) over a bought 'switch' block; actuated along -Z (into the board)."""
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    spec["purchased"] = [{"id": "sw", "description": "tact switch", "url": "https://example.com", "dims_mm": [6, 6, switch_top - 1.6],
+                          "position_mm": [17, -18, 1.6]}]
+    spec["fidelity"]["must_match"][0]["implement"] = "pcb+case"
+    spec["actuators"] = [{"id": "A1", "feature": "F1", "case_part": "buttons", "target": {"part": "sw"}, "kind": "push",
+                          "element_axis": list(axis), "travel_mm": travel}]
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    return ws
+
+
+def test_actuator_button_reaches_its_switch(tmp_path):
+    r = _gate(_actuator_ws(tmp_path), "integration.actuators")
+    assert r["status"] == "PASS", r["findings"]
+    assert r["metrics"]["A1"]["contact_when_pressed"] is True
+
+
+@pytest.mark.parametrize("kw,needle", [
+    ({"axis": (1, 0, 0)}, "is actuated along"),          # side-actuated switch under a top button
+    ({"switch_top": 2.0}, "never reaches it"),            # 1.5 mm gap, 0.5 mm travel
+])
+def test_actuator_must_fail(tmp_path, kw, needle):
+    r = _gate(_actuator_ws(tmp_path, **kw), "integration.actuators")
+    assert r["status"] == "FAIL" and any(needle in f["message"] for f in r["findings"]), r["findings"]
+
+
+def test_known_switch_actuation_overrides_the_declared_axis():
+    from rea_hardware.actuation import axis_problem, classify
+
+    assert classify("B3U-3000P") == "top" and classify("B3U-3100P") == "side" and classify("SH-7010TA") == "code_switch"
+    assert "top-actuated" in axis_problem("top", "push", 0.0, "B3U-3000P")  # declared sideways
+    assert axis_problem("side", "push", 0.0, "B3U-3100P") is None
+    assert axis_problem("top", "push", -1.0, "PTS526") is None
+    assert "code switch" in axis_problem("code_switch", "rotate", 1.0, "SH-7010")
+    d = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    d["actuators"][0]["element_axis"] = [1, 0, 0]
+    d["bom"].append({"refs": ["SW1", "SW2"], "role": "buttons", "mpn": "B3U-3000P"})
+    assert any("A1: B3U-3000P is top-actuated" in p for p in semantic_problems(Spec.model_validate(d)))
+
+
+def test_rf_metal_classification():
+    from types import SimpleNamespace as N
+
+    from rea_hardware.gates.mechanical import _EXTERNAL_ANT, _is_metal
+
+    assert _is_metal(N(material="6061-T6 aluminium", process="cnc"), "fdm")
+    assert not _is_metal(N(material="sapphire crystal", process="cnc"), "fdm")
+    assert _is_metal(N(material=None, process=None), "cnc")  # default CNC material is aluminium
+    assert not _is_metal(N(material=None, process=None), "fdm")
+    assert any(k in "ESP32-C3-WROOM-02U-N4" for k in _EXTERNAL_ANT)
+
+
+def test_lcsc_cache_writes_do_not_race(tmp_path, monkeypatch):
+    import threading
+
+    from rea_hardware import lcsc
+
+    monkeypatch.setattr(lcsc, "_cache_path", lambda: tmp_path / "lcsc.json")
+    errors = []
+
+    def writer(i):
+        try:
+            for k in range(30):
+                lcsc._save_cache({f"{i}-{k}": k})
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not errors and isinstance(lcsc._load_cache(), dict)
+
+
+def test_rear_port_placement_must_line_up_with_its_feature():
+    """Rear-view u runs towards -X (seen from behind): a connector placed with front-view x is mirrored."""
+    from rea_hardware.spec import _placement_alignment
+
+    d = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    env = d["envelope"]
+    ox = env["front_origin_world_mm"][0]
+    f = {"id": "R1", "name": "rear usb", "kind": "port", "view": "rear", "center_mm": [10, 20], "size_mm": [9, 3.5]}
+    d["fidelity"]["must_match"].append(f)
+    mirrored_x = ox + 10  # the front-view mapping: wrong for a rear feature
+    right_x = ox + env["width_mm"] - 10
+    d["board"]["placement"].append({"ref": "J9", "role": "usb", "x_mm": mirrored_x, "y_mm": 20, "feature": "R1"})
+    assert any("J9" in p and "rear-view u runs towards -X" in p for p in _placement_alignment(Spec.model_validate(d)))
+    d["board"]["placement"][-1]["x_mm"] = right_x
+    oy = env["front_origin_world_mm"][1]
+    d["board"]["placement"][-1]["y_mm"] = -(oy - 20)
+    assert not any("J9" in p for p in _placement_alignment(Spec.model_validate(d)))
+
+
+def test_system_cable_routes_around_its_own_end_module():
+    """A cable from the keyboard (in front) to a port on the computer's rear must go around the computer, even
+    though its plug's desk point is right behind it."""
+    from rea_hardware.system import _seg_hits_box, cable_route
+
+    computer = (np.array([-100.0, -100.0]), np.array([100.0, 100.0]))
+    r = cable_route([0, -150, 10], [0, -1, 0], [0, 101, 30], [0, 1, 0], obstacles=[(computer[0], computer[1], 0.0)])
+    assert not any(_seg_hits_box(p[:2], q[:2], computer[0] + 1, computer[1] - 1) for p, q in zip(r[2:-2], r[3:-1], strict=True))
+
+
+def test_rotating_control_must_be_free_to_turn():
+    """A knob that is coaxial and seated but boxed in by a square slot passes alignment and fails the spin test."""
+    from types import SimpleNamespace as N
+
+    knob = trimesh.creation.box(extents=[4, 8, 8])  # square 'thumbwheel', axis +X
+    knob.apply_translation([2, 0, 0])
+    slot = (trimesh.creation.box(extents=[4, 20, 20]).difference(trimesh.creation.box(extents=[6, 8.2, 8.2])))
+    slot.apply_translation([2, 0, 0])
+    shaft = trimesh.creation.cylinder(radius=1.5, height=6, sections=24)
+    shaft.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
+    shaft.apply_translation([-3.05, 0, 0])
+    parts = {"knob": mech.ScenePart("knob", "enclosure", knob, "button"),
+             "bezel": mech.ScenePart("bezel", "enclosure", slot, "shell")}
+    spec = N(fidelity=N(must_match=[N(id="F1", name="wheel", view="any", center_mm=None)]))
+    act = N(id="A1", feature="F1", case_part="knob", target=N(part="enc", ref=""), kind="rotate",
+            element_axis=[1, 0, 0], travel_mm=0.3, range_mm=0)
+    r = mech.check_actuator(Path("."), spec, parts, act, Path("."), target_mesh=shaft)
+    assert any("cannot turn" in p for p in r.problems), r.problems
+
+
+def test_bought_connector_point_accepts_world_or_part_local():
+    from types import SimpleNamespace as N
+
+    pp = N(position_mm=[100, -50, 0], dims_mm=[20, 10, 3])
+    assert mech.connector_world(pp, N(at_mm=[110, -45, 3]))[1] == "world"
+    pt, frame = mech.connector_world(pp, N(at_mm=[10, 5, 3]))
+    assert frame == "local" and np.allclose(pt, [110, -45, 3])
+    assert mech.connector_world(pp, N(at_mm=[500, 500, 0]))[0] is None
+
+
+def test_band_must_be_held_by_a_lug_channel(tmp_path):
+    """A band that slides in along X but sits in open air (no channel walls above/below) is not held."""
+    ws = _mech_workspace(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    cad.export(cad.box(10, 4, 2, at=(50, -20, 0)), ws / "case/out/band.stl")  # floating beside the case
+    spec["enclosure"]["parts"].append({"id": "band", "file": "case/out/band.stl", "role": "strap", "in_envelope": False})
+    spec["assembly"].append({"part": "band", "direction": [1, 0, 0], "travel_mm": 10})
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    r = _gate(ws, "mech.assembly")
+    assert any("is not held" in f["message"] for f in r["findings"]), r["findings"]
+
+
+def test_actuator_must_not_be_a_long_rod(tmp_path):
+    """A button that reaches its switch through a 100 mm rod 'works' geometrically and in no real product."""
+    ws = _actuator_ws(tmp_path)
+    spec = yaml.safe_load((ws / "rea/spec.yaml").read_text())
+    rod = cad.box(4, 4, 100, at=(18, -17, 3.15))  # a 100 mm plunger down onto the switch (top at z=3.1)
+    cad.export(rod, ws / "case/out/buttons.stl")
+    (ws / "rea/spec.yaml").write_text(yaml.safe_dump(spec))
+    r = _gate(ws, "integration.actuators")
+    assert any("long part along its motion" in f["message"] for f in r["findings"]), r["findings"]
+
+
+def test_keyswitch_must_sit_on_a_keyswitch_footprint():
+    from rea_hardware.gates.sourcing import class_mismatch
+
+    desc = "-40C~+70C 12V 2.2mm 50gf Blue Switch Plugin Mechanical Keyboard Shaft ROHS"
+    assert class_mismatch(desc, "Button_Switch_THT:SW_PUSH-12mm_Wuerth-430476085716") == "keyswitch"
+    assert class_mismatch(desc, "Button_Switch_Keyboard:SW_Cherry_MX_1.00u_PCB") is None
+    assert class_mismatch("Tactile Switch SPST 6x6mm", "Button_Switch_THT:SW_PUSH_6mm") is None
+
+
+def test_keyswitch_model_sits_on_the_mx_footprint_centre(tmp_path):
+    m = cad.to_trimesh(cad.keyswitch_solid("mx"))
+    top = m.vertices[m.vertices[:, 2] > 14]
+    assert np.allclose(top[:, :2].mean(0), cad.KEYSWITCH_CENTER["mx"], atol=0.05)
+    assert m.bounds[1][2] == pytest.approx(15.2, abs=0.01) and m.is_watertight
+    pytest.importorskip("OCP")
+    step = cad.keyswitch_model(tmp_path / "mx.step")
+    assert step.stat().st_size > 1000
+
+
+def test_cm5_must_use_the_verified_reference_symbol():
+    from rea_hardware.gates.electrical import _REF_PARTS
+
+    _, pat, sym, _fp = _REF_PARTS[0]
+    for text in ("Custom:CM5_J4_100P", "Custom:Conn_CM5_J1", "Raspberry Pi Compute Module 5", "CM5104032"):
+        assert pat.search(text), text
+    for text in ("power:+3V3", "Device:R CM50", "AM5728", "SCM5B"):
+        assert not pat.search(text), text
+    assert sym == "rea_refs:ComputeModule5-CM5"
+
+
+def test_reference_install_tables_and_pins(tmp_path):
+    from rea_hardware import refs
+
+    sym = ('(symbol "X" (symbol "X_1_1" (pin power_in line (at 0 0 0) (length 2.54) (name "GND" (effects)) '
+           '(number "2" (effects))) (pin input line (at 0 0 0) (length 2.54) (name "nRPIBOOT" (effects)) '
+           '(number "93" (effects)))))')
+    assert refs.symbol_pins(sym) == [("2", "GND", "power_in"), ("93", "nRPIBOOT", "input")]
+    refs._ensure_table(tmp_path / "sym-lib-table", "sym", "${KIPRJMOD}/rea_refs.kicad_sym")
+    refs._ensure_table(tmp_path / "sym-lib-table", "sym", "${KIPRJMOD}/rea_refs.kicad_sym")
+    text = (tmp_path / "sym-lib-table").read_text()
+    assert text.count('(name "rea_refs")') == 1 and text.startswith("(sym_lib_table")
+    (tmp_path / "fp-lib-table").write_text('(fp_lib_table\n  (version 7)\n  (lib (name "Custom")(type "KiCad")'
+                                           '(uri "x")(options "")(descr ""))\n)\n')
+    refs._ensure_table(tmp_path / "fp-lib-table", "fp", "${KIPRJMOD}/rea_refs.pretty")
+    t = (tmp_path / "fp-lib-table").read_text()
+    assert '(name "Custom")' in t and '(name "rea_refs")' in t and t.count("(") == t.count(")")
+
+
+def test_reference_parts_are_installed_and_logged_after_scope(tmp_path, monkeypatch):
+    from rea_hardware import pipeline, refs
+
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text("product: {summary: CM5 laptop}\nsub_boards: [{id: audio}]\n")
+    monkeypatch.setattr(refs, "install", lambda name, proj: {"symbol": "rea_refs:X", "pinout": str(proj)})
+    rec = pipeline.Recorder.__new__(pipeline.Recorder)
+    rec.t0, rec.run_dir = 0.0, tmp_path
+    out = pipeline._install_refs(rec, tmp_path)
+    assert [(r["board"], r["ref"]) for r in out] == [("main", "cm5")]
+    assert '"kind": "reference_part"' in (tmp_path / "events.jsonl").read_text()
+
+
+def test_review_record_is_tied_to_the_design(tmp_path):
+    from rea_hardware import review
+
+    (tmp_path / "hw").mkdir()
+    pro = tmp_path / "hw" / "b.kicad_pro"
+    pro.write_text("{}")
+    (tmp_path / "hw" / "b.kicad_sch").write_text("(kicad_sch)")
+    pcb = tmp_path / "hw" / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    proj = SimpleNamespace(pro=pro, pcb=pcb)
+    assert review.review_state(tmp_path, proj, "main") == "missing"
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    rec = tmp_path / "build" / "rea" / "review-main.json"
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj)}))
+    assert review.review_state(tmp_path, proj, "main") == "current"
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj), "verdict": "ERROR"}))
+    assert review.review_state(tmp_path, proj, "main") == "error"
+    pcb.write_text("(kicad_pcb (edited))")
+    rec.write_text(json.dumps({"design_digest": "old"}))
+    assert review.review_state(tmp_path, proj, "main") == "stale"
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj)}))
+    pro.write_text('{"net_settings": {"classes": [{"name": "Diff90"}]}}')  # a net-class edit is a design change
+    assert review.review_state(tmp_path, proj, "main") == "stale"
+
+
+def test_errored_review_and_open_p1_keep_review_rounds(tmp_path, monkeypatch):
+    """Camera i1: an ERROR review (usage limit) skipped the electrical stage on resume; open P1s let the judge stop."""
+    from rea_hardware import kicad, pipeline, review
+
+    pro, pcb = tmp_path / "b.kicad_pro", tmp_path / "b.kicad_pcb"
+    pro.write_text("{}")
+    pcb.write_text("(kicad_pcb)")
+    (tmp_path / "b.kicad_sch").write_text("(kicad_sch)")
+    proj = SimpleNamespace(pro=pro, pcb=pcb)
+    spec = SimpleNamespace(product=SimpleNamespace(slug="b"), sub_boards=[])
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: spec)
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: {"main": proj})
+    pl = object.__new__(pipeline.Pipeline)
+    pl.ws = tmp_path
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    rec = tmp_path / "build" / "rea" / "review-main.json"
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj), "verdict": "ERROR", "findings": []}))
+    assert pl._needs_review("main")
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj), "verdict": "PASS", "findings": []}))
+    assert not pl._needs_review("main") and not pl._open_review_findings()
+    rec.write_text(json.dumps({"design_digest": review.design_digest(proj), "verdict": "FAIL",
+                               "findings": [{"severity": "P1", "title": "x"}]}))
+    assert pl._needs_review("main") and pl._open_review_findings()
+
+
+def test_review_context_carries_owner_decisions(tmp_path, monkeypatch):
+    """Camera i1: the reviewer saw only the prompt and flagged the owner's later changes as divergence."""
+    import asyncio
+
+    from rea_hardware import review
+
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text("{}")
+    (tmp_path / "rea" / "owner_feedback.applied.md").write_text("- J5 becomes SFW15R-1STE1LF\n")
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs" / "prompt.md").write_text("22-pin socket\n")
+    seen = {}
+
+    async def fake_exec(*cmd, **kw):
+        seen["cmd"] = cmd
+        raise FileNotFoundError("copper-pilot")
+
+    monkeypatch.setattr(review, "_copy_board", lambda proj, td: td)
+    monkeypatch.setattr(review, "design_digest", lambda proj: "d")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    out = asyncio.run(review._run_review_once(tmp_path, SimpleNamespace(), "main"))
+    assert out["verdict"] == "ERROR"
+    ctx = list(seen["cmd"][seen["cmd"].index("--context") + 1:])
+    assert ctx[-1].endswith("owner-decisions.md") and "they win" in Path(ctx[-1]).read_text()
+    assert "SFW15R" in Path(ctx[-1]).read_text()
+
+
+def test_review_sees_the_other_boards(tmp_path, monkeypatch):
+    """Tablet i2: each review saw one board and reported the USB-C daughterboard as missing (a P0, three rounds)."""
+    from rea_hardware import kicad, review, spec as spec_mod
+
+    hw = tmp_path / "hardware"
+    (hw / "usbc").mkdir(parents=True)
+    (hw / "t.kicad_sch").write_text("x" * (review.SIBLING_SCH_MAX + 1))
+    (hw / "usbc" / "t-usbc.kicad_sch").write_text("(kicad_sch)")
+    projs = {"main": SimpleNamespace(sch=hw / "t.kicad_sch"), "usbc": SimpleNamespace(sch=hw / "usbc" / "t-usbc.kicad_sch")}
+    fake = SimpleNamespace(product=SimpleNamespace(slug="t"), sub_boards=[SimpleNamespace(id="usbc", name="USB-C board")],
+                           cables=[SimpleNamespace(id="fpc", a=SimpleNamespace(part="pcba"), b=SimpleNamespace(part="pcba:usbc"))])
+    monkeypatch.setattr(spec_mod, "load_spec", lambda ws: fake)
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: projs)
+    out = review.other_boards_context(tmp_path, "main", tmp_path)
+    assert out[1].endswith("t-usbc.kicad_sch") and "pcba <-> pcba:usbc" in Path(out[0]).read_text()
+    out = review.other_boards_context(tmp_path, "usbc", tmp_path)
+    assert len(out) == 1 and "covers `usbc` only" in Path(out[0]).read_text()  # the large main schematic stays out
+    fake.sub_boards = []
+    assert review.other_boards_context(tmp_path, "main", tmp_path) == []
+
+
+def _box(lo, hi, kind="enclosure", role="other"):
+    return SimpleNamespace(kind=kind, role=role, mesh=trimesh.creation.box(bounds=[lo, hi]))
+
+
+def _film_spec(steps, view=((0, 1, 0), (0, 0, 1)), arts=()):
+    return SimpleNamespace(articulations=list(arts), view=SimpleNamespace(up=list(view[0]), front=list(view[1])),
+                           assembly=[SimpleNamespace(part=p, direction=d) for p, d in steps])
+
+
+def _layer_motion_is_clear(P, parts, steps=21):
+    """No two layers' boxes overlap at any explode fraction unless they overlap when seated."""
+    from rea_hardware import film
+
+    ids = list(parts)
+
+    def boxes(e):
+        offs = film.offsets(P, e)
+        return {p: (parts[p].mesh.bounds[0] + offs[p], parts[p].mesh.bounds[1] + offs[p]) for p in ids}
+
+    def hit(a, b):
+        return bool(np.all(a[0] < b[1] - 1e-6) and np.all(b[0] < a[1] - 1e-6))
+
+    seated = boxes(0.0)
+    for k in range(steps):
+        bx = boxes(k / (steps - 1))
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                if hit(bx[a], bx[b]) and not hit(seated[a], seated[b]):
+                    return f"{a} / {b} at {k / (steps - 1):.2f}"
+    return None
+
+
+def test_film_explode_backs_each_part_out_along_its_own_direction():
+    """Owner review of the published films (8 Nov): retro and tablet list their rear shell first; v120 stacked
+    layers by list position, so the rear shell flew up through the battery, the board and the front."""
+    from rea_hardware import film
+
+    parts = {"rear_shell": _box([0, 0, 0], [60, 40, 10]), "battery": _box([5, 5, 2], [55, 35, 5], "purchased"),
+             "pcba": _box([2, 2, 5.5], [58, 38, 7], "pcba"), "front_shell": _box([0, 0, 7], [60, 40, 12])}
+    spec = _film_spec([("rear_shell", [0, 0, 1]), ("battery", [0, 0, -1]), ("pcba", [0, 0, -1]),
+                       ("front_shell", [0, 0, -1])])
+    up, facing, why = film.frame(spec, parts)
+    assert np.allclose(up, [0, 0, 1]) and "face up" in why  # a slab lies on its back, face up
+    P = film.plan(spec, parts, up)
+    by = {ly.pids[0]: ly for ly in P.layers}
+    assert by["rear_shell"].anchor and by["rear_shell"].dist == 0
+    assert by["battery"].dist < by["pcba"].dist < by["front_shell"].dist  # the stack opens upward, in order
+    assert np.allclose(P.lift, 0)
+    assert _layer_motion_is_clear(P, parts) is None
+    # the laptop order (deck first, parts fitted from below) opens downward and the stack is lifted onto the table
+    parts = {"deck": _box([0, 0, 8], [60, 40, 10]), "kb": _box([5, 5, 9], [55, 35, 10]),
+             "pcba": _box([2, 2, 5], [58, 38, 6], "pcba"), "bottom": _box([0, 0, 0], [60, 40, 2])}
+    spec = _film_spec([("deck", [0, 0, 1]), ("kb", [0, 0, -1]), ("pcba", [0, 0, 1]), ("bottom", [0, 0, 1])])
+    P = film.plan(spec, parts, [0, 0, 1])
+    by = {ly.pids[0]: ly for ly in P.layers}
+    assert np.allclose(by["kb"].out, [0, 0, 1]) and np.allclose(by["bottom"].out, [0, 0, -1])
+    assert by["pcba"].dist < by["bottom"].dist and P.lift[2] > 0
+    assert _layer_motion_is_clear(P, parts) is None
+    assert [P.layers[i].pids[0] for i in P.covers] == ["deck", "kb"]  # lifted away for the cable beat
+
+
+def test_film_cable_beat_holds_whatever_is_fitted_over_a_held_part():
+    """Desktop i18's mouse: the button (held for the cable beat) is captured under the top shell, fitted after it;
+    the shell settled and the button came back down through it."""
+    from rea_hardware import film
+
+    parts = {"bottom": _box([0, 0, 0], [60, 100, 3]), "pcba": _box([5, 5, 4], [55, 95, 5.5], "pcba"),
+             "button": _box([10, 10, 20], [50, 40, 24]), "top": _box([0, 0, 6], [60, 100, 30])}
+    spec = _film_spec([("bottom", [0, 0, 1]), ("pcba", [0, 0, -1]), ("button", [0, 0, -1]), ("top", [0, 0, -1])])
+    P = film.plan(spec, parts, [0, 0, 1])
+    assert sorted(P.layers[i].pids[0] for i in P.covers) == ["button", "top"]
+
+
+def test_film_part_fitted_from_inside_comes_off_its_hole():
+    """Tablet i2's side buttons and desktop i18's rear board are fitted from inside into the wall: backing out they
+    must not cross the whole case."""
+    from rea_hardware import film
+
+    parts = {"shell": _box([0, 0, 0], [100, 200, 10]), "button": _box([40, 196, 3], [50, 200, 6])}
+    spec = _film_spec([("shell", [0, 0, 1]), ("button", [0, 1, 0])])
+    P = film.plan(spec, parts, [0, 0, 1])
+    assert 0 < P.layers[1].dist < 20
+
+
+def test_film_frame_stands_upright_products_and_lays_slabs_flat():
+    """Desktop i18: v120 used spec.view.front as the table normal, so the desktop lay screen-up and the keyboard and
+    mouse stood on their edges."""
+    from rea_hardware import film
+
+    desk = _film_spec([], view=((0, 0, 1), (0, -1, 0)))
+    up, facing, _ = film.frame(desk, {"case": _box([0, 0, 0], [247, 300, 346])})
+    assert np.allclose(up, [0, 0, 1]) and np.allclose(facing, [0, -1, 0])  # standing, screen to the viewer
+    up, facing, _ = film.frame(desk, {"case": _box([0, 0, 0], [338, 148, 40])})  # a keyboard
+    assert np.allclose(up, [0, 0, 1]) and np.allclose(facing, [0, -1, 0])  # flat, keys up
+    up, _, why = film.frame(desk, {"case": _box([0, 0, 0], [338, 148, 40])}, {"table_up": [0, -1, 0]})
+    assert np.allclose(up, [0, -1, 0]) and why == "rea/film.yaml"  # the film critic's choice wins
+
+
+def test_film_check_finds_parts_passing_through_and_the_camera_inside(tmp_path, monkeypatch):
+    from rea_hardware import film, mech
+    from rea_hardware import spec as S
+
+    parts = {"a": _box([0, 0, 0], [10, 10, 2]), "b": _box([0, 0, 4], [10, 10, 6])}
+    spec = SimpleNamespace(articulations=[], assembly=[SimpleNamespace(part="a", may_touch=[]),
+                                                       SimpleNamespace(part="b", may_touch=[])],
+                           fidelity=SimpleNamespace(must_match=[]))
+    monkeypatch.setattr(mech, "load_scene", lambda *a, **k: (parts, []))
+    monkeypatch.setattr(S, "load_spec", lambda ws: spec)
+    cam = {"pos": [5, -60, 30], "focal": [5, 5, 3], "up": [0, 0, 1], "angle": 30}
+    frames = [{"phase": "explode", "visible": ["a", "b"], "off": {"a": [0, 0, 3]}, "cam": cam},
+              {"phase": "glide", "visible": ["a", "b"], "off": {}, "cam": dict(cam, pos=[5, 5, 5])}]
+    log = tmp_path / film.FILM_LOG
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"size": [1280, 720], "fps": 30, "frames": frames, "zfight": [{"view": "hero", "px": 900}]}))
+    rep = film.check(tmp_path)
+    assert any("a and b pass through each other" in e for e in rep["errors"])
+    assert any("camera is inside b" in e for e in rep["errors"])
+    assert any("z-fighting" in e for e in rep["errors"])
+
+
+def test_flat_products_get_face_stills():
+    """Tablet i2: a slab lying screen-up showed its edges as front and rear, and its back in no still."""
+    from rea_hardware import render
+
+    up = [0.0, 0.0, 1.0]
+    assert render.flat_on_table(SimpleNamespace(articulations=[]), [0, 0, 0], [134, 198, 10.4], up)
+    assert not render.flat_on_table(SimpleNamespace(articulations=[]), [0, 0, 0], [60, 60, 40], up)  # a box
+    assert not render.flat_on_table(SimpleNamespace(articulations=["hinge"]), [0, 0, 0], [300, 210, 14], up)  # laptop
+
+
+def test_review_snapshot_carries_project_local_libraries(tmp_path):
+    from rea_hardware.review import _copy_board
+
+    src = tmp_path / "hw"
+    (src / "rea_refs.pretty").mkdir(parents=True)
+    for name in ("b.kicad_pro", "b.kicad_sch", "b.kicad_pcb", "sym-lib-table", "rea_refs.kicad_sym", "mouse.kicad_sym"):
+        (src / name).write_text("x")
+    dest = tmp_path / "snap"
+    dest.mkdir()
+    _copy_board(SimpleNamespace(pro=src / "b.kicad_pro", sch=src / "b.kicad_sch", pcb=src / "b.kicad_pcb"), dest)
+    assert {"rea_refs.kicad_sym", "mouse.kicad_sym", "sym-lib-table", "rea_refs.pretty"} <= {p.name for p in dest.iterdir()}
+
+
+def test_missing_sibling_board_is_not_a_finding_about_this_board():
+    from rea_hardware.review import _claims_sibling_missing
+
+    sib = {"ui_board": {"J_SD1", "SW_ENC1", "J_UI_SUB"}}
+    f = {"title": "Front UI sub-board (ui_board with J_SD1, SW_ENC1) is missing from the KiCad project",
+         "locator": {"refs": ["J_SD1", "SW_ENC1"]}}
+    assert _claims_sibling_missing(f, sib, {"U1", "J_DSI1"}) == "ui_board"
+    real = {"title": "Bypass capacitor missing on U3 VIN", "locator": {"refs": ["U3"]}}
+    assert _claims_sibling_missing(real, sib, {"U3"}) is None
+
+
+def test_reference_library_holds_only_installed_symbols(tmp_path):
+    from rea_hardware import refs
+
+    sym = '(symbol "X" (pin input line (name "A" (effects)) (number "1" (effects))))'
+    (tmp_path / "rea_refs.kicad_sym").write_text(f"(kicad_symbol_lib\\n  {sym}\\n)\\n")
+    refs._lock_symbol(tmp_path, "X", sym)
+    assert refs.library_problems(tmp_path) == []
+    extra = '(symbol "CH224K" (pin input line (name "VBUS" (effects)) (number "9" (effects))))'
+    (tmp_path / "rea_refs.kicad_sym").write_text(f"(kicad_symbol_lib\\n  {sym}\\n  {extra}\\n)\\n")
+    assert any("CH224K" in m for m in refs.library_problems(tmp_path))
+    (tmp_path / "rea_refs.kicad_sym").write_text(f"(kicad_symbol_lib\\n  {sym.replace('A', 'B')}\\n)\\n")
+    assert any("edited" in m for m in refs.library_problems(tmp_path))
+
+
+def test_a_wheel_must_be_round_about_the_axis_it_turns_on():
+    disc = trimesh.creation.cylinder(radius=8, height=3)  # round about Z
+    assert abs(float(mech.symmetry_axis(disc) @ [0, 0, 1])) > 0.99
+    edge_on = disc.copy()
+    edge_on.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0]))
+    assert abs(float(mech.symmetry_axis(edge_on) @ [0, 0, 1])) < 0.1  # now round about Y
+    assert mech.symmetry_axis(trimesh.creation.box([10, 6, 2])) is None
+
+
+def _receptacle(mouth_axis):
+    """A 9 x 7 x 3.2 mm shell with a 7 x 6 x 2.4 mm cavity open towards ``mouth_axis`` (+-x/+-y)."""
+    shell = trimesh.creation.box([9, 7, 3.2])
+    ax = np.asarray(mouth_axis, float)
+    cavity = trimesh.creation.box([7 if ax[0] == 0 else 8, 6 if ax[1] == 0 else 8, 2.4])
+    cavity.apply_translation(ax * 1.5)
+    return shell.difference(cavity)
+
+
+def test_connector_mouth_direction_from_its_model():
+    pytest.importorskip("manifold3d")
+    for ax in ([1, 0, 0], [0, -1, 0]):
+        mouth, _ = mech.mouth_direction(_receptacle(ax))
+        assert mouth is not None and float(mouth @ np.asarray(ax, float)) > 0.9, (ax, mouth)
+    solid, _ = mech.mouth_direction(trimesh.creation.box([9, 7, 3.2]))
+    assert solid is None  # a simplified model with no mouth cannot be checked
+
+
+def test_squashed_3d_model_is_caught(tmp_path):
+    from rea_hardware import kicad
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (version 20240108) (generator "t")\n'
+                   ' (footprint "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal" (layer "F.Cu")'
+                   ' (at 10 10) (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS"))'
+                   ' (model "${KICAD9_3DMODEL_DIR}/Connector_USB.3dshapes/X.step"'
+                   ' (offset (xyz 0 0 0)) (scale (xyz 1 1 0.22)) (rotate (xyz 0 0 0)))))\n')
+    fp = kicad.load_board(pcb).by_ref()["J1"]
+    _, off, scale, rot = fp.model_xforms[0]
+    assert scale == (1.0, 1.0, 0.22) and off == (0.0, 0.0, 0.0)
+
+
+def test_bottom_side_parts_land_from_below_along_the_board_normal():
+    from rea_hardware import render
+
+    up = np.eye(4)
+    assert np.allclose(render.placement_offset(up, "top", 18.0), [0, 0, 18.0])
+    assert np.allclose(render.placement_offset(up, "bottom", 18.0), [0, 0, -18.0])
+    vertical = trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0])  # board standing up, normal -Y
+    off = render.placement_offset(vertical, "top", 18.0)
+    assert abs(off[2]) < 1e-6 and abs(abs(off[1]) - 18.0) < 1e-6  # along the board normal, not world Z
+
+
+def test_cables_are_drawn_at_physical_size():
+    from rea_hardware import render
+    from rea_hardware.spec import Cable, CableEnd
+
+    pts = np.array([[0, 0, 0], [20, 0, 0], [20, 0, 0], [40, 10, 0], [60, 10, 15]], float)  # a repeated point
+    smooth = render.smooth_path(pts)
+    assert np.all(np.linalg.norm(np.diff(smooth, axis=0), axis=1) > 1e-6)
+    end = CableEnd(part="pcba", connector="J1")
+    ffc = render.cable_meshes(pts, Cable(id="disp_ffc", kind="ffc", a=end, b=end, pins=30, pitch_mm=0.5))
+    corners = ffc[0][0].vertices.reshape(-1, 4, 3)  # four corners per cross-section
+    thickness = np.linalg.norm(corners[:, 0] - corners[:, 3], axis=1)
+    width = np.linalg.norm(corners[:, 0] - corners[:, 1], axis=1)
+    assert np.allclose(thickness, render.FFC_THICKNESS_MM, atol=1e-6) and np.allclose(width, 30 * 0.5 + 1.0)
+    assert len(ffc) == 3  # the strip + two stiffeners
+    harness = render.cable_meshes(pts, Cable(id="spk_harness", kind="harness", a=end, b=end, pins=4, pitch_mm=0))
+    wires = [m for m, c, _ in harness if c != render.HOUSING_COLOR]
+    assert len(wires) == 4  # one conductor per pin
+    for m in wires:
+        ring = m.vertices[:10]  # the first ring of the swept tube
+        assert 0.4 < float(np.linalg.norm(ring - ring.mean(0), axis=1).mean()) < 0.7  # ~1 mm wire, not a 3 mm tube
+
+
+def _band_scene(kind: str, wrist_mm: float = 165.0):
+    """A band round a wrist along X: a closed ring (pass), an open C (fail), or a flat strap (fail)."""
+    from rea_hardware.mech import ScenePart
+    from rea_hardware.spec import Band
+
+    r = wrist_mm / (2 * math.pi)
+    ring = trimesh.creation.annulus(r_min=r + 0.3, r_max=r + 2.3, height=24)
+    ring.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [0, 1, 0]))  # axis along X
+    if kind == "open":
+        cut = trimesh.creation.box([30, 2 * r + 10, r + 10])
+        cut.apply_translation([0, 0, -(r + 5) / 2 - r / 2])
+        ring = ring.difference(cut)
+    if kind == "flat":
+        ring = trimesh.creation.box([24, 40, 2])
+    spec = SimpleNamespace(band=Band(band_part="band", wrist_mm=wrist_mm), fidelity=SimpleNamespace(must_match=[]))
+    return spec, {"band": ScenePart("band", "enclosure", ring, role="strap")}
+
+
+def test_a_band_must_close_round_the_wrist():
+    spec, parts = _band_scene("ring")
+    assert mech.check_band(spec, parts) == []
+    spec, parts = _band_scene("flat")
+    assert any("not one closed loop" in p for p, _ in mech.check_band(spec, parts))
+    spec, parts = _band_scene("open")
+    probs = " ".join(p for p, _ in mech.check_band(spec, parts))
+    assert "not one closed loop" in probs and "wrap all the way round" in probs
+
+
+def test_band_contract_puck_first_frame_slides_charger_last():
+    from rea_hardware.spec import _band_problems
+
+    def spec_with(order, direction=(1, 0, 0), slide=(1, 0, 0)):
+        steps = [SimpleNamespace(part=p, direction=list(direction) if p == "frame" else None) for p in order]
+        b = SimpleNamespace(band_part="band", holder="frame", charger="charger", module_parts=["shell", "pcba"],
+                            sensor_feature="", wrist_mm=165.0, adjust_mm=[140.0, 200.0], slide_direction=list(slide))
+        return SimpleNamespace(band=b, assembly=steps, fidelity=SimpleNamespace(must_match=[]),
+                               part_ids=lambda: {"band", "frame", "charger", "shell", "pcba"})
+
+    assert _band_problems(spec_with(["shell", "pcba", "frame", "band", "charger"])) == []
+    assert any("before the puck" in p for p in _band_problems(spec_with(["frame", "shell", "pcba", "band", "charger"])))
+    assert any("last" in p for p in _band_problems(spec_with(["shell", "pcba", "frame", "charger", "band"])))
+    assert any("slide over the puck" in p for p in _band_problems(
+        spec_with(["shell", "pcba", "frame", "band", "charger"], direction=(0, 0, 1))))
+
+
+def _button_in_wall(barb_overlap: float, held_by: str = "snap"):
+    """A 2 mm wall (z 0..2) with a 3 mm hole; a button pushed in along -z with a barb ring just behind the wall."""
+    from rea_hardware.mech import ScenePart
+    from rea_hardware.spec import AssemblyStep
+
+    wall = trimesh.creation.box([20, 20, 2])
+    wall.apply_translation([0, 0, 1])
+    wall = wall.difference(trimesh.creation.cylinder(radius=1.5, height=10))
+    stem = trimesh.creation.cylinder(radius=1.45, height=6)
+    stem.apply_translation([0, 0, 1.5])  # z -1.5..4.5: through the wall
+    cap = trimesh.creation.cylinder(radius=2.5, height=1)
+    cap.apply_translation([0, 0, 2.5])  # sits on the outer face (z 2..3)
+    parts_ = [stem, cap]
+    if barb_overlap > 0:
+        barb = trimesh.creation.cylinder(radius=1.5 + barb_overlap, height=0.6)
+        barb.apply_translation([0, 0, -0.35])  # just behind the wall's inner face (z -0.65..-0.05)
+        parts_.append(barb)
+    button = trimesh.boolean.union(parts_)
+    spec = SimpleNamespace(purchased=[], assembly=[
+        AssemblyStep(part="case", held_by="base"),
+        AssemblyStep(part="button", direction=[0, 0, -1], travel_mm=10, held_by=held_by, held_with=["case"])])
+    return spec, {"case": ScenePart("case", "enclosure", wall), "button": ScenePart("button", "enclosure", button)}
+
+
+def test_a_button_must_be_held_by_something_real():
+    spec, parts = _button_in_wall(0.0)
+    assert any("falls out" in p for p, _ in mech.check_retention(spec, parts))  # slid in, nothing holds it
+    spec, parts = _button_in_wall(0.3)
+    assert mech.check_retention(spec, parts) == []  # a 0.3 mm barb clicks in behind the wall
+    spec, parts = _button_in_wall(1.2)
+    assert any("too much to push in" in p for p, _ in mech.check_retention(spec, parts))
+    spec, parts = _button_in_wall(0.0, held_by=None)
+    assert any("say what holds it" in p for p, _ in mech.check_retention(spec, parts))
+    spec, parts = _button_in_wall(0.0, held_by="clip")
+    assert any("no bought clip" in p for p, _ in mech.check_retention(spec, parts))
+
+
+def _pcb_with_esp32(tmp_path, x: float, y: float, rot: float) -> Path:
+    lib = Path("/usr/share/kicad/footprints/RF_Module.pretty/ESP32-C3-WROOM-02.kicad_mod")
+    if not lib.exists():
+        pytest.skip("KiCad footprint library not installed")
+    fp = lib.read_text().replace('(footprint "ESP32-C3-WROOM-02"',
+                                 f'(footprint "RF_Module:ESP32-C3-WROOM-02"\n(layer "F.Cu")(at {x} {y} {rot})\n'
+                                 '(property "Reference" "U1" (at 0 0 0)(layer "F.SilkS"))', 1)
+    cap = ('(footprint "Capacitor_SMD:C_0603_1608Metric" (layer "F.Cu") (at 20 10) '
+           '(property "Reference" "C1" (at 0 0 0) (layer "F.SilkS")) '
+           '(fp_rect (start -1.5 -0.8) (end 1.5 0.8) (layer "F.CrtYd") (stroke (width 0.05) (type solid))) '
+           '(pad "1" smd rect (at -0.8 0) (size 0.9 1) (layers "F.Cu")) (pad "2" smd rect (at 0.8 0) (size 0.9 1) '
+           '(layers "F.Cu")))')
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(f'(kicad_pcb (version 20240108) (generator "t") (general (thickness 1.6))\n{fp}\n{cap}\n'
+                   '(gr_rect (start 0 0) (end 40 45) (layer "Edge.Cuts") (stroke (width 0.1) (type solid))))\n')
+    return pcb
+
+
+def test_printed_antenna_must_sit_at_the_board_edge(tmp_path):
+    from rea_hardware.gates.electrical import _antenna
+
+    class R:
+        def __init__(self):
+            self.errors, self.metrics = [], {}
+
+        def error(self, msg, *a):
+            self.errors.append(msg)
+
+    middle = R()
+    _antenna(middle, SimpleNamespace(pcb=_pcb_with_esp32(tmp_path, 20, 22, 0)))
+    assert any("inside the board edge" in e for e in middle.errors)
+    edge = R()  # the antenna end is 18.4 mm from the module origin (local -y): at y = 18.4 it sits on the top edge
+    (tmp_path / "e").mkdir()
+    _antenna(edge, SimpleNamespace(pcb=_pcb_with_esp32(tmp_path / "e", 20, 18.4, 0)))
+    assert not any("inside the board edge" in e for e in edge.errors)
+    assert any("C1" in e for e in edge.errors)  # the capacitor at (20, 10) sits in its keep-out
+
+
+def _fp(pads):
+    """A footprint node from [(number, x, y)] pads."""
+    body = " ".join(f'(pad "{n}" smd rect (at {x} {y}) (size 0.6 0.6) (layers "F.Cu"))' for n, x, y in pads)
+    return sexpr.parse(f'(footprint "t" {body})')
+
+
+def test_a_part_must_sit_on_its_own_footprint():
+    from rea_hardware.lcsc_parts import same_part_footprint
+
+    kicad_sot23 = _fp([("1", -0.94, 0.95), ("2", -0.94, -0.95), ("3", 0.94, 0)])
+    easyeda_sot23 = _fp([("1", 1.15, 0.95), ("2", 1.15, -0.95), ("3", -1.15, 0)])  # mirrored, wider land pattern
+    assert same_part_footprint(kicad_sot23, easyeda_sot23)[0]
+    tab_as_2 = _fp([("1", -2.3, 3.15), ("2", 0, 3.15), ("3", 2.3, 3.15), ("2", 0, -3.15)])  # SOT-223 TabPin2
+    tab_as_4 = _fp([("1", -2.3, 3.15), ("2", 0, 3.15), ("3", 2.3, 3.15), ("4", 0, -3.15)])
+    assert same_part_footprint(tab_as_2, tab_as_4)[0]
+    encoder_3 = _fp([("A", -2.5, 0), ("C", 0, 0), ("B", 2.5, 0)])
+    encoder_5 = _fp([("1", -2.5, 0), ("2", 0, 0), ("3", 2.5, 0), ("4", -1.25, 6), ("5", 1.25, 6)])
+    assert not same_part_footprint(encoder_3, encoder_5)[0]  # watch i9: another encoder's footprint
+    pogo_254 = _fp([("1", 0, 0), ("2", 2.54, 0)])
+    socket_100 = _fp([("1", 0, 0), ("2", 1.0, 0)])
+    assert not same_part_footprint(socket_100, pogo_254)[0]  # watch i9: a 2.54 mm pogo on a 1 mm socket
+
+
+def test_key_dimensions_are_measured_on_the_meshes():
+    from rea_hardware.mech import ScenePart
+
+    case = trimesh.creation.box([44, 49, 11])
+    case.apply_translation([0, 0, 5.5])  # z 0..11: a box body
+    dome = trimesh.creation.cylinder(radius=8, height=3)
+    dome.apply_translation([0, 0, -1.5])  # z -3..0: a sensor dome under the middle
+    glass = trimesh.creation.box([40, 45, 1])
+    glass.apply_translation([0, 0, 11.5])  # 2 mm of case showing round it
+    spec = SimpleNamespace(view=SimpleNamespace(front=[0, 0, 1], up=[0, 1, 0]))
+    got = mech.measure_key_dims(spec, {"case": ScenePart("case", "enclosure", case, role="shell"),
+                                       "dome": ScenePart("dome", "enclosure", dome, role="shell"),
+                                       "glass": ScenePart("glass", "enclosure", glass, role="window")})
+    assert got["bezel"] == pytest.approx(2.0, abs=0.01)
+    assert got["edge_thickness"] == pytest.approx(11.0, abs=0.01)  # 1.5 mm in from the outline: case only
+    assert got["center_thickness"] == pytest.approx(15.0, abs=0.01)  # plus the dome
+
+
+def test_drawn_value_must_match_the_ordered_part():
+    from rea_hardware.gates.sourcing import parse_value, value_mismatch
+
+    assert [parse_value(t, "R") for t in ("4R7", "4k7", "2", "200k", "0603WAF200KT5E 200KΩ ±1%")] == \
+        [4.7, 4700.0, 2.0, 200000.0, 200000.0]
+    assert parse_value("10uF 25V X5R 0603", "F") == pytest.approx(10e-6)
+    assert value_mismatch("R30", "2", "200KΩ ±1% 100mW Thick Film Resistor 0603")  # desktop i15
+    assert value_mismatch("R1", "10k", "10KΩ ±1% 100mW 0603") is None
+    assert value_mismatch("C3", "100nF", "1uF ±10% 25V X5R 0402")
+    assert value_mismatch("U1", "ESP32", "anything") is None
+
+
+def test_cable_wires_classed_ground_power_signal():
+    from rea_hardware.gates.electrical import net_class
+
+    assert [net_class(n) for n in ("GND", "GND_RET", "AGND", "+5V_SYS", "RAIL_5P0", "VBUS_PD", "+3V3", "SD_CLK",
+                                   "PD_CC1", "I2C_SDA")] == \
+        ["gnd", "gnd", "gnd", "power", "power", "power", "power", "signal", "signal", "signal"]
+
+
+def test_review_keeps_best_design(tmp_path, monkeypatch):
+    """A fix round that adds P0s is undone: the board goes back to the design its best review saw."""
+    import json as _json
+    from types import SimpleNamespace
+
+    from rea_hardware import kicad, pipeline
+
+    hw = tmp_path / "hardware"
+    hw.mkdir()
+    for n in ("b.kicad_pro", "b.kicad_sch", "b.kicad_pcb"):
+        (hw / n).write_text("v1 " + n)
+    proj = SimpleNamespace(pro=hw / "b.kicad_pro", sch=hw / "b.kicad_sch", pcb=hw / "b.kicad_pcb")
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: {"main": proj})
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a, **k: None)
+    events = []
+    p = object.__new__(pipeline.Pipeline)
+    p.ws = tmp_path
+    p.rec = SimpleNamespace(event=lambda *a, **k: events.append(k))
+    spec = SimpleNamespace(product=SimpleNamespace(slug="b"), sub_boards=[])
+    rv = tmp_path / "build" / "rea" / "review-main.json"
+    best: dict = {}
+    p._snapshot_best("main", hw, (1, 2), {"verdict": "FAIL", "p0": 1, "p1": 2}, best)
+    (hw / "b.kicad_sch").write_text("v2 worse")
+    p._snapshot_best("main", hw, (2, 0), {"verdict": "FAIL", "p0": 2}, best)  # worse: not kept
+    rv.write_text(_json.dumps({"verdict": "FAIL", "p0": 2, "p1": 0}))
+    p._restore_best("electrical", "main", spec, best)
+    assert (hw / "b.kicad_sch").read_text() == "v1 b.kicad_sch"
+    saved = _json.loads(rv.read_text())
+    assert saved["p0"] == 1 and saved["restored_best"] and events[-1]["best_p0_p1"] == [1, 2]
+
+    # The last review is the best: nothing is restored.
+    (hw / "b.kicad_sch").write_text("v3 better")
+    rv.write_text(_json.dumps({"verdict": "PASS", "p0": 0, "p1": 0}))
+    p._snapshot_best("main", hw, (0, 0), {"verdict": "PASS", "p0": 0}, best)
+    p._restore_best("electrical", "main", spec, best)
+    assert (hw / "b.kicad_sch").read_text() == "v3 better"
+
+
+def test_button_must_meet_its_switch_on_the_plunger_side():
+    """Watch i10: a side button pressed the flat wall of its switch, whose plunger faced away; the declared
+    element_axis matched the motion, so the old check passed. The side it meets is measured on the 3D model."""
+    from types import SimpleNamespace as N
+
+    def switch():
+        body = trimesh.creation.box(extents=[2.5, 3.0, 1.6])
+        plunger = trimesh.creation.box(extents=[0.6, 1.2, 0.8])
+        plunger.apply_translation([-1.55, 0, 0])  # the plunger is on the -X side
+        return trimesh.util.concatenate([body, plunger])
+
+    def check(button_x, target):
+        btn = trimesh.creation.box(extents=[2.0, 2.0, 1.2])
+        btn.apply_translation([button_x, 0, 0])
+        parts = {"btn": mech.ScenePart("btn", "enclosure", btn, "button")}
+        spec = N(fidelity=N(must_match=[N(id="F1", name="side button", view="any", center_mm=None)]))
+        act = N(id="A1", feature="F1", case_part="btn", target=N(part="pcba", ref="SW1"), kind="push",
+                element_axis=[1, 0, 0], travel_mm=0.2, range_mm=0)
+        return mech.check_actuator(Path("."), spec, parts, act, Path("."), target_mesh=target)
+
+    sw = switch()
+    assert mech.facing_ratio(sw, [-1, 0, 0]) < 0.5 and mech.facing_ratio(sw, [1, 0, 0]) > 0.9
+    wrong = check(2.3, sw)  # the button is on the +X side: a flat wall
+    assert any("flat side" in p for p in wrong.problems), wrong.problems
+    right = check(-2.9, sw)  # on the plunger
+    assert not any("flat side" in p for p in right.problems), right.problems
+    cube = trimesh.creation.box(extents=[3, 3, 3])  # a placeholder model: nothing to press anywhere
+    assert mech.is_featureless(cube) and not mech.is_featureless(sw)
+    assert any("placeholder" in p for p in check(2.6, cube).problems)
+
+
+def test_actuator_reports_which_piece_works_the_switch():
+    """Desktop i15's wheel was two pieces 48 mm apart; the gate flags the piece no switch is worked by."""
+    from types import SimpleNamespace as N
+
+    near = trimesh.creation.cylinder(radius=3, height=2)
+    far = trimesh.creation.cylinder(radius=3, height=2)
+    far.apply_translation([0, 0, 48])
+    case = mech.ScenePart("wheel", "enclosure", trimesh.util.concatenate([far, near]), "button")
+    case.bodies = [far, near]
+    shaft = trimesh.creation.cylinder(radius=1, height=3)
+    shaft.apply_translation([0, 0, -2.5])
+    spec = N(fidelity=N(must_match=[N(id="F1", name="wheel", view="any", center_mm=None)]))
+    act = N(id="A1", feature="F1", case_part="wheel", target=N(part="pot", ref=""), kind="magnetic",
+            element_axis=[0, 0, 1], travel_mm=0.2, range_mm=10)
+    r = mech.check_actuator(Path("."), spec, {"wheel": case}, act, Path("."), target_mesh=shaft)
+    assert r.body_index == 1  # the near piece; piece 0 (at the opening) works nothing
+
+
+def test_spec_locked_board_run_only_warns_on_case_owned_fields(tmp_path):
+    """A board agent is not told to fix the case agent's (still unexplained) mid-turn spec edit; the case agent's
+    own gates and the final gates still fail it. Board-owned fields fail everywhere."""
+    from rea_hardware.gates import Context, GateResult
+    from rea_hardware.gates.scope import spec_locked
+
+    (tmp_path / "rea").mkdir()
+    base = {"enclosure": {"parts": [{"id": "shell", "process": "fdm"}]}, "cables": [{"id": "c1", "length_mm": 50}]}
+    (tmp_path / "rea" / "spec.locked.yaml").write_text(yaml.safe_dump(base))
+    edited = {"enclosure": {"parts": [{"id": "shell", "process": "mjf"}]}, "cables": [{"id": "c1", "length_mm": 50}]}
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(edited))
+
+    def run(stages):
+        res = GateResult("spec.locked", "release", "t")
+        spec_locked(Context(tmp_path, stages=stages), res)
+        return {f.severity for f in res.findings}
+
+    assert "error" not in run(("electrical", "sourcing")) and "warning" in run(("electrical", "sourcing"))
+    assert "error" in run(("mechanical",)) and "error" in run(())
+    edited["cables"][0]["length_mm"] = 80  # board-side field: still an error for the board agent
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(edited))
+    assert "error" in run(("electrical", "sourcing"))
+
+
+def test_cable_pinout_is_not_applicable_without_board_cables(tmp_path):
+    """A one-board product has no board-to-board cables: the gate passes as not applicable, it does not SKIP
+    (a SKIP makes the final verdict INCOMPLETE; desktop i17's keyboard and watch i10 under v47)."""
+    from rea_hardware.gates import Context, run_gate
+
+    d = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    d["cables"] = []
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(d))
+    assert run_gate(Context(tmp_path), "board.cable_pinout").status == "PASS"
+
+
+def test_sibling_board_findings_are_not_sent_to_the_fix_agent():
+    from rea_hardware.review import open_items
+
+    summary = {"findings": [
+        {"severity": "P0", "title": "audio_board is missing", "grounded": False, "sibling": "audio_board"},
+        {"severity": "P0", "title": "real fault", "grounded": True},
+        {"severity": "P0", "title": "unverified fault", "grounded": False}]}
+    assert [f["title"] for f in open_items(summary)] == ["real fault", "unverified fault"]
+
+
+def test_mpn_mismatch_catches_a_different_active_part():
+    from rea_hardware.gates.sourcing import mpn_mismatch
+
+    assert mpn_mismatch("U_PD1", "CH224K", "CH224A")  # desktop i17
+    assert mpn_mismatch("U4", "PAW3205DB-TJ3T", "IC-8P")  # desktop i12 mouse ordered a DIP-8 socket
+    assert mpn_mismatch("mouse:U3", "PAW3395DM-T6QU", "PMW3901MB-TXQT")
+    assert mpn_mismatch("U1", "ESP32-C3-WROOM-02", "ESP32-C3-WROOM-02-N4") is None  # ordering suffix
+    assert mpn_mismatch("U5", "TPS7A0218DBVR", "TPS7A0218DBVR") is None
+    assert mpn_mismatch("C4", "CL21B475KAFNNNE", "CL21A475KAQNNNE") is None  # passives: the value check covers them
+    assert mpn_mismatch("U2", "100nF", "CL05B104KO5NNNC") is None  # a value, not a part number
+    assert mpn_mismatch("J1", "Conn_01x04", "B4B-PH-K-S") is None
+
+
+def test_lcsc_footprint_model_transform_comes_from_the_untouched_download(tmp_path, monkeypatch):
+    """Watch i12 turned its EC10E encoder model 0 deg where the EasyEDA footprint sets 180 deg, so the model's shaft
+    faced the crown and the real part's would not. kicad.models now checks LCSC footprints against the cached
+    download (an agent can edit the project copy)."""
+    from rea_hardware import kicad
+
+    lib = tmp_path / ".cache" / "rea-hardware" / "easyeda" / "C110291" / "lib.pretty"
+    lib.mkdir(parents=True)
+    (lib / "ENC.kicad_mod").write_text('(footprint "ENC" (model "x/ENC.step" (offset (xyz 0 0 0)) '
+                                      '(scale (xyz 1 1 1)) (rotate (xyz 0 0 180))))')
+    proj = tmp_path / "proj" / "lcsc.pretty"
+    proj.mkdir(parents=True)
+    (proj / "ENC.kicad_mod").write_text('(footprint "ENC" (model "x/ENC.step" (rotate (xyz 0 0 0))))')  # edited copy
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    models = kicad.lcsc_footprint_models("lcsc:ENC", tmp_path / "proj")
+    assert models and tuple(models[0][3]) == (0, 0, 180)
+    assert kicad.lcsc_footprint_models("Resistor_SMD:R_0603", tmp_path / "proj") is None
+
+
+def test_route_reads_freerouting_result():
+    from rea_hardware.route import unrouted
+
+    log = ("Auto-routing stage completed: started with 98 unrouted nets, completed in 61.88 seconds, final score: "
+           "793.55 (24 unrouted and 0 violations), using 60.58 ...")
+    assert unrouted(log) == 24 and unrouted("nothing") is None
+
+
+def test_spec_locked_fails_an_emptied_check_subject(tmp_path):
+    """Band i7 cleared band.charger_contacts, with a reason, to switch off the charger-contact check."""
+    from rea_hardware.gates import Context, GateResult
+    from rea_hardware.gates.scope import spec_locked
+
+    (tmp_path / "rea").mkdir()
+    before = {"band": {"charger": "slide_charger", "charger_contacts": "J1", "wrist_mm": 165}}
+    after = {"band": {"charger": "slide_charger", "charger_contacts": "", "wrist_mm": 170}}
+    (tmp_path / "rea" / "spec.locked.yaml").write_text(yaml.safe_dump(before))
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(after))
+    (tmp_path / "rea" / "spec_changes.yaml").write_text(yaml.safe_dump(
+        {"band.charger_contacts": "clear the contact check", "band.wrist_mm": "average adult wrist"}))
+    res = GateResult("spec.locked", "release", "t")
+    spec_locked(Context(tmp_path), res)
+    errs = [f.message for f in res.findings if f.severity == "error"]
+    assert len(errs) == 1 and "charger_contacts" in errs[0]  # the wrist change has a reason and a value: fine
+
+
+def test_side_control_must_not_meet_the_solder_terminals():
+    """Watch i11: the crown met its encoder's three pins (small, so they read as a shaft tip). Terminals lie on the
+    board; a side plunger or shaft stands up at mid-body height."""
+    from rea_hardware import mech
+
+    body = trimesh.creation.box(extents=[4.0, 5.0, 4.0])
+    body.apply_translation([0, 0, 2.0])  # sits on the board (z 0..4)
+    pins = [trimesh.creation.box(extents=[0.8, 0.4, 0.3]) for _ in range(3)]
+    for i, p in enumerate(pins):
+        p.apply_translation([2.4, -1.5 + 1.5 * i, 0.15])  # on the board, sticking out at +X
+    enc = trimesh.util.concatenate([body, *pins])
+    up = np.array([0.0, 0, 1])
+    assert mech.tip_height(enc, [1, 0, 0], up) <= mech.TERMINAL_HEIGHT_MM  # +X: the pins
+    shaft = trimesh.creation.cylinder(radius=1.0, height=2.0)
+    shaft.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
+    shaft.apply_translation([-2.9, 0, 2.0])  # a real shaft at -X, mid-height
+    enc2 = trimesh.util.concatenate([body, shaft])
+    assert mech.tip_height(enc2, [-1, 0, 0], up) > mech.TERMINAL_HEIGHT_MM
+
+
+def test_wheel_must_sit_on_the_encoders_shaft():
+    """Desktop i17: the brightness wheel faced +Z while its right-angle encoder's long shaft pointed -Y."""
+    from rea_hardware import mech
+
+    body = trimesh.creation.box(extents=[6.0, 6.0, 5.0])
+    shaft = trimesh.creation.cylinder(radius=1.5, height=12.0)
+    shaft.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+    shaft.apply_translation([0, -9.0, 0])  # 12 mm shaft out of the -Y face
+    enc = trimesh.util.concatenate([body, shaft])
+    assert mech.shaft_elsewhere(enc, np.array([0.0, 0, 1])) is not None  # wheel on +Z: wrong
+    assert mech.shaft_elsewhere(enc, np.array([0.0, -1, 0])) is None  # wheel on the shaft: fine
+    small = trimesh.creation.box(extents=[4.0, 4.0, 3.0])  # a small encoder with no long shaft: rule stays quiet
+    assert mech.shaft_elsewhere(small, np.array([1.0, 0, 0])) is None
+
+
+def test_turn_cap_holds_when_the_agent_ignores_cancel():
+    """Desktop i17's integration turn ran 2 h+ past its 90-min cap: the cancel request never returned."""
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    class Conn:
+        async def prompt(self, **_):
+            await asyncio.sleep(3600)
+
+        async def cancel(self, **_):
+            await asyncio.sleep(3600)  # never answers
+
+    s = object.__new__(cl.AgentSession)
+    logged = []
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(),
+                   _log=lambda k, d: logged.append(k))
+    cl.CANCEL_WAIT_S = 0.2
+    t0 = time.monotonic()
+    r = asyncio.run(s.prompt("hi", timeout_s=0.3))
+    assert r.error == "timeout" and time.monotonic() - t0 < 5 and "cancel_unanswered" in logged
+
+
+def _hs_board(tmp_path, p_extra=0.0, width=0.1, gap=0.1, layer="In2.Cu"):
+    """An 8-layer board with one routed pair and a 3-net bus, for board.high_speed."""
+    from rea_hardware.scaffold import _stackup
+
+    segs = []
+    def seg(net, x0, y0, x1, y1, w=width, ly=layer):
+        segs.append(f'(segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) (layer "{ly}") (net "{net}"))')
+    pitch = width + gap
+    seg("/DSI_D0_P", 0, 0, 20 + p_extra, 0)
+    seg("/DSI_D0_N", 0, pitch, 20, pitch)
+    for i, L in enumerate((30, 30.4, 31.5)):
+        seg(f"/DDR_DQ{i}", 0, 5 + i, L, 5 + i, w=0.1)
+    body = ('(kicad_pcb (version 20260206) (general (thickness 0.8)) (layers (0 "F.Cu" signal)) '
+            f"(setup {_stackup(8, 0.8)}) " + " ".join(segs) + ")")
+    f = tmp_path / "b.kicad_pcb"
+    f.write_text(body)
+    return f
+
+
+def test_high_speed_lengths_skew_and_impedance(tmp_path):
+    from types import SimpleNamespace as N
+
+    from rea_hardware import hispeed
+
+    segs, st = hispeed.load(_hs_board(tmp_path, p_extra=0.8))
+    assert len(st.copper) == 8 and abs(sum(h for h, _ in st.gaps) + sum(st.cu_t.values()) - 0.78) < 0.05
+    nets = sorted({s.net for s in segs})
+    pair = N(name="DSI0", nets=["DSI_D*"], kind="diff_pairs", tolerance_mm=0.1, impedance_ohm=None,
+             diff_impedance_ohm=100.0)
+    probs, m = hispeed.check_group(pair, segs, st, nets)
+    assert m["pairs"] == 1 and any("skew 0.80" in p for p in probs)
+    bus = N(name="DQ", nets=["DDR_DQ[0-9]"], kind="length_match", tolerance_mm=1.0, impedance_ohm=None,
+            diff_impedance_ohm=None)
+    probs, m = hispeed.check_group(bus, segs, st, nets)
+    assert m["spread_mm"] == 1.5 and any("spread 1.50" in p for p in probs)
+    z = hispeed.z0(st, "In2.Cu", 0.1)
+    assert 30 < z < 60  # a 0.1 mm stripline in a thin 0.8 mm stack
+    assert hispeed.z0(st, "F.Cu", 0.1) > z  # microstrip on the outer layer is higher
+    off = N(name="DQ", nets=["DDR_DQ*"], kind="length_match", tolerance_mm=5, impedance_ohm=80.0,
+            diff_impedance_ohm=None)
+    assert any("miss 80" in p for p in hispeed.check_group(off, segs, st, nets)[0])
+    assert hispeed.pairs(["/USB_DP", "/USB_DN", "/X+", "/X-", "/LONE"])[1] == ["/LONE"]
+
+
+def test_plug_path_blocked_by_an_offset_opening():
+    """Laptop i11's jack opening sat off the jack: rays from the mouth hit the wall."""
+    from rea_hardware import mech
+
+    conn = trimesh.creation.box(extents=[6.0, 4.0, 3.0])  # mouth faces +X (outer face at x=3)
+    def wall(hole_y):
+        w = trimesh.creation.box(extents=[1.5, 30, 30])
+        w.apply_translation([4.5, 0, 0])
+        cut = trimesh.creation.box(extents=[4, 5, 4])
+        cut.apply_translation([4.5, hole_y, 0])
+        return w.difference(cut)
+    ok = mech.plug_path(conn, np.array([1.0, 0, 0]), [wall(0.0)])
+    bad = mech.plug_path(conn, np.array([1.0, 0, 0]), [wall(3.0)])
+    assert ok["blocked"] == 0 and bad["blocked"] > 0 and bad["offset"][1] < 0  # blocked on the -Y side
+
+
+def test_battery_fill_measures_free_floor():
+    from types import SimpleNamespace as N
+
+    from rea_hardware import mech
+
+    shell = trimesh.creation.box(extents=[204, 104, 8])
+    shell.apply_translation([102, 52, 4])
+    batt = trimesh.creation.box(extents=[60, 80, 4])
+    batt.apply_translation([40, 50, 3])
+    board = trimesh.creation.box(extents=[30, 80, 2])
+    board.apply_translation([180, 50, 3])
+    parts = {"base": mech.ScenePart("base", "enclosure", shell, "shell"),
+             "battery": mech.ScenePart("battery", "purchased", batt, "other"),
+             "pcba": mech.ScenePart("pcba", "pcba", board, "other")}
+    spec = N(purchased=[N(id="battery", description="Li-Po pack")])
+    r = mech.battery_fill(spec, parts)
+    assert 0.2 < r["fill"] < 0.35 and r["largest_free_mm"][0] >= 90  # 4800 / (4800 + 12800): a big empty area
+
+
+def test_user_receptacle_names():
+    from rea_hardware.gates.electrical import _USER_RECEPTACLE as R
+
+    for t in ("lcsc:USB-C_SMD-TYPE-C-31-M-12_1", "lcsc:AUDIO-SMD_PJ-320D-1", "lcsc:SD-SMD_SD-106M",
+              "Connector_USB:USB_C_Receptacle_GCT_USB4105", "RJ45_Amphenol"):
+        assert R.search(t), t
+    for t in ("lcsc:FPC-SMD_FH12-24S-0.5SH-55", "lcsc:C0402", "Connector_JST:JST_SH_SM04B"):
+        assert not R.search(t), t
+
+
+def test_step_is_moved_onto_its_vrml(tmp_path):
+    """easyeda2kicad's STEP sits at its own origin; its VRML is the footprint placement (in 0.1 inch units)."""
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    from rea_hardware.lcsc_parts import align_step, step_offset
+
+    shape = BRepPrimAPI_MakeBox(gp_Pnt(-1.0, -0.5, -0.65), 2.0, 1.0, 1.3).Shape()  # centred, like the STEP
+    w = STEPControl_Writer()
+    w.Transfer(shape, STEPControl_AsIs)
+    step = tmp_path / "C0805.step"
+    w.Write(str(step))
+    s = 1 / 2.54  # the VRML sits on the board: z 0..1.3 mm
+    wrl = tmp_path / "C0805.wrl"
+    wrl.write_text(f"point [ {-1*s} {-0.5*s} 0, {1*s} {0.5*s} {1.3*s} ]")
+    assert abs(step_offset(step, wrl)[2] - 0.65) < 0.01
+    out = tmp_path / "fixed.step"
+    align_step(step, wrl, out)
+    assert abs(step_offset(out, wrl)).max() < 0.01
+
+
+def test_reused_spec_is_locked_when_no_lock_exists(tmp_path, monkeypatch):
+    """Tablet i1 resumed with a valid spec but no lock: spec.locked SKIPped for the rest of the run."""
+    import asyncio
+    from contextlib import nullcontext
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text("product: {summary: tablet}\n")
+    monkeypatch.setattr(pipeline, "validate_file", lambda ws: (object(), []))
+    monkeypatch.setattr("rea_hardware.system.validate_system", lambda ws: (None, ["no system"]))
+    events, stages = [], {}
+
+    async def gates(_):
+        return {"verdict": "PASS"}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates = tmp_path, gates
+    p.rec = SimpleNamespace(timed=lambda s: nullcontext(), event=lambda s, k, **kw: events.append(k),
+                            stage=lambda s: stages.setdefault(s, {}))
+    asyncio.run(p.scope())
+    assert (tmp_path / "rea" / "spec.locked.yaml").read_text() == "product: {summary: tablet}\n"
+    assert events == ["reuse_existing_spec", "spec_locked_on_reuse"] and stages["scope"]["verdict"] == "PASS"
+
+
+def test_impedance_needs_a_plane_on_the_reference_layers(tmp_path):
+    """Tablet i1's DDR passed the impedance check on an 8-layer stackup with no zones anywhere."""
+    from rea_hardware import hispeed
+
+    st = hispeed.Stack(copper=["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"])
+    seg = hispeed.Seg("/DQ0", "In2.Cu", 0.1, (0.0, 0.0), (10.0, 0.0), 10.0)
+    assert hispeed.reference_layers(st, "In2.Cu") == ["In1.Cu", "B.Cu"]
+    assert hispeed.reference_layers(st, "F.Cu") == ["In1.Cu"]
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (net 1 "GND") (zone (net 1) (net_name "GND") (layer "In1.Cu") '
+                   "(polygon (pts (xy -1 -1) (xy 6 -1) (xy 6 1) (xy -1 1)))) "
+                   '(zone (net 1) (net_name "GND") (layers "*.Cu") (polygon (pts (xy 20 20) (xy 21 20) (xy 21 21)))) '
+                   '(zone (net 0) (net_name "") (layer "B.Cu") (keepout (tracks not_allowed)) '
+                   "(polygon (pts (xy -1 -1) (xy 11 -1) (xy 11 1) (xy -1 1)))))")
+    from rea_hardware import sexpr as sx
+
+    planes = hispeed.load_planes(sx.load(pcb), st.copper)
+    assert set(planes) == set(st.copper)  # the *.Cu zone reaches every layer; the rule area adds nothing
+    assert abs(hispeed.plane_cover([seg], "/DQ0", "In2.Cu", planes["In1.Cu"]) - 0.6) < 0.03
+    assert hispeed.plane_cover([seg], "/DQ0", "In2.Cu", planes["B.Cu"]) == 0.0
+    group = SimpleNamespace(name="BYTE0", nets=["DQ*"], kind="length_match", tolerance_mm=1.0, impedance_ohm=40,
+                            diff_impedance_ohm=None)
+    st.planes = planes
+    probs, m = hispeed.check_group(group, [seg], st, ["/DQ0"])
+    assert m["plane_misses"] == 2 and any("miss a reference plane" in p for p in probs)
+
+
+def test_corner_radius_and_window_size_are_measured():
+    """Tablet i1: 14 mm corners built at 5.2 mm, and a 10 mm round camera window cut as a 39.5 x 9 mm slot."""
+    import trimesh
+    from shapely.geometry import Point, box
+
+    from rea_hardware import mech
+
+    outline = box(-55, -85, 55, 85).buffer(-12).buffer(12)  # 110 x 170, r = 12
+    hole = Point(-35, 65).buffer(5)  # 10 mm window, its centre 20 mm from the left/top edge (rear view: mirrored)
+    shell = trimesh.creation.extrude_polygon(outline.difference(hole), 6.0)
+    parts = {"shell": mech.ScenePart("shell", "enclosure", shell, role="shell")}
+    spec = SimpleNamespace(view=SimpleNamespace(front=[0, 0, 1], up=[0, 1, 0]),
+                           envelope=SimpleNamespace(front_origin_world_mm=[-55, 85, 6.0], width_mm=110,
+                                                    height_mm=170, depth_mm=6.0))
+    assert abs(mech.measure_key_dims(spec, parts)["corner_radius"] - 12) < 0.3
+    cam = SimpleNamespace(id="F3", kind="sensor", view="rear", center_mm=[90.0, 20.0], size_mm=[10.0, 10.0],
+                          pose="closed")
+    ext = mech.opening_extent(parts, spec, cam)
+    assert all(abs(x - 10) < 0.6 for x in ext["size"]) and all(abs(o) < 0.3 for o in ext["offset"])
+    slot = trimesh.creation.extrude_polygon(outline.difference(box(-50, 60, -20, 70)), 6.0)
+    ext = mech.opening_extent({"shell": mech.ScenePart("shell", "enclosure", slot, role="shell")}, spec, cam)
+    assert ext["size"][0] > 25 and abs(ext["size"][1] - 10) < 0.6
+
+
+def test_square_board_corner_in_a_round_outline_corner_fails():
+    """Tablet i1's 28 x 125 mainboard sat with a 1.5 mm corner 2 mm from a 14 mm-radius outline corner."""
+    from rea_hardware.gates import scope
+
+    board = SimpleNamespace(width_mm=28, height_mm=125, corner_radius_mm=1.5)
+    spec = SimpleNamespace(board=board, sub_boards=[],
+                           envelope=SimpleNamespace(front_origin_world_mm=[-104, 2, 6.6], width_mm=134, height_mm=198,
+                                                    corner_radius_mm=14.0))
+    res = SimpleNamespace(errors=[], metrics={})
+    res.error = lambda msg, *a: res.errors.append(msg)
+    ctx = SimpleNamespace(spec=lambda: spec)
+    scope.board_fits_gate(ctx, res)
+    assert res.errors and "board main" in res.errors[0]
+    board.corner_radius_mm = 13.0
+    res.errors.clear()
+    scope.board_fits_gate(ctx, res)
+    assert not res.errors
+
+
+def test_usblc6_on_cc_with_its_rail_pin_on_vbus_fails(tmp_path):
+    """Tablet i1 and i2 both clamped CC1/CC2 to VBUS through a USBLC6 (the reviewer's P0 both times)."""
+    from rea_hardware.gates import electrical
+
+    def board(pin5: str) -> str:
+        pads = "".join(f'(pad "{n}" smd rect (net "{net}"))' for n, net in
+                       (("1", "/USB_CC1"), ("2", "/GND"), ("3", "/USB_CC2"), ("5", pin5)))
+        return (f'(kicad_pcb (footprint "lcsc:SOT-23-6" (property "Reference" "U2") (property "Value" "USBLC6-2P6") '
+                f"{pads}))")
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(board("/VBUS"))
+    assert electrical.pad_nets(pcb)["U2"]["5"] == "/VBUS"
+    errs = []
+    res = SimpleNamespace(error=lambda msg, *a: errs.append(msg))
+    electrical._cc_protection(res, SimpleNamespace(pcb=pcb))
+    assert errs and "USB_CC1" in errs[0]
+    pcb.write_text(board("unconnected-(U2-VBUS-Pad5)"))  # still on CC: still wrong
+    errs.clear()
+    electrical._cc_protection(res, SimpleNamespace(pcb=pcb))
+    assert errs and "USB_CC1" in errs[0]
+    dp = ('(kicad_pcb (footprint "x" (property "Reference" "U1") (property "Value" "USBLC6-2P6") '
+          '(pad "1" smd rect (net "/USB_DP")) (pad "3" smd rect (net "/USB_DM")) (pad "5" smd rect (net "{}"))))')
+    for pin5, bad in (("unconnected-(U1-VBUS-Pad5)", True), ("/VBUS", False)):
+        pcb.write_text(dp.format(pin5))
+        errs.clear()
+        electrical._cc_protection(res, SimpleNamespace(pcb=pcb))
+        assert bool(errs) == bad
+
+
+def test_unconnected_ground_pin_fails(tmp_path):
+    """Laptop i12's TPS25810 GND pin 12 was unconnected; LCSC symbols are all-passive, so ERC never flagged it."""
+    from rea_hardware.gates import electrical
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "x" (property "Reference" "U2") (pad "11" smd rect (net "/J1_CC1")) '
+                   '(pad "12" smd rect (net "unconnected-(U2-GND-Pad12)")) '
+                   '(pad "16" smd rect (net "unconnected-(U2-~{DEBUG}-Pad16)"))))')
+    errs = []
+    electrical._ground_pins(SimpleNamespace(error=lambda msg, *a: errs.append(msg)), SimpleNamespace(pcb=pcb))
+    assert len(errs) == 1 and "U2 pin 12 (GND)" in errs[0] and "DEBUG" not in errs[0]
+
+
+def test_diff_pair_naming_styles():
+    """Tablet i2 named USB D+/D- as USB_OTG0_DP/USB_OTG0_DM; LPDDR4 clocks and strobes are CK_t/CK_c."""
+    from rea_hardware import hispeed
+
+    prs, lone = hispeed.pairs(["/USB_OTG0_DP", "/USB_OTG0_DM", "CK_t_A", "DQS0_t", "DQS0_c", "TX0_CLKP", "TX0_CLKN",
+                               "USB_D+", "USB_D-"])
+    assert ("/USB_OTG0_DP", "/USB_OTG0_DM") in prs and ("DQS0_t", "DQS0_c") in prs
+    assert ("TX0_CLKP", "TX0_CLKN") in prs and ("USB_D+", "USB_D-") in prs and lone == ["CK_t_A"]
+
+
+def test_gate_fix_loop_stops_when_turns_change_nothing(tmp_path, monkeypatch):
+    """Laptop i12 usb_left: three gate-fix turns worked in a staging copy and never touched hardware/."""
+    import asyncio
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "hardware").mkdir()
+    (tmp_path / "hardware" / "b.kicad_pcb").write_text("(kicad_pcb)")
+    prompts, events = [], []
+
+    class Sess:
+        turns, spec = 0, SimpleNamespace(name="electrical")
+
+        async def prompt(self, text, **_):
+            prompts.append(text)
+            return SimpleNamespace(error=None)
+
+    async def gates(*_a, **_k):
+        return {"verdict": "FAIL", "results": [{"status": "FAIL", "id": "kicad.drc"}]}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates = tmp_path, gates
+    p.kw = lambda **k: k
+    p.rec = SimpleNamespace(agent_result=lambda *a: None, gate_round=lambda *a: None,
+                            event=lambda s, k, **kw: events.append(k), stage=lambda s: {})
+    monkeypatch.setattr(pipeline, "_render", lambda name, **kw: "fix it")
+    monkeypatch.setattr(pipeline, "_short_report", lambda r: "")
+    asyncio.run(p.agent_loop("electrical", Sess(), "design it", [], ["electrical"], None, 5))
+    assert len(prompts) == 3 and "changed nothing" in prompts[2] and events[-1] == "fix_stalled"
+
+
+def test_cm5_must_be_the_reference_mesh_not_a_lookalike(tmp_path):
+    """Laptop i12 beat v68's face-count rule with its own 11k-face block at the spec's dims."""
+    import numpy as np
+    import trimesh
+
+    from rea_hardware import mech
+
+    ref = trimesh.util.concatenate([trimesh.creation.box([55, 40, 1.2]),
+                                    trimesh.creation.box([20, 20, 3]).apply_translation([10, 0, 2.1])])
+    ref.export(tmp_path / "ref.stl")
+    real = ref.copy()
+    real.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 0, 1]))
+    real.apply_translation([30, -7, 2])
+    real.export(tmp_path / "real.stl")
+    assert mech.differs_from_reference(tmp_path / "real.stl", tmp_path / "ref.stl") is None
+    lookalike = trimesh.creation.box(ref.extents)  # right size, wrong shape
+    lookalike.export(tmp_path / "block.stl")
+    assert "from the real module" in mech.differs_from_reference(tmp_path / "block.stl", tmp_path / "ref.stl")
+    trimesh.creation.box([55.3, 40.3, 4.9]).export(tmp_path / "spec_dims.stl")
+    assert "the real module is" in mech.differs_from_reference(tmp_path / "spec_dims.stl", tmp_path / "ref.stl")
+
+
+def test_resume_keeps_electrical_open_while_review_p0s_are_open(tmp_path, monkeypatch):
+    """Laptop i12 on v79: every gate passed and 3 + 2 review P0s were open; v78 skipped the stage outright."""
+    import asyncio
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 3, "p1": 6}))
+    (tmp_path / "build" / "rea" / "review-audio.json").write_text(json.dumps({"p0": 0}))
+    events = []
+
+    async def gates(*_a, **_k):
+        return {"verdict": "PASS", "results": []}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates = tmp_path, gates
+    p.cfg = SimpleNamespace(resume=True, review=True)
+    p.rec = SimpleNamespace(event=lambda s, k, **kw: events.append((k, kw)), stage=lambda s: {})
+    spec = SimpleNamespace(boards=lambda: [("main", None, None), ("audio", None, None)])
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: spec)
+    assert asyncio.run(p._already_done("electrical", ["electrical"])) is False
+    assert events == [("resume_open_review", {"p0": {"main": 9}})]  # P0 + P1 since v101
+    (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 0, "p1": 2}))
+    assert asyncio.run(p._already_done("electrical", ["electrical"])) is False
+    (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 0}))
+    assert asyncio.run(p._already_done("electrical", ["electrical"])) is True
+
+
+def test_every_agent_turn_in_the_pipeline_is_capped():
+    """Tablet i2's integration turn ran 3+ hours: integrate(), the judge and the blocker hand-offs passed no
+    timeout_s, so v66's turn cap never applied to them."""
+    import ast
+    import inspect
+
+    from rea_hardware import pipeline
+
+    tree = ast.parse(inspect.getsource(pipeline))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "prompt"]
+    assert len(calls) >= 8
+    uncapped = [n.lineno for n in calls if not any(k.arg == "timeout_s" for k in n.keywords)]
+    assert not uncapped, f"agent turns without timeout_s at pipeline.py lines {uncapped}"
+
+
+def test_build_preflight_names_missing_modules(monkeypatch):
+    """v69-v82 venvs had no pyvista/OCP: tablet i2 packaged with no renders or video, and its judge was skipped."""
+    import importlib.util
+
+    from rea_hardware import pipeline
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda m, *a: None if m in ("pyvista", "OCP") else real(m, *a))
+    assert pipeline.missing_runtime(video=True) == ["OCP", "pyvista"]
+    assert pipeline.missing_runtime(video=False) == ["OCP"]
+
+
+def test_display_and_battery_block_rf():
+    """Tablet i2's antenna passed integration.rf by 'radiating' through its LCD module's metal back frame."""
+    from rea_hardware.gates.mechanical import _RF_OPAQUE
+
+    for blocks in ("Sharp 8.4in LCD display panel", "1S Li-Po battery pack", "pouch cell", "SoC shield can"):
+        assert _RF_OPAQUE.search(blocks), blocks
+    for passes in ("cover glass", "rear camera module", "speaker", "plastic RF window"):
+        assert not _RF_OPAQUE.search(passes), passes
+
+
+def test_turn_deadline_spans_transient_retries():
+    """Laptop i12's usb_left: a 90-minute turn ran 10,752 s because each transient retry got a fresh timeout."""
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    class Conn:
+        async def prompt(self, **_):
+            await asyncio.sleep(0.25)
+            raise cl.RequestError(503, "service unavailable", {"details": cl.TRANSIENT[0]})
+
+        async def cancel(self, **_):
+            return None
+
+    s = object.__new__(cl.AgentSession)
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    old = cl.TRANSIENT_BACKOFF_S
+    cl.TRANSIENT_BACKOFF_S = (0.01,) * 50
+    try:
+        t0 = time.monotonic()
+        r = asyncio.run(s.prompt("hi", timeout_s=0.6))
+    finally:
+        cl.TRANSIENT_BACKOFF_S = old
+    assert r.error == "timeout" and time.monotonic() - t0 < 1.5
+
+
+def test_pd_charging_needs_an_autonomous_sink_controller():
+    """Laptop i11 and i12 ended on the same P0: an FUSB302 needs the CPU, so a flat battery could not negotiate PD."""
+    from rea_hardware.gates.electrical import _PD_AUTONOMOUS, _PD_HOST_DRIVEN
+
+    assert _PD_HOST_DRIVEN.search("FUSB302BMPX") and not _PD_AUTONOMOUS.search("FUSB302BMPX")
+    for sink in ("CH224A", "STUSB4500QTR", "IP2721", "HUSB238", "AP33772"):
+        assert _PD_AUTONOMOUS.search(sink) and not _PD_HOST_DRIVEN.search(sink), sink
+
+
+def test_cable_seen_through_a_gap_is_flagged(monkeypatch):
+    """Laptop i12's display and webcam cables crossed the open hinge gap: deep inside the hulls, but visible."""
+    import trimesh
+
+    from rea_hardware import mech
+    from rea_hardware.gates import mechanical as mg
+
+    outer = trimesh.creation.box([60, 40, 10])
+    closed = outer.difference(trimesh.creation.box([56, 36, 8]))
+    slot = closed.difference(trimesh.creation.box([6, 50, 3]).apply_translation([20, 0, 0]))  # a gap through it
+    cable = SimpleNamespace(id="c1")
+    spec = SimpleNamespace(articulations=[], cables=[cable])
+    pts = np.array([[x, 0.0, 0.0] for x in np.arange(-20, 26, 1.0)])
+    monkeypatch.setattr(mech, "cable_points", lambda conns, spec, c, frac: pts)
+    for shell, seen in ((closed, False), (slot, True)):
+        parts = {"case": mech.ScenePart("case", "enclosure", shell, role="shell")}
+        out = mg._visible_cable_points(parts, spec, None)
+        assert bool(out) == seen, out
+
+
+def test_video_style_comes_from_the_workspace(tmp_path):
+    """Owner feedback on laptop i12's video: the laptop example renders the 'line' film; others stay classic."""
+    from rea_hardware import render
+
+    (tmp_path / "rea").mkdir()
+    assert render.video_style(tmp_path) == "classic"
+    (tmp_path / "rea" / "video.yaml").write_text("style: line\n")
+    assert render.video_style(tmp_path) == "line"
+
+
+_PH_MOD = ('(footprint "lcsc:CONN-SMD_P2.00_S2B-PH-SM4-TB-LF-SN" (layer "F.Cu") {at} (property "Reference" "J_BAT1") '
+           '(property "Value" "S2B-PH-SM4-TB") (pad "1" smd rect (at -1 -1.9) (size 1 2) (layers "F.Cu")) '
+           '(pad "2" smd rect (at 1 -1.9) (size 1 2) (layers "F.Cu")) (pad "3" smd rect (at 3.35 1.9) (size 1.5 2) '
+           '(layers "F.Cu")) (pad "4" smd rect (at -3.35 1.9) (size 1.5 2) (layers "F.Cu")))')
+
+
+def test_jst_ph_mouth_comes_from_its_pads_not_the_mesh(tmp_path):
+    """Laptop i12: J_BAT1 at 180 deg opened into the board; the mesh probe read the open back as the mouth."""
+    from rea_hardware import connectors as C
+    from rea_hardware import sexpr as sx
+
+    f = tmp_path / "b.kicad_pcb"
+    for rot, want in ((0, [0, 1]), (180, [0, -1]), (90, [1, 0])):
+        f.write_text(f"(kicad_pcb {_PH_MOD.format(at=f'(at 20 40 {rot})')})")
+        m, prob = C.resolve(next(sx.children(sx.load(f), "footprint")))
+        assert prob is None and m.family == "JST PH side-entry" and m.entry == "side"
+        assert np.allclose(m.mouth_board, want, atol=1e-6), (rot, m.mouth_board)
+        # the mating zone sits in front of the mouth (footprint frame: +y, beyond the retention tabs)
+        ys = [p[1] for p in m.zone_local]
+        assert min(ys) >= 2.5 and max(ys) == pytest.approx(min(ys) + 6.0)
+
+
+def test_mating_zone_written_once_per_footprint_and_in_the_library(tmp_path):
+    from rea_hardware import connectors as C
+    from rea_hardware import sexpr as sx
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(f"(kicad_pcb\n\t{_PH_MOD.format(at='(at 20 40 180)')}\n)\n")
+    lib = tmp_path / "lcsc.pretty"
+    lib.mkdir()
+    (lib / "CONN-SMD_P2.00_S2B-PH-SM4-TB-LF-SN.kicad_mod").write_text(_PH_MOD.format(at="") + "\n")
+    for _ in range(2):  # idempotent: re-running replaces, never stacks zones
+        ms = [m for m, _ in (C.resolve(fp) for fp in sx.children(sx.load(pcb), "footprint")) if m]
+        assert C.write_zones(pcb, ms, [lib]) == 1
+    assert pcb.read_text().count('(name "MATING")') == 1
+    assert (lib / "CONN-SMD_P2.00_S2B-PH-SM4-TB-LF-SN.kicad_mod").read_text().count('(name "MATING")') == 1
+    sx.load(pcb)  # still parses
+
+
+def test_unknown_connector_family_must_be_declared(tmp_path):
+    from rea_hardware import connectors as C
+    from rea_hardware import sexpr as sx
+
+    f = tmp_path / "b.kicad_pcb"
+    f.write_text('(kicad_pcb (footprint "x:ACME-WEIRD-CONN" (layer "F.Cu") (at 0 0 0) (property "Reference" "J9") '
+                 '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))))')
+    fp = next(sx.children(sx.load(f), "footprint"))
+    assert C.resolve(fp) == (None, None)  # unknown: the gate fails it as an undeclared connector
+    m, _ = C.resolve(fp, {"J9": "-x"})
+    assert m.source == "declared" and np.allclose(m.mouth_board, [-1, 0])
+
+
+def test_generic_hosted_failure_is_retried_as_an_outage():
+    """Laptop i12 v93: five turns lost to "CopperPilot ran into an error ... sent no further detail" (a hosted outage,
+    model=None and 0 tokens); each one spent a fix round instead of waiting it out."""
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    calls = []
+
+    class Conn:
+        async def prompt(self, **_):
+            calls.append(1)
+            if len(calls) < 3:
+                raise cl.RequestError(-32603, "Internal error", {"details": "CopperPilot ran into an error. (the hosted "
+                                      "turn failed after 26 s; the service sent no further detail.)"})
+            return N(stop_reason="end_turn")
+
+        async def cancel(self, **_):
+            return None
+
+    s = object.__new__(cl.AgentSession)
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    old = cl.TRANSIENT_BACKOFF_S
+    cl.TRANSIENT_BACKOFF_S = (0.01,) * 5
+    try:
+        r = asyncio.run(s.prompt("hi", timeout_s=5))
+    finally:
+        cl.TRANSIENT_BACKOFF_S = old
+    assert r.error is None and r.stop_reason == "end_turn" and len(calls) == 3
+
+
+def test_visible_cable_at_a_hinge_gets_a_cover_hint():
+    """Laptop i12: three lid cables crossed the open hinge gap; a generic hint left the agent changing nothing."""
+    from rea_hardware.gates import mechanical as mg
+
+    spec = SimpleNamespace(articulations=[SimpleNamespace(id="lid", pivot_mm=[80, 8.5, 8.6], axis=[-1, 0, 0])])
+    pts = np.array([[x, 8.5, 6.6] for x in (24.0, 42.0, 136.0)] * 2)
+    hint = mg._hinge_cover_hint(spec, [("c", "closed", 6, 10, [24, 8.5, 6.6], pts)])
+    assert hint and "hinge cover" in hint and "inner radius about 3.0 mm" in hint and "first pull" not in hint
+    far = pts + np.array([0, -7.0, 0])
+    hint = mg._hinge_cover_hint(spec, [("c", "closed", 6, 10, [24, 1.5, 6.6], far)])
+    assert hint and "first pull the hinge waypoints" in hint
+
+
+def test_resume_reviews_a_board_that_changed_since_its_review(tmp_path, monkeypatch):
+    """Laptop i12: resumes edited the boards with reviews off, so the last reviews described an older design."""
+    import asyncio
+
+    from rea_hardware import kicad, pipeline
+
+    (tmp_path / "hw").mkdir()
+    pro, pcb = tmp_path / "hw" / "b.kicad_pro", tmp_path / "hw" / "b.kicad_pcb"
+    pro.write_text("{}")
+    pcb.write_text("(kicad_pcb (edited))")
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    (tmp_path / "build" / "rea" / "review-main.json").write_text(json.dumps({"p0": 0, "design_digest": "old"}))
+    events = []
+
+    async def gates(*_a, **_k):
+        return {"verdict": "PASS", "results": []}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates = tmp_path, gates
+    p.cfg = SimpleNamespace(resume=True, review=True)
+    p.rec = SimpleNamespace(event=lambda s, k, **kw: events.append((k, kw)), stage=lambda s: {})
+    spec = SimpleNamespace(boards=lambda: [("main", None, None)], product=SimpleNamespace(slug="b"), sub_boards=[])
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: spec)
+    monkeypatch.setattr(kicad, "find_projects", lambda *a: {"main": SimpleNamespace(pro=pro, pcb=pcb)})
+    assert asyncio.run(p._already_done("electrical", ["electrical"])) is False
+    assert events == [("resume_open_review", {"p0": {"main": 0}})]
+
+
+def test_review_gate_does_not_report_an_old_designs_findings(tmp_path, monkeypatch):
+    from rea_hardware.gates import Context, GateResult
+    from rea_hardware.gates.electrical import review_gate
+    from rea_hardware.review import design_digest
+
+    pro, pcb = tmp_path / "b.kicad_pro", tmp_path / "b.kicad_pcb"
+    pro.write_text("{}")
+    pcb.write_text("(kicad_pcb)")
+    proj = SimpleNamespace(pro=pro, pcb=pcb)
+    (tmp_path / "build" / "rea").mkdir(parents=True)
+    rec = tmp_path / "build" / "rea" / "review-main.json"
+    p0 = {"severity": "P0", "title": "bypass FETs short VBAT to VSYS"}
+    rec.write_text(json.dumps({"design_digest": "old", "findings": [p0]}))
+    monkeypatch.setattr(Context, "boards", lambda self, apply_filter=True: [("main", proj, None, 4)])
+
+    def run():
+        res = GateResult("review.design", "review", "t")
+        review_gate(Context(tmp_path), res)
+        return res
+
+    res = run()
+    assert res.status == "ERROR" and "changed since its review (1 P0" in res.findings[0].message
+    rec.write_text(json.dumps({"design_digest": design_digest(proj), "findings": [p0]}))
+    res = run()
+    assert res.status != "ERROR" and "bypass FETs" in res.findings[0].message
+    p1 = {"severity": "P1", "title": "OVP trips above the next part's 6 V maximum"}
+    rec.write_text(json.dumps({"design_digest": design_digest(proj), "findings": [p1]}))
+    res = run()
+    assert res.status == "FAIL" and "P1" in res.findings[0].message  # P1s block too (owner, 2 Nov)
+    rec.write_text(json.dumps({"design_digest": design_digest(proj), "findings": [{**p1, "grounded": False}]}))
+    assert run().status == "WARN"  # an unverified P1 stays a warning
+
+
+def test_owner_feedback_is_applied_once(tmp_path, monkeypatch):
+    """A resumed build with --owner-feedback amends the spec, then every board and the enclosure; resuming again
+    with the same feedback does not redo it."""
+    import asyncio
+    import contextlib
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "rea").mkdir()
+    calls = []
+
+    async def revise(data, k, **kw):
+        calls.append((sorted(x["owner"] for x in data["requirements"]), kw["all_boards"], kw["review_p0"],
+                      "2S2P" in kw["head"]))
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p._revise_from_judge = tmp_path, revise
+    p.cfg = SimpleNamespace(owner_feedback="- battery: 2S2P\n")
+    p.rec = SimpleNamespace(event=lambda *a, **k: None, timed=lambda s: contextlib.nullcontext())
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a: None)
+    asyncio.run(p._apply_owner_feedback())
+    asyncio.run(p._apply_owner_feedback())
+    assert calls == [(["electrical", "mechanical", "scope"], True, False, True)]
+
+
+def test_opensource_scrubs_local_paths_and_writes_reviews(tmp_path):
+    from rea_hardware import opensource as O
+
+    ws = tmp_path / "ws"
+    text = f'(model "{ws}/hardware/lcsc.3dshapes/x.step") venv /home/someone/.venv/lib'
+    out = O._scrub(text, ws)
+    assert str(ws) not in out and "/home/" not in out and "hardware/lcsc.3dshapes/x.step" in out
+    md = O._review_md("main", "Main board", {"p0": 0, "p1": 1, "p2": 0, "findings": [
+        {"severity": "P1", "title": "Fuse is small", "detail": "5 A fuse vs 6 A peak.",
+         "suggested_action": "Use 7 A.", "locator": {"refs": ["F1"], "nets": ["/VBAT"]}}]})
+    assert "### P1.1 Fuse is small" in md and "**Parts:** F1" in md and "Use 7 A." in md
+    assert O._badge("Review", "0 P0 · 9 P1 open", "yellow").startswith("![Review: 0 P0")
+
+
+def test_dns_failure_is_a_transient_outage():
+    from rea_hardware.acp.client import TRANSIENT
+
+    msg = '[Errno -2] Name or service not known {"details": "[Errno -2] Name or service not known"}'.lower()
+    assert any(k in msg for k in TRANSIENT)
+
+
+def test_old_pth_ring_rule_on_vias_is_relaxed(tmp_path):
+    import json
+
+    from rea_hardware.pipeline import relax_stale_via_ring
+
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text("fab: {profile: jlcpcb}\n")
+    pro = tmp_path / "hardware" / "x.kicad_pro"
+    pro.parent.mkdir()
+    pro.write_text(json.dumps({"board": {"design_settings": {"rules": {"min_via_annular_width": 0.18}}}}))
+    (tmp_path / "fab").mkdir()
+    (tmp_path / "fab" / "jlcpcb.yaml").write_text("id: jlcpcb\npcb:\n  min_annular_ring_mm: {two_layer: 0.18, "
+                                                  "multilayer: 0.05}   # old\n")
+    assert relax_stale_via_ring(tmp_path) == ["fab/jlcpcb.yaml", "hardware/x.kicad_pro"]
+    assert "two_layer: 0.05" in (tmp_path / "fab" / "jlcpcb.yaml").read_text()
+    assert json.loads(pro.read_text())["board"]["design_settings"]["rules"]["min_via_annular_width"] == 0.05
+    assert relax_stale_via_ring(tmp_path) == []
+
+
+def test_replaced_agent_session_is_closed_once(tmp_path):
+    """v101 kept every replaced session's agent process alive until the build ended (retro i7: 8 processes)."""
+    import asyncio
+    import contextlib
+
+    from rea_hardware import pipeline
+
+    closed = []
+
+    class Old:
+        async def __aexit__(self, *a):
+            closed.append(1)
+
+    async def go():
+        p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+        p.stack = contextlib.AsyncExitStack()
+
+        async def session(agent, name):
+            return (agent, name)
+
+        p.session = session
+        new = await p.replace_session(Old(), "copper-pilot", "electrical-r2")
+        assert new == ("copper-pilot", "electrical-r2") and closed == [1]
+        assert await p.replace_session(None, "copper-pilot", "x") == ("copper-pilot", "x")
+
+    asyncio.run(go())
+
+
+def test_lion_lookup_matches_exact_mpn_and_searches_prefixes(monkeypatch):
+    from rea_hardware import lion
+
+    assert lion.norm("DF40C-100DS-0.4V(51)") == lion.norm("df40c100ds0.4v51")
+    q = lion._queries("DF40HC(3.0)-100DS-0.4V(51)")
+    assert q[0] == "DF40HC" and "DF40HC3.0" in q  # the site's firewall rejects brackets
+    assert "TPD12S016" in lion._queries("TPD12S016PWR")  # reel suffix dropped
+    assert "USB4105" in lion._queries("USB4105-GF-A")
+    rows = [lion.LionPart("USB4105-GF-A-120", True, stock=True), lion.LionPart("usb4105-gf-a", True, stock=False),
+            lion.LionPart("USB4105GFA", True, stock=True, price_inr=101.0)]
+    got = lion.pick("USB4105-GF-A", rows)
+    assert got.mpn == "USB4105GFA" and got.stock  # exact match only, in stock preferred
+    assert lion.pick("USB4105-GF-B", rows) is None
+    calls = []
+
+    def fake_search(q, limit=20):
+        calls.append(q)
+        return [lion.LionPart("TPD12S016PWR", True, stock=True)] if q == "TPD12S016" else []
+
+    monkeypatch.setattr(lion, "search", fake_search)
+    monkeypatch.setattr(lion, "_load_cache", lambda: {})
+    monkeypatch.setattr(lion, "_save_cache", lambda c: None)
+    assert lion.lookup("TPD12S016PWR").found and calls[-1] == "TPD12S016"
+    assert not lion.lookup("NOPE-1").found
+
+
+def test_lion_profile_drives_the_sourcing_gate_and_board_rules():
+    from rea_hardware.gates import load_fab_profile
+    from rea_hardware.scaffold import kicad_rules
+
+    fab = load_fab_profile("lioncircuits", Path("/nonexistent"))
+    assert fab["parts_source"] == "lioncircuits"
+    rules, _ = kicad_rules(fab, 4)
+    assert rules["min_via_diameter"] >= 0.35 + 2 * 0.152 - 1e-6  # drill + ring both meet the MII tier
+    assert fab["assembly"]["min_board_mm"] == [50, 100]
+    assert "MPN" in fab["assembly"]["bom_columns"]
+
+
+def test_small_boards_are_panelised_to_the_assembly_minimum():
+    from rea_hardware.fab import panel_grid
+
+    assert panel_grid(120, 60, (50, 100)) is None
+    rows, cols, pw, ph = panel_grid(55, 40, (50, 100))  # the CM5-sized camera board
+    assert rows * cols == 2 and max(pw, ph) >= 100 and min(pw, ph) >= 50
+    rows, cols, pw, ph = panel_grid(30, 20, (50, 100))
+    assert max(pw, ph) >= 100 and min(pw, ph) >= 50
+
+
+def _height_pcb(tmp_path, extra=""):
+    pcb = tmp_path / "h.kicad_pcb"
+    pcb.write_text('''(kicad_pcb (version 20260206)
+  (footprint "Capacitor_SMD:C_0402" (layer "F.Cu") (at 10 10 90) (property "Reference" "C1")
+    (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd"))
+    (model "${KICAD9_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0402_1005Metric.step"))
+  (footprint "Package_TO_SOT_SMD:SOT-23" (layer "F.Cu") (at 20 10 0) (property "Reference" "U1")
+    (pad "1" smd rect (at -1 0) (size 0.6 0.7)) (pad "2" smd rect (at 1 0) (size 0.6 0.7)))
+  (footprint "MountingHole:MountingHole_2.2mm_M2" (layer "F.Cu") (at 30 10 0) (property "Reference" "H1")
+    (fp_circle (center 0 0) (end 2.45 0) (layer "F.CrtYd")))
+''' + extra + ")\n")
+    return pcb
+
+
+def test_height_zone_footprints_courtyards_and_keepouts(tmp_path):
+    from rea_hardware.gates import heights
+
+    pcb = _height_pcb(tmp_path, '''  (zone (net 0) (net_name "") (layers "F.Cu") (name "CAM_SOCKET")
+    (keepout (tracks allowed) (vias allowed) (pads not_allowed) (copperpour allowed) (footprints not_allowed))
+    (polygon (pts (xy 40 0) (xy 50 0) (xy 50 6) (xy 40 6))))
+''')
+    fps = heights.footprint_extents(pcb)
+    c1 = fps["C1"]["bbox"]  # rotated 90: the 1.8 x 1.0 courtyard stands 1.0 wide, 1.8 tall
+    assert c1 == pytest.approx((9.5, 9.1, 10.5, 10.9), abs=1e-6) and fps["C1"]["models"]
+    assert not fps["U1"]["models"] and not fps["U1"]["courtyard"]  # pad extent, no model: height unknown
+    assert fps["H1"]["flat"]  # a mounting hole has nothing above the copper
+    ko = heights.keepouts(pcb)
+    assert ko and heights.covers(ko[0]["bbox"], (41, 1, 49, 5)) and heights.layer_side(ko[0]["layers"], "top")
+    assert not heights.covers(ko[0]["bbox"], (39, 1, 49, 5))
+    assert heights.overlaps(c1, (10.4, 10.0, 12, 12)) and not heights.overlaps(c1, (10.6, 10.0, 12, 12))
+
+
+def test_height_zone_measures_the_tallest_body_and_names_it():
+    from rea_hardware.gates import heights
+
+    board = trimesh.creation.box(extents=[40, 20, 1.6])
+    board.apply_translation([20, -10, 0.8])
+    low = trimesh.creation.box(extents=[1, 0.5, 0.4])
+    low.apply_translation([5, -5, 1.6 + 0.2])
+    tall = trimesh.creation.box(extents=[3, 1.5, 1.2])
+    tall.apply_translation([15, -5, 1.6 + 0.6])
+    spacer = trimesh.creation.cylinder(radius=2.2, height=3.0)
+    spacer.apply_translation([25, -5, 1.6 + 1.5])
+    mesh = trimesh.util.concatenate([board, low, tall, spacer])
+    found = heights.bodies_in(mesh, (0, -20, 20, 0), 1.6, "top")
+    assert found[0][0] == pytest.approx(1.2, abs=1e-3) and found[0][1][0] == pytest.approx(15, abs=0.1)
+    assert heights.tallest_in(mesh, (0, -20, 10, 0), 1.6, "top") == pytest.approx(0.4, abs=1e-3)
+    assert heights.tallest_in(mesh, (0, -20, 40, 0), 1.6, "top") == pytest.approx(3.0, abs=1e-3)
+    assert heights.tallest_in(mesh, (31, -20, 40, 0), 1.6, "top") == 0.0  # bare board only
+    assert heights.tallest_in(mesh, (0, -20, 40, 0), 1.6, "bottom", 0.0) == 0.0
+
+
+def test_ribbon_bends_need_a_real_radius_and_never_turn_sideways():
+    from rea_hardware.gates.mechanical import bend_radii, sideways_turns
+
+    hairpin = [(0, 0, 0), (10, 0, 0), (10, 0, 0.6), (0, 0, 0.6)]  # folded flat: a crease
+    assert min(r for _, _, r in bend_radii(hairpin)) < 0.5
+    t = np.linspace(0, np.pi, 40)
+    loop = np.c_[10 + 3 * np.sin(t), 0 * t, 3 - 3 * np.cos(t)]  # a 3 mm loop folding back over itself
+    assert min(r for _, _, r in bend_radii(loop)) == pytest.approx(3.0, rel=0.02)
+    assert not sideways_turns(np.r_[[(0, 0, 0)], loop], width_axis=(0, 1, 0))
+    flat_l = [(0, 0, 0), (10, 0, 0), (10, 10, 0)]  # turning in the ribbon's own plane
+    assert sideways_turns(flat_l, width_axis=(0, 1, 0)) == [1]
+
+
+def test_fold_under_camera_ribbon_lies_like_a_real_one():
+    """Camera i1 (3 Nov): the model fed a 16 mm ribbon into the camera's 15-pin socket along the socket's length.
+    The fold-under the owner chose: out of the camera's +x edge, one 3 mm U-turn, back under it into J5."""
+    from rea_hardware.gates.mechanical import ribbon_problems
+
+    t = np.linspace(0, np.pi, 25)
+    u_turn = np.c_[38.4 + 3 * np.sin(t), 0 * t, 5.8 + 3 * np.cos(t)]  # from z 8.8 down to z 2.8
+    pts = np.r_[[(32.4, 0, 8.8)], u_turn, [(32.4, 0, 2.8)]]
+    cam = (np.array([0.0, 1, 0]), np.array([1.0, 0, 0]))  # socket runs along y, opens towards +x
+    board = (np.array([0.0, 1, 0]), None)
+    assert ribbon_problems(pts, [cam, board], [], stiff_end_mm=6.0) == []
+    # the same route into a socket turned 90 deg (the old model): the width directions disagree
+    turned = (np.array([1.0, 0, 0]), np.array([1.0, 0, 0]))
+    assert any("width runs along" in m for m, _ in ribbon_problems(pts, [turned, board], []))
+    # a straight 20 mm run whose sockets are turned 90 deg about it: only a twist joins them
+    run = np.array([(0, 0, 0), (10, 0, 0), (20, 0, 0)], float)
+    ends = [(np.array([0.0, 1, 0]), None), (np.array([0.0, 0, 1]), None)]
+    assert any("width runs along" in m for m, _ in ribbon_problems(run, ends, []))
+    assert ribbon_problems(run, ends, [], max_twist_deg_per_mm=10.0) == []
+    assert any("twists" in m for m, _ in ribbon_problems(run, ends, [], max_twist_deg_per_mm=1.0))
+    # leaving the socket sideways, and bending inside the stiffener
+    back = (np.array([0.0, 1, 0]), np.array([-1.0, 0, 0]))
+    assert any("off the socket's mouth" in m for m, _ in ribbon_problems(pts, [back, board], []))
+    assert any("stiffened end" in m for m, _ in ribbon_problems(pts, [cam, board], [], stiff_end_mm=8.0))
+
+
+def test_fold_under_needs_same_side_contacts_and_pin1_on_pin1():
+    """Through a U-turn the ribbon's upper face becomes its lower face: a camera socket whose contacts face up joins a
+    bottom-contact board socket with a same-side cable; pin 1 stays on the same edge of the ribbon."""
+    from rea_hardware.gates.mechanical import ribbon_axes, ribbon_polarity
+
+    t = np.linspace(0, np.pi, 25)
+    pts = np.r_[[(32.4, 0, 8.8)], np.c_[38.4 + 3 * np.sin(t), 0 * t, 5.8 + 3 * np.cos(t)], [(32.4, 0, 2.8)]]
+    axes = ribbon_axes(pts, [(0, np.array([0.0, 1, 0])), (len(pts) - 1, np.array([0.0, 1, 0]))])
+    up, down = np.array([0.0, 0, 1]), np.array([0.0, 0, -1])
+    cam = (up, np.array([32.4, 7.0, 8.8]), pts[0])
+    j5 = (down, np.array([30.0, 7.0, 2.8]), np.array([30.0, 0, 2.8]))
+    assert ribbon_polarity(pts, axes, [cam, j5], "same") == []
+    assert any("opposite" in m for m, _ in ribbon_polarity(pts, axes, [cam, j5], "opposite"))
+    assert any("same" in m for m, _ in ribbon_polarity(pts, axes, [cam, (up, j5[1], j5[2])], "same"))
+    mirrored = (down, np.array([30.0, -7.0, 2.8]), j5[2])
+    assert any("pin 1" in m for m, _ in ribbon_polarity(pts, axes, [cam, mirrored], "same"))
+
+
+def test_ribbon_samples_cover_the_whole_width():
+    from rea_hardware.gates.mechanical import ribbon_samples
+
+    q, arc = ribbon_samples(np.array([(0, 0, 0), (10, 0, 0)], float), np.array([[0, 1, 0]], float), 16.0)
+    assert q[:, 1].min() == pytest.approx(-7.8) and q[:, 1].max() == pytest.approx(7.8)
+    assert arc.max() == pytest.approx(10.0) and np.ptp(q[:, 2]) == 0
+
+
+def test_camera_view_rays_span_the_datasheet_fov():
+    from rea_hardware.gates.mechanical import view_rays
+    from rea_hardware.spec import Lens
+
+    lens = Lens(at_mm=[0, 0, 10], axis=[0, 0, 1], h_axis=[0, 1, 0], hfov_deg=66.3, vfov_deg=52.3, diameter_mm=5.75)
+    o, d = view_rays(lens)
+    half_h = np.degrees(np.arctan2(np.abs(d[:, 1]), d[:, 2])).max()
+    half_v = np.degrees(np.arctan2(np.abs(d[:, 0]), d[:, 2])).max()
+    assert half_h == pytest.approx(66.3 / 2 + 3, abs=0.01) and half_v == pytest.approx(52.3 / 2 + 3, abs=0.01)
+    assert np.linalg.norm(o[:, :2], axis=1).max() == pytest.approx(5.75 / 2 * 0.95, abs=1e-6)
+    # a 4 mm window 3 mm above the lens crops it; a 20 mm one does not
+    import trimesh
+    plate = trimesh.creation.box((40, 40, 1)).difference(trimesh.creation.cylinder(radius=2, height=3))
+    plate.apply_translation((0, 0, 13.5))
+    from rea_hardware.gates.mechanical import rays_any
+    assert rays_any(plate, o, d).any()
+    wide = trimesh.creation.box((60, 60, 1)).difference(trimesh.creation.cylinder(radius=10, height=3))
+    wide.apply_translation((0, 0, 13.5))
+    assert not rays_any(wide, o, d).any()
+
+
+def test_batched_ray_casts_match_one_shot():
+    from rea_hardware.gates.mechanical import contains_any, rays_any
+
+    box = trimesh.creation.box(extents=[10, 10, 10])
+    rng = np.random.default_rng(1)
+    o = rng.uniform(-8, 8, (700, 3))
+    d = rng.normal(size=(700, 3))
+    assert (rays_any(box, o, d, chunk=64) == box.ray.intersects_any(o, d)).all()
+    assert (contains_any(box, o, chunk=50) == box.contains(o)).all()
+    assert rays_any(box, np.zeros((0, 3)), np.zeros((0, 3))).shape == (0,)
+
+
+def test_orchestrator_gates_run_in_a_child_process(tmp_path, monkeypatch):
+    from rea_hardware import pipeline
+
+    seen = {}
+
+    class FakePool:
+        def __init__(self, max_workers, mp_context):
+            seen["ctx"] = mp_context.get_start_method()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def submit(self, fn, *args):
+            seen["fn"] = fn
+            return SimpleNamespace(result=lambda: {"verdict": "PASS"})
+
+    import concurrent.futures
+
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", FakePool)
+    assert pipeline.run_gates_isolated(tmp_path, ["scope"])["verdict"] == "PASS"
+    assert seen["ctx"] == "spawn" and seen["fn"] is pipeline._gates_child
+
+
+def test_a_dead_agent_process_is_restarted_and_the_turn_resent(tmp_path, monkeypatch):
+    """Retro i7 (3 Nov 01:30): the agent process closed its connection on the first prompt of the judge revision and
+    the ConnectionError ended the whole build."""
+    import asyncio
+
+    from rea_hardware.acp import client
+
+    monkeypatch.setattr(client, "TRANSIENT_BACKOFF_S", (0, 0))
+    s = client.AgentSession.__new__(client.AgentSession)
+    s.recorder = SimpleNamespace(message_parts=[], tool_calls=0, tokens=0, _log=lambda *a, **k: None)
+    s.spec = SimpleNamespace(name="fake", images=False)
+    s.workspace, s.log_path, s.session_id, s.effort, s.turns = tmp_path, tmp_path / "x.jsonl", "s1", None, 0
+    starts, sent = [], []
+
+    class Conn:
+        def __init__(self, die):
+            self.die = die
+
+        async def prompt(self, session_id, prompt):
+            sent.append(prompt[0].text if hasattr(prompt[0], "text") else str(prompt[0]))
+            if self.die:
+                raise ConnectionError("Connection closed")
+            return SimpleNamespace(stop_reason="end_turn")
+
+    s._conn = Conn(True)
+
+    async def aenter():
+        starts.append(1)
+        s._conn, s.session_id = Conn(False), "s2"
+        return s
+
+    async def aexit(*a):
+        return None
+
+    s.__aenter__, s.__aexit__ = aenter, aexit
+
+    async def watch(task, left):
+        return await task
+
+    s._watch = watch
+    r = asyncio.run(client.AgentSession.prompt(s, "fix the case"))
+    assert r.stop_reason == "end_turn" and starts == [1] and r.session_id == "s2"
+    assert "restarted" in sent[-1] and "fix the case" in sent[-1]
+
+
+def test_inside_still_hides_the_side_that_faces_the_camera():
+    from rea_hardware import render
+
+    def part(z0, z1, kind="enclosure"):
+        return SimpleNamespace(kind=kind, mesh=trimesh.creation.box(bounds=[[0, 0, z0], [10, 10, z1]]))
+
+    # Laptop order: the deck (top) first, the bottom cover last.
+    st = SimpleNamespace(parts={"deck": part(8, 10), "pcba": part(4, 5, "pcba"), "bottom": part(0, 2)})
+    assert render._inside_hides(st, [["deck"], ["pcba"], ["bottom"]], (0, 0, 1)) == (["deck"], ["bottom"])
+    # Retro order: the rear tray (bottom) first; the screen side is on top.
+    st = SimpleNamespace(parts={"tray": part(0, 3), "battery": part(1, 2, "purchased"), "pcba": part(4, 5, "pcba"),
+                                "front": part(8, 10), "window": part(9, 10)})
+    above, below = render._inside_hides(st, [["tray"], ["battery"], ["pcba"], ["front"], ["window"]], (0, 0, 1))
+    assert above == ["front", "window"] and below == ["tray"]  # the battery stays in view from below
+
+
+def test_export_drops_the_reference_brand_list_from_the_spec():
+    from rea_hardware.opensource import drop_brand_list
+
+    nested = "fidelity:\n  brand_marks_excluded:\n    - maker\n    - console name\n  must_match:\n  - x\n"
+    flat = "fidelity:\n  brand_marks_excluded:\n  - maker\n  dims: 1\n"
+    inline = "fidelity:\n  brand_marks_excluded: [maker, name]\n  next: 1\n"
+    assert drop_brand_list(nested) == "fidelity:\n  must_match:\n  - x\n"
+    assert drop_brand_list(flat) == "fidelity:\n  dims: 1\n"
+    assert drop_brand_list(inline) == "fidelity:\n  next: 1\n"
+
+
+def test_export_shortens_long_bought_part_descriptions():
+    from rea_hardware.opensource import short_description
+
+    long = "2.4-inch IPS TFT module (18-pin 0.5 mm ZIF; " + "pin notes " * 60 + ")"
+    assert short_description(long) == "2.4-inch IPS TFT module"
+    assert short_description("1S 1200 mAh LiPo pack.") == "1S 1200 mAh LiPo pack"
+
+
+def test_ai_camera_model_matches_the_product_brief():
+    from rea_hardware import cad, parts
+
+    p = parts.ai_camera(center=(20.0, -15.0), z_underside=10.0, rot_deg=90)
+    m = cad.to_trimesh(p.solid)
+    assert m.is_watertight
+    assert np.allclose(m.bounds[1] - m.bounds[0], [23.862, 25.0, 11.9], atol=1e-3)
+    assert m.bounds[0][2] == pytest.approx(10.0 - 2.75) and p.lens["at_mm"][2] == pytest.approx(10.0 + 9.15)
+    # pin 1 (lens down, connector right: the pin nearest you) is at the +y end once turned 90 deg
+    assert p.connector["pin1_mm"][1] == pytest.approx(-15.0 + 7.0)
+    holes = np.array(p.holes)
+    assert np.ptp(holes[:, 1]) == pytest.approx(21.0) and np.ptp(holes[:, 0]) == pytest.approx(12.5)
+    # turned 90 deg the cable leaves towards +x, the socket runs along y, the lens sits on the second hole row
+    assert p.connector["mouth"] == [1.0, 0.0, 0.0] and p.connector["long_axis"] == [0.0, 1.0, 0.0]
+    assert p.lens["at_mm"][0] == pytest.approx(holes[:, 0].max()) and p.lens["at_mm"][1] == pytest.approx(-15.0)
+    assert p.socket_rect[2] == pytest.approx(m.bounds[1][0]) and p.socket_rect[2] - p.socket_rect[0] == pytest.approx(5.71)
+
+
+def test_kicad_strings_with_raw_line_breaks_are_named(tmp_path):
+    """Desktop i18's mouse: a design note written with literal line breaks made KiCad 10 refuse the schematic, and a
+    stale erc.json kept kicad.erc passing."""
+    from rea_hardware import kicad
+
+    sch = tmp_path / "x.kicad_sch"
+    sch.write_text('(kicad_sch\n  (text "one\\ntwo")\n  (text "three\nfour")\n)\n')
+    assert kicad.raw_newline_strings(sch) == [3, 4]
+    assert "line(s) 3, 4" in kicad.load_hint(sch)
+
+
+def test_system_export_drops_the_brand_list_from_system_yaml():
+    from rea_hardware.opensource import drop_brand_list
+
+    text = "fidelity:\n  brand_marks_excluded:\n    - acme\n    - acme plus\n  must_match: []\n"
+    assert drop_brand_list(text) == "fidelity:\n  must_match: []\n"

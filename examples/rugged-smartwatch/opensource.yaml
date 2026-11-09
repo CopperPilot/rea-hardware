@@ -1,0 +1,66 @@
+# Public open-source repo for this example (rea-hw opensource). Hand-written parts only; every number in the README
+# comes from the design files and reports.
+repo: CopperPilot/smartwatch
+title: CopperPilot Rugged Smartwatch
+tagline: >-
+  A rugged 49 mm smartwatch around an ESP32-S3 module, with a 1.9-inch IPS screen under flat cover glass, a rotary
+  crown, side and action buttons, an optical heart-rate sensor in a domed back and magnetic rear charging, on a
+  standard 49 mm sport band. Designed end to end by CopperPilot from three photos and a short prompt.
+description: >-
+  A rugged 49 mm smartwatch around an ESP32-S3: 1.9-inch IPS screen, rotary crown, optical heart rate, magnetic rear
+  charging, one 2-layer KiCad board in a CNC aluminium case. Designed end to end by CopperPilot, open for review.
+topics: [open-hardware, kicad, smartwatch, wearable, esp32-s3, heart-rate, jlcpcb, pcb-design, copperpilot,
+  ai-hardware-design]
+landing:
+  name: Rugged Smartwatch
+  blurb: >-
+    A rugged 49 mm smartwatch designed end to end by CopperPilot: ESP32-S3, 1.9-inch IPS screen, rotary crown, optical
+    heart-rate sensor and magnetic rear charging, on a standard 49 mm sport band.
+  sub: KiCad 10 · 1 board · 0 review P0/P1 open · not yet built
+stills: ~/Projects/rea-hardware-media/rugged-smartwatch-i13/stills-v123
+film: ~/Projects/rea-hardware-media/rugged-smartwatch-i13/build-film-cinema-v123.mp4
+thumbnail: {start: 0, seconds: 9, width: 480, fps: 12}
+hw_status: not yet built
+hw_status_long: It has not been fabricated, assembled or powered on yet.
+human_note: >-
+  Nobody edited the design files by hand. The prompt asked for a rugged smartwatch like the one in three photos, with
+  the same bands, buttons, crown and display size, and heart-rate tracking, plus a short list of decisions (band
+  type, rear charging, crown and button mechanics, bonded cover glass, domed back). The owner then asked for two
+  review findings on the charging input to be fixed; the agents chose the parts, drew and routed the board, modelled
+  the case and fixed every review finding themselves.
+overview: |
+  One 34 x 40 mm, 2-layer, 1.0 mm board with parts on both sides inside a 45 x 49 x 15 mm case:
+  - **Front:** a 1.9-inch 170 x 320 IPS panel (ST7789V2, SPI) under a flat cover glass bonded onto a ledge inside a
+    1.8 mm raised rim.
+  - **Sides:** a rotary crown (a cap pressed onto a horizontal-shaft encoder through a sealed bore) and a side button
+    on the right, an action button on the left; both buttons press side-actuated switches and clip in.
+  - **Back:** a domed, RF-transparent rear cover with an optical window over the MAX30102 heart-rate sensor and a
+    2-pin magnetic pogo receptacle for the charging cable.
+  - **Band:** a bought 49 mm sport band slides sideways into lug channels at the top and bottom of the case.
+inside: |
+  **Brain:** ESP32-S3-MINI-1 (Wi-Fi + Bluetooth LE, 8 MB flash) with a 32.768 kHz RTC crystal; its antenna sits
+  behind the non-metal rear cover.
+  **Power path:** magnetic pogo input → TVS clamp → 0.5 A hold / 1.0 A trip resettable fuse → reverse-polarity P-FET →
+  36 V overvoltage switch (ETA7014) → 6.5 V-rated current-limited, reverse-blocking switch (TPS2553) → MCP73832
+  charger for a 220 mAh 1S LiPo, with load sharing to the system rail. A TPS63031 buck-boost makes 3.3 V, an LDO makes
+  1.8 V for the heart-rate sensor, and a two-channel driver dims the backlight. A push-button reset controller resets
+  the MCU when the side button is held.
+pending:
+  - "**Not built.** The board has not been fabricated or assembled and no case has been machined or printed."
+  - "**No firmware.** The ESP32-S3 firmware (display, crown, buttons, heart rate, charging status) is not written or
+    tested."
+  - "**Bought parts are specified from drawings.** The 1.9-inch panel, the 220 mAh battery, the magnetic charging
+    cable and the 49 mm band are modelled from typical listing drawings; exact suppliers still have to be chosen and
+    checked against those models."
+  - "**Judge notes (8/10):** the band lug channels are cut into flat end walls instead of blending into angled lug
+    chamfers; the rectangular panel leaves a slightly wider black border than the reference display; the grille next
+    to the action button is cosmetic (8 holes, no speaker on the board)."
+  - "**Water resistance not designed or tested.** The crown bore, button bores and bonded glass are sealed by design
+    intent only; no gaskets are specified or rated."
+  - "**DRC warnings:** 32 cosmetic warnings (silkscreen over copper or overlapping, and seven footprints that differ
+    from their library copy); 0 errors."
+manufacture: |
+  The case body, crown cap, buttons and sensor window are designed for CNC (6061 aluminium, acrylic or sapphire for
+  the window), the rear cover for SLA in a ceramic-filled resin so the radio can see out; STEP files for each part are
+  in `fab/mech/`, with STLs for test prints. The board is set up for JLCPCB fabrication and two-sided assembly
+  (Gerbers, BOM and CPL).

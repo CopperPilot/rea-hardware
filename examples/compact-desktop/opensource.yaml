@@ -1,0 +1,58 @@
+# Public open-source repo for this example (rea-hw opensource). Hand-written parts only; every number in the README
+# comes from the design files and reports.
+repo: CopperPilot/desktop-computer-retro
+title: CopperPilot Retro Desktop Computer
+tagline: >-
+  A compact 1980s-style all-in-one desktop computer around a Raspberry Pi Compute Module 5, with an 8-inch 4:3 IPS
+  screen, a front SD media slot and brightness wheel, a separate 58-key mechanical keyboard and a one-button optical
+  mouse, all on USB-C. Designed end to end by CopperPilot from three photos and a two-line prompt.
+description: >-
+  A 1980s-style all-in-one desktop around a Raspberry Pi CM5 with a 58-key mechanical keyboard and a one-button mouse:
+  four KiCad boards across three modules, 15 V USB-C PD power. Designed end to end by CopperPilot, open for review.
+topics: [open-hardware, kicad, desktop-computer, retro-computer, raspberry-pi-cm5, rp2040, mechanical-keyboard, jlcpcb,
+  pcb-design, copperpilot, ai-hardware-design]
+landing:
+  name: Retro Desktop Computer
+  blurb: >-
+    A 1980s-style all-in-one desktop designed end to end by CopperPilot: Raspberry Pi CM5, 8-inch 4:3 IPS screen,
+    front SD slot, plus its own 58-key mechanical keyboard (RP2040) and one-button optical mouse, all on USB-C.
+  sub: KiCad 10 · 3 modules, 4 boards · 0 review P0/P1 open · not yet built
+stills: ~/Projects/rea-hardware-media/compact-desktop-i18/stills-v128
+film: ~/Projects/rea-hardware-media/compact-desktop-i18/build-film-cinema-v128.mp4
+thumbnail: {start: 0, seconds: 9, width: 480, fps: 12}
+hw_status: not yet built
+hw_status_long: It has not been fabricated, assembled or powered on yet.
+human_note: >-
+  Nobody edited the design files by hand. The whole prompt was two lines ("Build a compact all-in-one desktop computer
+  like the one in these photos, with its keyboard and mouse. It should boot a full desktop OS, so use a Raspberry Pi
+  Compute Module 5 as the brain."); the agents split it into three modules, chose the parts, drew and routed every
+  board, modelled the cases and fixed every review finding themselves.
+overview: |
+  Three separately built modules on one desk, joined by USB-C cables:
+  - **Desktop** (247 x 300 x 346 mm): a 4-layer carrier board for the Compute Module 5 against the rear panel and a
+    small front I/O board behind the bezel with the SD card socket and the brightness wheel's encoder, joined by a
+    flat cable. The 8-inch 4:3 IPS panel (1024x768, MIPI DSI) sits in the recessed front bezel.
+  - **Keyboard** (338 x 148 x 48 mm): 58 MX-style mechanical switches in a diode matrix, read by an RP2040, on one
+    2-layer board; sculpted keycaps in a stepped two-part case.
+  - **Mouse** (62 x 97 x 37 mm): one wide primary button, an optical motion sensor (PMW3901) read by an STM32F042,
+    on one 2-layer board.
+inside: |
+  **Power path (desktop):** external 65 W USB-C PD adapter → CH224A PD sink (asks for 15 V) → SY8205 5 V / 5 A buck for
+  the CM5 and peripherals, TLV62569 3.3 V buck, TPS61165 LED driver for the panel backlight with PWM dimming from the
+  brightness wheel. Keyboard and mouse ports each have a current-limited 5 V switch (TPS2041B).
+  **Display:** 8-inch 4:3 IPS module over 4-lane MIPI DSI from the CM5, with its own switched 3.3 V supply.
+pending:
+  - "**Not built.** No board has been fabricated or assembled and no case has been printed."
+  - "**No software bring-up.** The CM5 device tree for the panel, the backlight and brightness wheel, the keyboard's
+    RP2040 firmware and the mouse's STM32 firmware are not written or tested."
+  - "**Bought parts are specified from drawings.** The 8-inch MIPI DSI panel and the USB-C PD adapter are modelled from
+    typical drawings; exact supplier parts still have to be chosen and checked against those models."
+  - "**Display size:** the bezel window is sized for the 8-inch panel (162.6 x 122.0 mm active area), smaller than the
+    9-inch window of the reference."
+  - "**Judge notes (8/10):** the front I/O board sits flat behind the media slot, so the slot frames a shallow recess
+    rather than a deep drive bay; an extra 20 x 10 mm recess is cut into the bezel above the chin."
+  - "**Thermal design not analysed.** No thermal simulation of the CM5 inside the closed case."
+manufacture: |
+  The desktop and keyboard cases are designed for MJF-printed PA12 nylon (with a PMMA display window), the mouse for
+  FDM; STEP files for each part are in each module's `fab/mech/`, with STLs for test prints. Boards are set up for
+  JLCPCB fabrication and assembly (Gerbers, BOM and CPL per board).

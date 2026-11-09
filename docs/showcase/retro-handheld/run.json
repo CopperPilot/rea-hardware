@@ -1,0 +1,274 @@
+{
+ "metrics": {
+  "pipeline": "v1",
+  "label": "i2",
+  "started": "2026-10-25T02:42:24",
+  "config": {
+   "workspace": "retro-handheld-i2",
+   "prompt": "Build me a handheld retro game console like the one in these photos. It should run simple 2D games\nand charge over USB-C.\n",
+   "agent": "copper-pilot",
+   "mech_agent": null,
+   "judge_agent": null,
+   "fab": "jlcpcb",
+   "effort": "auto",
+   "parallel": true,
+   "scope_rounds": 3,
+   "fix_rounds": 5,
+   "integrate_rounds": 3,
+   "judge": true,
+   "fidelity_rounds": 2,
+   "video": true,
+   "echo": false,
+   "stop_after": null,
+   "label": "i2",
+   "brand_denylist": [
+    "gkd",
+    "gkd pixel",
+    "game boy",
+    "gameboy",
+    "nintendo"
+   ],
+   "images": [
+    "/home/aditya/.t3/worktrees/rea-hardware/t3-d3f20bea/examples/retro-handheld/inputs/front.png",
+    "/home/aditya/.t3/worktrees/rea-hardware/t3-d3f20bea/examples/retro-handheld/inputs/front_and_rear.png",
+    "/home/aditya/.t3/worktrees/rea-hardware/t3-d3f20bea/examples/retro-handheld/inputs/front_in_hand.png",
+    "/home/aditya/.t3/worktrees/rea-hardware/t3-d3f20bea/examples/retro-handheld/inputs/rear.png"
+   ]
+  },
+  "stages": {
+   "scope": {
+    "rounds": [
+     {
+      "t": 1270.9,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     }
+    ],
+    "agent_turns": 1,
+    "tool_calls": 52,
+    "tokens": 323533,
+    "start_s": 0.0,
+    "agent_seconds": 1269.5,
+    "effort": "intelligence",
+    "verdict": "PASS",
+    "seconds": 1270.9
+   },
+   "electrical": {
+    "rounds": [
+     {
+      "t": 2850.2,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     }
+    ],
+    "agent_turns": 1,
+    "tool_calls": 59,
+    "tokens": 365996,
+    "start_s": 1270.9,
+    "agent_seconds": 1575.4,
+    "effort": "intelligence",
+    "verdict": "PASS",
+    "seconds": 1579.3
+   },
+   "mechanical": {
+    "rounds": [
+     {
+      "t": 1957.8,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     }
+    ],
+    "agent_turns": 1,
+    "tool_calls": 38,
+    "tokens": 229976,
+    "start_s": 1270.9,
+    "agent_seconds": 684.6,
+    "effort": "intelligence",
+    "verdict": "PASS",
+    "seconds": 686.8
+   },
+   "integration": {
+    "rounds": [
+     {
+      "t": 2855.7,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     }
+    ],
+    "agent_turns": 0,
+    "tool_calls": 0,
+    "tokens": 0,
+    "start_s": 2850.2,
+    "verdict": "PASS",
+    "seconds": 5.5
+   },
+   "package": {
+    "rounds": [],
+    "agent_turns": 0,
+    "tool_calls": 0,
+    "tokens": 0,
+    "start_s": 2855.8,
+    "seconds": 14.8
+   },
+   "judge": {
+    "rounds": [
+     {
+      "t": 3085.5,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     }
+    ],
+    "agent_turns": 1,
+    "tool_calls": 12,
+    "tokens": 52292,
+    "start_s": 2870.5,
+    "agent_seconds": 213.7,
+    "effort": "intelligence",
+    "scores": [
+     8
+    ],
+    "score": 8,
+    "verdict": "PASS",
+    "seconds": 215.0
+   },
+   "final": {
+    "rounds": [
+     {
+      "t": 3097.9,
+      "verdict": "PASS",
+      "failing": [],
+      "errors": 0
+     }
+    ],
+    "agent_turns": 0,
+    "tool_calls": 0,
+    "tokens": 0,
+    "start_s": 3085.5,
+    "verdict": "PASS",
+    "counts": {
+     "PASS": 16,
+     "WARN": 1,
+     "FAIL": 0,
+     "ERROR": 0,
+     "SKIP": 0
+    },
+    "pytest": [
+     "17 passed in 12.65s"
+    ],
+    "seconds": 25.5
+   }
+  },
+  "status": "pass",
+  "elapsed_s": 3111.9,
+  "finished": "2026-10-25T03:34:16"
+ },
+ "gates": {
+  "verdict": "INCOMPLETE",
+  "counts": {
+   "PASS": 16,
+   "WARN": 1,
+   "FAIL": 0,
+   "ERROR": 0,
+   "SKIP": 1
+  },
+  "results": {
+   "spec.valid": "PASS",
+   "inputs.present": "PASS",
+   "brand.clean": "PASS",
+   "spec.locked": "SKIP",
+   "sourcing.bom": "PASS",
+   "kicad.erc": "PASS",
+   "kicad.drc": "WARN",
+   "kicad.rules": "PASS",
+   "board.contract": "PASS",
+   "kicad.models": "PASS",
+   "mech.meshes": "PASS",
+   "mech.openings": "PASS",
+   "mech.assembly": "PASS",
+   "integration.assembly": "PASS",
+   "fab.package": "PASS",
+   "video.build": "PASS",
+   "tests.integrity": "PASS",
+   "fidelity.judge": "PASS"
+  }
+ },
+ "fidelity": {
+  "overall_score": 8,
+  "form_score": 8,
+  "feature_score": 9,
+  "threshold": 7,
+  "features": [
+   {
+    "id": "F1",
+    "verdict": "approximate",
+    "note": "Rectangular display window is properly centered in the upper half within a recessed bezel frame, but has wider side and top margins than the nearly edge-to-edge reference screen."
+   },
+   {
+    "id": "F2",
+    "verdict": "ok",
+    "note": "Top arm of the lower-left cross D-pad matches reference position and proportions, omitting only the recessed directional arrow."
+   },
+   {
+    "id": "F3",
+    "verdict": "ok",
+    "note": "Bottom arm of the lower-left cross D-pad matches reference position and proportions, omitting only the recessed directional arrow."
+   },
+   {
+    "id": "F4",
+    "verdict": "ok",
+    "note": "Left arm of the lower-left cross D-pad matches reference position and proportions, omitting only the recessed directional arrow."
+   },
+   {
+    "id": "F5",
+    "verdict": "ok",
+    "note": "Right arm of the lower-left cross D-pad matches reference position and proportions, omitting only the recessed directional arrow."
+   },
+   {
+    "id": "F6",
+    "verdict": "ok",
+    "note": "Top circular button of the lower-right diamond cluster matches reference size and placement, without the debossed X label."
+   },
+   {
+    "id": "F7",
+    "verdict": "ok",
+    "note": "Left circular button of the lower-right diamond cluster matches reference size and placement, without the debossed Y label."
+   },
+   {
+    "id": "F8",
+    "verdict": "ok",
+    "note": "Right circular button of the lower-right diamond cluster matches reference size and placement, without the debossed A label."
+   },
+   {
+    "id": "F9",
+    "verdict": "ok",
+    "note": "Bottom circular button of the lower-right diamond cluster matches reference size and placement, without the debossed B label."
+   },
+   {
+    "id": "F10",
+    "verdict": "ok",
+    "note": "Left small round select button inside the bottom-center stadium recess matches reference placement and size."
+   },
+   {
+    "id": "F11",
+    "verdict": "ok",
+    "note": "Right small round start button inside the bottom-center stadium recess matches reference placement and size."
+   },
+   {
+    "id": "F12",
+    "verdict": "ok",
+    "note": "Bottom-center USB-C charging port cutout is present in the bottom wall of the enclosure as visible in the exploded view."
+   }
+  ],
+  "top_differences": [
+   "Display window cutout is smaller than the reference, leaving noticeably wider top and side bezels inside the front frame.",
+   "Top edge of the enclosure is flat and omits the sculpted shoulder buttons and raised center bridge visible on the reference silhouette.",
+   "Side edge button protrusions and bottom-left rear speaker slots present on the reference housing are omitted.",
+   "D-pad directional arrows, button letter legends (X, Y, A, B, SE, ST), and center indicator markings between the controls are not moulded into the surfaces."
+  ]
+ }
+}

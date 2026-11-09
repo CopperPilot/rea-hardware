@@ -1,0 +1,8 @@
+name: compact-tablet
+description: Compact 8-inch-class Android tablet; RK3566 + LPDDR4X chip-down on an 8-layer 0.8 mm mainboard strip.
+# Product photos are third-party images: they are not committed. Put your own photos here, or point
+# images_dir at a local folder.
+images_dir: ~/Projects/rea-hardware-inputs/compact-tablet
+brand_denylist: [apple, ipad, "ipad mini", ifixit]
+# Build video: the cinema film (dark studio, exploded stack, board interlude, cables, reassembly).
+video_style: cinema

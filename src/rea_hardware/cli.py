@@ -1,0 +1,652 @@
+"""rea-hw: Reverse Engineer Anything, for hardware."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
+
+def _csv(v: str | None) -> list[str] | None:
+    return [x.strip() for x in v.split(",") if x.strip()] if v else None
+
+
+def cmd_doctor(a) -> int:
+    from . import kicad
+    from .acp import AGENTS
+
+    ok = True
+    print(f"python      {sys.version.split()[0]} ({sys.executable})")
+    try:
+        print(f"kicad-cli   {kicad.kicad_version()} ({kicad.kicad_cli()})")
+    except kicad.KiCadError as exc:
+        ok = False
+        print(f"kicad-cli   MISSING: {exc}")
+    for mod in ("trimesh", "manifold3d", "fcl", "pyvista", "imageio_ffmpeg"):
+        try:
+            __import__(mod)
+            print(f"{mod:11} ok")
+        except ImportError:
+            print(f"{mod:11} missing" + (" (pip install rea-hardware[video])" if mod in ("pyvista", "imageio_ffmpeg") else ""))
+            ok = ok and mod in ("pyvista", "imageio_ffmpeg")
+    try:
+        from . import cad, mech
+
+        box = cad.to_trimesh(cad.box(10, 10, 10) - cad.hole(5, 5, 3))
+        err = mech.self_test(box)
+        print(f"geometry    {'ok' if box.is_watertight and not err else 'BROKEN: ' + str(err)}")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        print(f"geometry    BROKEN: {exc}")
+    for name, spec in AGENTS.items():
+        print(f"agent       {name:13} {'found' if spec.available() else 'not on PATH'}  ({' '.join(spec.command)})")
+    if shutil.which("copper-pilot"):
+        import subprocess
+
+        out = subprocess.run(["copper-pilot", "auth", "status"], capture_output=True, text=True, timeout=30)
+        print(f"copper-pilot {(out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else '?'}")
+    return 0 if ok else 1
+
+
+def cmd_gates(a) -> int:
+    from . import gates
+
+    report = gates.run_gates(a.workspace, stages=_csv(a.stage), only=_csv(a.only), offline=a.offline, board=a.board)
+    if a.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(gates.format_report(report, verbose=a.verbose))
+        print(f"report: {report.get('report_path')}")
+    return 0 if report["verdict"] == "PASS" else (3 if report["verdict"] == "INCOMPLETE" else 1)
+
+
+def cmd_parts(a) -> int:
+    from . import lcsc
+
+    if a.action == "search":
+        results = sorted(lcsc.search(" ".join(a.query), limit=max(a.limit * 3, 20)), key=lambda p: (-p.basic, -p.stock))
+        rows = [p for p in results if p.stock > 0][: a.limit] or results[: a.limit]
+        if a.json:
+            print(json.dumps([p.__dict__ for p in rows], indent=2))
+        for p in rows:
+            print(f"{p.lcsc:12} {('basic' if p.basic else 'extended'):8} stock={p.stock:<9} {p.mpn:28} {p.package:18} {p.description[:70]}")
+        return 0 if rows else 1
+    bad = 0
+    for code in a.query:
+        p = lcsc.lookup(code, use_cache=not a.no_cache)
+        if a.json:
+            print(json.dumps(p.__dict__))
+            continue
+        if p.found:
+            print(f"{p.lcsc:12} OK  {('basic' if p.basic else 'extended'):8} stock={p.stock:<9} {p.mpn} | {p.package} | {p.description[:80]} | {p.datasheet}")
+        else:
+            bad += 1
+            print(f"{code:12} NOT FOUND  {p.error}")
+    return 1 if bad else 0
+
+
+def cmd_lion_parts(a) -> int:
+    from . import lion
+
+    def line(p) -> str:
+        where = "in-house" if p.in_house else f"{p.lead_time_days} d"
+        return (f"{p.mpn:30} {'IN STOCK' if p.stock else 'NO STOCK':8} {where:8} INR {p.price_inr or 0:>9.2f}  "
+                f"{p.manufacturer[:18]:18} {p.description[:70]}")
+
+    if a.action == "search":
+        rows = [p for p in lion.search(" ".join(a.query), limit=max(a.limit * 3, 20))]
+        rows = sorted(rows, key=lambda p: (not p.stock, not p.in_house))[: a.limit]
+        if a.json:
+            print(json.dumps([p.__dict__ for p in rows], indent=2))
+        else:
+            for p in rows:
+                print(line(p))
+        return 0 if rows else 1
+    bad = 0
+    for mpn in a.query:
+        p = lion.lookup(mpn, use_cache=not a.no_cache)
+        if a.json:
+            print(json.dumps(p.__dict__))
+        elif p.found:
+            print(("OK  " if p.stock else "OUT ") + line(p) + f" | {p.datasheet}")
+        else:
+            print(f"{mpn:30} NOT FOUND  {p.error}")
+        bad += not (p.found and p.stock)
+    return 1 if bad else 0
+
+
+def cmd_init(a) -> int:
+    from .scaffold import init_workspace
+
+    prompt = Path(a.prompt_file).read_text() if a.prompt_file else (a.prompt or "")
+    ws = init_workspace(Path(a.workspace), [Path(p) for p in a.images], prompt, fab=a.fab, force=a.force)
+    print(ws)
+    return 0
+
+
+def cmd_build(a) -> int:
+    from .pipeline import BuildConfig, build, load_example
+
+    images = [Path(p) for p in a.images]
+    prompt = Path(a.prompt_file).read_text() if a.prompt_file else (a.prompt or "")
+    denylist: list[str] = []
+    video_style = "classic"
+    if a.example:
+        ex_images, ex_prompt, meta = load_example(a.example)
+        images = images or ex_images
+        prompt = prompt or ex_prompt
+        denylist = meta.get("brand_denylist", [])
+        video_style = meta.get("video_style", "classic")
+    if not images:
+        print("need --images or --example", file=sys.stderr)
+        return 2
+    cfg = BuildConfig(workspace=Path(a.workspace), images=images, prompt=prompt, agent=a.agent,
+                      mech_agent=a.mech_agent, judge_agent=a.judge_agent, fab=a.fab, effort=a.effort,
+                      parallel=not a.sequential, judge=not a.no_judge, video=not a.no_video, echo=a.echo,
+                      stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds, resume=a.resume, review=not a.no_review,
+                      brand_denylist=denylist, video_style=video_style,
+                      owner_feedback=Path(a.owner_feedback).read_text() if a.owner_feedback else "")
+    try:
+        # Agents sometimes `pkill -f <package>` to clear their own stuck commands; don't be a match.
+        import setproctitle
+
+        setproctitle.setproctitle(f"rea-hw-orchestrator {Path(a.workspace).name}")
+    except ImportError:
+        pass
+    metrics = build(cfg)
+    print(json.dumps({k: metrics.get(k) for k in ("status", "elapsed_s")}, indent=2))
+    print(f"run dir: {Path(a.workspace).resolve() / 'rea' / 'runs' / 'latest'}")
+    return 0 if metrics.get("status") == "pass" else 1
+
+
+def cmd_fab(a) -> int:
+    from . import fab
+    from .spec import load_spec
+
+    profile = a.fab or load_spec(a.workspace).fab.profile
+    print(json.dumps(fab.build_package(Path(a.workspace).resolve(), profile), indent=2))
+    return 0
+
+
+def cmd_render(a) -> int:
+    from . import render
+
+    for p in render.stills(Path(a.workspace).resolve()):
+        print(p)
+    return 0
+
+
+def cmd_turn_connector(a) -> int:
+    from . import route
+
+    try:
+        r = route.turn_connectors(a.pcb, a.refs, a.deg)
+    except RuntimeError as exc:
+        print(exc)
+        return 1
+    print(f"{', '.join(a.refs)}: turned {a.deg:g} deg; {r['stubs_removed']} track stubs re-routed by FreeRouting. "
+          "Run `rea-hw mating-zones` if needed, then the gates (DRC with zone refill) and finish any unconnected "
+          "items by hand")
+    return 0
+
+
+def cmd_mating_zones(a) -> int:
+    from . import connectors as C
+    from . import sexpr as sx
+    from .spec import load_spec
+
+    pcb = Path(a.pcb).resolve()
+    declared: dict[str, str] = {}
+    for up in [pcb.parent, *pcb.parents]:
+        if (up / "rea" / "spec.yaml").exists():
+            try:
+                spec = load_spec(up)
+                for bs in [spec.board] + list(spec.sub_boards):
+                    declared.update({pl.ref: pl.mates for pl in bs.placement if pl.mates})
+            except Exception:  # noqa: BLE001 - zones from families alone
+                pass
+            break
+    out, problems = [], []
+    for fp in sx.children(sx.load(pcb), "footprint"):
+        m, prob = C.resolve(fp, declared)
+        if prob:
+            problems.append(prob)
+        if m is not None and m.zone_local:
+            out.append(m)
+    n = C.write_zones(pcb, out, [d for d in pcb.parent.glob("*.pretty")])
+    for m in out:
+        print(f"{m.ref:10s} {m.family:28s} mouth {m.mouth_board.round(2).tolist()} ({m.source})")
+    for p_ in problems:
+        print("UNRESOLVED:", p_)
+    print(f"{n} mating zones written to {pcb.name}; run DRC to see parts inside them")
+    return 1 if problems else 0
+
+
+def cmd_video(a) -> int:
+    from . import render
+
+    print(render.build_video(Path(a.workspace).resolve(), fps=a.fps, style=a.style))
+    return 0
+
+
+def cmd_film(a) -> int:
+    """Re-render a finished build's stills and film, run the film checks and the film critic (v121). A system
+    re-renders each module's film, then its own segment, and joins them."""
+    import asyncio
+
+    from . import system as S
+    from .pipeline import BuildConfig, Pipeline, _render_film, _system_film, run_isolated
+
+    ws = Path(a.workspace).resolve()
+
+    def one(w: Path) -> dict:
+        cfg = BuildConfig(workspace=w, agent=a.agent, judge_agent=a.judge_agent, mech_agent=a.mech_agent,
+                          effort=a.effort, label=a.label or "film", resume=True, echo=a.echo)
+        if a.no_critic:
+            import json as _json
+
+            from . import film
+
+            run_isolated(_render_film, w)
+            rep = film.check(w)
+            print(_json.dumps({k: rep.get(k) for k in ("errors", "warnings", "metrics")}, indent=1))
+            return {"status": "pass" if not rep.get("errors") else "fail"}
+        return asyncio.run(Pipeline(cfg).film_only(render=not a.reuse))
+
+    results = {}
+    if (ws / S.SYSTEM_PATH).exists():
+        sys_ = S.load_system(ws)
+        mods = [m for m in sys_.modules if m.kind == "build" and (not a.modules or m.id in a.modules)]
+        for m in mods:
+            results[m.id] = one(ws / "modules" / m.id).get("status")
+        films = [ws / "modules" / m.id / "docs" / "build-video.mp4" for m in sys_.modules if m.kind == "build"]
+        if not a.reuse:
+            run_isolated(_system_film, ws, [str(f) for f in films])
+        results["system"] = "rendered"
+    else:
+        results[ws.name] = one(ws).get("status")
+    print(json.dumps(results, indent=2))
+    return 0 if all(v in ("pass", "rendered") for v in results.values()) else 1
+
+
+def cmd_readme(a) -> int:
+    from . import readme
+
+    print(readme.generate(Path(a.workspace).resolve()))
+    return 0
+
+
+def cmd_spec_schema(a) -> int:
+    from .spec import field_reference, json_schema
+
+    if a.json:
+        # Written to a file, never stdout: raw JSON Schema text in a tool result crashes some hosted agents.
+        out = Path(a.out or "build/rea/spec.schema.json")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(json_schema(), indent=1))
+        print(f"JSON schema written to {out} (use the field list from `rea-hw spec-schema` in prompts)")
+    else:
+        print(field_reference())
+    return 0
+
+
+def cmd_kicad_project(a) -> int:
+    from .scaffold import create_kicad_project
+    from .spec import load_spec
+
+    ws = Path(a.workspace).resolve()
+    print(create_kicad_project(ws, load_spec(ws), overwrite=a.overwrite))
+    return 0
+
+
+def cmd_mcp(a) -> int:
+    from .mcp_server import main as serve
+
+    serve()
+    return 0
+
+
+def cmd_setup(a) -> int:
+    from .setup import setup
+
+    return setup(a.agents, dry_run=a.dry_run)
+
+
+def cmd_bench(a) -> int:
+    from .bench import summarize
+
+    print(summarize([Path(p) for p in a.runs], markdown=not a.json))
+    return 0
+
+
+def cmd_measure(a) -> int:
+    from .measure import measure
+
+    known = {"width_mm": a.width_mm} if a.width_mm else ({"height_mm": a.height_mm} if a.height_mm else None)
+    out = Path(a.out) if a.out else Path("build/rea")
+    for img in a.images:
+        r = measure(img, known, out)
+        if a.json:
+            print(json.dumps(r, indent=1, default=float))
+            continue
+        print(f"{img}: product {r['product_size'][0]:.1f} x {r['product_size'][1]:.1f} {r['units'].split()[0]} "
+              f"(h/w {r['aspect_h_over_w']}), annotated: {r.get('annotated')}")
+        for g in r["regions"]:
+            print(f"  #{g['id']:<3} center ({g['center'][0]:7.2f}, {g['center'][1]:7.2f})  size {g['size'][0]:6.2f} x "
+                  f"{g['size'][1]:6.2f}  {g['shade']:7} {g['shape']:9} fill {g['fill']}")
+    return 0
+
+
+def cmd_lcsc_part(a) -> int:
+    from .lcsc_parts import install, repair_project
+
+    if a.repair:
+        fixed = repair_project(a.repair)
+        print(json.dumps({"repaired": fixed}))
+        return 0
+    rc = 0
+    for code in a.codes:
+        try:
+            print(json.dumps(install(code, a.into)))
+        except RuntimeError as e:
+            print(str(e))
+            rc = 2
+    return rc
+
+
+def cmd_route(a) -> int:
+    from .route import route
+
+    try:
+        out = route(a.pcb, passes=a.passes, clear=a.clear)
+    except RuntimeError as e:
+        print(str(e))
+        return 2
+    print(json.dumps({k: v for k, v in out.items() if k != "log"}))
+    if out.get("unrouted"):
+        print(f"{out['unrouted']} connections are still unrouted: route those by hand (or move parts and run "
+              "again), then run the gates (DRC with zone refill)")
+    return 0
+
+
+def cmd_mouth(a) -> int:
+    from . import mech
+    from .spec import load_spec
+
+    ws = Path(a.workspace)
+    spec = load_spec(ws)
+    part = "pcba" if a.board == "main" else f"pcba:{a.board}"
+    mesh = mech.component_mesh(ws, spec, part, a.ref, ws / "build" / "rea")
+    if mesh is None:
+        print(f"{a.ref}: no 3D model on {part}")
+        return 2
+    mouth, scores = mech.mouth_direction(mesh)
+    print(json.dumps({"ref": a.ref, "board": a.board, "mouth_faces_world": None if mouth is None else
+                      [round(float(x), 2) for x in mouth], "cavity_by_ray": {str(k): round(v, 2)
+                      for k, v in scores.items()}}, indent=1))
+    return 0
+
+
+def cmd_ref(a) -> int:
+    from .refs import REFS, install
+
+    if a.name not in REFS:
+        print(f"unknown reference {a.name!r}; known: {', '.join(sorted(REFS))}")
+        return 2
+    print(json.dumps(install(a.name, a.project_dir), indent=1))
+    return 0
+
+
+def cmd_footprint(a) -> int:
+    from .footprints import info
+
+    for r in info(a.lib_ids, heights=not a.no_height):
+        if a.json:
+            print(json.dumps(r))
+        elif not r.get("found"):
+            print(f"{r['footprint']}: NOT FOUND in the stock KiCad libraries")
+        else:
+            print(f"{r['footprint']}: pads={r['pads']} courtyard={r['courtyard_mm']} mm "
+                  f"height={r.get('height_above_board_mm', '?')} mm below={r.get('below_board_mm', '?')} mm "
+                  f"model_xy={r.get('model_bbox_xy_mm')} {'SMD' if r['smd'] else 'THT/other'}")
+    return 0
+
+
+def cmd_publish(a) -> int:
+    """Create a GitHub repo for a generated design and push it. Explicit, never automatic."""
+    import subprocess
+
+    ws = Path(a.workspace).resolve()
+    from .gates import run_gates
+
+    report = run_gates(ws)
+    if report["verdict"] != "PASS" and not a.allow_failing:
+        print(f"refusing to publish: gates verdict {report['verdict']} (use --allow-failing to override)", file=sys.stderr)
+        return 1
+    vis = "--public" if a.public else "--private"
+    cmd = ["gh", "repo", "create", a.repo, vis, "--source", str(ws), "--push",
+           "--description", a.description or "Hardware design generated with rea-hardware"]
+    print(" ".join(cmd))
+    if a.dry_run:
+        return 0
+    return subprocess.run(cmd).returncode
+
+
+def cmd_opensource(a) -> int:
+    from .opensource import export
+
+    print(export(a.workspace, a.out, a.meta))
+    return 0
+
+
+def cmd_showcase(a) -> int:
+    from .showcase import make
+
+    print(make(a.workspace, a.dest, a.title))
+    return 0
+
+
+def cmd_agents(a) -> int:
+    from .acp import AGENTS
+
+    for name, spec in AGENTS.items():
+        print(f"{name:13} {'found' if spec.available() else 'missing':8} {' '.join(spec.command)}\n              {spec.description}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="rea-hw", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("doctor", help="check KiCad, geometry stack and ACP agents")
+    s.set_defaults(fn=cmd_doctor)
+
+    s = sub.add_parser("build", help="photos + prompt -> gated design repo + build video")
+    s.add_argument("workspace")
+    s.add_argument("--images", nargs="*", default=[])
+    s.add_argument("--prompt")
+    s.add_argument("--prompt-file")
+    s.add_argument("--example", help="examples/<name> (retro-handheld, smart-band)")
+    s.add_argument("--agent", default="copper-pilot", help="ACP agent for scope/electrical (default copper-pilot)")
+    s.add_argument("--mech-agent", help="ACP agent for the enclosure (default: --agent)")
+    s.add_argument("--judge-agent", help="ACP agent for the fidelity judge (default: --agent)")
+    s.add_argument("--effort", default="auto", help="auto (intelligence if the plan allows) | intelligence | balanced")
+    s.add_argument("--fab", default="jlcpcb")
+    s.add_argument("--sequential", action="store_true", help="run electrical and mechanical one after the other")
+    s.add_argument("--no-judge", action="store_true")
+    s.add_argument("--no-video", action="store_true")
+    s.add_argument("--stop-after", choices=["scope", "parallel"])
+    s.add_argument("--fix-rounds", type=int, default=5)
+    s.add_argument("--resume", action="store_true", help="skip agent phases whose gates already pass")
+    s.add_argument("--no-review", action="store_true", help="skip the CopperPilot validate design review per board")
+    s.add_argument("--owner-feedback", help="markdown list of owner changes for a resumed build: amends the spec, "
+                   "then the board and enclosure agents bring the design in line")
+    s.add_argument("--label")
+    s.add_argument("--echo", action="store_true", help="stream agent text to the terminal")
+    s.set_defaults(fn=cmd_build)
+
+    s = sub.add_parser("init", help="create a workspace from photos + prompt")
+    s.add_argument("workspace")
+    s.add_argument("--images", nargs="+", required=True)
+    s.add_argument("--prompt")
+    s.add_argument("--prompt-file")
+    s.add_argument("--fab", default="jlcpcb")
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("gates", help="run deterministic design gates")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--stage", help="comma list: scope,sourcing,electrical,mechanical,integration,package,release")
+    s.add_argument("--only", help="comma list of gate ids")
+    s.add_argument("--offline", action="store_true")
+    s.add_argument("--board", help="only this board (main or a sub_boards id) for per-board gates")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("-v", "--verbose", action="store_true")
+    s.set_defaults(fn=cmd_gates)
+
+    s = sub.add_parser("parts", help="live JLCPCB/LCSC part search and check")
+    s.add_argument("action", choices=["search", "check"])
+    s.add_argument("query", nargs="+")
+    s.add_argument("--limit", type=int, default=8)
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--no-cache", action="store_true")
+    s.set_defaults(fn=cmd_parts)
+
+    s = sub.add_parser("lion-parts", help="live Lion Circuits part search and check (by manufacturer part number)")
+    s.add_argument("action", choices=["search", "check"])
+    s.add_argument("query", nargs="+")
+    s.add_argument("--limit", type=int, default=10)
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--no-cache", action="store_true")
+    s.set_defaults(fn=cmd_lion_parts)
+
+    for name, fn, helptext in (("fab", cmd_fab, "gerbers, drill, BOM/CPL, STEP, PDF -> fab/"),
+                               ("render", cmd_render, "stills + reference comparisons -> docs/"),
+                               ("readme", cmd_readme, "regenerate README.md from reports")):
+        s = sub.add_parser(name, help=helptext)
+        s.add_argument("workspace", nargs="?", default=".")
+        if name == "fab":
+            s.add_argument("--fab")
+        s.set_defaults(fn=fn)
+
+    s = sub.add_parser("turn-connector", help="turn a connector in place (default 180 deg) and re-route only its stubs")
+    s.add_argument("pcb")
+    s.add_argument("refs", nargs="+")
+    s.add_argument("--deg", type=float, default=180.0)
+    s.set_defaults(fn=cmd_turn_connector)
+    s = sub.add_parser("mating-zones", help="add a keep-clear mating zone in front of every connector (board + library)")
+    s.add_argument("pcb")
+    s.set_defaults(fn=cmd_mating_zones)
+    s = sub.add_parser("video", help="3D build video from the spec's assembly order")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--fps", type=int, default=30)
+    s.add_argument("--style", choices=["classic", "line", "cinema"], default=None,
+                   help="classic, or line: on a table, turned over for parts fitted from below, steady camera "
+                        "(default: the workspace's rea/video.yaml)")
+    s.set_defaults(fn=cmd_video)
+
+    s = sub.add_parser("film", help="re-render stills + build film, check every frame, and run the film critic")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--agent", default="copper-pilot")
+    s.add_argument("--judge-agent", default=None, help="ACP agent for the film critic (default: --agent)")
+    s.add_argument("--mech-agent", default=None)
+    s.add_argument("--effort", default="auto")
+    s.add_argument("--label", default="")
+    s.add_argument("--echo", action="store_true")
+    s.add_argument("--modules", nargs="*", help="system: only these modules' films (the rest are reused)")
+    s.add_argument("--no-critic", action="store_true", help="render and run the automatic checks only")
+    s.add_argument("--reuse", action="store_true", help="review the film already rendered (no re-render)")
+    s.set_defaults(fn=cmd_film)
+
+    s = sub.add_parser("kicad-project", help="(re)generate the KiCad project skeleton from rea/spec.yaml")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--overwrite", action="store_true")
+    s.set_defaults(fn=cmd_kicad_project)
+
+    s = sub.add_parser("spec-schema", help="print the rea/spec.yaml field reference (--json for JSON schema)")
+    s.add_argument("--json", action="store_true", help="write the JSON schema to a file")
+    s.add_argument("--out")
+    s.set_defaults(fn=cmd_spec_schema)
+
+    s = sub.add_parser("mcp", help="serve the rea-hardware MCP server on stdio")
+    s.set_defaults(fn=cmd_mcp)
+
+    s = sub.add_parser("setup", help="register the MCP server with Claude Code / Codex / Cursor")
+    s.add_argument("agents", nargs="*", default=["claude", "codex", "cursor"])
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_setup)
+
+    s = sub.add_parser("bench", help="compare build runs (metrics.json) for the experiment log")
+    s.add_argument("runs", nargs="+")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_bench)
+
+    s = sub.add_parser("measure", help="measure product outline + features in photos (mm from one known size)")
+    s.add_argument("images", nargs="+")
+    s.add_argument("--width-mm", type=float)
+    s.add_argument("--height-mm", type=float)
+    s.add_argument("--out", help="directory for annotated images (default build/rea)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_measure)
+
+    s = sub.add_parser("footprint", help="courtyard, pads and real 3D height of stock KiCad footprints")
+    s.add_argument("lib_ids", nargs="+", help="e.g. Button_Switch_SMD:SW_SPST_PTS645Sx43SMTR92")
+    s.add_argument("--no-height", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_footprint)
+
+    s = sub.add_parser("mouth", help="which way a placed connector's mouth faces (from its 3D model)")
+    s.add_argument("workspace")
+    s.add_argument("ref")
+    s.add_argument("--board", default="main", help="sub-board id (default: main board)")
+    s.set_defaults(fn=cmd_mouth)
+
+    s = sub.add_parser("lcsc-part", help="install an LCSC part's real symbol, footprint and 3D model (EasyEDA)")
+    s.add_argument("codes", nargs="*", help="LCSC part numbers, e.g. C398938")
+    s.add_argument("--repair", metavar="PROJECT_DIR", help="move every installed LCSC STEP onto its footprint placement")
+    s.add_argument("--into", default="hardware", help="KiCad project directory (default: hardware)")
+    s.set_defaults(fn=cmd_lcsc_part)
+
+    s = sub.add_parser("route", help="autoroute a KiCad board with FreeRouting (keeps existing tracks)")
+    s.add_argument("pcb", help="the .kicad_pcb file")
+    s.add_argument("--passes", type=int, default=30, help="FreeRouting auto-router passes (default 30)")
+    s.add_argument("--clear", action="store_true", help="rip up every track and via first")
+    s.set_defaults(fn=cmd_route)
+
+    s = sub.add_parser("ref", help="install a verified reference part (symbol, footprint, 3D model, pinout)")
+    s.add_argument("name", help="e.g. cm5")
+    s.add_argument("project_dir", help="the KiCad project directory, e.g. hardware/")
+    s.set_defaults(fn=cmd_ref)
+
+    s = sub.add_parser("publish", help="create a GitHub repo for a generated design (gates must pass)")
+    s.add_argument("workspace")
+    s.add_argument("--repo", required=True, help="owner/name")
+    s.add_argument("--public", action="store_true", help="default is private")
+    s.add_argument("--description")
+    s.add_argument("--allow-failing", action="store_true")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_publish)
+
+    s = sub.add_parser("opensource", help="export a finished build as a clean public repo (design, reviews, film)")
+    s.add_argument("workspace")
+    s.add_argument("out")
+    s.add_argument("--meta", required=True, help="examples/<name>/opensource.yaml")
+    s.set_defaults(fn=cmd_opensource)
+
+    s = sub.add_parser("showcase", help="package a finished run (prompt, inputs, renders, video, metrics) for docs")
+    s.add_argument("workspace")
+    s.add_argument("dest")
+    s.add_argument("--title")
+    s.set_defaults(fn=cmd_showcase)
+
+    s = sub.add_parser("agents", help="list ACP agents")
+    s.set_defaults(fn=cmd_agents)
+
+    a = p.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
