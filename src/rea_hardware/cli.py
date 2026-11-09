@@ -395,6 +395,18 @@ def cmd_ref(a) -> int:
     if a.name not in REFS:
         print(f"unknown reference {a.name!r}; known: {', '.join(sorted(REFS))}")
         return 2
+    if a.verify is not None:
+        if a.name != "sc200e":
+            print("--verify applies to parts rea builds from a datasheet (sc200e)")
+            return 2
+        from .quectel import verify
+
+        problems = verify(a.verify or None)
+        print(json.dumps({"verified": not problems, "against_pdf": bool(a.verify), "problems": problems}, indent=1))
+        return 1 if problems else 0
+    if not a.project_dir:
+        print("give the KiCad project directory")
+        return 2
     print(json.dumps(install(a.name, a.project_dir), indent=1))
     return 0
 
@@ -616,8 +628,10 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_route)
 
     s = sub.add_parser("ref", help="install a verified reference part (symbol, footprint, 3D model, pinout)")
-    s.add_argument("name", help="e.g. cm5")
-    s.add_argument("project_dir", help="the KiCad project directory, e.g. hardware/")
+    s.add_argument("name", help="e.g. cm5, sc200e")
+    s.add_argument("project_dir", nargs="?", help="the KiCad project directory, e.g. hardware/")
+    s.add_argument("--verify", nargs="?", const="", metavar="PDF",
+                   help="check a datasheet-built part (sc200e) against its pin table, or re-read the maker's PDF")
     s.set_defaults(fn=cmd_ref)
 
     s = sub.add_parser("publish", help="create a GitHub repo for a generated design (gates must pass)")

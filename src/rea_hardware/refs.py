@@ -19,7 +19,9 @@ from pathlib import Path
 
 LIB = "rea_refs"
 # "CM5" alone or as an ordering code (CM5104032), not inside another word or number (AM5728, CM50, SCM5B)
-DETECT = {"cm5": re.compile(r"(?<![A-Za-z0-9])CM5(?:\d{6})?(?![0-9])|Compute[ _-]?Module[ _-]?5", re.I)}
+DETECT = {"cm5": re.compile(r"(?<![A-Za-z0-9])CM5(?:\d{6})?(?![0-9])|Compute[ _-]?Module[ _-]?5", re.I),
+          # the Quectel SC200E LTE smart module (any variant: SC200E-EM, SC200EEMNA-..., SC200E_EU)
+          "sc200e": re.compile(r"(?<![A-Za-z0-9])SC200E", re.I)}
 
 REFS = {
     "cm5": {
@@ -39,6 +41,13 @@ REFS = {
                             "CM5.3dshapes/CM5.step",
         "connectors": {"J5": "MIPI 22-way FFC (DSI/CSI port 0, Hirose FH12-22S-0.5SH)",
                        "J16": "MIPI 22-way FFC (DSI/CSI port 1, Hirose FH12-22S-0.5SH)"},
+    },
+    # Built from the maker's hardware design (pin table committed as data; see rea_hardware.quectel), not fetched:
+    # there is no KiCad or EasyEDA part for it.
+    "sc200e": {
+        "kind": "generated",
+        "title": "Quectel SC200E LTE Cat 4 smart module (LCC+LGA 274, Android)",
+        "symbol": "Quectel-SC200E",
     },
 }
 
@@ -113,9 +122,11 @@ def _ensure_table(path: Path, kind: str, uri: str, name: str = LIB) -> None:
 def install(name: str, project_dir: str | Path) -> dict:
     """Copy the reference symbol, footprint and 3D models into ``project_dir`` (a KiCad project directory)."""
     ref = REFS[name]
-    root = fetch(name)
     proj = Path(project_dir)
     proj.mkdir(parents=True, exist_ok=True)
+    if ref.get("kind") == "generated":
+        return _install_generated(name, ref, proj)
+    root = fetch(name)
 
     lib_text = _find(root, ref["symbol_lib"]).read_text()
     i = lib_text.index(f'(symbol "{ref["symbol"]}"')
@@ -168,6 +179,32 @@ def install(name: str, project_dir: str | Path) -> dict:
     pinout.write_text("\n".join(lines) + "\n")
     return {"symbol": f"{LIB}:{ref['symbol']}", "footprint": f"{LIB}:{fp_src.stem}", "pins": len(pins),
             "pinout": str(pinout), "module_model": module}
+
+
+def _add_symbol(proj: Path, symbol: str, block: str) -> None:
+    sym_path = proj / f"{LIB}.kicad_sym"
+    if sym_path.exists():
+        existing = sym_path.read_text()
+        if f'(symbol "{symbol}"' not in existing:
+            existing = existing.rstrip()
+            sym_path.write_text(existing[:existing.rfind(")")] + "  " + block + "\n)\n")
+    else:
+        sym_path.write_text(f'(kicad_symbol_lib\n  (version 20231120)\n  (generator "rea-hardware")\n  {block}\n)\n')
+    _lock_symbol(proj, symbol, block)
+
+
+def _install_generated(name: str, ref: dict, proj: Path) -> dict:
+    """A part rea builds from the maker's hardware design (rea_hardware.quectel): symbol, footprint, STEP, pinout."""
+    from . import quectel
+
+    got = quectel.install_into(proj, proj / f"{LIB}.3dshapes")
+    _add_symbol(proj, ref["symbol"], got["symbol_block"])
+    _ensure_table(proj / "sym-lib-table", "sym", f"${{KIPRJMOD}}/{LIB}.kicad_sym")
+    _ensure_table(proj / "fp-lib-table", "fp", f"${{KIPRJMOD}}/{LIB}.pretty")
+    pinout = proj / f"pinout-{name}.md"
+    pinout.write_text(got["pinout"])
+    return {"symbol": f"{LIB}:{ref['symbol']}", "footprint": got["footprint"], "pins": len(quectel.pins()),
+            "pinout": str(pinout), "module_model": None}
 
 
 def _install_module_model(name: str, ref: dict, models_dir: Path) -> dict | None:

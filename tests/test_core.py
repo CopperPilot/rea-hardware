@@ -2015,6 +2015,9 @@ def test_opensource_scrubs_local_paths_and_writes_reviews(tmp_path):
     text = f'(model "{ws}/hardware/lcsc.3dshapes/x.step") venv /home/someone/.venv/lib'
     out = O._scrub(text, ws)
     assert str(ws) not in out and "/home/" not in out and "hardware/lcsc.3dshapes/x.step" in out
+    moved = O._scrub("pinout /media/NG/rea-hardware/runs/flip-phone-i1/hardware/pinout-sc200e.md; venv "
+                     "/media/NG/rea-hardware/runs/.venv-v129/bin/python", ws)
+    assert "/media/" not in moved and "hardware/pinout-sc200e.md" in moved and "~/rea-hardware/runs/.venv" in moved
     md = O._review_md("main", "Main board", {"p0": 0, "p1": 1, "p2": 0, "findings": [
         {"severity": "P1", "title": "Fuse is small", "detail": "5 A fuse vs 6 A peak.",
          "suggested_action": "Use 7 A.", "locator": {"refs": ["F1"], "nets": ["/VBAT"]}}]})

@@ -370,7 +370,9 @@ def _lcsc_model_offsets(project_dir: Path) -> list[str]:
 
 
 # A module whose pinout agents guessed wrong run after run; a verified symbol exists (rea_hardware.refs).
-_REF_PARTS = (("cm5", DETECT["cm5"], "rea_refs:ComputeModule5-CM5", "rea_refs:Raspberry-Pi-5-Compute-Module"),)
+_REF_PARTS = (("cm5", DETECT["cm5"], "rea_refs:ComputeModule5-CM5", "rea_refs:Raspberry-Pi-5-Compute-Module"),
+              ("sc200e", DETECT["sc200e"], "rea_refs:Quectel-SC200E",
+               "rea_refs:Quectel_SC200E_LCC-LGA-274_40.5x40.5mm"))
 
 
 @gate("kicad.refs", "electrical", "Modules with a verified reference symbol use it (no hand-drawn pinouts)")
@@ -895,6 +897,139 @@ def _ground_pins(res, proj) -> None:
         res.error(f"ground pins left unconnected: {open_gnd[:10]}", open_gnd[0].split()[0],
                   "wire every GND/VSS pin to ground in the schematic (the parts' symbols mark pins passive, so ERC "
                   "does not catch this)")
+
+
+# ---------------------------------------------------------------- the LTE smart module (Quectel SC200E)
+
+_RF_PART = re.compile(r"U\.?FL|IPEX|I-PEX|MHF|W\.FL|SMA|MMCX|coax|antenna|RF_Conn|Conn_Coax|SPRING|FEED", re.I)
+_RF_REF = re.compile(r"^(ANT|AE|E)\d+$", re.I)
+_SIM_PART = re.compile(r"SIM", re.I)
+_SERIES_REF = re.compile(r"^(R|L|C|FB)\d+$", re.I)
+_SIM_PINS = ("CLK", "DATA", "RST", "VDD")
+
+
+def _is_connected(net: str) -> bool:
+    return bool(net) and not _UNCONNECTED.match(net) and not net.lower().startswith("unconnected")
+
+
+def _reach(start: str, members: dict[str, set], board_fps: dict, skip: str, hops: int, want) -> set[str]:
+    """Footprints matching ``want`` on ``start`` or reached through up to ``hops`` two-pad series parts (a matching
+    network, a series resistor); ground nets are never crossed."""
+    seen_nets, frontier, found = {start}, [start], set()
+    for _ in range(hops + 1):
+        nxt = []
+        for net in frontier:
+            for ref, _pad in members.get(net, ()):
+                if ref == skip:
+                    continue
+                fp = board_fps.get(ref)
+                if fp is not None and want(fp):
+                    found.add(ref)
+                if fp is not None and _SERIES_REF.match(ref) and fp.pads == 2:
+                    for other in members.get("__by_ref__" + ref, ()):
+                        if other not in seen_nets and net_class(other) != "gnd" and _is_connected(other):
+                            seen_nets.add(other)
+                            nxt.append(other)
+        frontier = nxt
+    return found
+
+
+@gate("board.cellular_module", "electrical",
+      "The LTE smart module's ground, supply, antennas, SIM, USB and power key are wired as its maker requires")
+def cellular_module_gate(ctx: Context, res: GateResult) -> None:
+    """Flip phone (Quectel SC200E): the module's hardware design lists what it needs from the board (Table 7 notes,
+    sections 3.4-3.9, 5): every GND pad on ground, RESERVED pads open, all four VBAT pads on one supply, an
+    antenna (or coax connector) on the LTE main and Wi-Fi/Bluetooth ports, a SIM holder on one (U)SIM interface,
+    USB data and VBUS, and PWRKEY driven by something. ERC sees none of this: the pins are all just wired."""
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _cellular(r, proj))
+
+
+def _cellular(res, proj) -> None:
+    from .. import quectel
+
+    board = kicad.load_board(proj.pcb)
+    mods = [f for f in board.footprints if f.lib_id.split(":")[-1] == quectel.FOOTPRINT
+            or DETECT["sc200e"].search(f.value or "")]
+    if not mods:
+        raise Skip("no LTE smart module on this board")
+    nets = pad_nets(proj.pcb)
+    members: dict[str, set] = {}
+    for ref, pads in nets.items():
+        for num, net in pads.items():
+            members.setdefault(net, set()).add((ref, num))
+            members.setdefault("__by_ref__" + ref, set()).add(net)
+    fps = board.by_ref()
+    table = quectel.pins()
+
+    def rf(fp) -> bool:
+        return bool(_RF_PART.search(f"{fp.lib_id} {fp.value}") or _RF_REF.match(fp.ref))
+
+    def sim(fp) -> bool:
+        return bool(_SIM_PART.search(f"{fp.lib_id} {fp.value}")) and not DETECT["sc200e"].search(fp.value or "")
+
+    for m in mods:
+        if m.lib_id != f"rea_refs:{quectel.FOOTPRINT}":
+            res.error(f"{m.ref} ({m.value}) uses footprint {m.lib_id}; use the verified rea_refs:{quectel.FOOTPRINT}",
+                      m.ref, "run `rea-hw ref sc200e <project dir>` and use its symbol and footprint")
+            continue
+        pn = nets.get(m.ref, {})
+
+        def net(n: int, pn=pn) -> str:
+            return pn.get(str(n), "")
+
+        metrics: dict = {}
+        gnd_open = [n for n, (nm, _) in table.items() if nm == "GND" and
+                    (not _is_connected(net(n)) or net_class(net(n)) != "gnd")]
+        if gnd_open:
+            res.error(f"{m.ref}: {len(gnd_open)} GND pads are not on ground (pins {gnd_open[:10]})", m.ref,
+                      "connect every GND pad, including the four 4.5 mm centre pads, to the ground plane")
+        reserved = [f"{n} ({net(n)})" for n, (nm, _) in table.items() if nm == "RESERVED" and _is_connected(net(n))]
+        if reserved:
+            res.error(f"{m.ref}: RESERVED pins are wired: {reserved[:6]}", m.ref,
+                      "leave RESERVED pins unconnected (Quectel Table 7 note 1)")
+        vbat = [net(n) for n in quectel.pins_named("VBAT")]
+        metrics["vbat_net"] = vbat[0] if len(set(vbat)) == 1 else vbat
+        if not all(map(_is_connected, vbat)) or len(set(vbat)) != 1 or net_class(vbat[0]) == "gnd":
+            res.error(f"{m.ref}: the four VBAT pads (1, 2, 145, 146) must share one supply net; they are on {vbat}",
+                      m.ref, "tie all four VBAT pads to the battery supply (3.5-4.4 V, up to 3 A)")
+        for name, required in (("ANT_MAIN", True), ("ANT_WIFI/BT", True), ("ANT_DRX", False), ("ANT_GNSS", False)):
+            n = quectel.pins_named(name)[0]
+            reached = _reach(net(n), members, fps, m.ref, 3, rf) if _is_connected(net(n)) else set()
+            metrics[name] = sorted(reached)
+            if reached:
+                continue
+            msg = (f"{m.ref}: {name} (pin {n}) reaches no antenna or RF connector"
+                   f"{'' if _is_connected(net(n)) else ' (it is unconnected)'}")
+            fix = ("run it as a 50 ohm line through a pi matching network to an antenna feed or a U.FL/IPEX "
+                   "connector for the antenna's coax")
+            if required:
+                res.error(msg, m.ref, fix)
+            elif name == "ANT_DRX":
+                res.warn(msg + "; LTE receive diversity is lost", m.ref, fix)
+            else:
+                res.info(msg)
+        sims = {}
+        for k in (1, 2):
+            sims[k] = {p: _reach(net(quectel.pins_named(f"USIM{k}_{p}")[0]), members, fps, m.ref, 1, sim)
+                       if _is_connected(net(quectel.pins_named(f"USIM{k}_{p}")[0])) else set() for p in _SIM_PINS}
+        good = [k for k, v in sims.items() if all(v.values())]
+        metrics["sim"] = {f"USIM{k}": {p: sorted(r) for p, r in v.items()} for k, v in sims.items()}
+        if not good:
+            part = {f"USIM{k}_{p}" for k, v in sims.items() for p, r in v.items() if r}
+            res.error(f"{m.ref}: no (U)SIM interface reaches a SIM holder on all of CLK, DATA, RST and VDD "
+                      f"(connected: {sorted(part) or 'none'})", m.ref,
+                      "wire USIM1_CLK/DATA/RST/VDD to the nano-SIM holder (22-33 ohm series on CLK/DATA/RST is fine) "
+                      "and USIM1_DET to its card-detect switch")
+        for name in ("USB_DP", "USB_DM", "USB_VBUS", "PWRKEY"):
+            ns = quectel.pins_named(name)
+            others = {r for n in ns for r, _ in members.get(net(n), ()) if r != m.ref} if _is_connected(net(ns[0])) \
+                else set()
+            if not others:
+                res.error(f"{m.ref}: {name} (pin {ns[0]}) is not connected to anything", m.ref,
+                          {"PWRKEY": "drive PWRKEY low from the power button (through an open-drain switch)",
+                           "USB_VBUS": "feed USB_VBUS from the USB-C VBUS (it is the charging input)"}.get(
+                              name, "route USB_DP/USB_DM to the USB-C connector through ESD protection"))
+        res.metrics[m.ref] = metrics
 
 
 # USB-PD controllers that need a processor driving them over I2C to negotiate (a TCPC/PHY), and sink controllers

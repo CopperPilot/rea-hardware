@@ -84,7 +84,10 @@ def _scrub(text: str, ws: Path) -> str:
     text = re.sub(r"/home/[^/\s\"']+/", "~/", text)
     # an agent's sys.path line into a dev worktree (laptop i12's case script; ROOT is the frozen venv's, not the
     # worktree's, when the export runs from runs/.venv-vNNN)
-    return re.sub(r"~/\.t3/worktrees/[^/\s\"']+/[^/\s\"']+/", "~/rea-hardware/", text)
+    text = re.sub(r"~/\.t3/worktrees/[^/\s\"']+/[^/\s\"']+/", "~/rea-hardware/", text)
+    # runs moved to an external disk (8 Nov): /media/<disk>/rea-hardware/runs/<workspace>/... and frozen venvs there
+    text = re.sub(r"/media/[^/\s\"']+/rea-hardware/runs/[^./\s\"'][^/\s\"']*/", "", text)
+    return re.sub(r"/media/[^/\s\"']+/rea-hardware/", "~/rea-hardware/", text)
 
 
 BRAND_LIST_RE = re.compile(r"^(?P<ind>[ \t]*)brand_marks_excluded:[ \t]*(\[[^\]\n]*\])?[ \t]*\n"

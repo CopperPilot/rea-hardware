@@ -21,6 +21,15 @@ Standing rules (the datasheet review flags these again and again):
   `kicad.refs` fails them. The CM5 drives MIPI DSI and HDMI only. Pin numbers written in `rea/spec.yaml`
   were guessed before the table was installed: the table wins (laptop i7's spec put GPIO_VREF on pin 75;
   it is pin 78).
+- An LTE smart module (Quectel SC200E, the phone's processor, modem, Wi-Fi/Bluetooth and GNSS in one) is a
+  verified part too: `rea_refs:Quectel-SC200E` on `rea_refs:Quectel_SC200E_LCC-LGA-274_40.5x40.5mm`, built
+  from Quectel's hardware design (`rea-hw ref sc200e <project dir>`; `pinout-sc200e.md` has every pin and the
+  maker's wiring rules). Connect every GND pad (the four 4.5 mm centre pads too), leave RESERVED pads open, tie
+  all four VBAT pads to the battery supply with bulk capacitance and a TVS (up to 3 A bursts), run ANT_MAIN,
+  ANT_WIFI/BT and ANT_DRX (and ANT_GNSS if used) as 50 ohm lines through a pi network to an antenna feed or a
+  U.FL connector, wire USIM1 CLK/DATA/RST/VDD (+DET) to the nano-SIM holder with ESD at the holder, USB_DP/DM and
+  USB_VBUS to the USB-C port (the module charges the battery itself), and PWRKEY to the power button.
+  `board.cellular_module` checks each of these on the board. Keep other parts 3 mm from the module.
 - Rate every part for the net it sits on, from its datasheet: a capacitor's voltage rating is at least 1.5x the
   highest voltage on that net (a 20 V PD input needs 35 V parts); a connector's per-contact current, times the
   contacts you give a rail, covers that rail's peak current, and an FFC/board-to-board link carries ground
