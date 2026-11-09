@@ -90,10 +90,14 @@ def _panel(proj: kicad.Project, fab: dict, board: kicad.Board, out: Path) -> dic
     wr = csv.writer(buf)
     wr.writerow(cols_)
     n = 0
+    seen: dict[str, int] = {}
     for f in sorted(pb.footprints, key=lambda f: (f.ref, f.x, f.y)):
         if f.ref not in keep or f.dnp:
             continue
-        row = {"Designator": f.ref, "Mid X": f"{f.x - x0:.4f}mm", "Mid Y": f"{-(f.y - y1):.4f}mm",
+        # one row per board instance, each with its own designator (C1_1, C1_2): Lion's uploader keys rows by
+        # designator, and a repeated C1 reads as one part placed twice (camera i1 discovery, 9 Nov)
+        seen[f.ref] = seen.get(f.ref, 0) + 1
+        row = {"Designator": f"{f.ref}_{seen[f.ref]}", "Mid X": f"{f.x - x0:.4f}mm", "Mid Y": f"{-(f.y - y1):.4f}mm",
                "Layer": "Top" if f.side == "top" else "Bottom", "Rotation": f"{f.rot % 360:.1f}"}
         wr.writerow([row.get(c, "") for c in cols_])
         n += 1
@@ -102,6 +106,12 @@ def _panel(proj: kicad.Project, fab: dict, board: kicad.Board, out: Path) -> dic
     return {"panel": {"grid": f"{rows}x{cols}", "size_mm": [pw, ph], "boards": rows * cols, "placements": n,
                       "files": [zpath.name, cpl.name], "reason": f"board {w:.1f} x {h:.1f} mm is below the "
                       f"{min_wh[0]} x {min_wh[1]} mm machine-assembly minimum"}}
+
+
+def _drill_map(f: Path) -> bool:
+    """KiCad's drill maps (*-drl_map.gbr) are drawings for people, not fab data. Lion Circuits' uploader read them as
+    a second board outline and a second drill layer (camera i1, 9 Nov), so they stay in gerbers/ but out of the zip."""
+    return "-drl_map." in f.name
 
 
 def _rows_for_bom(board: kicad.Board) -> list[kicad.Footprint]:
@@ -159,7 +169,8 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
     zpath = out / f"{proj.name}-gerbers.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(gerb.iterdir()):
-            z.write(f, f.name)
+            if not _drill_map(f):
+                z.write(f, f.name)
     log["files"].append(zpath.name)
 
     x0, y0 = (board.outline_bbox or (0, 0, 0, 0))[:2]

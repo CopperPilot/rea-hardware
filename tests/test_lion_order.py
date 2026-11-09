@@ -71,3 +71,12 @@ def test_assembly_guide_lists_boards_bought_parts_and_steps(tmp_path):
     assert "1. **front_shell (fdm)**. The base the rest is built on." in text
     assert "3. **cm5 (Compute Module 5)**: insert along +Z (30 mm travel). Screwed down with m25_screws." in text
     assert "   seat it on the spacers" in text and "| front_shell | 1 | fdm |" in text
+
+
+def test_drill_maps_stay_out_of_the_gerber_zip():
+    from pathlib import Path
+
+    from rea_hardware.fab import _drill_map
+
+    assert _drill_map(Path("cam-PTH-drl_map.gbr")) and _drill_map(Path("cam-NPTH-drl_map.gbr"))
+    assert not _drill_map(Path("cam-PTH.drl")) and not _drill_map(Path("cam-Edge_Cuts.gm1"))
