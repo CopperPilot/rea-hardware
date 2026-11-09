@@ -77,15 +77,16 @@ def load(pcb: str | Path) -> tuple[list[Seg], Stack]:
     return segs, st
 
 
-def load_planes(root, copper: list[str]) -> dict:
-    """Zone outlines per copper layer (any net; rule areas skipped). Outlines, not fills: DRC refills them."""
+def load_zones(root, copper: list[str]) -> list[tuple[str, str, object, str]]:
+    """(copper layer, net name, outline polygon, rule) for every zone outline; ``*.Cu``/``F&B.Cu`` expanded.
+    rule is "" for a copper zone, else the rule area's copperpour setting ("not_allowed", "allowed")."""
     from shapely.geometry import Polygon
-    from shapely.ops import unary_union
 
-    by: dict[str, list] = {}
+    out = []
     for z in sx.children(root, "zone"):
-        if sx.child(z, "keepout") is not None or not str(sx.value(sx.child(z, "net_name"), 1, "")):
-            continue
+        ko = sx.child(z, "keepout")
+        rule = str(sx.value(sx.child(ko, "copperpour"), 1, "allowed")) if ko is not None else ""
+        net = str(sx.value(sx.child(z, "net_name"), 1, ""))
         one, many = sx.child(z, "layer"), sx.child(z, "layers")
         names = [str(one[1])] if one is not None else [str(x) for x in (many[1:] if many is not None else [])]
         layers = set()
@@ -96,8 +97,18 @@ def load_planes(root, copper: list[str]) -> dict:
             xy = [(sx.num(q, 1), sx.num(q, 2)) for q in (sx.children(pts, "xy") if pts is not None else [])]
             if len(xy) >= 3:
                 g = Polygon(xy).buffer(0)
-                for layer in layers:
-                    by.setdefault(layer, []).append(g)
+                out += [(layer, net, g, rule) for layer in sorted(layers)]
+    return out
+
+
+def load_planes(root, copper: list[str]) -> dict:
+    """Zone outlines per copper layer (any net; rule areas skipped). Outlines, not fills: DRC refills them."""
+    from shapely.ops import unary_union
+
+    by: dict[str, list] = {}
+    for layer, net, g, rule in load_zones(root, copper):
+        if not rule and net:
+            by.setdefault(layer, []).append(g)
     return {k: unary_union(v) for k, v in by.items()}
 
 

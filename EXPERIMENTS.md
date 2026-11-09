@@ -3463,3 +3463,27 @@ rounds for a spec typo.
 - `integration.ports`: when a side-view port fails on reach but the swapped reading is within reach, the fix says
   the center_mm looks swapped and gives the swapped distance.
 - Test: `test_side_view_feature_ray_axes_and_swap`.
+
+## v132: RK3588 verified part and a DDR routing gate (10 Nov)
+
+The owner added a rev A RK3588 single-board computer (8-layer, two LPDDR4X x32 packages) to exercise the hardest
+layout yet. Before launching it:
+- **`rea-hw ref rk3588`:** a generated, verified part for the RK3588 (FCBGA-1088, 23 mm body, 0.65 mm pitch).
+  - Source: Rockchip RK3588 datasheet v1.5, Table 2-1 (cross-checked against v1.3, the design guide and the
+    reference schematic).
+  - All 1088 balls are parsed, and a second text-extraction pass agrees on every one.
+  - The symbol has 14 units; the footprint uses IPC-7351B pads (0.30 mm copper, mask-defined clearance, NSMD);
+    the 3D model is a box.
+  - `kicad.refs` now rejects a hand-drawn RK3588. DETECT matches RK3588 but not RK3588S (0.4 mm FCCSP, which
+    needs HDI).
+  - The STEP helper is shared with the SC200E.
+- **`board.ddr`:** Rockchip's LPDDR4/4X/5 layout rules, from the RK3588 Hardware Design Guide V1.0.
+  - Timing limits, matched by delay with via length included (§3.4.3.2.1 Tables 3-10/3-11, 8-layer through-hole):
+    DQ/DM to DQS ≤ 16 ps; CA to CK ≤ 16 ps; DQS and CK P/N ≤ 1 ps; DQS to CK ≤ 40 ps.
+  - HDI boards use the Table 3-8 limits; LPDDR5 uses Table 3-7.
+  - Impedance: 40 Ω single-ended and 80-90 Ω differential.
+  - Every segment needs an adjacent GND plane, at least 12 mil from its edge (§3.4.3.2 items 4 and 6). Return
+    vias are checked; at most 2 vias per net (overridable with `max_vias`).
+  - Coverage: every DDR net must be in a group, and byte lanes stay together.
+  - Package pin delays are not in the board file; the gate reports them as info.
+- Tests: `tests/test_rk3588.py` and `tests/test_ddr.py` (251 pass).

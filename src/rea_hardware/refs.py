@@ -21,7 +21,9 @@ LIB = "rea_refs"
 # "CM5" alone or as an ordering code (CM5104032), not inside another word or number (AM5728, CM50, SCM5B)
 DETECT = {"cm5": re.compile(r"(?<![A-Za-z0-9])CM5(?:\d{6})?(?![0-9])|Compute[ _-]?Module[ _-]?5", re.I),
           # the Quectel SC200E LTE smart module (any variant: SC200E-EM, SC200EEMNA-..., SC200E_EU)
-          "sc200e": re.compile(r"(?<![A-Za-z0-9])SC200E", re.I)}
+          "sc200e": re.compile(r"(?<![A-Za-z0-9])SC200E", re.I),
+          # the Rockchip RK3588 (FCBGA-1088); not the RK3588S, a different 0.4 mm package and ball map
+          "rk3588": re.compile(r"(?<![A-Za-z0-9])RK3588(?![A-Za-z0-9])", re.I)}
 
 REFS = {
     "cm5": {
@@ -48,6 +50,14 @@ REFS = {
         "kind": "generated",
         "title": "Quectel SC200E LTE Cat 4 smart module (LCC+LGA 274, Android)",
         "symbol": "Quectel-SC200E",
+        "module": "quectel",
+    },
+    # Built from Rockchip's datasheet ball table (see rea_hardware.rockchip): 1088 balls, 14 symbol units.
+    "rk3588": {
+        "kind": "generated",
+        "title": "Rockchip RK3588 application processor (FCBGA-1088, 23 x 23 mm, 0.65 mm pitch)",
+        "symbol": "Rockchip-RK3588",
+        "module": "rockchip",
     },
 }
 
@@ -193,17 +203,24 @@ def _add_symbol(proj: Path, symbol: str, block: str) -> None:
     _lock_symbol(proj, symbol, block)
 
 
-def _install_generated(name: str, ref: dict, proj: Path) -> dict:
-    """A part rea builds from the maker's hardware design (rea_hardware.quectel): symbol, footprint, STEP, pinout."""
-    from . import quectel
+def generated_module(name: str):
+    """The module that builds a generated reference part (install_into, pins, verify)."""
+    import importlib
 
-    got = quectel.install_into(proj, proj / f"{LIB}.3dshapes")
+    return importlib.import_module(f".{REFS[name].get('module', 'quectel')}", __package__)
+
+
+def _install_generated(name: str, ref: dict, proj: Path) -> dict:
+    """A part rea builds from the maker's documents (rea_hardware.quectel, rea_hardware.rockchip): symbol,
+    footprint, STEP, pinout."""
+    part = generated_module(name)
+    got = part.install_into(proj, proj / f"{LIB}.3dshapes")
     _add_symbol(proj, ref["symbol"], got["symbol_block"])
     _ensure_table(proj / "sym-lib-table", "sym", f"${{KIPRJMOD}}/{LIB}.kicad_sym")
     _ensure_table(proj / "fp-lib-table", "fp", f"${{KIPRJMOD}}/{LIB}.pretty")
     pinout = proj / f"pinout-{name}.md"
     pinout.write_text(got["pinout"])
-    return {"symbol": f"{LIB}:{ref['symbol']}", "footprint": got["footprint"], "pins": len(quectel.pins()),
+    return {"symbol": f"{LIB}:{ref['symbol']}", "footprint": got["footprint"], "pins": len(part.pins()),
             "pinout": str(pinout), "module_model": None}
 
 

@@ -443,16 +443,21 @@ def write_step(path: Path) -> None:
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
     from OCP.gp import gp_Pnt
-    from OCP.IFSelect import IFSelect_RetDone
-    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
     h = BODY_MM / 2
     board = BRepPrimAPI_MakeBox(gp_Pnt(-h, -h, 0), gp_Pnt(h, h, PCB_MM)).Shape()
     s = h - 0.6
     can = BRepPrimAPI_MakeBox(gp_Pnt(-s, -s, PCB_MM - 0.01), gp_Pnt(s, s, HEIGHT_MM)).Shape()
-    shape = BRepAlgoAPI_Fuse(board, can).Shape()
+    write_shape(BRepAlgoAPI_Fuse(board, can).Shape(), path)
+
+
+def write_shape(shape, path: Path) -> None:
+    """Write an OCP shape as STEP, keeping OCP's transfer statistics off stdout."""
     import os
     import sys
+
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
     sys.stdout.flush()
     saved = os.dup(1)

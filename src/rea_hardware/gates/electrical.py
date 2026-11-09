@@ -372,7 +372,9 @@ def _lcsc_model_offsets(project_dir: Path) -> list[str]:
 # A module whose pinout agents guessed wrong run after run; a verified symbol exists (rea_hardware.refs).
 _REF_PARTS = (("cm5", DETECT["cm5"], "rea_refs:ComputeModule5-CM5", "rea_refs:Raspberry-Pi-5-Compute-Module"),
               ("sc200e", DETECT["sc200e"], "rea_refs:Quectel-SC200E",
-               "rea_refs:Quectel_SC200E_LCC-LGA-274_40.5x40.5mm"))
+               "rea_refs:Quectel_SC200E_LCC-LGA-274_40.5x40.5mm"),
+              ("rk3588", DETECT["rk3588"], "rea_refs:Rockchip-RK3588",
+               "rea_refs:Rockchip_RK3588_FCBGA-1088_23x23mm_P0.65mm"))
 
 
 @gate("kicad.refs", "electrical", "Modules with a verified reference symbol use it (no hand-drawn pinouts)")

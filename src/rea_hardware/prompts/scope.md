@@ -87,6 +87,8 @@ reaches. A laptop or a handheld is ONE product (with
    appear in the schematic), `tolerance_mm`, `impedance_ohm` or `diff_impedance_ohm`, and a `source` (the SoC
    hardware design guide section). `board.high_speed` checks them on the routed board: routed, matched, and
    on target impedance computed from the board's stackup. A board with DDR memory and no groups fails.
+   LPDDR groups are also checked by `board.ddr` against the SoC guide (byte lanes, delay matching, planes, vias);
+   add `role:` (dq/dm/dqs/ck/ca/cke/cs/odt/reset) when the net names do not say it, and `max_vias:` if the guide allows more than 2.
    A group covers one board (`board:`). Give an interface that crosses boards a group on each board it is
    routed on: tablet i2's USB D+/D- ran at about 179 ohm on the USB-C daughterboard, where nothing checked it.
    Set `fab.layers`/`fab.thickness_mm` to what the routing needs (an LPDDR4X SoC needs 6-8 layers);

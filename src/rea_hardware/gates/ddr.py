@@ -1,0 +1,666 @@
+"""board.ddr: will this board's LPDDR4/4X/5 routing work? Rockchip's rules, measured on the .kicad_pcb.
+
+Source: RK3588 Hardware Design Guide V1.0 (Rockchip, 2022), section 3.4.3 "DRAM 电路 PCB 设计":
+
+* 8-layer through-hole boards (3.4.3.2): Table 3-10 (LPDDR4X) / Table 3-11 (LPDDR4) give the matching rules as
+  equal *delay* (ps), because outer and inner layers and vias propagate at different speeds:
+  DQ/DM vs DQS of the byte <= 16 ps; CA/CS/CKE vs CK <= 16 ps; DQS_P/N <= 1 ps; CK_P/N <= 1 ps; DQS vs CK <= 40 ps.
+* 10-layer HDI boards (3.4.3.1): Table 3-8 (LPDDR4X) / 3-9 (LPDDR4) give them as equal *length* (via length
+  included, 3.4.3.1 item 9): DQ/DM vs DQS 25 mil; CA vs CK 40 mil; DQS_P/N 5 mil; CK_P/N 5 mil; DQS vs CK 250 mil.
+  Table 3-7 (LPDDR5, 3.4.3.1.1) is the same with WCK beside DQS and DQS/WCK vs CK 200 mil.
+* Impedance (all tables): DQ/DM 40 ohm +-10%, CA/CS 40 ohm +-10% (LPDDR5: 40-50), CKE 50 ohm +-10%,
+  differential 80-90 ohm +-10%.
+* Reference planes: 3.4.3.2 item 4 (8-layer: DQ, DQS, CA and CK all over a complete GND plane; route DDR on
+  L1/L6/L8), 3.4.3.1 item 4 (HDI: CA may have one GND and one power reference), item 6 (track at least 12 mil from
+  the reference plane's edge).
+* Return vias: 3.4.3.2 item 2 / 3.4.3.1 item 2 (a GND via within 25 mil, centre to centre, of every signal via).
+* Vias per net: the guide gives no DDR count. 3.4.3.2 item 4 routes DDR on L1/L6/L8 of the 8-layer board (at most
+  one via at each end), and the other high-speed tables (3-12 to 3-14, 3.4.4-3.4.6) cap a signal at 2 vias
+  ("建议不超过2个"). Default 2; ``max_vias`` on the group overrides it.
+
+Delay conversion (ps rules): t = L * sqrt(eps_eff) / c, c = 0.299792458 mm/ps, so 3.336 * sqrt(eps_eff) ps/mm.
+eps_eff is the thickness-weighted Dk of the two dielectrics around a stripline (inner layer); for a microstrip
+(outer layer) Hammerstad's eps_eff = (er+1)/2 + (er-1)/2 * [(1+12h/w)^-0.5 (+0.04(1-w/h)^2 when w<h)].
+A via adds the z-distance between the outermost copper layers it connects, at the Dk of the dielectric it
+crosses. Package (pin) delays, which 3.4.3.2.1 also asks for, are not on the board file and are not included.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+from .. import hispeed
+from .. import sexpr as sx
+from . import Context, GateResult, NotApplicable, gate
+from .electrical import _DDR_PART, per_board
+
+C_MM_PER_PS = 0.299792458
+MIL = 0.0254
+GUIDE = "RK3588 Hardware Design Guide V1.0"
+PLANE_EDGE_MM = 12 * MIL  # 3.4.3.2 item 6 / 3.4.3.1 item 6
+RETURN_VIA_MM = 25 * MIL  # 3.4.3.2 item 2
+DEFAULT_MAX_VIAS = 2
+Z_TOL = 0.10  # the tables' +-10%
+
+# Rule sets. "unit" is what the matching tolerances are in: ps (delay) or mm (length incl. vias).
+RULES = {
+    "lp4x_pth": dict(name="LPDDR4/4X, 8-layer through-hole", src=f"{GUIDE} §3.4.3.2.1 Table 3-10 (LPDDR4: Table 3-11)",
+                     unit="ps", dq_dqs=16.0, ca_ck=16.0, dqs_pn=1.0, ck_pn=1.0, dqs_ck=40.0,
+                     z_dq=(40, 40), z_ca=(40, 40), z_cke=(50, 50), z_diff=(80, 90)),
+    "lp4x_hdi": dict(name="LPDDR4/4X, HDI", src=f"{GUIDE} §3.4.3.1.2 Table 3-8 (LPDDR4: §3.4.3.1.3 Table 3-9)",
+                     unit="mm", dq_dqs=25 * MIL, ca_ck=40 * MIL, dqs_pn=5 * MIL, ck_pn=5 * MIL, dqs_ck=250 * MIL,
+                     z_dq=(40, 40), z_ca=(40, 40), z_cke=(50, 50), z_diff=(80, 90)),
+    "lp5": dict(name="LPDDR5 (10-layer HDI)", src=f"{GUIDE} §3.4.3.1.1 Table 3-7",
+                unit="mm", dq_dqs=25 * MIL, ca_ck=40 * MIL, dqs_pn=5 * MIL, ck_pn=5 * MIL, dqs_ck=200 * MIL,
+                z_dq=(40, 40), z_ca=(40, 50), z_cke=(40, 50), z_diff=(80, 90)),
+}
+
+_LP5 = re.compile(r"LPDDR5|MT62F|K3K|K3L|H58G", re.I)
+_NOT_LP = re.compile(r"(?<!LP)DDR[234]|MT4[01]|K4A|K4B", re.I)
+_GND = re.compile(r"^(?:[ADP]?GND\w*|VSS\w*)$", re.I)
+_DDR_SUPPLY = re.compile(r"^\+?(?:V|VCC|VDD)\w*(?:DDR|DRAM|VDDQ|VDD2|VDD1)\w*$|^VDDQ|^VDD2", re.I)
+
+_SEP = r"(?=[_/.\- ]|$)"
+_PRE = r"(?<![A-Z0-9])"
+ROLE_RES = [  # (role, regex on the upper-cased net name); first match wins
+    ("zq", re.compile(_PRE + r"ZQ\d*" + _SEP)),
+    ("reset", re.compile(_PRE + r"(?:RESET|RST)(?:_?N|B)?" + _SEP)),
+    ("odt", re.compile(_PRE + r"ODT(?:_?CA)?\d*" + _SEP)),
+    ("dqs", re.compile(_PRE + r"R?DQS(\d+)_?([PNTC])?" + _SEP)),
+    ("wck", re.compile(_PRE + r"WCK(\d+)_?([PNTC])?" + _SEP)),
+    ("dm", re.compile(_PRE + r"DMI?(\d+)" + _SEP)),
+    ("dq", re.compile(_PRE + r"DQ(\d+)" + _SEP)),
+    ("cke", re.compile(_PRE + r"CKE(\d*)" + _SEP)),
+    ("cs", re.compile(_PRE + r"CS(\d*)(?:_?N)?" + _SEP)),
+    ("ck", re.compile(_PRE + r"C(?:L)?K(B|_?[PNTC])?" + _SEP)),
+    ("ca", re.compile(_PRE + r"(?:CA|A)(\d+)" + _SEP)),
+]
+DATA = {"dq", "dm", "dqs", "wck"}
+CMD = {"ca", "cs", "cke", "ck"}
+
+
+@dataclass
+class DNet:
+    net: str
+    role: str
+    chan: tuple = ()
+    byte: int | None = None
+    pol: str | None = None  # P/N for dqs, ck, wck
+
+
+def _chan(u: str) -> tuple:
+    ddr = re.search(r"(?<![A-Z0-9])DDR(\d)(?=_)", u)
+    ch = re.search(r"(?<![A-Z])CH(?:ANNEL)?_?(\d+)", u)
+    sub = re.search(r"[_/]([A-D])$", u)
+    return tuple(m.group(1) if m else "" for m in (ddr, ch, sub))
+
+
+def classify(net: str, role: str | None = None) -> DNet | None:
+    """The DDR role of a net from its name (Rockchip DDR_CH0_DQS0P_A, JEDEC DQS0_t_A, DDR_DQ5...)."""
+    u = net.upper()
+    for r, rx in ROLE_RES:
+        if role and r != role:
+            continue
+        m = rx.search(u)
+        if not m:
+            continue
+        d = DNet(net, r, _chan(u))
+        if r in ("dq", "dm", "dqs", "wck"):
+            n = int(m.group(1))
+            d.byte = n // 8 if r == "dq" else n
+        if r in ("dqs", "wck", "ck"):
+            p = (m.group(2) if r != "ck" else m.group(1)) or ""
+            p = p.lstrip("_")
+            d.pol = "N" if p in ("N", "C", "B") else "P"
+        return d
+    return DNet(net, role, _chan(u)) if role else None
+
+
+def _pol_from_suffix(net: str) -> str:
+    m = re.search(r"(?:_?([PNTC])|([+-]))$", net.upper())
+    return "N" if m and (m.group(1) in ("N", "C") or m.group(2) == "-") else "P"
+
+
+# ------------------------------------------------------------------------------------------------ board model
+
+
+@dataclass
+class Via:
+    net: str
+    xy: tuple[float, float]
+    size: float
+    layers: tuple[str, str]
+    kind: str  # "" (through), blind, micro
+
+
+@dataclass
+class Pad:
+    net: str
+    xy: tuple[float, float]
+    layers: set
+    r: float
+
+
+@dataclass
+class BoardDDR:
+    segs: list
+    st: hispeed.Stack
+    vias: list[Via]
+    pads: list[Pad]
+    zones: list
+    nets: list[str]
+    dram: list[tuple[str, str]] = field(default_factory=list)  # (ref, value/MPN text)
+    dram_nets: set = field(default_factory=set)
+    soc_text: str = ""
+
+
+def _net(node, names) -> str:
+    return hispeed._seg_net(node, names)
+
+
+def load(pcb) -> BoardDDR:
+    root = sx.load(pcb)
+    names = hispeed._net_names(root)
+    segs, st = hispeed.load(pcb)
+    vias = []
+    for v in sx.children(root, "via"):
+        at, ly = sx.child(v, "at"), sx.child(v, "layers")
+        lys = [str(x) for x in ly[1:]] if ly is not None else ["F.Cu", "B.Cu"]
+        kind = "blind" if any(str(x) == "blind" for x in v[1:]) else "micro" if any(str(x) == "micro" for x in v[1:]) else ""
+        vias.append(Via(_net(v, names), (sx.num(at, 1), sx.num(at, 2)), sx.num(sx.child(v, "size"), 1, 0.4),
+                        (lys[0], lys[-1]), kind))
+    pads, dram, dram_nets, soc = [], [], set(), []
+    for fp in sx.children(root, "footprint"):
+        at = sx.child(fp, "at")
+        x, y, rot = sx.num(at, 1), sx.num(at, 2), sx.num(at, 3, 0.0)
+        t = math.radians(rot)
+        props = {str(p[1]): str(p[2]) for p in sx.children(fp, "property") if len(p) > 2}
+        text = " ".join([props.get("Value", ""), str(sx.value(fp, 1, ""))] +
+                        [v for k, v in props.items() if k.lower() in ("mpn", "manufacturer part number", "part")])
+        is_dram = bool(_DDR_PART.search(text))
+        if is_dram:
+            dram.append((props.get("Reference", "?"), text))
+        if re.search(r"RK35\d\d", text, re.I):
+            soc.append(text)
+        for pad in sx.children(fp, "pad"):
+            pat = sx.child(pad, "at")
+            if pat is None:
+                continue
+            px, py = sx.num(pat, 1), sx.num(pat, 2)
+            xy = (x + px * math.cos(t) + py * math.sin(t), y - px * math.sin(t) + py * math.cos(t))
+            ly = sx.child(pad, "layers")
+            lys = {str(q) for q in (ly[1:] if ly is not None else [])}
+            if "*.Cu" in lys:
+                lys |= set(st.copper) or {"F.Cu", "B.Cu"}
+            size = sx.child(pad, "size")
+            net = _net(pad, names)
+            pads.append(Pad(net, xy, lys, max(sx.num(size, 1, 0.3), sx.num(size, 2, 0.3)) / 2))
+            if is_dram and net:
+                dram_nets.add(net)
+    nets = sorted({s.net for s in segs if s.net} | set(names.values()) | dram_nets)
+    zones = hispeed.load_zones(root, st.copper)
+    return BoardDDR(segs, st, vias, pads, zones, nets, dram, dram_nets, " ".join(soc))
+
+
+# ------------------------------------------------------------------------------------------------ geometry
+
+
+def ps_per_mm(st: hispeed.Stack, layer: str, w: float) -> float | None:
+    g = hispeed._geometry(st, layer)
+    if g is None:
+        return None
+    kind, h, t, er = g
+    if kind == "microstrip" and w > 0:
+        u = w / h
+        eff = (er + 1) / 2 + (er - 1) / 2 * ((1 + 12 / u) ** -0.5 + (0.04 * (1 - u) ** 2 if u < 1 else 0.0))
+    else:
+        eff = er
+    return math.sqrt(eff) / C_MM_PER_PS
+
+
+def _z_centres(st: hispeed.Stack) -> dict[str, float]:
+    z, out = 0.0, {}
+    for i, name in enumerate(st.copper):
+        t = st.cu_t.get(name, 0.035)
+        out[name] = z + t / 2
+        z += t + (st.gaps[i][0] if i < len(st.gaps) else 0.0)
+    return out
+
+
+def via_spans(b: BoardDDR, net: str) -> list[tuple[Via, str, str, float, float]]:
+    """(via, top layer, bottom layer, length mm, delay ps) for each via of the net, spanning the outermost copper
+    layers its tracks and pads reach at the via."""
+    zc = _z_centres(b.st)
+    out = []
+    for v in b.vias:
+        if v.net != net:
+            continue
+        rr = v.size / 2 + 0.02
+        hit = {s.layer for s in b.segs if s.net == net and (math.dist(s.a, v.xy) <= rr or math.dist(s.b, v.xy) <= rr)}
+        hit |= {ly for p in b.pads if p.net == net and math.dist(p.xy, v.xy) <= max(p.r, rr)
+                for ly in p.layers if ly in ("F.Cu", "B.Cu") and len(p.layers & set(b.st.copper)) == 1}
+        hit = [ly for ly in b.st.copper if ly in hit]
+        if len(hit) < 2 or not zc:
+            out.append((v, hit[0] if hit else "", hit[0] if hit else "", 0.0, 0.0))
+            continue
+        i0, i1 = b.st.copper.index(hit[0]), b.st.copper.index(hit[-1])
+        span = zc[hit[-1]] - zc[hit[0]]
+        gaps = b.st.gaps[i0:i1]
+        er = sum(h * e for h, e in gaps) / sum(h for h, _ in gaps) if gaps else 4.1
+        out.append((v, hit[0], hit[-1], span, span * math.sqrt(er) / C_MM_PER_PS))
+    return out
+
+
+@dataclass
+class Meas:
+    mm: float = 0.0  # track + via length
+    ps: float = 0.0
+    track_mm: float = 0.0
+    vias: list = field(default_factory=list)
+    main: tuple | None = None  # (layer, width)
+    ps_mm: float = 0.0  # delay per mm on the main layer
+    longest: tuple | None = None  # (layer, (x, y), length) of its longest segment
+
+
+def measure(b: BoardDDR, net: str) -> Meas | None:
+    m = Meas()
+    ok = True
+    for s in b.segs:
+        if s.net != net:
+            continue
+        k = ps_per_mm(b.st, s.layer, s.width)
+        ok &= k is not None
+        m.track_mm += s.length
+        m.ps += s.length * (k or 0.0)
+        if m.longest is None or s.length > m.longest[2]:
+            m.longest = (s.layer, ((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2), s.length)
+    if m.track_mm <= 0:
+        return None
+    m.vias = via_spans(b, net)
+    m.mm = m.track_mm + sum(v[3] for v in m.vias)
+    m.ps += sum(v[4] for v in m.vias)
+    m.main = hispeed._main_layer(b.segs, net)
+    m.ps_mm = (ps_per_mm(b.st, *m.main) if m.main else None) or 0.0
+    if not ok:
+        m.ps = float("nan")
+    return m
+
+
+def _xy(p) -> str:
+    return f"({p[0]:.2f}, {p[1]:.2f})"
+
+
+# ------------------------------------------------------------------------------------------------ the gate
+
+
+@gate("board.ddr", "electrical",
+      "LPDDR4/4X/5 routing meets the SoC design guide: every DDR net grouped, delay/length matched, over solid "
+      "planes, few vias, on impedance")
+def ddr_gate(ctx: Context, res: GateResult) -> None:
+    groups = ctx.spec().electrical.high_speed
+    applied: list[str] = []
+
+    def one(r, bid, proj, bs, layers):
+        if proj.pcb.exists() and check(r, load(proj.pcb), [g for g in groups if g.board == bid]):
+            applied.append(bid)
+
+    per_board(ctx, res, one)
+    if not applied:
+        raise NotApplicable("no LPDDR memory on the boards")
+
+
+def check(res, b: BoardDDR, groups) -> bool:
+    """Run every board.ddr rule on one board; findings go to res. False when the board carries no LPDDR."""
+    text = " ".join(t for _, t in b.dram)
+    role_of = {}
+    for g in groups:
+        if g.role:
+            for n in hispeed.match(b.nets, g.nets):
+                role_of[n] = g.role
+    dn: dict[str, DNet] = {}
+    for n in b.nets:
+        if n.startswith("unconnected-") or _GND.match(hispeed.bare(n)) or _DDR_SUPPLY.match(hispeed.bare(n)):
+            continue
+        d = classify(n, role_of.get(n))
+        named_ddr = re.search(r"DDR|DRAM|LPDDR", n, re.I)
+        if d and (n in b.dram_nets or named_ddr or n in role_of) and d.role != "zq":
+            dn[n] = d
+        elif n in b.dram_nets and not d:
+            res.warn(f"net {hispeed.bare(n)} on the DRAM cannot be given a DDR role from its name", n,
+                     "rename it after its DRAM ball (DQ5_A, DQS0_t_A, CA3_A, CK_t_A...) or declare `role:` on the "
+                     "electrical.high_speed group that holds it")
+    if not b.dram and not any(d.role == "dq" for d in dn.values()):
+        return False
+    if b.dram and _NOT_LP.search(text) and not re.search("LPDDR", text, re.I):
+        res.info(f"DRAM {text[:60]} is not LPDDR4/4X/5; board.ddr encodes only Rockchip's LPDDR rules")
+        return False
+    if not dn:
+        res.error(f"the board carries DRAM ({', '.join(r for r, _ in b.dram)}) but no net on it is named as a DDR "
+                  "signal", "", "name the nets after the DRAM balls (DQ0_A, DQS0_t_A, CA0_A, CK_t_A...)")
+        return True
+    hdi = any(v.kind for v in b.vias) and len(b.st.copper) >= 10
+    key = "lp5" if _LP5.search(text) else ("lp4x_hdi" if hdi else "lp4x_pth")
+    R = RULES[key]
+    res.metrics["ddr_rules"] = f"{R['name']}: {R['src']}"
+    res.metrics["ddr_nets"] = len(dn)
+    if key == "lp5" and not hdi:
+        res.warn("LPDDR5 on a board without HDI vias: Rockchip's LPDDR5 template is a 10-layer HDI board "
+                 f"({GUIDE} §3.4.3); Table 3-7's length rules are applied")
+    if b.soc_text == "" and b.dram:
+        res.info(f"no Rockchip RK35xx on this board: {GUIDE}'s LPDDR rules are applied as the default")
+    if R["unit"] == "ps":
+        if not b.st.gaps:
+            res.error("the board has no physical stackup, so delays (ps) cannot be computed", "",
+                      "fill Board Setup > Physical Stackup with the fab's stackup (thicknesses and Dk)")
+            return True
+        res.metrics["ps_per_mm"] = {ly: round(ps_per_mm(b.st, ly, 0.1) or 0, 3) for ly in b.st.copper}
+        res.info(f"delay = length x sqrt(eps_eff) / c (c = {C_MM_PER_PS} mm/ps) per layer from the board stackup, "
+                 "plus each via's span between the layers it joins; package pin delays are not included "
+                 f"({GUIDE} §3.4.3.2.1 asks for them; add them from Rockchip's pin-delay table if you have it)")
+    _coverage(res, dn, groups, b)
+    meas = {n: measure(b, n) for n in dn}
+    unrouted = sorted(hispeed.bare(n) for n, m in meas.items() if m is None and dn[n].role in DATA | CMD)
+    if unrouted:
+        res.error(f"{len(unrouted)} DDR nets have no routed track: {unrouted[:12]}", "",
+                  "route them (by hand, before the autorouter) per the rules below")
+    _matching(res, dn, meas, R)
+    _planes(res, b, dn, key)
+    _vias(res, b, dn, meas, groups)
+    _impedance(res, b, dn, meas, R)
+    if len(b.st.copper) == 8:
+        allowed = {b.st.copper[0], b.st.copper[5], b.st.copper[7]}
+        off = sorted({(hispeed.bare(s.net), s.layer) for s in b.segs if s.net in dn and s.layer not in allowed
+                      and dn[s.net].role in DATA | CMD})
+        if off:
+            res.warn(f"{len(off)} DDR net/layer pairs route on layers Rockchip's 8-layer template keeps free of DDR "
+                     f"(it uses L1, L6, L8 = {', '.join(sorted(allowed))}, {GUIDE} §3.4.3.2 item 4): {off[:6]}")
+    return True
+
+
+def _coverage(res, dn: dict[str, DNet], groups, b: BoardDDR) -> None:
+    member: dict[str, list[str]] = {}
+    for g in groups:
+        for n in hispeed.match(b.nets, g.nets):
+            member.setdefault(n, []).append(g.name)
+    loose = sorted(hispeed.bare(n) for n in dn if n not in member)
+    if loose:
+        res.error(f"{len(loose)} DDR nets are in no `electrical.high_speed` group: {loose}", "",
+                  "add them to electrical.high_speed: one group per byte lane (DQ0-7 + DM0 + DQS0_P/N of a "
+                  "channel), one for each channel's CA/CS/CKE + CK_P/N; ODT and RESET in a group too")
+    for g in groups:
+        ms = [dn[n] for n in hispeed.match(b.nets, g.nets) if n in dn]
+        lanes = sorted({(d.chan, d.byte) for d in ms if d.role in DATA})
+        if len(lanes) > 1:
+            res.error(f"group {g.name} mixes {len(lanes)} byte lanes "
+                      f"({', '.join(_lane(c, y) for c, y in lanes[:6])}): each byte lane is matched to its own DQS",
+                      g.name, "split it into one group per byte lane")
+        if lanes and any(d.role in CMD for d in ms):
+            res.error(f"group {g.name} mixes data (DQ/DM/DQS) and command (CA/CK) nets", g.name,
+                      "put CA/CS/CKE/CK in their own group")
+    by_lane: dict[tuple, set] = {}
+    for n, d in dn.items():
+        if d.role in ("dq", "dm") and n in member:
+            by_lane.setdefault((d.chan, d.byte), set()).add(member[n][0])
+    for (c, y), gs in sorted(by_lane.items()):
+        if len(gs) > 1:
+            res.error(f"byte lane {_lane(c, y)} is split across groups {sorted(gs)}", "",
+                      "put DQ0-7 + DM of a byte lane in one group")
+
+
+def _lane(chan: tuple, byte) -> str:
+    c = "/".join(x for x in chan if x) or "-"
+    return f"{c} byte {byte}"
+
+
+def _fmt(R, v: float) -> str:
+    return f"{v:.1f} ps" if R["unit"] == "ps" else f"{v:.3f} mm ({v / MIL:.0f} mil)"
+
+
+def _val(R, m: Meas) -> float:
+    return m.ps if R["unit"] == "ps" else m.mm
+
+
+def _to_mm(R, m: Meas, v: float) -> float:
+    return v / m.ps_mm if R["unit"] == "ps" and m.ps_mm else v
+
+
+def _cmp(res, R, rule: str, n: str, m: Meas, ref_name: str, ref: float, tol: float, what: str) -> None:
+    d = _val(R, m) - ref
+    if math.isnan(d) or abs(d) <= tol + 1e-9:
+        return
+    need = _to_mm(R, m, abs(d) - tol)
+    exact = _to_mm(R, m, abs(d))
+    where = (f" (longest run {m.longest[2]:.1f} mm on {m.longest[0]} at {_xy(m.longest[1])})" if m.longest else "")
+    act = "shorten" if d > 0 else "lengthen (serpentine)"
+    res.error(f"{hispeed.bare(n)} is {_fmt(R, abs(d))} {'longer' if d > 0 else 'shorter'} than {ref_name} "
+              f"({what}; allowed {_fmt(R, tol)}, {R['src']})", n,
+              f"{act} {hispeed.bare(n)} by at least {need:.2f} mm (by {exact:.2f} mm to match exactly) on "
+              f"{m.main[0] if m.main else '?'}{where}, or adjust {ref_name} instead")
+
+
+def _pairs_of(dn, meas, role) -> dict[tuple, dict[str, str]]:
+    out: dict[tuple, dict[str, str]] = {}
+    for n, d in dn.items():
+        if d.role == role:
+            out.setdefault((d.chan, d.byte), {})[d.pol or _pol_from_suffix(n)] = n
+    return out
+
+
+def _matching(res, dn, meas, R) -> None:
+    dqs, ck, wck = _pairs_of(dn, meas, "dqs"), _pairs_of(dn, meas, "ck"), _pairs_of(dn, meas, "wck")
+
+    def pair_ref(kind, pairs, tol, label) -> dict[tuple, tuple[str, float]]:
+        out = {}
+        for k, pn in sorted(pairs.items()):
+            if "P" not in pn or "N" not in pn:
+                res.error(f"{label} {'/'.join(map(hispeed.bare, pn.values()))} has no "
+                          f"{'N' if 'P' in pn else 'P'} partner (by name)", "",
+                          f"name the pair X_P/X_N or X_t/X_c, or declare role: {kind} on its group")
+                continue
+            mp, mn = meas[pn["P"]], meas[pn["N"]]
+            if mp is None or mn is None:
+                continue
+            _cmp(res, R, kind + "_pn", pn["P"], mp, hispeed.bare(pn["N"]), _val(R, mn), tol, f"{label} P/N skew")
+            mid = (_val(R, mp) + _val(R, mn)) / 2
+            out[k] = (f"{label} {hispeed.bare(pn['P'])}/{hispeed.bare(pn['N'])}", mid)
+        return out
+
+    lane_ref = pair_ref("dqs", dqs, R["dqs_pn"], "DQS")
+    wck_ref = pair_ref("wck", wck, R["dqs_pn"], "WCK")
+    ck_ref = {k[0]: v for k, v in pair_ref("ck", ck, R["ck_pn"], "CK").items()}
+
+    def clock_for(chan):
+        if chan in ck_ref:
+            return ck_ref[chan]
+        return next(iter(ck_ref.values())) if len(ck_ref) == 1 else None
+
+    lanes = sorted({(d.chan, d.byte) for d in dn.values() if d.role in ("dq", "dm")})
+    for lane in lanes:
+        ref = lane_ref.get(lane)
+        if ref is None:
+            res.error(f"byte lane {_lane(*lane)} has no routed DQS pair to match against", "",
+                      "route the lane's DQS_P/N (named DQS<byte>_P/N in the same channel)")
+            continue
+        for n, d in sorted(dn.items()):
+            if (d.chan, d.byte) == lane and d.role in ("dq", "dm") and meas[n] is not None:
+                _cmp(res, R, "dq_dqs", n, meas[n], ref[0], ref[1], R["dq_dqs"], f"{d.role.upper()} vs its byte's DQS")
+                if lane in wck_ref:
+                    _cmp(res, R, "dq_wck", n, meas[n], wck_ref[lane][0], wck_ref[lane][1], R["dq_dqs"],
+                         f"{d.role.upper()} vs its byte's WCK")
+    for n, d in sorted(dn.items()):
+        if d.role in ("ca", "cs", "cke") and meas[n] is not None:
+            c = clock_for(d.chan)
+            if c is None:
+                res.error(f"{hispeed.bare(n)} has no routed CK pair in its channel to match against", n,
+                          "route the channel's CK_P/N (CK_t/CK_c)")
+                continue
+            _cmp(res, R, "ca_ck", n, meas[n], c[0], c[1], R["ca_ck"], "command/address vs CK")
+    for (chan, _byte), (name, v) in sorted(lane_ref.items()) + sorted(wck_ref.items()):
+        c = clock_for(chan)
+        if c is None:
+            continue
+        d = v - c[1]
+        if abs(d) > R["dqs_ck"] + 1e-9:
+            res.error(f"{name} is {_fmt(R, abs(d))} {'longer' if d > 0 else 'shorter'} than {c[0]} (DQS vs CK; "
+                      f"allowed {_fmt(R, R['dqs_ck'])}, {R['src']})", name,
+                      f"{'shorten' if d > 0 else 'lengthen'} the DQS pair or the CK pair by at least "
+                      f"{abs(d) - R['dqs_ck']:.2f} {R['unit']}" + (" of delay" if R["unit"] == "ps" else ""))
+
+
+def _planes(res, b: BoardDDR, dn, key) -> None:
+    """Every DDR track segment needs one neighbouring layer that is a solid GND (or DDR supply) plane under its
+    whole length, at least 12 mil from the plane's edge."""
+    from shapely import prepared
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+
+    cu = b.st.copper
+    if not cu:
+        return
+    by: dict[str, dict[str, list]] = {}
+    for layer, net, g, rule in b.zones:
+        bn = hispeed.bare(net)
+        kind = ("cut" if rule == "not_allowed" else None) if rule else (
+            "gnd" if _GND.match(bn) else "supply" if _DDR_SUPPLY.match(bn) else "cut")
+        if kind:
+            by.setdefault(layer, {}).setdefault(kind, []).append(g)
+    regions: dict[tuple, object] = {}
+
+    def region(layer, kind, w):
+        k = (layer, kind, round(w, 4))
+        if k not in regions:
+            d = by.get(layer, {})
+            good = unary_union(d.get("gnd", []) + (d.get("supply", []) if kind == "any" else []))
+            cut = unary_union(d.get("cut", []))
+            r = good.difference(cut) if not cut.is_empty else good
+            r = r.buffer(-(PLANE_EDGE_MM + w / 2)) if not r.is_empty else r
+            regions[k] = prepared.prep(r) if not r.is_empty else None
+        return regions[k]
+
+    worst: dict[str, list] = {}
+    supply_only: set = set()
+    for s in b.segs:
+        if s.net not in dn or dn[s.net].role not in DATA | CMD or s.layer not in cu or s.length <= 0:
+            continue
+        refs = hispeed.reference_layers(b.st, s.layer)
+        k = max(2, int(s.length / 0.25) + 1)
+        pts = [(s.a[0] + j / (k - 1) * (s.b[0] - s.a[0]), s.a[1] + j / (k - 1) * (s.b[1] - s.a[1])) for j in range(k)]
+
+        def misses(kind, refs=refs, s=s, pts=pts):
+            best = None
+            for ref in refs:
+                r = region(ref, kind, s.width)
+                bad = [p for p in pts if r is None or not r.contains(Point(p))]
+                if best is None or len(bad) < len(best[1]):
+                    best = (ref, bad)
+            return best
+
+        g = misses("gnd")
+        if not g[1]:
+            continue
+        a = misses("any")
+        if not a[1]:
+            if dn[s.net].role in DATA or key == "lp4x_pth":
+                supply_only.add((hispeed.bare(s.net), s.layer))
+            continue
+        L = s.length * len(a[1]) / len(pts)
+        worst.setdefault(s.net, []).append((L, s.layer, refs, a[1][0], a[1][-1]))
+    for n, items in sorted(worst.items()):
+        total = sum(i[0] for i in items)
+        L, layer, refs, p0, p1 = max(items, key=lambda i: i[0])
+        res.error(f"{hispeed.bare(n)}: {total:.1f} mm of track has no solid GND/DDR-supply plane on a neighbouring "
+                  f"layer within 12 mil of its edges (worst: {L:.1f} mm on {layer} from {_xy(p0)} to {_xy(p1)}, "
+                  f"over {' / '.join(refs)}; {GUIDE} §3.4.3.2 items 4 and 6)", n,
+                  f"extend or join the GND zone on {refs[0]} under that run (no split, void or other-net zone within "
+                  f"{PLANE_EDGE_MM:.2f} mm of the track), or reroute {hispeed.bare(n)} over solid GND")
+    res.metrics["ddr_plane_misses"] = len(worst)
+    if supply_only:
+        res.warn(f"{len(supply_only)} DDR net/layer pairs are referenced only to a DDR supply plane, not GND "
+                 f"({GUIDE} §3.4.3.2 item 4: DQ, DQS, CA and CK over complete GND on an 8-layer board; HDI allows "
+                 f"one power reference for CA only, §3.4.3.1 item 4): {sorted(supply_only)[:6]}")
+
+
+def _vias(res, b: BoardDDR, dn, meas, groups) -> None:
+    limit: dict[str, int] = {}
+    for g in groups:
+        if g.max_vias is not None:
+            for n in hispeed.match(b.nets, g.nets):
+                limit.setdefault(n, g.max_vias)
+    gnd_vias = [v.xy for v in b.vias if _GND.match(hispeed.bare(v.net))]
+    gnd_vias += [p.xy for p in b.pads if _GND.match(hispeed.bare(p.net)) and len(p.layers & set(b.st.copper)) > 2]
+    no_return = []
+    for n, m in sorted(meas.items()):
+        if m is None:
+            continue
+        lim = limit.get(n, DEFAULT_MAX_VIAS)
+        if len(m.vias) > lim:
+            res.error(f"{hispeed.bare(n)} has {len(m.vias)} vias (limit {lim}; {GUIDE} §3.4.3.2 item 4 routes DDR "
+                      "on one inner layer with one via at each end; tables 3-12 to 3-14 cap high-speed signals at 2)",
+                      n, f"reroute {hispeed.bare(n)} on one layer between its end vias, removing "
+                      f"{len(m.vias) - lim} of the vias at {', '.join(_xy(v[0].xy) for v in m.vias)}")
+        for v in m.vias:
+            if v[3] > 0 and not any(math.dist(v[0].xy, g) <= RETURN_VIA_MM + 1e-6 for g in gnd_vias):
+                no_return.append(f"{hispeed.bare(n)} at {_xy(v[0].xy)}")
+    if no_return:
+        res.warn(f"{len(no_return)} DDR signal vias have no GND via within 25 mil (0.635 mm, centre to centre; "
+                 f"{GUIDE} §3.4.3.2 item 2): {no_return[:6]}", "",
+                 "add a GND stitching via beside each signal via, joining the reference planes on both sides")
+
+
+def _width_for(st, layer: str, target: float) -> float | None:
+    lo, hi = 0.03, 1.5
+    zl, zh = hispeed.z0(st, layer, lo), hispeed.z0(st, layer, hi)
+    if zl is None or zh is None or not (zh <= target <= zl):
+        return None
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if hispeed.z0(st, layer, mid) > target:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def _impedance(res, b: BoardDDR, dn, meas, R) -> None:
+    if not b.st.gaps:
+        return
+    done = set()
+    for n, d in sorted(dn.items()):
+        m = meas.get(n)
+        if m is None or m.main is None:
+            continue
+        layer, w = m.main
+        if d.role in ("dqs", "ck", "wck"):
+            if d.pol != "P":
+                continue
+            mate = next((o for o, e in dn.items() if e.role == d.role and e.chan == d.chan and e.byte == d.byte
+                         and e.pol == "N"), None)
+            if mate is None or mate in done:
+                continue
+            done.add(mate)
+            gap = hispeed.pair_gap(b.segs, n, mate, layer)
+            zd = hispeed.zdiff(b.st, layer, w, gap) if gap is not None else None
+            lo, hi = R["z_diff"]
+            if zd is None:
+                res.error(f"{hispeed.bare(n)}/{hispeed.bare(mate)}: differential impedance cannot be computed "
+                          "(the pair is not routed side by side)", n, "route the pair coupled, at a constant gap")
+            elif not lo * (1 - Z_TOL) <= zd <= hi * (1 + Z_TOL):
+                res.error(f"{hispeed.bare(n)}/{hispeed.bare(mate)} is about {zd:.0f} ohm differential on {layer} "
+                          f"(width {w} mm, gap {gap:.3f} mm); target {lo}-{hi} ohm +-10% ({R['src']})", n,
+                          f"{'narrow the tracks or widen the gap' if zd < lo else 'widen the tracks or close the gap'}"
+                          f" on {layer} (compute it on this stackup)")
+            continue
+        band = R["z_cke"] if d.role == "cke" else R["z_dq"] if d.role in ("dq", "dm") else R["z_ca"] \
+            if d.role in ("ca", "cs") else None
+        if band is None:
+            continue
+        z = hispeed.z0(b.st, layer, w)
+        lo, hi = band
+        if z is not None and not lo * (1 - Z_TOL) <= z <= hi * (1 + Z_TOL):
+            want = _width_for(b.st, layer, (lo + hi) / 2)
+            tgt = f"{lo}" if lo == hi else f"{lo}-{hi}"
+            res.error(f"{hispeed.bare(n)} is about {z:.0f} ohm on {layer} at {w} mm; target {tgt} ohm +-10% "
+                      f"({d.role.upper()}, {R['src']})", n,
+                      f"route it {want:.3f} mm wide on {layer}" if want else f"change its width on {layer}")
