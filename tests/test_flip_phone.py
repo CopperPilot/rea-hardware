@@ -360,3 +360,22 @@ def test_side_view_feature_ray_axes_and_swap():
     assert swapped == origin
     left, d = mech.feature_ray(spec, NS(view="left", center_mm=[35.4, 6.0]), 0.0)
     assert left == [-2.6, 11.0 - 35.4, 7.7 - 6.0] and d == [1, 0, 0]
+
+
+def test_cable_pinout_counts_conductors_not_solder_tabs(tmp_path, monkeypatch):
+    """A 45-way flex on sockets whose solder tabs are pads 46/47 (grounded on one end) compares pin k with 46-k."""
+    from types import SimpleNamespace as NS
+    from rea_hardware.gates import GateResult, electrical
+    nets = [f"S{i}" for i in range(1, 46)]
+    a = {str(i): nets[i - 1] for i in range(1, 46)} | {"46": "GND", "47": "GND"}
+    b = {str(46 - i): nets[i - 1] for i in range(1, 46)}
+    cable = NS(id="hinge_fpc", kind="fpc", pins=45, a=NS(part="pcba", connector="J4"),
+               b=NS(part="pcba:lid", connector="J201"))
+    spec = NS(product=NS(slug="x"), sub_boards=[NS(id="lid")], cables=[cable])
+    monkeypatch.setattr(electrical.kicad, "find_projects",
+                        lambda ws, slug, ids: {"main": NS(pcb="main"), "lid": NS(pcb="lid")})
+    monkeypatch.setattr(electrical, "connector_nets", lambda pcb, ref: a if pcb == "main" else b)
+    res = GateResult("board.cable_pinout", "electrical", "t")
+    electrical.cable_pinout_gate(NS(spec=lambda: spec, workspace=tmp_path), res)
+    assert not [f for f in res.findings if f.severity == "error"]
+    assert res.metrics["hinge_fpc"] == {"reversed": True, "pins_compared": 45, "mismatched": 0}

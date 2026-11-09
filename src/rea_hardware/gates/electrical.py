@@ -648,7 +648,12 @@ def cable_pinout_gate(ctx: Context, res: GateResult) -> None:
         if not a or not b:
             res.warn(f"cable {c.id}: connector nets not found on both boards ({c.a.connector}, {c.b.connector})")
             continue
-        n = max(max(map(int, a)), max(map(int, b)))
+        # Count conductors from the cable, not the footprint: FPC sockets number their solder tabs past the last
+        # contact (AFC01-S45: tabs 46/47), and a grounded tab made a 45-way flex compare pin 1 with pin 47 (flip
+        # phone i1, 10 Nov).
+        n = c.pins or max(max(map(int, a)), max(map(int, b)))
+        a = {k: v for k, v in a.items() if int(k) <= n}
+        b = {k: v for k, v in b.items() if int(k) <= n}
         best = None
         for flip in (False, True):
             pairs = [(str(i), str(n + 1 - i if flip else i)) for i in range(1, n + 1)]
