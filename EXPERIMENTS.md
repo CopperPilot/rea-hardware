@@ -3450,3 +3450,16 @@ Fixed in the pipeline:
 - a workspace's frozen copy of the fab profile now overlays the packaged one, so old workspaces get new keys.
 
 Tests: 5 new (`tests/test_lion_order.py`).
+
+## v131: side-view feature axes, named (9 Nov)
+
+Flip phone i1 (hinge resume): once the main PCBA exported to 3D, `integration.ports` failed on the SIM and microSD
+slots: "the nearest connector (J2) is 75.9 mm behind the opening". The connectors were right. The scope agent wrote
+the right-side features as [depth, height] ([8.5, 66]), but `feature_ray` reads side views as u = down the height and
+v = in from the front face. Read the other way round, J2 sits 2.1 mm from its opening. Nothing named the convention:
+the scope prompt covered front and rear only, and the gate's fix said "move the board", which would cost board
+rounds for a spec typo.
+- The scope prompt now gives the left/right and top/bottom axes, with an example.
+- `integration.ports`: when a side-view port fails on reach but the swapped reading is within reach, the fix says
+  the center_mm looks swapped and gives the swapped distance.
+- Test: `test_side_view_feature_ray_axes_and_swap`.

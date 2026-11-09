@@ -969,9 +969,19 @@ def ports_gate(ctx: Context, res: GateResult) -> None:
                           "centre the opening on the connector's mouth as its 3D model places it, with clearance "
                           "for the plug's overmold")
         if d > PORT_REACH_MM:
+            fix = "put the connector at the wall (move the board, or put the port on a daughter board there)"
+            if f.view in ("left", "right") and conn is not None:
+                o2, _ = mech.feature_ray(spec, f, 0.0, swap_uv=True)
+                probe2 = trimesh.creation.icosphere(subdivisions=1, radius=0.1)
+                probe2.apply_translation(o2)
+                d2 = float(mech._manager("c", conn).min_distance_single(probe2))
+                if d2 <= PORT_REACH_MM:
+                    fix = (f"the feature's center_mm looks swapped: read as [{f.center_mm[1]:g}, {f.center_mm[0]:g}] "
+                           f"the connector is {d2:.1f} mm from the opening. Side views use u = distance down from "
+                           "the top edge and v = distance in from the front face; fix center_mm/size_mm in the "
+                           "spec (all left/right features), not the board")
             res.error(f"port {f.id} ({f.name}): the nearest connector ({ref}) is {d:.1f} mm behind the opening; a "
-                      f"plug cannot reach it (max {PORT_REACH_MM} mm)", f.id,
-                      "put the connector at the wall (move the board, or put the port on a daughter board there)")
+                      f"plug cannot reach it (max {PORT_REACH_MM} mm)", f.id, fix)
     res.metrics["ports_tested"] = tested
 
 

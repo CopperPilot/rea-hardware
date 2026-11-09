@@ -520,11 +520,19 @@ def port_against_board(spec: Spec, feature) -> str | None:
     return None
 
 
-def feature_ray(spec: Spec, feature, far: float = 5.0) -> tuple[list[float], list[float]]:
-    """A point ``far`` mm outside the feature's face and the inward direction (world frame, closed pose)."""
+def feature_ray(spec: Spec, feature, far: float = 5.0, swap_uv: bool = False) -> tuple[list[float], list[float]]:
+    """A point ``far`` mm outside the feature's face and the inward direction (world frame, closed pose).
+
+    Side views (left/right): u runs down the height from the top edge (towards -Y), v runs through the thickness from
+    the front face (towards -Z). ``swap_uv`` reads the centre the other way round, to tell an author who wrote
+    [depth, height] what went wrong (flip phone i1: a SIM slot at [8.5, 66] read as 66 mm deep, 76 mm from its
+    connector).
+    """
     ox, oy, oz = (spec.envelope.front_origin_world_mm + [0, 0, 0])[:3]
     W, H, D = spec.envelope.width_mm, spec.envelope.height_mm, spec.envelope.depth_mm
     u, v = feature.center_mm[:2]
+    if swap_uv:
+        u, v = v, u
     if feature.view == "front":
         origin, direction = [ox + u, oy - v, oz + far], [0, 0, -1]
     elif feature.view == "rear":
