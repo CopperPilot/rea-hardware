@@ -1,0 +1,75 @@
+# Meijaard, Papadopoulos, Ruina & Schwab (2007), "Linearized dynamics equations for the balance and steer of a
+# bicycle: a benchmark and review", Proc. R. Soc. A 463:1955-1982, Table 1, mapped onto the scooter model:
+#   rear frame B (with rider) -> chassis; front frame H -> steered assembly; knife-edge wheels (crown radius 0).
+# Benchmark axes are x forward, y right, z down; here x forward, y left, z up, so z coordinates and the xz
+# products of inertia change sign.  Fork travel and swingarm are locked by the test (Vehicle(locked=...));
+# the swingarm, fork lower and motor rotor are massless.  Tyres are made (nearly) rigid: the benchmark's
+# rolling-without-slip constraints become stiff slip springs with tiny relaxation lengths.
+# Published eigenvalue crossings (Meijaard 2007, sec. 5): weave speed v_w = 4.292382536 m/s,
+# capsize speed v_c = 6.024262015 m/s.
+
+name: Meijaard 2007 benchmark bicycle
+
+geometry:
+  wheelbase: 1.02
+  rake_deg: 18.0            # lambda = pi/10
+  trail: 0.08
+  steer_axis_top: 0.8
+  swingarm_pivot: [0.2, 0.3]
+  rotor_axis: [0.1, 0.3]
+
+wheels:
+  rear: {radius: 0.3, crown_radius: 0.0, mass: 2.0, Iyy: 0.12, Ixx: 0.0603}
+  front: {radius: 0.35, crown_radius: 0.0, mass: 3.0, Iyy: 0.28, Ixx: 0.1405}
+
+bodies:
+  chassis:
+    mass: 85.0
+    com: [0.3, 0.0, 0.9]
+    inertia: [[9.2, 0, -2.4], [0, 11.0, 0], [-2.4, 0, 2.8]]
+  steer:
+    mass: 4.0
+    com: [0.9, 0.0, 0.7]
+    inertia: [[0.05892, 0, 0.00756], [0, 0.06, 0], [0.00756, 0, 0.00708]]
+  forklow: {mass: 0.0, com: [1.0, 0.0, 0.35]}
+  swingarm: {mass: 0.0, com: [0.1, 0.0, 0.3]}
+  rotor: {Iyy: 0.0}
+
+suspension: {}
+
+steering: {damping: 0.0, lock_deg: 89.0, lock_k: 0.0}
+
+tyres:
+  front: &rigid
+    Fz0: 300.0
+    kz: 3.0e+7
+    cz: 3.0e+3
+    Kx: 3000.0
+    Cx: 1.0
+    Ex: 0.0
+    mux: 1.0
+    Ky: 3000.0
+    Kg: 0.0
+    Cy: 1.0
+    Cg: 0.0
+    Ey: 0.0
+    Eg: 0.0
+    muy: 1.0
+    dmu: 0.0
+    Byk: 0.0
+    Cyk: 0.0
+    Bxa: 0.0
+    Cxa: 0.0
+    t0: 0.0
+    Bt: 0.0
+    ktw: 0.0
+    sigma_k: 0.0005
+    sigma_a: 0.0005
+    fr: 0.0
+    v_low: 0.0
+  rear: *rigid
+
+motor: {gear_ratio: 1.0, gear_efficiency: 1.0}
+brakes: {omega_eps: 0.5}
+aero: {CdA: 0.0, rho: 1.2, centre: [0.3, 0.0, 0.9]}
+gravity: 9.81

@@ -1,0 +1,138 @@
+"""Vehicle parameters -> one VehicleModel (numbers the dynamics, rider, events and renderer share)."""
+
+from __future__ import annotations
+
+import copy
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+from ..dynamics.codegen import BODY_NAMES, P_NAMES
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
+@dataclass
+class VehicleModel:
+    name: str
+    raw: dict  # the parameter file as loaded (with derived values filled in)
+    p: np.ndarray  # kinematic parameter vector (codegen.P_NAMES order)
+    mass: np.ndarray  # per body (codegen.BODY_NAMES order); rider merged into chassis
+    inertia: np.ndarray  # (NB, 3, 3) about CoM, body axes
+    com_ref: np.ndarray  # (NB, 3) CoM in chassis coordinates at the reference configuration
+    hardpoints: dict = field(default_factory=dict)  # named reference points for drawing / reporting
+    g: float = 9.81
+
+    @property
+    def total_mass(self) -> float:
+        return float(self.mass.sum())
+
+    def tyre(self, which: str) -> dict:
+        return self.raw["tyres"][which]
+
+    def wheel(self, which: str) -> dict:
+        return self.raw["wheels"][which]
+
+    @property
+    def susp(self) -> dict:
+        return self.raw["suspension"]
+
+
+def _merge(m1, c1, I1, m2, c2, I2):
+    m = m1 + m2
+    if m == 0:
+        return 0.0, np.zeros(3), np.zeros((3, 3))
+    c = (m1 * c1 + m2 * c2) / m
+    def shift(mi, ci, Ii):
+        d = ci - c
+        return Ii + mi * (np.dot(d, d) * np.eye(3) - np.outer(d, d))
+    return m, c, shift(m1, c1, I1) + shift(m2, c2, I2)
+
+
+def build(raw: dict) -> VehicleModel:
+    raw = copy.deepcopy(raw)
+    geo = raw["geometry"]
+    wf, wr = raw["wheels"]["front"], raw["wheels"]["rear"]
+    Rf, Rr = wf["radius"], wr["radius"]
+    eps = math.radians(geo["rake_deg"])
+    wb = geo["wheelbase"]
+    trail = geo["trail"]
+    offset = Rf * math.sin(eps) - trail * math.cos(eps)
+    geo["fork_offset"] = offset
+    es = np.array([-math.sin(eps), 0.0, math.cos(eps)])
+    eo = np.array([math.cos(eps), 0.0, math.sin(eps)])
+    front_axle = np.array([wb, 0.0, Rf])
+    rear_axle = np.array([0.0, 0.0, Rr])
+    A = front_axle - offset * eo
+    pivot = np.array([geo["swingarm_pivot"][0], 0.0, geo["swingarm_pivot"][1]])
+    rotor = np.array([geo["rotor_axis"][0], 0.0, geo["rotor_axis"][1]])
+    b = raw["bodies"]
+
+    def body(name):
+        d = b.get(name, {})
+        return float(d.get("mass", 0.0)), np.array(d.get("com", [0, 0, 0]), float), np.array(
+            d.get("inertia", np.zeros((3, 3))), float)
+
+    mc, cc, Ic = body("chassis")
+    if "rider" in b:
+        mc, cc, Ic = _merge(mc, cc, Ic, *body("rider"))
+    ms, cs, Is = body("steer")
+    ml, cl, Il = body("forklow")
+    mw, cw, Iw = body("swingarm")
+    rot = b.get("rotor", {})
+    Irot = np.diag([0.0, float(rot.get("Iyy", 0.0)), 0.0])
+    gear = float(raw.get("motor", {}).get("gear_ratio", 1.0))
+
+    def wheel_I(w):
+        return np.diag([w["Ixx"], w["Iyy"], w["Ixx"]])
+
+    pv = {
+        "rake": eps, "ax": A[0], "az": A[2], "fa_x": (front_axle - A)[0], "fa_z": (front_axle - A)[2],
+        "sc_x": (cs - A)[0], "sc_y": (cs - A)[1], "sc_z": (cs - A)[2],
+        "lc_x": (cl - A)[0], "lc_y": (cl - A)[1], "lc_z": (cl - A)[2],
+        "px": pivot[0], "pz": pivot[2], "ra_x": (rear_axle - pivot)[0], "ra_z": (rear_axle - pivot)[2],
+        "wc_x": (cw - pivot)[0], "wc_y": (cw - pivot)[1], "wc_z": (cw - pivot)[2],
+        "ro_x": (rotor - pivot)[0], "ro_z": (rotor - pivot)[2], "gear": gear,
+        "cc_x": cc[0], "cc_y": cc[1], "cc_z": cc[2],
+    }
+    p = np.array([pv[n] for n in P_NAMES], float)
+    bodies = {
+        "chassis": (mc, cc, Ic), "steer": (ms, cs, Is), "forklow": (ml, cl, Il),
+        "fwheel": (wf["mass"], front_axle, wheel_I(wf)), "swingarm": (mw, cw, Iw),
+        "rwheel": (wr["mass"], rear_axle, wheel_I(wr)), "rotor": (0.0, rotor, Irot),
+    }
+    mass = np.array([bodies[n][0] for n in BODY_NAMES], float)
+    com = np.array([bodies[n][1] for n in BODY_NAMES], float)
+    inertia = np.array([bodies[n][2] for n in BODY_NAMES], float)
+    if "rear" in raw.get("suspension", {}):
+        raw["suspension"]["rear"].setdefault("arm", float(abs(rear_axle[0] - pivot[0])))
+    hp = {
+        "front_axle": front_axle, "rear_axle": rear_axle, "steer_point": A, "steer_dir": es, "pivot": pivot,
+        "rotor": rotor, "head_top": A + geo.get("steer_axis_top", 0.7) * es,
+        "seat": np.array(geo.get("seat_point", [0.5 * wb, 0, 0.8]), float),
+        "rider_com": np.array(b.get("rider", {}).get("com", cc), float),
+        "chassis_com_no_rider": np.array(b["chassis"]["com"], float),
+    }
+    return VehicleModel(name=raw.get("name", "vehicle"), raw=raw, p=p, mass=mass, inertia=inertia,
+                        com_ref=com, hardpoints=hp, g=float(raw.get("gravity", 9.81)))
+
+
+def load(path_or_name: str | Path = "rough_scooter", overrides: dict | None = None) -> VehicleModel:
+    path = Path(path_or_name)
+    if not path.exists():
+        path = DATA_DIR / f"{path_or_name}.yaml"
+    raw = yaml.safe_load(path.read_text())
+    if overrides:
+        _deep_update(raw, overrides)
+    return build(raw)
+
+
+def _deep_update(d, u):
+    for k, v in u.items():
+        if isinstance(v, dict) and isinstance(d.get(k), dict):
+            _deep_update(d[k], v)
+        else:
+            d[k] = v
