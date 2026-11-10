@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v134"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v135"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -245,6 +245,46 @@ def _unpromoted_staging(ws: Path) -> list[str]:
         out.append(f"{f.relative_to(ws)} ({n} {what}) is newer than {rel} ({n_live} {what})")
     return out
 
+def _board_digest(ws: Path, board: str | None) -> str:
+    """What a fix turn on one board can change: that board's KiCad project, or all work when no board is named.
+
+    VR glasses i1 (10 Nov): left_rim and right_rim were fixed in parallel in one module workspace. The stall check
+    hashed all of hardware/, so each rim's edits made the other look busy, and neither stopped. The left rim's PCB
+    did not change from 09:36 to 15:20 (8 turns), and the right rim's from 11:11 (7 turns)."""
+    if board:
+        try:
+            from . import kicad
+
+            spec = load_spec(ws)
+            projects = kicad.find_projects(ws, spec.product.slug, [b.id for b in spec.sub_boards])
+            if board in projects:
+                return _design_digest(projects[board])
+        except Exception:  # noqa: BLE001 - fall back to the whole workspace
+            pass
+    return _work_digest(ws)
+
+
+def _archive_scratch(ws: Path, board: str | None) -> list[str]:
+    """Move stale CopperPilot scratch out of the agent's sight (nothing is deleted).
+
+    Each fresh session re-read old staging boards, DRC reports and notes in .copperpilot/tmp and notes and trusted them
+    (VR glasses: 3.1 GB, 427 items; flip phone: 715 MB). With a board named, only entries whose name mentions it move,
+    because boards fixed in parallel share the folder."""
+    moved = []
+    dest = ws / ".copperpilot-archive" / time.strftime("%Y%m%d-%H%M%S")
+    for sub in ("tmp", "notes"):
+        src = ws / ".copperpilot" / sub
+        if not src.exists():
+            continue
+        for f in sorted(src.iterdir()):
+            if board and board.lower() not in f.name.lower():
+                continue
+            (dest / sub).mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), str(dest / sub / f.name))
+            moved.append(f"{sub}/{f.name}")
+    return moved
+
+
 def _render(name: str, **kw) -> str:
     common = Template((PROMPTS / "common.md").read_text()).safe_substitute(**kw)
     body = Template((PROMPTS / f"{name}.md").read_text()).safe_substitute(**kw)
@@ -392,6 +432,7 @@ class Pipeline:
         if board:
             gate_args += f" --board {board}"
         unchanged = 0
+        retried = stall_note = False
         for _ in range(rounds):
             if report["verdict"] == "PASS" or (report["verdict"] == "INCOMPLETE" and not any(
                     x["status"] in ("FAIL", "ERROR") for x in report["results"])):
@@ -412,23 +453,41 @@ class Pipeline:
             if unchanged:
                 fix = ("Your last turn changed nothing under hardware/, case/ or rea/, so the failures below still "
                        "stand. Edits in a staging copy do not count: copy the result back now.\n\n" + fix)
+            if stall_note:
+                stall_note = False
+                fix = ("Two earlier turns left this board unchanged and their scratch files were archived. Start from "
+                       "the files in hardware/ and the exact failures below. Fix them directly in hardware/ with "
+                       "KiCad tools (kicad-cli is /usr/bin/kicad-cli; the pcbnew Python API is installed). For "
+                       "connections the router leaves, draw the tracks by hand; do not write a router. If a "
+                       "connection cannot fit, move parts or write the problem to rea/blockers.md.\n\nThe original brief:\n\n"
+                       + first_prompt + "\n\n---\n\n" + fix)
             staged = _unpromoted_staging(self.ws)
             if staged:
                 fix = ("Work that is not in hardware/ yet (the gates only see hardware/): " + "; ".join(staged[:6])
                        + ". If it checks out, copy it into hardware/ first, then continue there.\n\n" + fix)
-            before = _work_digest(self.ws)
+            before = _board_digest(self.ws, board)
             r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
             report = await self.gates(stages, only, board)
             self.rec.gate_round(stage, report)
-            if _work_digest(self.ws) == before and not (r.error and "usage" in r.error.lower()):
+            if _board_digest(self.ws, board) == before and not (r.error and "usage" in r.error.lower()):
                 unchanged += 1
                 self.rec.event(stage, "work_unchanged", count=unchanged)
                 if unchanged >= 2:
                     # Laptop i12 usb_left: three gate-fix turns (~3 h) stitched GND islands in a staging copy that
-                    # never reached hardware/. Twice with nothing changed: stop; the failures stay open honestly.
-                    self.rec.event(stage, "fix_stalled", where="gate_fix")
-                    break
+                    # never reached hardware/. Twice with nothing changed: archive the scratch and retry once in a
+                    # fresh session (owner's rule, 10 Nov); a second stall stops, and the failures stay open honestly.
+                    if retried:
+                        self.rec.event(stage, "fix_stalled", where="gate_fix", board=board or "")
+                        break
+                    retried, unchanged = True, 0
+                    moved = _archive_scratch(self.ws, board)
+                    self.rec.event(stage, "stall_retry", board=board or "", archived=len(moved))
+                    sess = await self.replace_session(sess, sess.spec.name, f"{stage}-stall")
+                    if stage in self.sessions:
+                        self.sessions[stage] = sess
+                    stall_note = True
+                    r = TaskResult(agent=sess.spec.name)  # the stale error must not trigger another fresh session
             else:
                 unchanged = 0
         self.rec.stage(stage)["verdict"] = report["verdict"]

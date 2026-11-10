@@ -3509,3 +3509,25 @@ layout yet. Before launching it:
   that is wrong: it now fails with "the spec declares DDR groups ... but no LPDDR part with DDR nets is on the
   PCB". With no DDR groups in the spec it stays not applicable.
 - Tests: `tests/test_ddr.py` 16 pass.
+
+## v135: per-board stall check; archive scratch and retry once; no home-made routers (10 Nov)
+
+- **RCA (VR glasses i1, flip phone i1).**
+  - The VR rims were fixed in parallel in one module workspace, and "this turn changed nothing" hashed all of
+    `hardware/`, so each rim's edits hid the other's stall. The left rim's PCB did not change from 09:36 to
+    15:20 (8 turns of 45 min), and the right rim's from 11:11.
+  - The turns went into hand-written A* routers in pcbnew Python (`heapq`/`astar` hundreds of times in the logs)
+    and staging copies.
+  - About 140-180 calls per log were spent re-finding kicad-cli.
+  - Fresh ACP sessions did start clean, but they re-read 3.1 GB / 427 items of stale `.copperpilot/tmp`
+    (VR glasses) and 715 MB (flip phone): old staging boards, DRC reports and notes.
+  - The rims themselves are over-full: 42 parts on 28 x 6.5 mm, 4 layers. That is an owner decision: move the
+    support parts to the arms.
+- **Stall check per board.** The check hashes the board's own KiCad project when a board is named.
+- **Archive and retry once.** On two unchanged turns, the board's scratch (`.copperpilot/tmp`, `notes`,
+  entries naming the board) moves to `.copperpilot-archive/<ts>/`. The fix then retries once in a fresh session,
+  with the brief, the exact failures and "fix in hardware/ with KiCad tools; do not write a router". A second
+  stall stops honestly (owner's rule).
+- **Fix prompt.** It gives the kicad-cli path, says draw the router's leftovers by hand, and forbids a home-made
+  router.
+- Tests: 255 pass.

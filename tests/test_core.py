@@ -1653,14 +1653,58 @@ def test_gate_fix_loop_stops_when_turns_change_nothing(tmp_path, monkeypatch):
         return {"verdict": "FAIL", "results": [{"status": "FAIL", "id": "kicad.drc"}]}
 
     p = pipeline.Pipeline.__new__(pipeline.Pipeline)
-    p.ws, p.gates = tmp_path, gates
+    p.ws, p.gates, p.sessions = tmp_path, gates, {}
     p.kw = lambda **k: k
     p.rec = SimpleNamespace(agent_result=lambda *a: None, gate_round=lambda *a: None,
                             event=lambda s, k, **kw: events.append(k), stage=lambda s: {})
+    fresh = []
+
+    async def replace_session(old, agent, name):
+        fresh.append(name)
+        return Sess()
+
+    p.replace_session = replace_session
+    scratch = tmp_path / ".copperpilot" / "tmp"
+    scratch.mkdir(parents=True)
+    (scratch / "staging").mkdir()
+    (tmp_path / ".copperpilot" / "notes").mkdir()
+    (tmp_path / ".copperpilot" / "notes" / "old-fixes.md").write_text("stale")
     monkeypatch.setattr(pipeline, "_render", lambda name, **kw: "fix it")
     monkeypatch.setattr(pipeline, "_short_report", lambda r: "")
-    asyncio.run(p.agent_loop("electrical", Sess(), "design it", [], ["electrical"], None, 5))
-    assert len(prompts) == 3 and "changed nothing" in prompts[2] and events[-1] == "fix_stalled"
+    asyncio.run(p.agent_loop("electrical", Sess(), "design it", [], ["electrical"], None, 8))
+    # two unchanged turns -> scratch archived, one retry in a fresh session (with the brief) -> two more -> stop
+    assert len(prompts) == 5 and "changed nothing" in prompts[2] and events[-1] == "fix_stalled"
+    assert "stall_retry" in events and fresh == ["electrical-stall"]
+    assert "archived" in prompts[3] and "design it" in prompts[3] and "do not write a router" in prompts[3]
+    assert not any(scratch.iterdir()) and not any((tmp_path / ".copperpilot" / "notes").iterdir())
+    assert list((tmp_path / ".copperpilot-archive").glob("*/notes/old-fixes.md"))
+
+
+def test_stall_check_and_archive_are_per_board(tmp_path, monkeypatch):
+    """VR glasses i1: left_rim and right_rim were fixed in parallel; each one's edits hid the other's stall."""
+    from rea_hardware import pipeline
+
+    for b in ("left_rim", "right_rim"):
+        (tmp_path / "hardware" / b).mkdir(parents=True)
+        (tmp_path / "hardware" / b / f"x-{b}.kicad_pcb").write_text("(kicad_pcb)")
+    projects = {b: SimpleNamespace(name=b) for b in ("left_rim", "right_rim")}
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: SimpleNamespace(
+        product=SimpleNamespace(slug="x"), sub_boards=[SimpleNamespace(id="left_rim"), SimpleNamespace(id="right_rim")]))
+    from rea_hardware import kicad
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: projects)
+    state = {"left_rim": "a", "right_rim": "b"}
+    monkeypatch.setattr(pipeline, "_design_digest", lambda proj: state[proj.name])
+    before = pipeline._board_digest(tmp_path, "left_rim")
+    state["right_rim"] = "changed"  # the other board's turn edits its own files
+    assert pipeline._board_digest(tmp_path, "left_rim") == before
+    assert pipeline._board_digest(tmp_path, None) == pipeline._work_digest(tmp_path)
+
+    tmp = tmp_path / ".copperpilot" / "tmp"
+    tmp.mkdir(parents=True)
+    (tmp / "left_rim_batch1").mkdir()
+    (tmp / "right_rim_sync").mkdir()
+    moved = pipeline._archive_scratch(tmp_path, "left_rim")
+    assert moved == ["tmp/left_rim_batch1"] and (tmp / "right_rim_sync").exists()
 
 
 def test_cm5_must_be_the_reference_mesh_not_a_lookalike(tmp_path):
