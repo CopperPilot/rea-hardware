@@ -62,7 +62,9 @@ reaches. A laptop or a handheld is ONE product (with
    show it (placed as rule 3 says), with `center_mm`/`size_mm` in the product front-view frame (origin top-left
    of that view, x right, y down) and `view`. A **rear** view is seen from behind, so its x runs the other way:
    world X = front_origin.x + width - u (the scope gate checks that each placed part lines up with its front/rear
-   feature). `size_mm` is [width, height] *as seen in that view*: a USB-C
+   feature). A **left/right** side view's u runs down the height from the top edge and v runs in from the front
+   face, so a SIM slot 66 mm down and 8.5 mm behind the front face is `center_mm: [66, 8.5]`; a **top/bottom**
+   view's u runs along the width from the left and v in from the front face. `size_mm` is [width, height] *as seen in that view*: a USB-C
    receptacle on an edge is about 9 mm along the edge and 3.5 mm through the thickness, because its mouth lies
    parallel to the PCB it is soldered to (the `mech.openings` gate checks this). Every port's connector must sit
    right behind its opening (`integration.ports`: within 4 mm): put the board at that wall, or the port on a
@@ -85,6 +87,8 @@ reaches. A laptop or a handheld is ONE product (with
    appear in the schematic), `tolerance_mm`, `impedance_ohm` or `diff_impedance_ohm`, and a `source` (the SoC
    hardware design guide section). `board.high_speed` checks them on the routed board: routed, matched, and
    on target impedance computed from the board's stackup. A board with DDR memory and no groups fails.
+   LPDDR groups are also checked by `board.ddr` against the SoC guide (byte lanes, delay matching, planes, vias);
+   add `role:` (dq/dm/dqs/ck/ca/cke/cs/odt/reset) when the net names do not say it, and `max_vias:` if the guide allows more than 2.
    A group covers one board (`board:`). Give an interface that crosses boards a group on each board it is
    routed on: tablet i2's USB D+/D- ran at about 179 ohm on the USB-C daughterboard, where nothing checked it.
    Set `fab.layers`/`fab.thickness_mm` to what the routing needs (an LPDDR4X SoC needs 6-8 layers);

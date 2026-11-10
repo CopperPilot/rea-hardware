@@ -346,3 +346,36 @@ def test_cellular_gate_skips_boards_without_the_module(tmp_path):
                    '(property "Value" "10k")))')
     with pytest.raises(Skip):
         _run(SimpleNamespace(pcb=pcb))
+
+
+def test_side_view_feature_ray_axes_and_swap():
+    """Side views: u runs down the height (-Y), v in from the front face (-Z); swap_uv reads [v, u]."""
+    from types import SimpleNamespace as NS
+    from rea_hardware import mech
+    spec = NS(envelope=NS(front_origin_world_mm=[-2.6, 11.0, 7.7], width_mm=60.2, height_mm=122.0, depth_mm=15.4))
+    f = NS(view="right", center_mm=[66.0, 8.5])
+    origin, inward = mech.feature_ray(spec, f, 0.0)
+    assert origin == [57.6, 11.0 - 66.0, 7.7 - 8.5] and inward == [-1, 0, 0]
+    swapped, _ = mech.feature_ray(spec, NS(view="right", center_mm=[8.5, 66.0]), 0.0, swap_uv=True)
+    assert swapped == origin
+    left, d = mech.feature_ray(spec, NS(view="left", center_mm=[35.4, 6.0]), 0.0)
+    assert left == [-2.6, 11.0 - 35.4, 7.7 - 6.0] and d == [1, 0, 0]
+
+
+def test_cable_pinout_counts_conductors_not_solder_tabs(tmp_path, monkeypatch):
+    """A 45-way flex on sockets whose solder tabs are pads 46/47 (grounded on one end) compares pin k with 46-k."""
+    from types import SimpleNamespace as NS
+    from rea_hardware.gates import GateResult, electrical
+    nets = [f"S{i}" for i in range(1, 46)]
+    a = {str(i): nets[i - 1] for i in range(1, 46)} | {"46": "GND", "47": "GND"}
+    b = {str(46 - i): nets[i - 1] for i in range(1, 46)}
+    cable = NS(id="hinge_fpc", kind="fpc", pins=45, a=NS(part="pcba", connector="J4"),
+               b=NS(part="pcba:lid", connector="J201"))
+    spec = NS(product=NS(slug="x"), sub_boards=[NS(id="lid")], cables=[cable])
+    monkeypatch.setattr(electrical.kicad, "find_projects",
+                        lambda ws, slug, ids: {"main": NS(pcb="main"), "lid": NS(pcb="lid")})
+    monkeypatch.setattr(electrical, "connector_nets", lambda pcb, ref: a if pcb == "main" else b)
+    res = GateResult("board.cable_pinout", "electrical", "t")
+    electrical.cable_pinout_gate(NS(spec=lambda: spec, workspace=tmp_path), res)
+    assert not [f for f in res.findings if f.severity == "error"]
+    assert res.metrics["hinge_fpc"] == {"reversed": True, "pins_compared": 45, "mismatched": 0}

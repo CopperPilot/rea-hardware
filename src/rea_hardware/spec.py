@@ -113,6 +113,9 @@ class HighSpeedGroup(_M):
     impedance_ohm: float | None = None  # single-ended target (length_match groups)
     diff_impedance_ohm: float | None = None  # differential target (diff_pairs groups)
     source: str = ""  # where the numbers come from (SoC hardware design guide section, interface spec)
+    # board.ddr: the DDR role of every net in the group when its name does not say it (DQ5, DQS0_P, CK_t, CA3...)
+    role: Literal["dq", "dm", "dqs", "ck", "wck", "ca", "cke", "cs", "odt", "reset"] | None = None
+    max_vias: int | None = None  # board.ddr: vias allowed per net (default 2)
 
 
 class Electrical(_M):

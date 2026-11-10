@@ -3450,3 +3450,53 @@ Fixed in the pipeline:
 - a workspace's frozen copy of the fab profile now overlays the packaged one, so old workspaces get new keys.
 
 Tests: 5 new (`tests/test_lion_order.py`).
+
+## v131: side-view feature axes, named (9 Nov)
+
+Flip phone i1 (hinge resume): once the main PCBA exported to 3D, `integration.ports` failed on the SIM and microSD
+slots: "the nearest connector (J2) is 75.9 mm behind the opening". The connectors were right. The scope agent wrote
+the right-side features as [depth, height] ([8.5, 66]), but `feature_ray` reads side views as u = down the height and
+v = in from the front face. Read the other way round, J2 sits 2.1 mm from its opening. Nothing named the convention:
+the scope prompt covered front and rear only, and the gate's fix said "move the board", which would cost board
+rounds for a spec typo.
+- The scope prompt now gives the left/right and top/bottom axes, with an example.
+- `integration.ports`: when a side-view port fails on reach but the swapped reading is within reach, the fix says
+  the center_mm looks swapped and gives the swapped distance.
+- Test: `test_side_view_feature_ray_axes_and_swap`.
+
+## v132: RK3588 verified part and a DDR routing gate (10 Nov)
+
+The owner added a rev A RK3588 single-board computer (8-layer, two LPDDR4X x32 packages) to exercise the hardest
+layout yet. Before launching it:
+- **`rea-hw ref rk3588`:** a generated, verified part for the RK3588 (FCBGA-1088, 23 mm body, 0.65 mm pitch).
+  - Source: Rockchip RK3588 datasheet v1.5, Table 2-1 (cross-checked against v1.3, the design guide and the
+    reference schematic).
+  - All 1088 balls are parsed, and a second text-extraction pass agrees on every one.
+  - The symbol has 14 units; the footprint uses IPC-7351B pads (0.30 mm copper, mask-defined clearance, NSMD);
+    the 3D model is a box.
+  - `kicad.refs` now rejects a hand-drawn RK3588. DETECT matches RK3588 but not RK3588S (0.4 mm FCCSP, which
+    needs HDI).
+  - The STEP helper is shared with the SC200E.
+- **`board.ddr`:** Rockchip's LPDDR4/4X/5 layout rules, from the RK3588 Hardware Design Guide V1.0.
+  - Timing limits, matched by delay with via length included (§3.4.3.2.1 Tables 3-10/3-11, 8-layer through-hole):
+    DQ/DM to DQS ≤ 16 ps; CA to CK ≤ 16 ps; DQS and CK P/N ≤ 1 ps; DQS to CK ≤ 40 ps.
+  - HDI boards use the Table 3-8 limits; LPDDR5 uses Table 3-7.
+  - Impedance: 40 Ω single-ended and 80-90 Ω differential.
+  - Every segment needs an adjacent GND plane, at least 12 mil from its edge (§3.4.3.2 items 4 and 6). Return
+    vias are checked; at most 2 vias per net (overridable with `max_vias`).
+  - Coverage: every DDR net must be in a group, and byte lanes stay together.
+  - Package pin delays are not in the board file; the gate reports them as info.
+- Tests: `tests/test_rk3588.py` and `tests/test_ddr.py` (251 pass).
+
+## v133: unsaved staging work named; cable pin count; fab-house captions (10 Nov)
+
+- **Staged work named in fix prompts.** Flip phone, the VR puck and the RK3588 all built work in
+  `.copperpilot/tmp/**/candidate/hardware/` for several turns and never copied it back. The puck had a 29-symbol
+  schematic passing ERC while `hardware/` held an empty sheet, and every gate kept saying "missing from PCB".
+  Each fix prompt now lists staged KiCad files newer than their `hardware/` copy, with symbol and footprint counts.
+  (Owner workaround the same night: the puck's staged schematic was copied in by hand, and it grew to 86 symbols
+  the next turn.)
+- **`board.cable_pinout` counts conductors from `cables[].pins`.** FPC sockets number their solder tabs past the
+  last contact (AFC01-S45: tabs 46 and 47). With a grounded tab, the 45-way hinge flex compared pin 1 with pin 47.
+- **Film captions name the board's fab house from its profile.** The Lion Circuits camera said "Made for JLCPCB".
+- Tests: 254 pass.

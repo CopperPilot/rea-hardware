@@ -1,0 +1,4424 @@
+{
+"source": "Rockchip RK3588 Datasheet Rev 1.5 (2022-08-02): Table 2-1 Pin Number Order Information (pp. 19-27), Fig. 2-2/2-3 package top/bottom view (p. 17-18), Fig. 2-5 package dimension (p. 19); Rev 1.3 (2022-03-28) has the same ball table",
+"url": "https://raw.githubusercontent.com/mfkiwl/RK3588-custom/HEAD/RK3588%E7%A1%AC%E4%BB%B6%E8%AE%BE%E8%AE%A1%E8%B5%84%E6%96%99/RK3588%20%26%20RK3588S/RK3588/01_Official%20Release/01_Common%20Document/Rockchip%20RK3588%20Datasheet%20V1.5-20220802.pdf",
+"package": {
+"name": "FCBGA1088L",
+"body_mm": [
+23.0,
+23.0
+],
+"ball_field_mm": 21.45,
+"pitch_mm": 0.65,
+"ball_mm": {
+"min": 0.31,
+"nom": 0.36,
+"max": 0.41
+},
+"height_mm": {
+"min": 1.727,
+"nom": 1.885,
+"max": 2.043
+},
+"standoff_mm": {
+"min": 0.2,
+"nom": 0.25,
+"max": 0.3
+},
+"grid": [
+34,
+34
+],
+"balls": 1088,
+"a1": "top-left in the top view (Fig. 2-2)",
+"rows": [
+"A",
+"B",
+"C",
+"D",
+"E",
+"F",
+"G",
+"H",
+"J",
+"K",
+"L",
+"M",
+"N",
+"P",
+"R",
+"T",
+"U",
+"V",
+"W",
+"Y",
+"AA",
+"AB",
+"AC",
+"AD",
+"AE",
+"AF",
+"AG",
+"AH",
+"AJ",
+"AK",
+"AL",
+"AM",
+"AN",
+"AP"
+]
+},
+"pins": {
+"A1": [
+"VSS_1",
+"GND"
+],
+"A2": [
+"DDR_CH1_DQ10_C",
+"IO"
+],
+"A3": [
+"DDR_CH1_DQ8_C",
+"IO"
+],
+"A4": [
+"DDR_CH1_DQ14_C",
+"IO"
+],
+"A5": [
+"DDR_CH1_DQ12_C",
+"IO"
+],
+"A6": [
+"DDR_CH1_DQ4_C",
+"IO"
+],
+"A7": [
+"DDR_CH1_DQ6_C",
+"IO"
+],
+"A8": [
+"DDR_CH1_DQ0_C",
+"IO"
+],
+"A9": [
+"DDR_CH1_DQ2_C",
+"IO"
+],
+"A10": [
+"DDR_CH1_A4_C",
+"O"
+],
+"A11": [
+"VSS_2",
+"GND"
+],
+"A12": [
+"DDR_CH1_CKB_C",
+"O"
+],
+"A13": [
+"DDR_CH1_CKB_D",
+"O"
+],
+"A14": [
+"VSS_3",
+"GND"
+],
+"A15": [
+"DDR_CH1_A4_D",
+"O"
+],
+"A16": [
+"DDR_CH1_DQ2_D",
+"IO"
+],
+"A17": [
+"DDR_CH1_DQ0_D",
+"IO"
+],
+"A18": [
+"DDR_CH1_DQ6_D",
+"IO"
+],
+"A19": [
+"DDR_CH1_DQ4_D",
+"IO"
+],
+"A20": [
+"DDR_CH1_DQ12_D",
+"IO"
+],
+"A21": [
+"DDR_CH1_DQ14_D",
+"IO"
+],
+"A22": [
+"DDR_CH1_DQ8_D",
+"IO"
+],
+"A23": [
+"DDR_CH1_DQ10_D",
+"IO"
+],
+"A24": [
+"PCIE30X1_1_CLKREQN_M2/DP0_HPDIN_M2/I2C2_SDA_M4/UART6_RX_M1/SPI4_MISO_M2/GPIO1_A0_d",
+"IO"
+],
+"A25": [
+"PCIE30X1_1_WAKEN_M2/DP1_HPDIN_M2/SATA1_ACT_LED_M1/I2C2_SCL_M4/UART6_TX_M1/SPI4_MOSI_M2/GPIO1_A1_d",
+"IO"
+],
+"A26": [
+"VOP_POST_EMPTY/I2C4_SDA_M3/UART6_RTSN_M1/PWM0_M2/SPI4_CLK_M2/GPIO1_A2_d",
+"IO"
+],
+"A27": [
+"HDMI_TX1_SDA_M2/I2C4_SCL_M3/UART6_CTSN_M1/PWM1_M2/SPI4_CS0_M2/GPIO1_A3_d",
+"IO"
+],
+"A28": [
+"PCIE30_PORT1_REF_CLKP",
+"AIO"
+],
+"A30": [
+"PCIE30_PORT1_TX0N",
+"AO"
+],
+"A32": [
+"PCIE30_PORT1_RX0N",
+"AI"
+],
+"A33": [
+"PCIE30_PORT1_RESREF",
+"A"
+],
+"A34": [
+"VSS_4",
+"GND"
+],
+"B1": [
+"DDR_CH0_DQ11_B",
+"IO"
+],
+"B2": [
+"DDR_CH1_DQ11_C",
+"IO"
+],
+"B3": [
+"DDR_CH1_DQ9_C",
+"IO"
+],
+"B4": [
+"DDR_CH1_DQ15_C",
+"IO"
+],
+"B5": [
+"DDR_CH1_DQ13_C",
+"IO"
+],
+"B6": [
+"VSS_5",
+"GND"
+],
+"B7": [
+"DDR_CH1_DQ5_C",
+"IO"
+],
+"B8": [
+"DDR_CH1_DQ7_C",
+"IO"
+],
+"B9": [
+"DDR_CH1_DQ1_C",
+"IO"
+],
+"B10": [
+"DDR_CH1_DQ3_C",
+"IO"
+],
+"B11": [
+"DDR_CH1_A5_C",
+"O"
+],
+"B12": [
+"DDR_CH1_CK_C",
+"O"
+],
+"B13": [
+"DDR_CH1_CK_D",
+"O"
+],
+"B14": [
+"DDR_CH1_A5_D",
+"O"
+],
+"B15": [
+"DDR_CH1_DQ3_D",
+"IO"
+],
+"B16": [
+"DDR_CH1_DQ1_D",
+"IO"
+],
+"B17": [
+"DDR_CH1_DQ7_D",
+"IO"
+],
+"B18": [
+"DDR_CH1_DQ5_D",
+"IO"
+],
+"B19": [
+"VSS_6",
+"GND"
+],
+"B20": [
+"DDR_CH1_DQ13_D",
+"IO"
+],
+"B21": [
+"DDR_CH1_DQ15_D",
+"IO"
+],
+"B22": [
+"DDR_CH1_DQ9_D",
+"IO"
+],
+"B23": [
+"DDR_CH1_DQ11_D",
+"IO"
+],
+"B24": [
+"VSS_7",
+"GND"
+],
+"B25": [
+"HDMI_TX1_SCL_M2/SPI2_MISO_M0/GPIO1_A4_d",
+"IO"
+],
+"B26": [
+"HDMI_TX0_HPD_M0/SPI2_MOSI_M0/GPIO1_A5_d",
+"IO"
+],
+"B27": [
+"VSS_8",
+"GND"
+],
+"B28": [
+"PCIE30_PORT1_REF_CLKN",
+"AIO"
+],
+"B29": [
+"PCIE30_PORT1_TX1N",
+"AO"
+],
+"B30": [
+"PCIE30_PORT1_TX0P",
+"AO"
+],
+"B31": [
+"PCIE30_PORT1_RX1N",
+"AI"
+],
+"B32": [
+"PCIE30_PORT1_RX0P",
+"AI"
+],
+"B33": [
+"VSS_9",
+"GND"
+],
+"B34": [
+"PCIE30_PORT0_RESREF",
+"A"
+],
+"C1": [
+"DDR_CH0_DQ9_B",
+"IO"
+],
+"C2": [
+"DDR_CH0_DQ10_B",
+"IO"
+],
+"C3": [
+"VSS_10",
+"GND"
+],
+"C4": [
+"VSS_11",
+"GND"
+],
+"C5": [
+"VSS_12",
+"GND"
+],
+"C6": [
+"VSS_13",
+"GND"
+],
+"C7": [
+"VSS_14",
+"GND"
+],
+"C8": [
+"VSS_15",
+"GND"
+],
+"C9": [
+"VSS_16",
+"GND"
+],
+"C10": [
+"VSS_17",
+"GND"
+],
+"C11": [
+"VSS_18",
+"GND"
+],
+"C12": [
+"VSS_19",
+"GND"
+],
+"C13": [
+"VSS_20",
+"GND"
+],
+"C14": [
+"VSS_21",
+"GND"
+],
+"C15": [
+"VSS_22",
+"GND"
+],
+"C16": [
+"VSS_23",
+"GND"
+],
+"C17": [
+"VSS_24",
+"GND"
+],
+"C18": [
+"VSS_25",
+"GND"
+],
+"C19": [
+"DDR_CH1_RESET_D",
+"O"
+],
+"C20": [
+"VSS_26",
+"GND"
+],
+"C21": [
+"VSS_27",
+"GND"
+],
+"C22": [
+"VSS_28",
+"GND"
+],
+"C23": [
+"VSS_29",
+"GND"
+],
+"C24": [
+"HDMI_TX1_HPD_M0/SPI2_CLK_M0/GPIO1_A6_d",
+"IO"
+],
+"C25": [
+"PDM1_SDI0_M1/PCIE30X1_1_PERSTN_M2/PWM3_IR_M3/SPI2_CS0_M0/GPIO1_A7_u",
+"IO"
+],
+"C26": [
+"VSS_30",
+"GND"
+],
+"C27": [
+"PDM1_SDI1_M1/PCIE30X4_CLKREQN_M3/SPI2_CS1_M0/GPIO1_B0_u",
+"IO"
+],
+"C28": [
+"VSS_31",
+"GND"
+],
+"C29": [
+"PCIE30_PORT1_TX1P",
+"AO"
+],
+"C30": [
+"VSS_32",
+"GND"
+],
+"C31": [
+"PCIE30_PORT1_RX1P",
+"AI"
+],
+"C32": [
+"VSS_33",
+"GND"
+],
+"C33": [
+"PCIE30_PORT0_TX1P",
+"AO"
+],
+"C34": [
+"PCIE30_PORT0_TX1N",
+"AO"
+],
+"D1": [
+"DDR_CH0_DQ15_B",
+"IO"
+],
+"D2": [
+"DDR_CH0_DQ8_B",
+"IO"
+],
+"D3": [
+"VSS_34",
+"GND"
+],
+"D4": [
+"DDR_CH1_DM1_C",
+"IO"
+],
+"D5": [
+"DDR_CH1_DQS1N_C",
+"IO"
+],
+"D7": [
+"DDR_CH1_WCK1P_C",
+"O"
+],
+"D9": [
+"DDR_CH1_DQS0N_C",
+"IO"
+],
+"D10": [
+"DDR_CH1_A6_C",
+"O"
+],
+"D11": [
+"DDR_CH1_LP4/4X_CKE0/LP5_CS0_C",
+"O"
+],
+"D13": [
+"DDR_CH1_A3_C",
+"O"
+],
+"D14": [
+"DDR_CH1_A6_D",
+"O"
+],
+"D16": [
+"DDR_CH1_LP4/4X_CKE0/LP5_CS0_D",
+"O"
+],
+"D17": [
+"DDR_CH1_WCK0N_D",
+"O"
+],
+"D19": [
+"DDR_CH1_LP4/4X_CS1_D",
+"O"
+],
+"D20": [
+"DDR_CH1_DM0_D",
+"IO"
+],
+"D21": [
+"DDR_CH1_DQS1P_D",
+"IO"
+],
+"D22": [
+"DDR_CH1_DM1_D",
+"IO"
+],
+"D23": [
+"VSS_35",
+"GND"
+],
+"D24": [
+"VSS_36",
+"GND"
+],
+"D25": [
+"PDM1_SDI2_M1/PCIE30X4_WAKEN_M3/SPI0_MISO_M2/GPIO1_B1_d",
+"IO"
+],
+"D26": [
+"PDM1_SDI3_M1/PCIE30X4_PERSTN_M3/UART4_RX_M2/SPI0_MOSI_M2/GPIO1_B2_d",
+"IO"
+],
+"D27": [
+"PDM1_CLK1_M1/PCIE30X1_0_WAKEN_M2/SATA0_ACT_LED_M1/UART4_TX_M2/SPI0_CLK_M2/GPIO1_B3_d",
+"IO"
+],
+"D28": [
+"I2S0_SDI0/GPIO1_D4_d",
+"IO"
+],
+"D29": [
+"PDM0_CLK0_M0/I2C4_SDA_M4/PWM15_IR_M2/GPIO1_C6_d",
+"IO"
+],
+"D30": [
+"I2S0_LRCK/I2C2_SCL_M3/UART4_RTSN/GPIO1_C5_d",
+"IO"
+],
+"D31": [
+"VSS_37",
+"GND"
+],
+"D32": [
+"PCIE30_PORT0_TX0P",
+"AO"
+],
+"D33": [
+"PCIE30_PORT0_TX0N",
+"AO"
+],
+"E1": [
+"DDR_CH0_DQ13_B",
+"IO"
+],
+"E2": [
+"DDR_CH0_DQ14_B",
+"IO"
+],
+"E3": [
+"VSS_38",
+"GND"
+],
+"E4": [
+"DDR_CH0_DM1_B",
+"IO"
+],
+"E5": [
+"DDR_CH1_DQS1P_C",
+"IO"
+],
+"E6": [
+"VSS_39",
+"GND"
+],
+"E7": [
+"DDR_CH1_WCK1N_C",
+"O"
+],
+"E8": [
+"VSS_40",
+"GND"
+],
+"E9": [
+"DDR_CH1_DQS0P_C",
+"IO"
+],
+"E10": [
+"DDR_CH1_RESET_C",
+"O"
+],
+"E11": [
+"DDR_CH1_LP4/4X_CKE1/LP5_CS1_C",
+"O"
+],
+"E12": [
+"VSS_41",
+"GND"
+],
+"E13": [
+"DDR_CH1_A2_C",
+"O"
+],
+"E14": [
+"DDR_CH1_A3_D",
+"O"
+],
+"E16": [
+"DDR_CH1_LP4/4X_CKE1/LP5_CS1_D",
+"O"
+],
+"E17": [
+"DDR_CH1_WCK0P_D",
+"O"
+],
+"E18": [
+"VSS_42",
+"GND"
+],
+"E19": [
+"DDR_CH1_LP4/4X_CS0_D",
+"O"
+],
+"E20": [
+"VSS_43",
+"GND"
+],
+"E21": [
+"DDR_CH1_DQS1N_D",
+"IO"
+],
+"E22": [
+"VSS_44",
+"GND"
+],
+"E23": [
+"VSS_45",
+"GND"
+],
+"E24": [
+"PDM1_CLK0_M1/PCIE30X1_0_PERSTN_M2/UART7_RX_M2/SPI0_CS0_M2/GPIO1_B4_u",
+"IO"
+],
+"E25": [
+"PCIE30X1_0_CLKREQN_M2/UART7_TX_M2/SPI0_CS1_M2/GPIO1_B5_u",
+"IO"
+],
+"E26": [
+"MIPI_CAMERA1_CLK_M0/SPDIF0_TX_M0/PCIE30X2_WAKEN_M3/HDMI_RX_HPDIN_M2/I2C5_SCL_M3/UART1_TX_M1/GPIO1_B6_d",
+"IO"
+],
+"E27": [
+"MIPI_CAMERA2_CLK_M0/SPDIF1_TX_M0/PCIE30X2_PERSTN_M3/HDMI_RX_CEC_M2/SATA2_ACT_LED_M1/I2C5_SDA_M3/UART1_RX_M1/PWM13_M2/GPIO1_B7_u",
+"IO"
+],
+"E28": [
+"I2S0_SDI1/PDM0_SDI3_M0/I2C1_SDA_M4/UART4_RX_M0/PWM1_M1/SPI1_CS0_M2/GPIO1_D3_d",
+"IO"
+],
+"E29": [
+"I2S0_SDO0/I2C4_SCL_M4/UART4_CTSN/GPIO1_C7_d",
+"IO"
+],
+"E30": [
+"PDM0_CLK1_M0/I2C2_SDA_M3/PWM11_IR_M2/SPI4_CS1_M0/GPIO1_C4_d",
+"IO"
+],
+"E31": [
+"I2S0_SCLK/I2C6_SCL_M1/UART3_CTSN/PWM7_IR_M2/SPI4_CS0_M0/GPIO1_C3_d",
+"IO"
+],
+"E32": [
+"VSS_46",
+"GND"
+],
+"E33": [
+"PCIE30_PORT0_REF_CLKP",
+"AIO"
+],
+"E34": [
+"PCIE30_PORT0_REF_CLKN",
+"AIO"
+],
+"F1": [
+"DDR_CH0_DQ4_B",
+"IO"
+],
+"F2": [
+"DDR_CH0_DQ12_B",
+"IO"
+],
+"F3": [
+"VSS_47",
+"GND"
+],
+"F4": [
+"DDR_CH0_DQS1N_B",
+"IO"
+],
+"F5": [
+"DDR_CH0_DQS1P_B",
+"IO"
+],
+"F7": [
+"VSS_48",
+"GND"
+],
+"F8": [
+"DDR_CH1_DM0_C",
+"IO"
+],
+"F9": [
+"VSS_49",
+"GND"
+],
+"F10": [
+"VSS_50",
+"GND"
+],
+"F11": [
+"VSS_51",
+"GND"
+],
+"F12": [
+"DDR_CH1_A1_C",
+"O"
+],
+"F13": [
+"VSS_52",
+"GND"
+],
+"F14": [
+"VSS_53",
+"GND"
+],
+"F15": [
+"VSS_54",
+"GND"
+],
+"F16": [
+"VSS_55",
+"GND"
+],
+"F18": [
+"DDR_CH1_ZQ_D",
+"A"
+],
+"F19": [
+"VSS_56",
+"GND"
+],
+"F20": [
+"VSS_57",
+"GND"
+],
+"F21": [
+"VSS_58",
+"GND"
+],
+"F22": [
+"VSS_59",
+"GND"
+],
+"F23": [
+"VSS_60",
+"GND"
+],
+"F24": [
+"MIPI_CAMERA3_CLK_M0/HDMI_RX_SCL_M2/I2C8_SCL_M2/UART1_RTSN_M1/PWM14_M2/GPIO1_D6_u",
+"IO"
+],
+"F25": [
+"MIPI_CAMERA4_CLK_M0/PCIE30X2_CLKREQN_M3/HDMI_RX_SDA_M2/I2C8_SDA_M2/UART1_CTSN_M1/PWM15_IR_M3/GPIO1_D7_u",
+"IO"
+],
+"F26": [
+"I2S0_SDO1/I2C7_SCL_M0/UART6_TX_M2/SPI1_MISO_M2/GPIO1_D0_d",
+"IO"
+],
+"F27": [
+"I2S0_SDO2/I2S0_SDI3/PDM0_SDI1_M0/I2C7_SDA_M0/UART6_RX_M2/SPI1_MOSI_M2/GPIO1_D1_d",
+"IO"
+],
+"F28": [
+"I2S0_SDO3/I2S0_SDI2/PDM0_SDI2_M0/I2C1_SCL_M4/UART4_TX_M0/PWM0_M1/SPI1_CLK_M2/GPIO1_D2_d",
+"IO"
+],
+"F30": [
+"I2S0_MCLK/I2C6_SDA_M1/UART3_RTSN/PWM3_IR_M2/SPI4_CLK_M0/GPIO1_C2__d",
+"IO"
+],
+"F31": [
+"VSS_61",
+"GND"
+],
+"F32": [
+"PCIE30_PORT0_RX1P",
+"AI"
+],
+"F33": [
+"PCIE30_PORT0_RX1N",
+"AI"
+],
+"G1": [
+"DDR_CH0_DQ6_B",
+"IO"
+],
+"G2": [
+"DDR_CH0_DQ5_B",
+"IO"
+],
+"G3": [
+"VSS_62",
+"GND"
+],
+"G4": [
+"DDR_CH0_DM0_B",
+"IO"
+],
+"G6": [
+"VSS_63",
+"GND"
+],
+"G8": [
+"DDR_CH1_ZQ_C",
+"A"
+],
+"G9": [
+"DDR_CH1_WCK0P_C",
+"O"
+],
+"G10": [
+"VSS_64",
+"GND"
+],
+"G11": [
+"DDR_CH1_LP4/4X_CS0_C",
+"O"
+],
+"G12": [
+"DDR_CH1_A0_C",
+"O"
+],
+"G13": [
+"DDR_CH1_A2_D",
+"O"
+],
+"G14": [
+"DDR_CH1_A1_D",
+"O"
+],
+"G15": [
+"VSS_65",
+"GND"
+],
+"G16": [
+"DDR_CH1_DQS0N_D",
+"IO"
+],
+"G18": [
+"DDR_CH1_WCK1N_D",
+"O"
+],
+"G19": [
+"VSS_66",
+"GND"
+],
+"G20": [
+"VCCIO1_1V8",
+"PWR"
+],
+"G21": [
+"VSS_67",
+"GND"
+],
+"G22": [
+"VSS_68",
+"GND"
+],
+"G23": [
+"PCIE30_PORT0_AVDD1V8",
+"PWR"
+],
+"G24": [
+"PCIE30_PORT0_AVDD0V75",
+"PWR"
+],
+"G25": [
+"VSS_69",
+"GND"
+],
+"G26": [
+"PDM0_SDI0_M0/SPI1_CS1_M2/GPIO1_D5_d",
+"IO"
+],
+"G27": [
+"I2C3_SCL_M0/UART3_TX_M0/SPI4_MOSI_M0/GPIO1_C1_z",
+"IO"
+],
+"G29": [
+"I2C3_SDA_M0/UART3_RX_M0/SPI4_MISO_M0/GPIO1_C0_z",
+"IO"
+],
+"G30": [
+"PCIE20_2_REFCLKN",
+"AIO"
+],
+"G31": [
+"PCIE20_2_REFCLKP",
+"AIO"
+],
+"G32": [
+"VSS_70",
+"GND"
+],
+"G33": [
+"PCIE30_PORT0_RX0P",
+"AI"
+],
+"G34": [
+"PCIE30_PORT0_RX0N",
+"AI"
+],
+"H1": [
+"DDR_CH0_DQ0_B",
+"IO"
+],
+"H2": [
+"DDR_CH0_DQ7_B",
+"IO"
+],
+"H3": [
+"VSS_71",
+"GND"
+],
+"H4": [
+"DDR_CH0_WCK1P_B",
+"O"
+],
+"H5": [
+"DDR_CH0_WCK1N_B",
+"O"
+],
+"H6": [
+"VSS_72",
+"GND"
+],
+"H7": [
+"DDR_CH0_ZQ_B",
+"A"
+],
+"H9": [
+"DDR_CH1_WCK0N_C",
+"O"
+],
+"H10": [
+"VSS_73",
+"GND"
+],
+"H11": [
+"DDR_CH1_LP4/4X_CS1_C",
+"O"
+],
+"H12": [
+"VSS_74",
+"GND"
+],
+"H13": [
+"DDR_CH1_VDDQ_CKE",
+"PWR"
+],
+"H14": [
+"VSS_75",
+"GND"
+],
+"H15": [
+"DDR_CH1_A0_D",
+"O"
+],
+"H16": [
+"DDR_CH1_DQS0P_D",
+"IO"
+],
+"H18": [
+"DDR_CH1_WCK1P_D",
+"O"
+],
+"H19": [
+"VSS_76",
+"GND"
+],
+"H20": [
+"VCCIO4_1V8",
+"PWR"
+],
+"H21": [
+"VCCIO4",
+"PWR"
+],
+"H22": [
+"VSS_77",
+"GND"
+],
+"H23": [
+"PCIE30_PORT1_AVDD1V8",
+"PWR"
+],
+"H24": [
+"PCIE30_PORT1_AVDD0V75",
+"PWR"
+],
+"H25": [
+"VSS_78",
+"GND"
+],
+"H26": [
+"VSS_79",
+"GND"
+],
+"H28": [
+"AVSS_1",
+"GND"
+],
+"H29": [
+"PCIE20_2_TXN/SATA30_2_TXN/USB30_SSTXN",
+"AO"
+],
+"H30": [
+"PCIE20_2_TXP/SATA30_2_TXP/USB30_SSTXP",
+"AO"
+],
+"H31": [
+"AVSS_2",
+"GND"
+],
+"H32": [
+"PCIE20_1_REFCLKP",
+"AIO"
+],
+"H33": [
+"PCIE20_1_REFCLKN",
+"AIO"
+],
+"J1": [
+"DDR_CH0_DQ2_B",
+"IO"
+],
+"J2": [
+"DDR_CH0_DQ1_B",
+"IO"
+],
+"J3": [
+"VSS_80",
+"GND"
+],
+"J4": [
+"VSS_81",
+"GND"
+],
+"J5": [
+"VSS_82",
+"GND"
+],
+"J6": [
+"VSS_83",
+"GND"
+],
+"J7": [
+"DDR_CH0_DQS0N_B",
+"IO"
+],
+"J8": [
+"DDR_CH0_DQS0P_B",
+"IO"
+],
+"J10": [
+"VSS_84",
+"GND"
+],
+"J11": [
+"VSS_85",
+"GND"
+],
+"J12": [
+"VSS_86",
+"GND"
+],
+"J13": [
+"VSS_87",
+"GND"
+],
+"J14": [
+"VSS_88",
+"GND"
+],
+"J15": [
+"VSS_89",
+"GND"
+],
+"J16": [
+"VSS_90",
+"GND"
+],
+"J18": [
+"VSS_91",
+"GND"
+],
+"J19": [
+"VSS_92",
+"GND"
+],
+"J20": [
+"VSS_93",
+"GND"
+],
+"J21": [
+"VSS_94",
+"GND"
+],
+"J22": [
+"VSS_95",
+"GND"
+],
+"J23": [
+"VSS_96",
+"GND"
+],
+"J24": [
+"VSS_97",
+"GND"
+],
+"J25": [
+"VSS_98",
+"GND"
+],
+"J27": [
+"AVSS_3",
+"GND"
+],
+"J28": [
+"AVSS_4",
+"GND"
+],
+"J29": [
+"AVSS_5",
+"GND"
+],
+"J30": [
+"PCIE20_2_RXN/SATA30_2_RXN/USB30_SSRXN",
+"AI"
+],
+"J31": [
+"PCIE20_2_RXP/SATA30_2_RXP/USB30_SSRXP",
+"AI"
+],
+"J32": [
+"AVSS_6",
+"GND"
+],
+"J33": [
+"PCIE20_1_RXP/SATA30_1_RXP",
+"AI"
+],
+"J34": [
+"PCIE20_1_RXN/SATA30_1_RXN",
+"AI"
+],
+"K1": [
+"DDR_CH0_A4_B",
+"O"
+],
+"K2": [
+"DDR_CH0_DQ3_B",
+"IO"
+],
+"K3": [
+"VSS_99",
+"GND"
+],
+"K4": [
+"DDR_CH0_WCK0N_B",
+"O"
+],
+"K5": [
+"DDR_CH0_WCK0P_B",
+"O"
+],
+"K6": [
+"VSS_100",
+"GND"
+],
+"K7": [
+"DDR_CH0_RESET_B",
+"O"
+],
+"K8": [
+"VSS_101",
+"GND"
+],
+"K9": [
+"VSS_102",
+"GND"
+],
+"K11": [
+"DDR_CH1_VDDQ_0",
+"PWR"
+],
+"K12": [
+"DDR_CH1_VDDQ_1",
+"PWR"
+],
+"K13": [
+"DDR_CH1_VDDQ_2",
+"PWR"
+],
+"K14": [
+"DDR_CH1_VDDQ_3",
+"PWR"
+],
+"K15": [
+"DDR_CH1_VDDQ_4",
+"PWR"
+],
+"K16": [
+"DDR_CH1_PLL_AVDD1V8",
+"PWR"
+],
+"K18": [
+"VSS_103",
+"GND"
+],
+"K19": [
+"VDD_LOGIC_8",
+"PWR"
+],
+"K20": [
+"VDD_LOGIC_9",
+"PWR"
+],
+"K21": [
+"VSS_104",
+"GND"
+],
+"K22": [
+"VSS_105",
+"GND"
+],
+"K23": [
+"VDD_CPU_BIG1_9",
+"PWR"
+],
+"K24": [
+"VDD_CPU_BIG1_0",
+"PWR"
+],
+"K26": [
+"AVSS_7",
+"GND"
+],
+"K27": [
+"PCIE20_SATA30_USB30_2_AVDD_1V8",
+"PWR"
+],
+"K28": [
+"PCIE20_SATA30_USB30_2_AVDD_0V85",
+"PWR"
+],
+"K29": [
+"CLK32K_IN/CLK32K_OUT0/GPIO0_B2_u",
+"IO"
+],
+"K30": [
+"SPI2_CS0_M2/I2C1_SDA_M1/PWM5_M0/UART0_TX_M1/GPIO0_B1_z",
+"IO"
+],
+"K31": [
+"AVSS_8",
+"GND"
+],
+"K32": [
+"AVSS_9",
+"GND"
+],
+"K33": [
+"PCIE20_1_TXP/SATA30_1_TXP",
+"AO"
+],
+"K34": [
+"PCIE20_1_TXN/SATA30_1_TXN",
+"AO"
+],
+"L1": [
+"VSS_106",
+"GND"
+],
+"L2": [
+"DDR_CH0_A5_B",
+"O"
+],
+"L3": [
+"VSS_107",
+"GND"
+],
+"L4": [
+"DDR_CH0_LP4/4X_CKE1/LP5_CS1_B",
+"O"
+],
+"L5": [
+"DDR_CH0_LP4/4X_CKE0/LP5_CS0_B",
+"O"
+],
+"L6": [
+"VSS_108",
+"GND"
+],
+"L7": [
+"DDR_CH0_LP4/4X_CS0_B",
+"O"
+],
+"L8": [
+"DDR_CH0_LP4/4X_CS1_B",
+"O"
+],
+"L9": [
+"VSS_109",
+"GND"
+],
+"L10": [
+"DDR_CH0_VDDQ_CK",
+"PWR"
+],
+"L11": [
+"DDR_CH1_VDD_0",
+"PWR"
+],
+"L12": [
+"DDR_CH1_VDD_1",
+"PWR"
+],
+"L13": [
+"DDR_CH1_VDD_2",
+"PWR"
+],
+"L14": [
+"DDR_CH1_VDD_3",
+"PWR"
+],
+"L15": [
+"DDR_CH1_PLL_DVDD",
+"PWR"
+],
+"L16": [
+"DDR_CH1_PLL_AVSS",
+"GND"
+],
+"L17": [
+"DDR_CH1_VDD_MIF_0",
+"PWR"
+],
+"L18": [
+"DDR_CH1_VDD_MIF_1",
+"PWR"
+],
+"L19": [
+"VSS_110",
+"GND"
+],
+"L20": [
+"VSS_111",
+"GND"
+],
+"L21": [
+"VSS_112",
+"GND"
+],
+"L22": [
+"VSS_113",
+"GND"
+],
+"L23": [
+"VDD_CPU_BIG1_8",
+"PWR"
+],
+"L24": [
+"VDD_CPU_BIG1_1",
+"PWR"
+],
+"L25": [
+"VSS_114",
+"GND"
+],
+"L26": [
+"AVSS_10",
+"GND"
+],
+"L27": [
+"PCIE20_SATA30_1_AVDD_1V8",
+"PWR"
+],
+"L28": [
+"PCIE20_SATA30_1_AVDD_0V85",
+"PWR"
+],
+"L29": [
+"SPI2_MISO_M2/I2C0_SCL_M0/GPIO0_B3_z",
+"IO"
+],
+"L30": [
+"SPI2_CS1_M2/I2C1_SCL_M1/UART0_RX_M1/GPIO0_B0_z",
+"IO"
+],
+"L31": [
+"AVSS_11",
+"GND"
+],
+"L32": [
+"PCIE20_0_REFCLKP",
+"AIO"
+],
+"L33": [
+"PCIE20_0_REFCLKN",
+"AIO"
+],
+"M1": [
+"DDR_CH0_CKB_B",
+"O"
+],
+"M2": [
+"DDR_CH0_CK_B",
+"O"
+],
+"M3": [
+"VSS_115",
+"GND"
+],
+"M5": [
+"DDR_CH0_A1_B",
+"O"
+],
+"M6": [
+"VSS_116",
+"GND"
+],
+"M7": [
+"DDR_CH0_A6_B",
+"O"
+],
+"M8": [
+"DDR_CH0_A0_B",
+"O"
+],
+"M9": [
+"VSS_117",
+"GND"
+],
+"M10": [
+"DDR_CH0_VDDQ_0",
+"PWR"
+],
+"M11": [
+"DDR_CH0_PLL_AVSS",
+"GND"
+],
+"M12": [
+"DDR_CH0_PLL_AVDD1V8",
+"PWR"
+],
+"M13": [
+"DDR_CH1_VDDQ_CK",
+"PWR"
+],
+"M14": [
+"VSS_118",
+"GND"
+],
+"M15": [
+"VSS_119",
+"GND"
+],
+"M16": [
+"VDD_CPU_BIG0_0",
+"PWR"
+],
+"M17": [
+"VDD_CPU_BIG0_9",
+"PWR"
+],
+"M18": [
+"VSS_120",
+"GND"
+],
+"M19": [
+"VDD_CPU_BIG0_MEM_0",
+"PWR"
+],
+"M20": [
+"VSS_121",
+"GND"
+],
+"M21": [
+"VDD_CPU_BIG1_MEM_0",
+"PWR"
+],
+"M22": [
+"VSS_122",
+"GND"
+],
+"M23": [
+"VDD_CPU_BIG1_7",
+"PWR"
+],
+"M24": [
+"VDD_CPU_BIG1_2",
+"PWR"
+],
+"M25": [
+"VSS_123",
+"GND"
+],
+"M26": [
+"AVSS_12",
+"GND"
+],
+"M27": [
+"PCIE20_SATA30_0_AVDD_1V8",
+"PWR"
+],
+"M28": [
+"PCIE20_SATA30_0_AVDD_0V85",
+"PWR"
+],
+"M29": [
+"TVSS_d",
+"I"
+],
+"M30": [
+"PMIC_INT_L/GPIO0_A7_u",
+"IO"
+],
+"M31": [
+"NPOR_u",
+"I"
+],
+"M32": [
+"AVSS_13",
+"GND"
+],
+"M33": [
+"PCIE20_0_TXN/SATA30_0_TXN",
+"AO"
+],
+"M34": [
+"PCIE20_0_TXP/SATA30_0_TXP",
+"AO"
+],
+"N1": [
+"DDR_CH0_CKB_A",
+"O"
+],
+"N2": [
+"DDR_CH0_CK_A",
+"O"
+],
+"N3": [
+"VSS_124",
+"GND"
+],
+"N4": [
+"DDR_CH0_A3_B",
+"O"
+],
+"N5": [
+"DDR_CH0_A2_B",
+"O"
+],
+"N6": [
+"VSS_125",
+"GND"
+],
+"N7": [
+"DDR_CH0_LP4/4X_CKE1/LP5_CS1_A",
+"O"
+],
+"N8": [
+"DDR_CH0_VDDQ_CKE",
+"PWR"
+],
+"N9": [
+"VSS_126",
+"GND"
+],
+"N10": [
+"DDR_CH0_VDDQ_1",
+"PWR"
+],
+"N11": [
+"VSS_127",
+"GND"
+],
+"N12": [
+"DDR_CH0_PLL_DVDD",
+"PWR"
+],
+"N13": [
+"DDR_CH0_VDD_MIF_0",
+"PWR"
+],
+"N14": [
+"VSS_128",
+"GND"
+],
+"N15": [
+"VSS_129",
+"GND"
+],
+"N16": [
+"VDD_CPU_BIG0_1",
+"PWR"
+],
+"N17": [
+"VDD_CPU_BIG0_8",
+"PWR"
+],
+"N18": [
+"VSS_130",
+"GND"
+],
+"N19": [
+"VDD_CPU_BIG0_MEM_1",
+"PWR"
+],
+"N20": [
+"VSS_131",
+"GND"
+],
+"N21": [
+"VDD_CPU_BIG1_MEM_1",
+"PWR"
+],
+"N22": [
+"VSS_132",
+"GND"
+],
+"N23": [
+"VDD_CPU_BIG1_6",
+"PWR"
+],
+"N24": [
+"VDD_CPU_BIG1_3",
+"PWR"
+],
+"N25": [
+"VSS_133",
+"GND"
+],
+"N26": [
+"VSS_134",
+"GND"
+],
+"N27": [
+"OSC_1V8",
+"PWR"
+],
+"N28": [
+"PMUIO1_1V8",
+"PWR"
+],
+"N29": [
+"VSS_135",
+"GND"
+],
+"N30": [
+"SPI2_MOSI_M2/I2C0_SDA_M0/GPIO0_A6_z",
+"IO"
+],
+"N31": [
+"SPI2_CLK_M2/SDMMC_PWREN/PMU_DEBUG/GPIO0_A5_d",
+"IO"
+],
+"N32": [
+"AVSS_14",
+"GND"
+],
+"N33": [
+"PCIE20_0_RXP/SATA30_0_RXP",
+"AI"
+],
+"N34": [
+"PCIE20_0_RXN/SATA30_0_RXN",
+"AI"
+],
+"P1": [
+"VSS_136",
+"GND"
+],
+"P2": [
+"DDR_CH0_A5_A",
+"O"
+],
+"P3": [
+"VSS_137",
+"GND"
+],
+"P4": [
+"DDR_CH0_A2_A",
+"O"
+],
+"P5": [
+"DDR_CH0_A3_A",
+"O"
+],
+"P6": [
+"VSS_138",
+"GND"
+],
+"P7": [
+"DDR_CH0_LP4/4X_CKE0/LP5_CS0_A",
+"O"
+],
+"P8": [
+"VSS_139",
+"GND"
+],
+"P9": [
+"VSS_140",
+"GND"
+],
+"P10": [
+"DDR_CH0_VDDQ_2",
+"PWR"
+],
+"P11": [
+"VSS_141",
+"GND"
+],
+"P12": [
+"DDR_CH0_VDD_3",
+"PWR"
+],
+"P13": [
+"DDR_CH0_VDD_MIF_1",
+"PWR"
+],
+"P14": [
+"VSS_142",
+"GND"
+],
+"P15": [
+"VSS_143",
+"GND"
+],
+"P16": [
+"VDD_CPU_BIG0_2",
+"PWR"
+],
+"P17": [
+"VDD_CPU_BIG0_7",
+"PWR"
+],
+"P18": [
+"VSS_144",
+"GND"
+],
+"P19": [
+"VSS_145",
+"GND"
+],
+"P20": [
+"VSS_146",
+"GND"
+],
+"P21": [
+"VSS_147",
+"GND"
+],
+"P22": [
+"VSS_148",
+"GND"
+],
+"P23": [
+"VDD_CPU_BIG1_5",
+"PWR"
+],
+"P24": [
+"VDD_CPU_BIG1_4",
+"PWR"
+],
+"P25": [
+"VSS_149",
+"GND"
+],
+"P26": [
+"VSS_150",
+"GND"
+],
+"P27": [
+"PMU_0V75",
+"PWR"
+],
+"P28": [
+"PMUIO2",
+"PWR"
+],
+"P29": [
+"I2S1_MCLK_M1/JTAG_TCK_M2/I2C1_SCL_M0/UART2_TX_M0/PCIE30X1_1_CLKREQN_M0/GPIO0_B5_d",
+"IO"
+],
+"P30": [
+"I2S1_SDI0_M1/GPU_AVS/UART0_TX_M0/I2C4_SCL_M2/DP1_HPDIN_M1/PWM4_M0/PCIE30X1_0_PERSTN_M0/GPIO0_C5_u",
+"IO"
+],
+"P31": [
+"SDMMC_DET/GPIO0_A4_u",
+"IO"
+],
+"P32": [
+"TSADC_SHUT_ORG/TSADC_SHUT/GPIO0_A1_z",
+"IO"
+],
+"P33": [
+"REFCLK_OUT/GPIO0_A0_d",
+"IO"
+],
+"P34": [
+"VSS_151",
+"GND"
+],
+"R1": [
+"DDR_CH0_A4_A",
+"O"
+],
+"R2": [
+"DDR_CH0_DQ3_A",
+"IO"
+],
+"R3": [
+"VSS_152",
+"GND"
+],
+"R5": [
+"VSS_153",
+"GND"
+],
+"R6": [
+"DDR_CH0_LP4/4X_CS0_A",
+"O"
+],
+"R7": [
+"DDR_CH0_LP4/4X_CS1_A",
+"O"
+],
+"R8": [
+"VSS_154",
+"GND"
+],
+"R9": [
+"VSS_155",
+"GND"
+],
+"R10": [
+"DDR_CH0_VDDQ_3",
+"PWR"
+],
+"R11": [
+"VSS_156",
+"GND"
+],
+"R12": [
+"DDR_CH0_VDD_2",
+"PWR"
+],
+"R13": [
+"VSS_157",
+"GND"
+],
+"R14": [
+"VDD_VDENC_0",
+"PWR"
+],
+"R15": [
+"VSS_158",
+"GND"
+],
+"R16": [
+"VDD_CPU_BIG0_3",
+"PWR"
+],
+"R17": [
+"VDD_CPU_BIG0_6",
+"PWR"
+],
+"R18": [
+"VSS_159",
+"GND"
+],
+"R19": [
+"VSS_160",
+"GND"
+],
+"R20": [
+"VSS_161",
+"GND"
+],
+"R21": [
+"VSS_162",
+"GND"
+],
+"R22": [
+"VSS_163",
+"GND"
+],
+"R23": [
+"VSS_164",
+"GND"
+],
+"R24": [
+"VSS_165",
+"GND"
+],
+"R25": [
+"VSS_166",
+"GND"
+],
+"R26": [
+"VSS_167",
+"GND"
+],
+"R27": [
+"PMUIO2_1V8",
+"PWR"
+],
+"R28": [
+"VSS_168",
+"GND"
+],
+"R29": [
+"I2S1_SCLK_M1/JTAG_TMS_M2/I2C1_SDA_M0/UART2_RX_M0/PCIE30X1_1_WAKEN_M0/GPIO0_B6_d",
+"IO"
+],
+"R30": [
+"PDM0_CLK1_M1/PWM2_M0/UART0_RX_M0/I2C4_SDA_M2/DP0_HPDIN_M1/PCIE30X1_0_WAKEN_M0/GPIO0_C4_d",
+"IO"
+],
+"R31": [
+"PMIC_SLEEP2/GPIO0_A3_d",
+"IO"
+],
+"R32": [
+"PMIC_SLEEP1/GPIO0_A2_d",
+"IO"
+],
+"R33": [
+"VSS_169",
+"GND"
+],
+"R34": [
+"XIN_24M",
+"I"
+],
+"T1": [
+"DDR_CH0_DQ2_A",
+"IO"
+],
+"T2": [
+"DDR_CH0_DQ1_A",
+"IO"
+],
+"T3": [
+"VSS_170",
+"GND"
+],
+"T4": [
+"DDR_CH0_RESET_A",
+"O"
+],
+"T5": [
+"DDR_CH0_A6_A",
+"O"
+],
+"T6": [
+"VSS_171",
+"GND"
+],
+"T7": [
+"DDR_CH0_A0_A",
+"O"
+],
+"T8": [
+"DDR_CH0_A1_A",
+"O"
+],
+"T9": [
+"VSS_172",
+"GND"
+],
+"T10": [
+"DDR_CH0_VDDQ_4",
+"PWR"
+],
+"T11": [
+"VSS_173",
+"GND"
+],
+"T12": [
+"DDR_CH0_VDD_1",
+"PWR"
+],
+"T13": [
+"VSS_174",
+"GND"
+],
+"T14": [
+"VDD_VDENC_1",
+"PWR"
+],
+"T15": [
+"VSS_175",
+"GND"
+],
+"T16": [
+"VDD_CPU_BIG0_4",
+"PWR"
+],
+"T17": [
+"VDD_CPU_BIG0_5",
+"PWR"
+],
+"T18": [
+"VSS_176",
+"GND"
+],
+"T19": [
+"VSS_177",
+"GND"
+],
+"T20": [
+"VSS_178",
+"GND"
+],
+"T21": [
+"VDD_CPU_LIT_MEM_1",
+"PWR"
+],
+"T22": [
+"VDD_CPU_LIT_MEM_0",
+"PWR"
+],
+"T23": [
+"VSS_179",
+"GND"
+],
+"T24": [
+"VSS_180",
+"GND"
+],
+"T25": [
+"VSS_181",
+"GND"
+],
+"T26": [
+"VSS_182",
+"GND"
+],
+"T27": [
+"VSS_183",
+"GND"
+],
+"T28": [
+"I2S1_LRCK_M1/PWM0_M0/I2C2_SCL_M0/CAN0_TX_M0/SPI0_CS1_M0/PCIE30X1_1_PERSTN_M0/GPIO0_B7_d",
+"IO"
+],
+"T29": [
+"I2S1_SDI1_M1/NPU_AVS/UART0_RTSN/PWM5_M1/SPI0_CLK_M0/PCIE30X4_CLKREQN_M0/SATA_CP_POD/GPIO0_C6_u",
+"IO"
+],
+"T30": [
+"PMIC_SLEEP5/GPIO0_C3_d",
+"IO"
+],
+"T31": [
+"PDM0_CLK0_M1/PWM1_M0/I2C2_SDA_M0/CAN0_RX_M0/SPI0_MOSI_M0/PCIE30X1_0_CLKREQN_M0/GPIO0_C0_d",
+"IO"
+],
+"T32": [
+"PMIC_SLEEP4/GPIO0_C2_d",
+"IO"
+],
+"T33": [
+"VSS_184",
+"GND"
+],
+"T34": [
+"XOUT_24M",
+"O"
+],
+"U1": [
+"DDR_CH0_DQ0_A",
+"IO"
+],
+"U2": [
+"DDR_CH0_DQ7_A",
+"IO"
+],
+"U3": [
+"VSS_185",
+"GND"
+],
+"U4": [
+"DDR_CH0_DQS0N_A",
+"IO"
+],
+"U5": [
+"DDR_CH0_DQS0P_A",
+"IO"
+],
+"U11": [
+"DDR_CH0_VDD_0",
+"PWR"
+],
+"U12": [
+"VSS_186",
+"GND"
+],
+"U13": [
+"VSS_187",
+"GND"
+],
+"U14": [
+"VDD_VDENC_2",
+"PWR"
+],
+"U15": [
+"VSS_188",
+"GND"
+],
+"U16": [
+"VSS_189",
+"GND"
+],
+"U17": [
+"VSS_190",
+"GND"
+],
+"U18": [
+"PLL_AVDD1V8",
+"PWR"
+],
+"U19": [
+"PLL_AVSS",
+"GND"
+],
+"U20": [
+"VSS_191",
+"GND"
+],
+"U21": [
+"VDD_CPU_LIT_7",
+"PWR"
+],
+"U22": [
+"VDD_CPU_LIT_0",
+"PWR"
+],
+"U23": [
+"VSS_192",
+"GND"
+],
+"U24": [
+"VSS_193",
+"GND"
+],
+"U30": [
+"VSS_194",
+"GND"
+],
+"U31": [
+"VSS_195",
+"GND"
+],
+"U32": [
+"PMIC_SLEEP3/GPIO0_C1_d",
+"IO"
+],
+"U33": [
+"LITCPU_AVS/SPI3_CLK_M2/GPIO0_D3_u",
+"IO"
+],
+"U34": [
+"VSS_196",
+"GND"
+],
+"V1": [
+"DDR_CH0_DQ6_A",
+"IO"
+],
+"V2": [
+"DDR_CH0_DQ5_A",
+"IO"
+],
+"V3": [
+"VSS_197",
+"GND"
+],
+"V4": [
+"VSS_198",
+"GND"
+],
+"V5": [
+"VSS_199",
+"GND"
+],
+"V6": [
+"DDR_CH0_WCK0N_A",
+"O"
+],
+"V7": [
+"DDR_CH0_WCK0P_A",
+"O"
+],
+"V8": [
+"VSS_200",
+"GND"
+],
+"V9": [
+"VSS_201",
+"GND"
+],
+"V10": [
+"VSS_202",
+"GND"
+],
+"V11": [
+"VSS_203",
+"GND"
+],
+"V12": [
+"VDD_VDENC_MEM_0",
+"PWR"
+],
+"V13": [
+"VDD_VDENC_MEM_1",
+"PWR"
+],
+"V14": [
+"VDD_VDENC_3",
+"PWR"
+],
+"V15": [
+"VSS_204",
+"GND"
+],
+"V16": [
+"VDD_LOGIC_6",
+"PWR"
+],
+"V17": [
+"VDD_LOGIC_7",
+"PWR"
+],
+"V18": [
+"VSS_205",
+"GND"
+],
+"V19": [
+"VSS_206",
+"GND"
+],
+"V20": [
+"PLL_DVDD0V75",
+"PWR"
+],
+"V21": [
+"VDD_CPU_LIT_6",
+"PWR"
+],
+"V22": [
+"VDD_CPU_LIT_1",
+"PWR"
+],
+"V23": [
+"VSS_207",
+"GND"
+],
+"V24": [
+"VSS_208",
+"GND"
+],
+"V25": [
+"VSS_209",
+"GND"
+],
+"V26": [
+"EMMCIO_1V8",
+"PWR"
+],
+"V27": [
+"VSS_210",
+"GND"
+],
+"V28": [
+"I2S1_SDO3_M1/CPU_BIG1_AVS/I2C1_SDA_M2/CAN2_TX_M1/HDMI_TX0_SCL_M1/SPI3_CS1_M2/SATA_MP_SWITCH/GPIO0_D5_u",
+"IO"
+],
+"V29": [
+"I2S1_SDO2_M1/PDM0_SDI2_M1/PWM3_IR_M0/I2C1_SCL_M2/CAN2_RX_M1/HDMI_TX0_SDA_M1/SPI3_CS0_M2/PCIE30X2_PERSTN_M0/SATA_CPDET/GPIO0_D4_u",
+"IO"
+],
+"V30": [
+"VSS_211",
+"GND"
+],
+"V31": [
+"I2S1_SDI2_M1/PDM0_SDI0_M1/I2C6_SDA_M0/UART1_RTSN_M2/PWM6_M0/SPI0_MISO_M0/PCIE30X4_WAKEN_M0/GPIO0_C7_d",
+"IO"
+],
+"V32": [
+"EMMC_D2/FSPI_D2_M0/GPIO2_D2_u",
+"IO"
+],
+"V33": [
+"EMMC_D7/FSPI_CS1N_M0/GPIO2_D7_u",
+"IO"
+],
+"V34": [
+"EMMC_CLKOUT/GPIO2_A1_d",
+"IO"
+],
+"W1": [
+"DDR_CH0_DQ4_A",
+"IO"
+],
+"W2": [
+"VSS_212",
+"GND"
+],
+"W3": [
+"VSS_213",
+"GND"
+],
+"W4": [
+"DDR_CH0_WCK1P_A",
+"O"
+],
+"W5": [
+"DDR_CH0_WCK1N_A",
+"O"
+],
+"W6": [
+"VSS_214",
+"GND"
+],
+"W7": [
+"VSS_215",
+"GND"
+],
+"W8": [
+"DDR_CH0_ZQ_A",
+"A"
+],
+"W9": [
+"VSS_216",
+"GND"
+],
+"W10": [
+"VSS_217",
+"GND"
+],
+"W11": [
+"VSS_218",
+"GND"
+],
+"W12": [
+"VSS_219",
+"GND"
+],
+"W13": [
+"VDD_VDENC_5",
+"PWR"
+],
+"W14": [
+"VDD_VDENC_4",
+"PWR"
+],
+"W15": [
+"VSS_220",
+"GND"
+],
+"W16": [
+"VSS_221",
+"GND"
+],
+"W17": [
+"VSS_222",
+"GND"
+],
+"W18": [
+"VSS_223",
+"GND"
+],
+"W19": [
+"VSS_224",
+"GND"
+],
+"W20": [
+"VSS_225",
+"GND"
+],
+"W21": [
+"VDD_CPU_LIT_5",
+"PWR"
+],
+"W22": [
+"VDD_CPU_LIT_2",
+"PWR"
+],
+"W23": [
+"VSS_226",
+"GND"
+],
+"W24": [
+"VSS_227",
+"GND"
+],
+"W25": [
+"VCCIO5_1V8",
+"PWR"
+],
+"W26": [
+"VCCIO5",
+"PWR"
+],
+"W27": [
+"VSS_228",
+"GND"
+],
+"W28": [
+"PMIC_SLEEP6/PDM0_SDI3_M1/GPIO0_D6_d",
+"IO"
+],
+"W29": [
+"I2S1_SDO1_M1/I2C0_SDA_M2/UART1_RX_M2/HDMI_RX_SCL_M0/SPI3_MOSI_M2/PCIE30X2_WAKEN_M0/HDMI_TX1_CEC_M1/GPIO0_D2_u",
+"IO"
+],
+"W30": [
+"I2S1_SDO0_M1/CPU_BIG0_AVS/I2C0_SCL_M2/UART0_CTSN/UART1_TX_M2/HDMI_RX_SDA_M0/SPI0_CS0_M0/PCIE30X2_CLKREQN_M0/HDMI_TX0_CEC_M1/GPIO0_D1_u",
+"IO"
+],
+"W31": [
+"I2S1_SDI3_M1/PDM0_SDI1_M1/I2C6_SCL_M0/UART1_CTSN_M2/PWM7_IR_M0/SPI3_MISO_M2/PCIE30X4_PERSTN_M0/GPIO0_D0_d",
+"IO"
+],
+"W32": [
+"EMMC_D6/FSPI_CS0N_M0/GPIO2_D6_u",
+"IO"
+],
+"W33": [
+"EMMC_D1/FSPI_D1_M0/GPIO2_D1_u",
+"IO"
+],
+"W34": [
+"EMMC_CMD/FSPI_CLK_M0/GPIO2_A0_u",
+"IO"
+],
+"Y1": [
+"DDR_CH0_DQ12_A",
+"IO"
+],
+"Y2": [
+"DDR_CH0_DQ13_A",
+"IO"
+],
+"Y3": [
+"VSS_229",
+"GND"
+],
+"Y4": [
+"DDR_CH0_DM0_A",
+"IO"
+],
+"Y5": [
+"VSS_230",
+"GND"
+],
+"Y6": [
+"VSS_231",
+"GND"
+],
+"Y7": [
+"VCCIO2",
+"PWR"
+],
+"Y8": [
+"VSS_232",
+"GND"
+],
+"Y9": [
+"VSS_233",
+"GND"
+],
+"Y10": [
+"VSS_234",
+"GND"
+],
+"Y11": [
+"VSS_235",
+"GND"
+],
+"Y12": [
+"VSS_236",
+"GND"
+],
+"Y13": [
+"VSS_237",
+"GND"
+],
+"Y14": [
+"VSS_238",
+"GND"
+],
+"Y15": [
+"VSS_239",
+"GND"
+],
+"Y16": [
+"VSS_240",
+"GND"
+],
+"Y17": [
+"VSS_241",
+"GND"
+],
+"Y18": [
+"VSS_242",
+"GND"
+],
+"Y19": [
+"VSS_243",
+"GND"
+],
+"Y20": [
+"VSS_244",
+"GND"
+],
+"Y21": [
+"VDD_CPU_LIT_4",
+"PWR"
+],
+"Y22": [
+"VDD_CPU_LIT_3",
+"PWR"
+],
+"Y23": [
+"VSS_245",
+"GND"
+],
+"Y24": [
+"VSS_246",
+"GND"
+],
+"Y26": [
+"VCCIO3_1V8",
+"PWR"
+],
+"Y27": [
+"GMAC1_PPSCLK/PCIE30X2_BUTTON_RSTN/UART7_RX_M1/SPI1_CLK_M1/GPIO3_C1_d",
+"IO"
+],
+"Y28": [
+"VSS_247",
+"GND"
+],
+"Y29": [
+"GMAC1_PPSTRIG/I2C3_SDA_M1/UART7_TX_M1/SPI1_MISO_M1/GPIO3_C0_d",
+"IO"
+],
+"Y30": [
+"GMAC1_MDIO/MIPI_TE1/I2C8_SDA_M4/UART7_CTSN_M1/PWM15_IR_M0/SPI1_CS1_M1/GPIO3_C3_d",
+"IO"
+],
+"Y31": [
+"GMAC1_MDC/MIPI_TE0/I2C8_SCL_M4/UART7_RTSN_M1/PWM14_M0/SPI1_CS0_M1/GPIO3_C2_d",
+"IO"
+],
+"Y32": [
+"EMMC_D4/I2C1_SCL_M3/UART5_RX_M2/GPIO2_D4_u",
+"IO"
+],
+"Y33": [
+"EMMC_D0/FSPI_D0_M0/GPIO2_D0_u",
+"IO"
+],
+"Y34": [
+"EMMC_DATA_STROBE/I2C2_SDA_M2/UART5_CTSN_M1/GPIO2_A2_d",
+"IO"
+],
+"AA1": [
+"DDR_CH0_DQ14_A",
+"IO"
+],
+"AA2": [
+"DDR_CH0_DQ15_A",
+"IO"
+],
+"AA3": [
+"VSS_248",
+"GND"
+],
+"AA4": [
+"DDR_CH0_DQS1N_A",
+"IO"
+],
+"AA5": [
+"DDR_CH0_DQS1P_A",
+"IO"
+],
+"AA6": [
+"VSS_249",
+"GND"
+],
+"AA7": [
+"VCCIO2_1V8",
+"PWR"
+],
+"AA8": [
+"AVSS_15",
+"GND"
+],
+"AA9": [
+"HDMI/eDP_TX0_VDD_0V75",
+"PWR"
+],
+"AA10": [
+"AVSS_16",
+"GND"
+],
+"AA11": [
+"VSS_250",
+"GND"
+],
+"AA12": [
+"VDD_GPU_MEM_0",
+"PWR"
+],
+"AA13": [
+"VDD_GPU_0",
+"PWR"
+],
+"AA14": [
+"VDD_GPU_7",
+"PWR"
+],
+"AA15": [
+"VDD_GPU_11",
+"PWR"
+],
+"AA16": [
+"VSS_251",
+"GND"
+],
+"AA17": [
+"VSS_252",
+"GND"
+],
+"AA18": [
+"VSS_253",
+"GND"
+],
+"AA19": [
+"VSS_254",
+"GND"
+],
+"AA20": [
+"VSS_255",
+"GND"
+],
+"AA21": [
+"VSS_256",
+"GND"
+],
+"AA22": [
+"VSS_257",
+"GND"
+],
+"AA23": [
+"VSS_258",
+"GND"
+],
+"AA24": [
+"VSS_259",
+"GND"
+],
+"AA25": [
+"MIPI_CSI1_AVCC0V75",
+"PWR"
+],
+"AA26": [
+"MIPI_CSI1_AVCC1V8",
+"PWR"
+],
+"AA27": [
+"HDMI_TX0_HPD_M1/PCIE30X2_PERSTN_M2/HDMI_RX_HPDIN_M1/MCU_JTAG_TCK_M1/UART9_RX_M2/SPI0_CS0_M3/GPIO3_D4_d",
+"IO"
+],
+"AA28": [
+"GMAC1_PTP_REF_CLK/HDMI_TX1_HPD_M1/I2C3_SCL_M1/SPI1_MOSI_M1/GPIO3_B7_d",
+"IO"
+],
+"AA29": [
+"GMAC1_TXD2/SDIO_D0_M1/I2S3_MCLK/FSPI_D0_M2/I2C6_SDA_M4/PWM10_M0/SPI4_MISO_M1/GPIO3_A0_u",
+"IO"
+],
+"AA30": [
+"GMAC1_TXD3/SDIO_D1_M1/I2S3_SCLK/AUDDSM_LN/FSPI_D1_M2/I2C6_SCL_M4/PWM11_IR_M0/SPI4_MOSI_M1/GPIO3_A1_u",
+"IO"
+],
+"AA31": [
+"VSS_260",
+"GND"
+],
+"AA32": [
+"EMMC_D5/I2C1_SDA_M3/UART5_TX_M2/GPIO2_D5_u",
+"IO"
+],
+"AA33": [
+"EMMC_D3/FSPI_D3_M0/GPIO2_D3_u",
+"IO"
+],
+"AA34": [
+"EMMC_RSTN/I2C2_SCL_M2/UART5_RTSN_M1/GPIO2_A3_d",
+"IO"
+],
+"AB1": [
+"DDR_CH0_DQ9_A",
+"IO"
+],
+"AB2": [
+"DDR_CH0_DQ8_A",
+"IO"
+],
+"AB3": [
+"VSS_261",
+"GND"
+],
+"AB4": [
+"DDR_CH0_DM1_A",
+"IO"
+],
+"AB5": [
+"VSS_262",
+"GND"
+],
+"AB6": [
+"AVSS_17",
+"GND"
+],
+"AB7": [
+"AVSS_18",
+"GND"
+],
+"AB8": [
+"AVSS_19",
+"GND"
+],
+"AB9": [
+"HDMI/eDP_TX0_AVDD_0V75",
+"PWR"
+],
+"AB10": [
+"AVSS_20",
+"GND"
+],
+"AB11": [
+"VSS_263",
+"GND"
+],
+"AB12": [
+"VDD_GPU_MEM_1",
+"PWR"
+],
+"AB13": [
+"VDD_GPU_1",
+"PWR"
+],
+"AB14": [
+"VDD_GPU_6",
+"PWR"
+],
+"AB15": [
+"VDD_GPU_10",
+"PWR"
+],
+"AB16": [
+"VSS_264",
+"GND"
+],
+"AB17": [
+"VSS_265",
+"GND"
+],
+"AB18": [
+"VSS_266",
+"GND"
+],
+"AB19": [
+"VSS_267",
+"GND"
+],
+"AB20": [
+"VSS_268",
+"GND"
+],
+"AB21": [
+"VDD_NPU_6",
+"PWR"
+],
+"AB22": [
+"VDD_NPU_5",
+"PWR"
+],
+"AB23": [
+"VDD_NPU_2",
+"PWR"
+],
+"AB24": [
+"VSS_269",
+"GND"
+],
+"AB25": [
+"MIPI_CSI0_AVCC0V75",
+"PWR"
+],
+"AB26": [
+"MIPI_CSI0_AVCC1V8",
+"PWR"
+],
+"AB27": [
+"VSS_270",
+"GND"
+],
+"AB28": [
+"PCIE30X4_BUTTON_RSTN/DP1_HPDIN_M0/MCU_JTAG_TMS_M1/UART9_TX_M2/PWM11_IR_M3/SPI0_CS1_M3/GPIO3_D5_d",
+"IO"
+],
+"AB29": [
+"VSS_271",
+"GND"
+],
+"AB30": [
+"GMAC0_PPSTRING/FSPI_CS1N_M1/HDMI_TX1_SCL_M0/I2C4_SCL_M1/UART7_TX_M0/GPIO2_B5_u",
+"IO"
+],
+"AB31": [
+"GMAC0_PTP_REFCLK/FSPI_CS0N_M1/HDMI_TX1_SDA_M0/I2C4_SDA_M1/UART7_RX_M0/GPIO2_B4_u",
+"IO"
+],
+"AB32": [
+"VSS_272",
+"GND"
+],
+"AB33": [
+"GMAC0_MDIO/I2C0_SCL_M1/UART9_CTSN_M0/PWM6_M2/SPI3_MOSI_M0/GPIO4_C5_d",
+"IO"
+],
+"AB34": [
+"GMAC0_MDC/I2C7_SDA_M1/UART9_RTSN_M0/PWM5_M2/SPI3_MISO_M0/GPIO4_C4_d",
+"IO"
+],
+"AC1": [
+"DDR_CH0_DQ10_A",
+"IO"
+],
+"AC2": [
+"DDR_CH0_DQ11_A",
+"IO"
+],
+"AC3": [
+"VSS_273",
+"GND"
+],
+"AC4": [
+"VSS_274",
+"GND"
+],
+"AC5": [
+"AVSS_21",
+"GND"
+],
+"AC6": [
+"HDMI/eDP_TX0_VDD_CMN_1V8",
+"PWR"
+],
+"AC7": [
+"HDMI/eDP_TX0_VDD_IO_1V8",
+"PWR"
+],
+"AC8": [
+"AVSS_22",
+"GND"
+],
+"AC9": [
+"HDMI/eDP_TX1_AVDD_0V75",
+"PWR"
+],
+"AC10": [
+"AVSS_23",
+"GND"
+],
+"AC11": [
+"VSS_275",
+"GND"
+],
+"AC12": [
+"VSS_276",
+"GND"
+],
+"AC13": [
+"VDD_GPU_2",
+"PWR"
+],
+"AC14": [
+"VDD_GPU_5",
+"PWR"
+],
+"AC15": [
+"VDD_GPU_9",
+"PWR"
+],
+"AC16": [
+"VSS_277",
+"GND"
+],
+"AC17": [
+"VDD_LOGIC_5",
+"PWR"
+],
+"AC18": [
+"VDD_LOGIC_4",
+"PWR"
+],
+"AC19": [
+"VDD_LOGIC_3",
+"PWR"
+],
+"AC20": [
+"VSS_278",
+"GND"
+],
+"AC21": [
+"VSS_279",
+"GND"
+],
+"AC22": [
+"VDD_NPU_4",
+"PWR"
+],
+"AC23": [
+"VDD_NPU_1",
+"PWR"
+],
+"AC24": [
+"VSS_280",
+"GND"
+],
+"AC25": [
+"VCCIO6_1V8",
+"PWR"
+],
+"AC26": [
+"VCCIO6",
+"PWR"
+],
+"AC27": [
+"VSS_281",
+"GND"
+],
+"AC28": [
+"GMAC1_TXD0/I2S2_SDO_M1/UART2_RTSN/GPIO3_B3_u",
+"IO"
+],
+"AC29": [
+"GMAC1_TXD1/I2S2_MCLK_M1/UART2_CTSN/GPIO3_B4_u",
+"IO"
+],
+"AC30": [
+"GMAC0_PPSCLK/TEST_CLKOUT_M1/HDMI_TX1_CEC_M0/UART9_RX_M0/SPI1_CS1_M0/GPIO2_C4_d",
+"IO"
+],
+"AC31": [
+"GMAC0_RXD3/SDIO_D1_M0/FSPI_D1_M1/UART6_TX_M0/GPIO2_A7_u",
+"IO"
+],
+"AC32": [
+"GMAC0_RXD2/SDIO_D0_M0/FSPI_D0_M1/UART6_RX_M0/GPIO2_A6_u",
+"IO"
+],
+"AC33": [
+"GMAC0_TXD2/SDIO_D3_M0/FSPI_D3_M1/I2C8_SDA_M1/UART6_CTSN_M0/GPIO2_B1_u",
+"IO"
+],
+"AC34": [
+"GMAC0_TXD3/SDIO_CMD_M0/I2C3_SCL_M3/GPIO2_B2_u",
+"IO"
+],
+"AD1": [
+"SDMMC_D1/PDM1_SDI2_M0/JTAG_TMS_M1/I2C3_SDA_M4/UART2_RX_M1/PWM9_M1/GPIO4_D1_u",
+"IO"
+],
+"AD2": [
+"SDMMC_D0/PDM1_SDI3_M0/JTAG_TCK_M1/I2C3_SCL_M4/UART2_TX_M1/PWM8_M1/GPIO4_D0_u",
+"IO"
+],
+"AD3": [
+"OTP_VDDOTP_0V75",
+"PWR"
+],
+"AD4": [
+"NC",
+"NC"
+],
+"AD5": [
+"AVSS_24",
+"GND"
+],
+"AD6": [
+"HDMI/eDP_TX1_VDD_CMN_1V8",
+"PWR"
+],
+"AD7": [
+"HDMI/eDP_TX1_VDD_IO_1V8",
+"PWR"
+],
+"AD8": [
+"AVSS_25",
+"GND"
+],
+"AD9": [
+"HDMI/eDP_TX1_VDD_0V75",
+"PWR"
+],
+"AD10": [
+"AVSS_26",
+"GND"
+],
+"AD11": [
+"VSS_282",
+"GND"
+],
+"AD12": [
+"VSS_283",
+"GND"
+],
+"AD13": [
+"VDD_GPU_3",
+"PWR"
+],
+"AD14": [
+"VDD_GPU_4",
+"PWR"
+],
+"AD15": [
+"VDD_GPU_8",
+"PWR"
+],
+"AD16": [
+"VSS_284",
+"GND"
+],
+"AD17": [
+"VDD_LOGIC_0",
+"PWR"
+],
+"AD18": [
+"VDD_LOGIC_1",
+"PWR"
+],
+"AD19": [
+"VDD_LOGIC_2",
+"PWR"
+],
+"AD20": [
+"VSS_285",
+"GND"
+],
+"AD21": [
+"VSS_286",
+"GND"
+],
+"AD22": [
+"VDD_NPU_3",
+"PWR"
+],
+"AD23": [
+"VDD_NPU_0",
+"PWR"
+],
+"AD24": [
+"VSS_287",
+"GND"
+],
+"AD25": [
+"VSS_288",
+"GND"
+],
+"AD26": [
+"VSS_289",
+"GND"
+],
+"AD27": [
+"GMAC1_RXD2/SDIO_D2_M1/I2S3_LRCK/AUDDSM_LP/FSPI_D2_M2/UART8_TX_M1/SPI4_CLK_M1/GPIO3_A2_u",
+"IO"
+],
+"AD28": [
+"GMAC1_TXCLK/SDIO_CMD_M1/I2S3_SDI/AUDDSM_RP/UART8_RTSN_M1/SPI4_CS1_M1/GPIO3_A4_d",
+"IO"
+],
+"AD29": [
+"GMAC1_TXEN/I2S2_SCLK_M1/CAN1_RX_M0/UART3_TX_M1/PWM12_M0/GPIO3_B5_u",
+"IO"
+],
+"AD30": [
+"ETH0_REFCLKO_25M/I2S2_SDI_M0/I2C6_SCL_M2/SPI1_CS0_M0/GPIO2_C3_d",
+"IO"
+],
+"AD31": [
+"GMAC0_RXD1/I2C6_SDA_M2/UART9_TX_M0/SPI1_MOSI_M0/GPIO2_C2_d",
+"IO"
+],
+"AD32": [
+"GMAC0_RXD0/I2C2_SCL_M1/UART1_CTSN_M0/SPI1_MISO_M0/GPIO2_C1_d",
+"IO"
+],
+"AD33": [
+"GMAC0_TXD0/I2S2_MCLK_M0/I2C5_SCL_M4/UART1_RX_M0/GPIO2_B6_d",
+"IO"
+],
+"AD34": [
+"GMAC0_TXD1/I2S2_SCLK_M0/I2C5_SDA_M4/UART1_TX_M0/GPIO2_B7_d",
+"IO"
+],
+"AE1": [
+"SDMMC_CLK/PDM1_CLK0_M0/TEST_CLKOUT_M0/MCU_JTAG_TMS_M0/CAN0_RX_M1/UART5_TX_M0/GPIO4_D5_d",
+"IO"
+],
+"AE2": [
+"SDMMC_CMD/PDM1_CLK1_M0/MCU_JTAG_TCK_M0/CAN0_TX_M1/UART5_RX_M0/PWM7_IR_M1/GPIO4_D4_u",
+"IO"
+],
+"AE3": [
+"VSS_290",
+"GND"
+],
+"AE4": [
+"HDMI_RX_VPH3V3",
+"PWR"
+],
+"AE5": [
+"HDMI_RX_DVDD3V3",
+"PWR"
+],
+"AE6": [
+"AVSS_27",
+"GND"
+],
+"AE7": [
+"AVSS_28",
+"GND"
+],
+"AE8": [
+"HDMI_RX_AVDD0V75",
+"PWR"
+],
+"AE9": [
+"AVSS_29",
+"GND"
+],
+"AE11": [
+"VSS_291",
+"GND"
+],
+"AE12": [
+"VSS_292",
+"GND"
+],
+"AE13": [
+"VSS_293",
+"GND"
+],
+"AE14": [
+"VSS_294",
+"GND"
+],
+"AE15": [
+"VSS_295",
+"GND"
+],
+"AE16": [
+"VSS_296",
+"GND"
+],
+"AE18": [
+"VSS_297",
+"GND"
+],
+"AE19": [
+"VSS_298",
+"GND"
+],
+"AE20": [
+"VSS_299",
+"GND"
+],
+"AE21": [
+"VSS_300",
+"GND"
+],
+"AE22": [
+"VDD_NPU_MEM_0",
+"PWR"
+],
+"AE23": [
+"VDD_NPU_MEM_1",
+"PWR"
+],
+"AE24": [
+"VSS_301",
+"GND"
+],
+"AE26": [
+"VSS_302",
+"GND"
+],
+"AE27": [
+"GMAC1_RXD3/SDIO_D3_M1/I2S3_SDO/AUDDSM_RN/FSPI_D3_M2/UART8_RX_M1/SPI4_CS0_M1/GPIO3_A3_u",
+"IO"
+],
+"AE28": [
+"GMAC1_TXER/I2S2_SDI_M1/UART2_RX_M2/PWM3_IR_M1/GPIO3_B2_d",
+"IO"
+],
+"AE29": [
+"GMAC1_MCLKINOUT/I2S2_LRCK_M1/CAN1_TX_M0/UART3_RX_M1/PWM13_M0/GPIO3_B6_d",
+"IO"
+],
+"AE30": [
+"CLK32K_OUT1/GPIO2_C5_d",
+"IO"
+],
+"AE31": [
+"GMAC0_RXDV_CRS/UART7_RTSN_M0/PWM2_M2/SPI3_CS0_M0/GPIO4_C2_d",
+"IO"
+],
+"AE32": [
+"GMAC0_RXCLK/SDIO_D2_M0/FSPI_D2_M1/I2C8_SCL_M1/UART6_RTSN_M0/GPIO2_B0_u",
+"IO"
+],
+"AE33": [
+"GMAC0_TXCLK/SDIO_CLK_M0/FSPI_CLK_M1/I2C3_SDA_M3/GPIO2_B3_d",
+"IO"
+],
+"AE34": [
+"GMAC0_TXEN/I2S2_LRCK_M0/I2C2_SDA_M1/UART1_RTSN_M0/SPI1_CLK_M0/GPIO2_C0_d",
+"IO"
+],
+"AF1": [
+"SDMMC_D3/PDM1_SDI0_M0/JTAG_TMS_M0/I2C8_SDA_M0/UART5_RTSN_M0/PWM10_M1/GPIO4_D3_u",
+"IO"
+],
+"AF2": [
+"SDMMC_D2/PDM1_SDI1_M0/JTAG_TCK_M0/I2C8_SCL_M0/UART5_CTSN_M0/GPIO4_D2_u",
+"IO"
+],
+"AF3": [
+"HDMI_RX_REXT",
+"A"
+],
+"AF4": [
+"AVSS_30",
+"GND"
+],
+"AF5": [
+"HDMI_RX_CLKN",
+"AI"
+],
+"AF6": [
+"HDMI_RX_CLKP",
+"AI"
+],
+"AF7": [
+"AVSS_31",
+"GND"
+],
+"AF8": [
+"AVSS_32",
+"GND"
+],
+"AF11": [
+"AVSS_33",
+"GND"
+],
+"AF12": [
+"AVSS_34",
+"GND"
+],
+"AF13": [
+"AVSS_35",
+"GND"
+],
+"AF14": [
+"AVSS_36",
+"GND"
+],
+"AF15": [
+"AVSS_37",
+"GND"
+],
+"AF16": [
+"AVSS_38",
+"GND"
+],
+"AF18": [
+"TSADC_TEST_OUT_TS",
+"AIO"
+],
+"AF19": [
+"MIPI_D/C_PHY1_VREG",
+"A"
+],
+"AF20": [
+"MIPI_D/C_PHY0_VREG",
+"A"
+],
+"AF21": [
+"AVSS_39",
+"GND"
+],
+"AF22": [
+"VSS_303",
+"GND"
+],
+"AF24": [
+"VSS_304",
+"GND"
+],
+"AF25": [
+"VSS_305",
+"GND"
+],
+"AF27": [
+"VSS_306",
+"GND"
+],
+"AF28": [
+"VSS_307",
+"GND"
+],
+"AF29": [
+"VSS_308",
+"GND"
+],
+"AF30": [
+"VSS_309",
+"GND"
+],
+"AF31": [
+"VSS_310",
+"GND"
+],
+"AF32": [
+"VSS_311",
+"GND"
+],
+"AF33": [
+"GMAC0_TXER/I2C0_SDA_M1/UART7_CTSN_M0/PWM7_IR_M3/SPI3_CLK_M0/GPIO4_C6_d",
+"IO"
+],
+"AF34": [
+"GMAC0_MCLKINOUT/I2S2_SDO_M0/I2C7_SCL_M1/PWM4_M1/SPI3_CS1_M0/GPIO4_C3_d",
+"IO"
+],
+"AG1": [
+"HDMI_TX0_SBDN/eDP_TX0_AUXN",
+"AIO"
+],
+"AG2": [
+"HDMI_TX0_SBDP/eDP_TX0_AUXP",
+"AIO"
+],
+"AG3": [
+"AVSS_40",
+"GND"
+],
+"AG4": [
+"HDMI_RX_D0N",
+"AI"
+],
+"AG5": [
+"HDMI_RX_D0P",
+"AI"
+],
+"AG6": [
+"AVSS_41",
+"GND"
+],
+"AG7": [
+"AVSS_42",
+"GND"
+],
+"AG9": [
+"USB20_HOST0_REXT",
+"A"
+],
+"AG10": [
+"AVSS_43",
+"GND"
+],
+"AG11": [
+"USB20_AVDD_1V8",
+"PWR"
+],
+"AG12": [
+"AVSS_44",
+"GND"
+],
+"AG13": [
+"TYPEC1_DP1_VDDH_1V8",
+"PWR"
+],
+"AG14": [
+"TYPEC0_DP0_VDDH_1V8",
+"PWR"
+],
+"AG15": [
+"AVSS_45",
+"GND"
+],
+"AG16": [
+"TYPEC1_DP1_REXT",
+"A"
+],
+"AG18": [
+"AVSS_46",
+"GND"
+],
+"AG19": [
+"MIPI_D/C_PHY1_VDD",
+"PWR"
+],
+"AG20": [
+"MIPI_D/C_PHY0_VDD",
+"PWR"
+],
+"AG21": [
+"AVSS_47",
+"GND"
+],
+"AG22": [
+"AVSS_48",
+"GND"
+],
+"AG23": [
+"CIF_D13/PCIE20X1_2_PERSTN_M0/HDMI_RX_CEC_M1/UART4_TX_M1/PWM9_M2/SPI0_MISO_M3/GPIO3_D1_d",
+"IO"
+],
+"AG24": [
+"CIF_D15/PCIE30X2_WAKEN_M2/HDMI_RX_SDA_M1/I2C7_SDA_M2/UART9_CTSN_M2/PWM10_M2/SPI0_CLK_M3/GPIO3_D3_d",
+"IO"
+],
+"AG25": [
+"CIF_D14/PCIE30X2_CLKREQN_M2/HDMI_RX_SCL_M1/I2C7_SCL_M2/UART9_RTSN_M2/SPI0_MOSI_M3/GPIO3_D2_d",
+"IO"
+],
+"AG26": [
+"CIF_D10/PCIE30X4_PERSTN_M2/HDMI_TX1_SCL_M1/SPI3_MISO_M3/GPIO3_C6_u",
+"IO"
+],
+"AG28": [
+"GMAC1_RXD1/MIPI_CAMERA3_CLK_M1/PWM9_M0/GPIO3_B0_u",
+"IO"
+],
+"AG29": [
+"GMAC1_RXD0/MIPI_CAMERA2_CLK_M1/PWM8_M0/GPIO3_A7_u",
+"IO"
+],
+"AG30": [
+"VSS_312",
+"GND"
+],
+"AG31": [
+"MIPI_CSI1_D0P",
+"AI"
+],
+"AG32": [
+"MIPI_CSI1_D0N",
+"AI"
+],
+"AG33": [
+"MIPI_CSI0_D0P",
+"AI"
+],
+"AG34": [
+"MIPI_CSI0_D0N",
+"AI"
+],
+"AH2": [
+"HDMI_TX0_D3N/eDP_TX0_D3N",
+"AO"
+],
+"AH3": [
+"HDMI_TX0_D3P/eDP_TX0_D3P",
+"AO"
+],
+"AH4": [
+"AVSS_49",
+"GND"
+],
+"AH5": [
+"HDMI_RX_D1N",
+"AI"
+],
+"AH6": [
+"HDMI_RX_D1P",
+"AI"
+],
+"AH8": [
+"AVSS_50",
+"GND"
+],
+"AH9": [
+"USB20_HOST1_REXT",
+"A"
+],
+"AH10": [
+"USB20_DVDD_0V75",
+"PWR"
+],
+"AH11": [
+"AVSS_51",
+"GND"
+],
+"AH12": [
+"AVSS_52",
+"GND"
+],
+"AH13": [
+"TYPEC1_DP1_VDD_0V85",
+"PWR"
+],
+"AH14": [
+"TYPEC0_DP0_VDDA_0V85",
+"PWR"
+],
+"AH15": [
+"AVSS_53",
+"GND"
+],
+"AH16": [
+"TYPEC0_DP0_REXT",
+"A"
+],
+"AH18": [
+"SARADC_AVDD_1V8",
+"PWR"
+],
+"AH19": [
+"MIPI_D/C_PHY1_VDD_1V2",
+"PWR"
+],
+"AH20": [
+"MIPI_D/C_PHY0_VDD_1V2",
+"PWR"
+],
+"AH21": [
+"AVSS_54",
+"GND"
+],
+"AH22": [
+"AVSS_55",
+"GND"
+],
+"AH23": [
+"AVSS_56",
+"GND"
+],
+"AH24": [
+"CIF_D12/PCIE20X1_2_WAKEN_M0/HDMI_TX0_SDA_M2/I2C5_SDA_M0/UART4_RX_M1/PWM8_M2/SPI3_CLK_M3/GPIO3_D0_u",
+"IO"
+],
+"AH25": [
+"CIF_D9/FSPI_CS1N_M2/PCIE30X4_WAKEN_M2/HDMI_TX1_SDA_M1/CAN2_TX_M0/UART5_RX_M1/SPI3_CS1_M3/GPIO3_C5_u",
+"IO"
+],
+"AH26": [
+"CIF_D8/FSPI_CS0N_M2/PCIE30X4_CLKREQN_M2/HDMI_TX1_CEC_M2/CAN2_RX_M0/UART5_TX_M1/SPI3_CS0_M3/GPIO3_C4_u",
+"IO"
+],
+"AH27": [
+"ETH1_REFCLKO_25M/MIPI_CAMERA1_CLK_M1/I2C4_SCL_M0/GPIO3_A6_d",
+"IO"
+],
+"AH29": [
+"GMAC1_RXDV_CRS/MIPI_CAMERA4_CLK_M1/UART2_TX_M2/PWM2_M1/GPIO3_B1_d",
+"IO"
+],
+"AH30": [
+"GMAC1_RXCLK/SDIO_CLK_M1/MIPI_CAMERA0_CLK_M1/FSPI_CLK_M2/I2C4_SDA_M0/UART8_CTSN_M1/GPIO3_A5_d",
+"IO"
+],
+"AH31": [
+"MIPI_CSI1_D1P",
+"AI"
+],
+"AH32": [
+"MIPI_CSI1_D1N",
+"AI"
+],
+"AH33": [
+"MIPI_CSI0_D1P",
+"AI"
+],
+"AH34": [
+"MIPI_CSI0_D1N",
+"AI"
+],
+"AJ1": [
+"HDMI_TX0_D0N/eDP_TX0_D0N",
+"AO"
+],
+"AJ2": [
+"HDMI_TX0_D0P/eDP_TX0_D0P",
+"AO"
+],
+"AJ3": [
+"AVSS_57",
+"GND"
+],
+"AJ4": [
+"HDMI_RX_D2N",
+"AI"
+],
+"AJ5": [
+"HDMI_RX_D2P",
+"AI"
+],
+"AJ7": [
+"AVSS_58",
+"GND"
+],
+"AJ8": [
+"AVSS_59",
+"GND"
+],
+"AJ9": [
+"AVSS_60",
+"GND"
+],
+"AJ10": [
+"USB20_AVDD_3V3",
+"PWR"
+],
+"AJ11": [
+"AVSS_61",
+"GND"
+],
+"AJ12": [
+"AVSS_62",
+"GND"
+],
+"AJ13": [
+"TYPEC1_DP1_VDDA_0V85",
+"PWR"
+],
+"AJ14": [
+"TYPEC0_DP0_VDD_0V85",
+"PWR"
+],
+"AJ15": [
+"AVSS_63",
+"GND"
+],
+"AJ16": [
+"AVSS_64",
+"GND"
+],
+"AJ18": [
+"AVSS_65",
+"GND"
+],
+"AJ19": [
+"MIPI_D/C_PHY1_VDD_1V8",
+"PWR"
+],
+"AJ20": [
+"MIPI_D/C_PHY0_VDD_1V8",
+"PWR"
+],
+"AJ21": [
+"AVSS_66",
+"GND"
+],
+"AJ22": [
+"AVSS_67",
+"GND"
+],
+"AJ23": [
+"AVSS_68",
+"GND"
+],
+"AJ24": [
+"CIF_D11/PCIE20X1_2_CLKREQN_M0/HDMI_TX0_SCL_M2/I2C5_SCL_M0/SPI3_MOSI_M3/GPIO3_C7_u",
+"IO"
+],
+"AJ25": [
+"BT1120_D14/PCIE20X1_2_WAKEN_M1/HDMI_TX0_SDA_M0/I2C8_SCL_M3/SPI3_CS0_M1/GPIO4_C0_u",
+"IO"
+],
+"AJ26": [
+"BT1120_D11/PCIE30X4_WAKEN_M1/HDMI_RX_CEC_M0/SATA1_ACT_LED_M0/UART9_RX_M1/PWM12_M1/SPI3_MISO_M1/GPIO4_B5_d",
+"IO"
+],
+"AJ27": [
+"BT1120_D12/PCIE30X4_PERSTN_M1/HDMI_RX_HPDIN_M0/SATA0_ACT_LED_M0/I2C5_SCL_M1/PWM13_M1/SPI3_MOSI_M1/GPIO4_B6_d",
+"IO"
+],
+"AJ28": [
+"BT1120_D13/PCIE20X1_2_CLKREQN_M1/HDMI_TX0_SCL_M0/I2C5_SDA_M1/SPI3_CLK_M1/GPIO4_B7_u",
+"IO"
+],
+"AJ30": [
+"VSS_313",
+"GND"
+],
+"AJ31": [
+"MIPI_CSI1_CLK0P",
+"AI"
+],
+"AJ32": [
+"MIPI_CSI1_CLK0N",
+"AI"
+],
+"AJ33": [
+"MIPI_CSI0_CLK0P",
+"AI"
+],
+"AJ34": [
+"MIPI_CSI0_CLK0N",
+"AI"
+],
+"AK2": [
+"HDMI_TX0_D1N/eDP_TX0_D1N",
+"AO"
+],
+"AK3": [
+"HDMI_TX0_D1P/eDP_TX0_D1P",
+"AO"
+],
+"AK4": [
+"AVSS_69",
+"GND"
+],
+"AK5": [
+"AVSS_70",
+"GND"
+],
+"AK6": [
+"USB20_HOST0_DP",
+"AIO"
+],
+"AK7": [
+"AVSS_71",
+"GND"
+],
+"AK8": [
+"TYPEC1_USB20_OTG_ID",
+"I"
+],
+"AK9": [
+"TYPEC1_USB20_OTG_DP",
+"AIO"
+],
+"AK10": [
+"AVSS_72",
+"GND"
+],
+"AK11": [
+"AVSS_73",
+"GND"
+],
+"AK12": [
+"AVSS_74",
+"GND"
+],
+"AK13": [
+"AVSS_75",
+"GND"
+],
+"AK14": [
+"AVSS_76",
+"GND"
+],
+"AK15": [
+"SARADC_IN5",
+"AI"
+],
+"AK16": [
+"SARADC_IN2",
+"AI"
+],
+"AK17": [
+"SARADC_IN7",
+"AI"
+],
+"AK18": [
+"MIPI_DPHY1_RX_D0P/MIPI_CPHY1_RX_TRIO0_B",
+"AI"
+],
+"AK19": [
+"MIPI_DPHY1_RX_D1P/MIPI_CPHY1_RX_TRIO1_A",
+"AI"
+],
+"AK20": [
+"MIPI_DPHY1_RX_CLKP/MIPI_CPHY1_RX_TRIO1_C",
+"AI"
+],
+"AK21": [
+"MIPI_DPHY1_RX_D2P/MIPI_CPHY1_RX_TRIO2_B",
+"AI"
+],
+"AK22": [
+"MIPI_DPHY1_RX_D3P/NO_USE",
+"AI"
+],
+"AK23": [
+"AVSS_77",
+"GND"
+],
+"AK24": [
+"BT1120_D15/SPDIF1_TX_M2/PCIE20X1_2_PERSTN_M1/HDMI_TX0_CEC_M0/I2C8_SDA_M3/PWM6_M1/SPI3_CS1_M1/GPIO4_C1_d",
+"IO"
+],
+"AK25": [
+"CIF_HREF/BT1120_D8/I2S1_SDO1_M0/PCIE30X1_1_BUTTON_RSTN/I2C7_SCL_M3/UART8_RTSN_M0/PWM14_M1/SPI0_CS0_M1/CAN1_RX_M1/GPIO4_B2_u",
+"IO"
+],
+"AK26": [
+"CIF_CLKIN/BT1120_CLKOUT/I2S1_SDI3_M0/PCIE30X2_PERSTN_M1/I2C6_SDA_M3/UART8_TX_M0/SPI2_CS1_M1/GPIO4_B0_d",
+"IO"
+],
+"AK27": [
+"CIF_D5/BT1120_D5/I2S1_SDI0_M0/PCIE30X1_0_PERSTN_M1/I2C3_SDA_M2/UART3_TX_M2/SPI2_MOSI_M1/GPIO4_A5_d",
+"IO"
+],
+"AK28": [
+"VSS_314",
+"GND"
+],
+"AK29": [
+"VSS_315",
+"GND"
+],
+"AK30": [
+"CIF_D0/BT1120_D0/I2S1_MCLK_M0/PCIE30X1_1_CLKREQN_M1/UART9_RTSN_M1/SPI0_MISO_M1/GPIO4_A0_d",
+"IO"
+],
+"AK31": [
+"MIPI_CSI1_D2P",
+"AI"
+],
+"AK32": [
+"MIPI_CSI1_D2N",
+"AI"
+],
+"AK33": [
+"MIPI_CSI0_D2P",
+"AI"
+],
+"AK34": [
+"MIPI_CSI0_D2N",
+"AI"
+],
+"AL1": [
+"HDMI_TX0_D2N/eDP_TX0_D2N",
+"AO"
+],
+"AL2": [
+"HDMI_TX0_D2P/eDP_TX0_D2P",
+"AO"
+],
+"AL3": [
+"AVSS_78",
+"GND"
+],
+"AL4": [
+"AVSS_79",
+"GND"
+],
+"AL5": [
+"AVSS_80",
+"GND"
+],
+"AL6": [
+"USB20_HOST0_DM",
+"AIO"
+],
+"AL7": [
+"USB20_HOST1_DP",
+"AIO"
+],
+"AL8": [
+"TYPEC1_USB20_VBUSDET",
+"I"
+],
+"AL9": [
+"TYPEC1_USB20_OTG_DM",
+"AIO"
+],
+"AL10": [
+"TYPEC1_SBU1/DP1_AUXP",
+"AIO"
+],
+"AL11": [
+"AVSS_81",
+"GND"
+],
+"AL12": [
+"TYPEC0_USB20_OTG_DP",
+"AIO"
+],
+"AL13": [
+"AVSS_82",
+"GND"
+],
+"AL14": [
+"TYPEC0_USB20_OTG_ID",
+"I"
+],
+"AL15": [
+"TYPEC0_SBU1/DP0_AUXP",
+"AIO"
+],
+"AL16": [
+"SARADC_IN1",
+"AI"
+],
+"AL17": [
+"SARADC_IN6",
+"AI"
+],
+"AL18": [
+"MIPI_DPHY1_RX_D0N/MIPI_CPHY1_RX_TRIO0_A",
+"AI"
+],
+"AL19": [
+"MIPI_DPHY1_RX_D1N/MIPI_CPHY1_RX_TRIO0_C",
+"AI"
+],
+"AL20": [
+"MIPI_DPHY1_RX_CLKN/MIPI_CPHY1_RX_TRIO1_B",
+"AI"
+],
+"AL21": [
+"MIPI_DPHY1_RX_D2N/MIPI_CPHY1_RX_TRIO2_A",
+"AI"
+],
+"AL22": [
+"MIPI_DPHY1_RX_D3N/MIPI_CPHY1_RX_TRIO2_C",
+"AI"
+],
+"AL23": [
+"AVSS_83",
+"GND"
+],
+"AL24": [
+"MIPI_CAMERA0_CLK_M0/SPDIF1_TX_M1/I2S1_SDO0_M0/PCIE30X1_0_BUTTON_RSTN/SATA2_ACT_LED_M0/I2C6_SCL_M3/UART8_RX_M0/SPI0_CS1_M1/GPIO4_B1_u",
+"IO"
+],
+"AL25": [
+"VSS_316",
+"GND"
+],
+"AL26": [
+"CIF_CLKOUT/BT1120_D10/I2S1_SDO3_M0/PCIE30X4_CLKREQN_M1/DP0_HPDIN_M0/SPDIF0_TX_M1/UART9_TX_M1/PWM11_IR_M1/GPIO4_B4_u",
+"IO"
+],
+"AL27": [
+"CIF_D6/BT1120_D6/I2S1_SDI1_M0/PCIE30X2_CLKREQN_M1/I2C5_SCL_M2/UART3_RX_M2/SPI2_CLK_M1/GPIO4_A6_d",
+"IO"
+],
+"AL28": [
+"CIF_D4/BT1120_D4/PCIE30X1_0_WAKEN_M1/I2C3_SCL_M2/UART0_RX_M2/SPI2_MISO_M1/GPIO4_A4_d",
+"IO"
+],
+"AL29": [
+"CIF_D3/BT1120_D3/PCIE30X1_0_CLKREQN_M1/UART0_TX_M2/GPIO4_A3_d",
+"IO"
+],
+"AL30": [
+"CIF_D1/BT1120_D1/I2S1_SCLK_M0/PCIE30X1_1_WAKEN_M1/UART9_CTSN_M1/SPI0_MOSI_M1/GPIO4_A1_d",
+"IO"
+],
+"AL31": [
+"MIPI_CSI1_D3P",
+"AI"
+],
+"AL32": [
+"MIPI_CSI1_D3N",
+"AI"
+],
+"AL33": [
+"MIPI_CSI0_D3P",
+"AI"
+],
+"AL34": [
+"MIPI_CSI0_D3N",
+"AI"
+],
+"AM2": [
+"HDMI/eDP_TX0_REXT",
+"A"
+],
+"AM3": [
+"HDMI_TX1_D3P/eDP_TX1_D3P",
+"AO"
+],
+"AM4": [
+"AVSS_84",
+"GND"
+],
+"AM5": [
+"HDMI_TX1_D1P/eDP_TX1_D1P",
+"AO"
+],
+"AM7": [
+"USB20_HOST1_DM",
+"AIO"
+],
+"AM8": [
+"AVSS_85",
+"GND"
+],
+"AM9": [
+"AVSS_86",
+"GND"
+],
+"AM10": [
+"TYPEC1_SBU2/DP1_AUXN",
+"AIO"
+],
+"AM12": [
+"TYPEC0_USB20_OTG_DM",
+"AIO"
+],
+"AM14": [
+"TYPEC0_USB20_VBUSDET",
+"I"
+],
+"AM15": [
+"TYPEC0_SBU2/DP0_AUXN",
+"AIO"
+],
+"AM16": [
+"SARADC_IN0_BOOT",
+"AI"
+],
+"AM17": [
+"SARADC_IN4",
+"AI"
+],
+"AM18": [
+"AVSS_87",
+"GND"
+],
+"AM20": [
+"AVSS_88",
+"GND"
+],
+"AM22": [
+"AVSS_89",
+"GND"
+],
+"AM23": [
+"AVSS_90",
+"GND"
+],
+"AM24": [
+"AVSS_91",
+"GND"
+],
+"AM25": [
+"CIF_VSYNC/BT1120_D9/I2S1_SDO2_M0/PCIE20X1_2_BUTTON_RSTN/I2C7_SDA_M3/UART8_CTSN_M0/PWM15_IR_M1/CAN1_TX_M1/GPIO4_B3_u",
+"IO"
+],
+"AM26": [
+"AVSS_92",
+"GND"
+],
+"AM27": [
+"CIF_D7/BT1120_D7/I2S1_SDI2_M0/PCIE30X2_WAKEN_M1/I2C5_SDA_M2/SPI2_CS0_M1/GPIO4_A7_d",
+"IO"
+],
+"AM28": [
+"AVSS_93",
+"GND"
+],
+"AM29": [
+"CIF_D2/BT1120_D2/I2S1_LRCK_M0/PCIE30X1_1_PERSTN_M1/SPI0_CLK_M1/GPIO4_A2_d",
+"IO"
+],
+"AM30": [
+"VSS_317",
+"GND"
+],
+"AM31": [
+"MIPI_CSI1_CLK1P",
+"AI"
+],
+"AM32": [
+"MIPI_CSI1_CLK1N",
+"AI"
+],
+"AM33": [
+"MIPI_CSI0_CLK1P",
+"AI"
+],
+"AM34": [
+"MIPI_CSI0_CLK1N",
+"AI"
+],
+"AN1": [
+"HDMI/eDP_TX1_REXT",
+"A"
+],
+"AN2": [
+"HDMI_TX1_SBDP/eDP_TX1_AUXP",
+"AIO"
+],
+"AN3": [
+"HDMI_TX1_D3N/eDP_TX1_D3N",
+"AO"
+],
+"AN4": [
+"HDMI_TX1_D0P/eDP_TX1_D0P",
+"AO"
+],
+"AN5": [
+"HDMI_TX1_D1N/eDP_TX1_D1N",
+"AO"
+],
+"AN6": [
+"HDMI_TX1_D2P/eDP_TX1_D2P",
+"AO"
+],
+"AN7": [
+"AVSS_94",
+"GND"
+],
+"AN8": [
+"TYPEC1_SSRX1P/DP1_TX0P",
+"AIO"
+],
+"AN9": [
+"TYPEC1_SSTX1N/DP1_TX1N",
+"AO"
+],
+"AN10": [
+"TYPEC1_SSRX2P/DP1_TX2P",
+"AIO"
+],
+"AN11": [
+"TYPEC1_SSTX2N/DP1_TX3N",
+"AO"
+],
+"AN12": [
+"AVSS_95",
+"GND"
+],
+"AN13": [
+"TYPEC0_SSRX1P/DP0_TX0P",
+"AIO"
+],
+"AN14": [
+"TYPEC0_SSTX1N/DP0_TX1N",
+"AO"
+],
+"AN15": [
+"TYPEC0_SSRX2P/DP0_TX2P",
+"AIO"
+],
+"AN16": [
+"TYPEC0_SSTX2N/DP0_TX3N",
+"AO"
+],
+"AN17": [
+"SARADC_IN3",
+"AI"
+],
+"AN18": [
+"MIPI_DPHY1_TX_D0P/MIPI_CPHY1_TX_TRIO0_B",
+"AO"
+],
+"AN19": [
+"MIPI_DPHY1_TX_D1P/MIPI_CPHY1_TX_TRIO1_A",
+"AO"
+],
+"AN20": [
+"MIPI_DPHY1_TX_CLKP/MIPI_CPHY1_TX_TRIO1_C",
+"AO"
+],
+"AN21": [
+"MIPI_DPHY1_TX_D2P/MIPI_CPHY1_TX_TRIO2_B",
+"AO"
+],
+"AN22": [
+"MIPI_DPHY1_TX_D3P/NO_USE",
+"AO"
+],
+"AN23": [
+"AVSS_96",
+"GND"
+],
+"AN24": [
+"MIPI_DPHY0_TX_D0P/MIPI_CPHY0_TX_TRIO0_B",
+"AO"
+],
+"AN25": [
+"MIPI_DPHY0_TX_D1P/MIPI_CPHY0_TX_TRIO1_A",
+"AO"
+],
+"AN26": [
+"MIPI_DPHY0_TX_CLKP/MIPI_CPHY0_TX_TRIO1_C",
+"AO"
+],
+"AN27": [
+"MIPI_DPHY0_TX_D2P/MIPI_CPHY0_TX_TRIO2_B",
+"AO"
+],
+"AN28": [
+"MIPI_DPHY0_TX_D3P/NO_USE",
+"AO"
+],
+"AN29": [
+"MIPI_DPHY0_RX_D0P/MIPI_CPHY0_RX_TRIO0_B",
+"AI"
+],
+"AN30": [
+"MIPI_DPHY0_RX_D1P/MIPI_CPHY0_RX_TRIO1_A",
+"AI"
+],
+"AN31": [
+"AVSS_97",
+"GND"
+],
+"AN32": [
+"MIPI_DPHY0_RX_CLKP/MIPI_CPHY0_RX_TRIO1_C",
+"AI"
+],
+"AN33": [
+"MIPI_DPHY0_RX_D2P/MIPI_CPHY0_RX_TRIO2_B",
+"AI"
+],
+"AN34": [
+"MIPI_DPHY0_RX_D3P/NO_USE",
+"AI"
+],
+"AP1": [
+"AVSS_98",
+"GND"
+],
+"AP2": [
+"HDMI_TX1_SBDN/eDP_TX1_AUXN",
+"AIO"
+],
+"AP4": [
+"HDMI_TX1_D0N/eDP_TX1_D0N",
+"AO"
+],
+"AP6": [
+"HDMI_TX1_D2N/eDP_TX1_D2N",
+"AO"
+],
+"AP7": [
+"TYPEC1_USB20_OTG1_REXT",
+"A"
+],
+"AP8": [
+"TYPEC1_SSRX1N/DP1_TX0N",
+"AIO"
+],
+"AP9": [
+"TYPEC1_SSTX1P/DP1_TX1P",
+"AO"
+],
+"AP10": [
+"TYPEC1_SSRX2N/DP1_TX2N",
+"AIO"
+],
+"AP11": [
+"TYPEC1_SSTX2P/DP1_TX3P",
+"AO"
+],
+"AP12": [
+"TYPEC0_USB20_OTG0_REXT",
+"A"
+],
+"AP13": [
+"TYPEC0_SSRX1N/DP0_TX0N",
+"AIO"
+],
+"AP14": [
+"TYPEC0_SSTX1P/DP0_TX1P",
+"AO"
+],
+"AP15": [
+"TYPEC0_SSRX2N/DP0_TX2N",
+"AIO"
+],
+"AP16": [
+"TYPEC0_SSTX2P/DP0_TX3P",
+"AO"
+],
+"AP17": [
+"AVSS_99",
+"GND"
+],
+"AP18": [
+"MIPI_DPHY1_TX_D0N/MIPI_CPHY1_TX_TRIO0_A",
+"AO"
+],
+"AP19": [
+"MIPI_DPHY1_TX_D1N/MIPI_CPHY1_TX_TRIO0_C",
+"AO"
+],
+"AP20": [
+"MIPI_DPHY1_TX_CLKN/MIPI_CPHY1_TX_TRIO1_B",
+"AO"
+],
+"AP21": [
+"MIPI_DPHY1_TX_D2N/MIPI_CPHY1_TX_TRIO2_A",
+"AO"
+],
+"AP22": [
+"MIPI_DPHY1_TX_D3N/MIPI_CPHY1_TX_TRIO2_C",
+"AO"
+],
+"AP23": [
+"AVSS_100",
+"GND"
+],
+"AP24": [
+"MIPI_DPHY0_TX_D0N/MIPI_CPHY0_TX_TRIO0_A",
+"AO"
+],
+"AP25": [
+"MIPI_DPHY0_TX_D1N/MIPI_CPHY0_TX_TRIO0_C",
+"AO"
+],
+"AP26": [
+"MIPI_DPHY0_TX_CLKN/MIPI_CPHY0_TX_TRIO1_B",
+"AO"
+],
+"AP27": [
+"MIPI_DPHY0_TX_D2N/MIPI_CPHY0_TX_TRIO2_A",
+"AO"
+],
+"AP28": [
+"MIPI_DPHY0_TX_D3N/MIPI_CPHY0_TX_TRIO2_C",
+"AO"
+],
+"AP29": [
+"MIPI_DPHY0_RX_D0N/MIPI_CPHY0_RX_TRIO0_A",
+"AI"
+],
+"AP30": [
+"MIPI_DPHY0_RX_D1N/MIPI_CPHY0_RX_TRIO0_C",
+"AI"
+],
+"AP31": [
+"MIPI_DPHY0_RX_CLKN/MIPI_CPHY0_RX_TRIO1_B",
+"AI"
+],
+"AP32": [
+"MIPI_DPHY0_RX_D2N/MIPI_CPHY0_RX_TRIO2_A",
+"AI"
+],
+"AP33": [
+"MIPI_DPHY0_RX_D3N/MIPI_CPHY0_RX_TRIO2_C",
+"AI"
+],
+"AP34": [
+"AVSS_101",
+"GND"
+]
+}
+}

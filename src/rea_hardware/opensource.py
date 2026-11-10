@@ -43,6 +43,7 @@ DONE = {
     "kicad.parts": "Every part on the footprint and 3D model of its exact LCSC part",
     "sourcing.bom": "Every placed part has a live, in-stock LCSC/JLCPCB part number",
     "board.high_speed": "High-speed groups (USB, MIPI, DDR where present) routed, length-matched, on target impedance",
+    "board.ddr": "LPDDR routing meets the SoC guide: byte lanes delay-matched, over solid GND, few vias, on impedance",
     "board.port_facing": "Every user-facing connector opens towards its case opening (checked on its 3D model)",
     "board.connector_mating": "Every connector mates from a known side, with a keep-clear zone KiCad DRC enforces",
     "board.cable_pinout": "Both ends of every board-to-board cable carry the same signal on each wire",

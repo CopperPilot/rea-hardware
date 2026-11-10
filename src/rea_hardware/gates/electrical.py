@@ -372,7 +372,9 @@ def _lcsc_model_offsets(project_dir: Path) -> list[str]:
 # A module whose pinout agents guessed wrong run after run; a verified symbol exists (rea_hardware.refs).
 _REF_PARTS = (("cm5", DETECT["cm5"], "rea_refs:ComputeModule5-CM5", "rea_refs:Raspberry-Pi-5-Compute-Module"),
               ("sc200e", DETECT["sc200e"], "rea_refs:Quectel-SC200E",
-               "rea_refs:Quectel_SC200E_LCC-LGA-274_40.5x40.5mm"))
+               "rea_refs:Quectel_SC200E_LCC-LGA-274_40.5x40.5mm"),
+              ("rk3588", DETECT["rk3588"], "rea_refs:Rockchip-RK3588",
+               "rea_refs:Rockchip_RK3588_FCBGA-1088_23x23mm_P0.65mm"))
 
 
 @gate("kicad.refs", "electrical", "Modules with a verified reference symbol use it (no hand-drawn pinouts)")
@@ -646,7 +648,12 @@ def cable_pinout_gate(ctx: Context, res: GateResult) -> None:
         if not a or not b:
             res.warn(f"cable {c.id}: connector nets not found on both boards ({c.a.connector}, {c.b.connector})")
             continue
-        n = max(max(map(int, a)), max(map(int, b)))
+        # Count conductors from the cable, not the footprint: FPC sockets number their solder tabs past the last
+        # contact (AFC01-S45: tabs 46/47), and a grounded tab made a 45-way flex compare pin 1 with pin 47 (flip
+        # phone i1, 10 Nov).
+        n = c.pins or max(max(map(int, a)), max(map(int, b)))
+        a = {k: v for k, v in a.items() if int(k) <= n}
+        b = {k: v for k, v in b.items() if int(k) <= n}
         best = None
         for flip in (False, True):
             pairs = [(str(i), str(n + 1 - i if flip else i)) for i in range(1, n + 1)]

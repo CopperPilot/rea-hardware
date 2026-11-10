@@ -80,3 +80,10 @@ def test_drill_maps_stay_out_of_the_gerber_zip():
 
     assert _drill_map(Path("cam-PTH-drl_map.gbr")) and _drill_map(Path("cam-NPTH-drl_map.gbr"))
     assert not _drill_map(Path("cam-PTH.drl")) and not _drill_map(Path("cam-Edge_Cuts.gm1"))
+
+
+def test_film_captions_name_the_boards_fab_house():
+    from types import SimpleNamespace as NS
+    from rea_hardware.render import fab_house
+    assert fab_house(NS(fab=NS(profile="lioncircuits"))) == "Lion Circuits"
+    assert fab_house(NS(fab=NS(profile="jlcpcb"))) == "JLCPCB"

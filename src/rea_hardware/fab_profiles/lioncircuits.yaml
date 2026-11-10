@@ -53,3 +53,8 @@ recommended:
   via_drill_mm: 0.35
   via_diameter_mm: 0.70
   copper_to_edge_mm: 0.40
+
+# Camera order (10 Nov 2026, PID 254561): with "Panel by LC" the quantity box is charged per PANEL (10 entered =
+# 10 panels x 4 = 40 boards), although the help popover says "individual boards"; the box enforces min 5, step 5
+# ("Minimum 5 boards."). Order the smallest multiple of 5 panels that covers the boards needed.
+panel_quantity_note: "Panel by LC: quantity is charged per panel, min 5, step 5"

@@ -1,0 +1,7 @@
+name: rk3588-devboard
+description: Rev A RK3588 single-board computer (8 GB LPDDR4X, microSD + eMMC, USB-C PD in, HDMI 4K60, GbE, USB 3 + USB 2 host, USB-C device, 40-pin GPIO) on an 8-layer 100 x 72 mm Pico-ITX board, JLCPCB fab and assembly.
+# No product photos: the board is original. The one input is an indicative top-view layout sketch (not committed).
+images_dir: ~/Projects/rea-hardware-inputs/rk3588-devboard
+brand_denylist: ["orange pi"]  # reference boards may be cited in decisions; no third-party marks on silkscreen or case
+# Build video: the cinema film (dark studio, exploded stack, board interlude, cables, reassembly).
+video_style: cinema
