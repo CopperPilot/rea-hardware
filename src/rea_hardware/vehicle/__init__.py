@@ -6,4 +6,5 @@ Phase 0 (dynamics):
     rider/      path follower, roll -> steer, speed loop, motor and brakes
     events/     D1, D3, D7 -> HDF5 replay + metrics.json     (python -m rea_hardware.vehicle.events)
     render/     replay -> MP4 with telemetry                  (python -m rea_hardware.vehicle.render)
+    parity/     reference-parity gate + sim scorecard          (python -m rea_hardware.vehicle.parity run | judge)
 """
