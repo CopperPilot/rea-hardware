@@ -28,7 +28,7 @@ PHOTO_CREDIT = ("Reference photos of a commercial product, used here only for co
                 "owners; this project is not affiliated with or endorsed by the product's maker.")
 TEXT_SUFFIXES = {".py", ".md", ".yaml", ".yml", ".json", ".csv", ".txt", ".rpt", ".kicad_pro", ".kicad_sch",
                  ".kicad_pcb", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".net", ".drl", ".gbr", ".gbrjob"}
-SKIP = re.compile(r"(\.kicad_prl$|-backups/|fp-info-cache|~.*\.lck$|_autosave-|__pycache__|\.pyc$)")
+SKIP = re.compile(r"(\.copperpilot-archive/|\.kicad_prl$|-backups/|fp-info-cache|~.*\.lck$|_autosave-|__pycache__|\.pyc$)")
 STILLS = [("render-iso", "Three-quarter view"), ("render-front", "Front"), ("render-rear", "Rear"),
           ("render-left", "Left side"), ("render-right", "Right side"), ("render-exploded", "Exploded"),
           ("render-inside", "Inside, top cover lifted away, every cable"),
