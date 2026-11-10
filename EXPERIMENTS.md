@@ -3510,6 +3510,22 @@ layout yet. Before launching it:
   PCB". With no DDR groups in the spec it stays not applicable.
 - Tests: `tests/test_ddr.py` 16 pass.
 
+## v136: board.ddr reads roles from names first; a mouth never faces into its own board (10 Nov)
+
+- **`board.ddr` crashed on the RK3588** (`TypeError: '<' not supported between 'NoneType' and 'int'`).
+  - Its byte-lane groups declare `role: dq` and also hold DM0 and DQS0P/N. Forcing dq on those gave byte None,
+    and the lanes could not be sorted.
+  - The name now decides the role when it states it; the group role is only the fallback. Lane sorting is safe for
+    a byte of None.
+  - The gate now reads clearly on the placed board: 138 DDR nets unrouted, a CK net without its P partner, and the
+    DQS group mixing 8 lanes.
+- **`board.port_facing` and `integration.ports` failed every RK3588 edge port.**
+  - The failures read "mouth faces [0,0,-1]" for HDMI, RJ45 and both USB-A. Their LCSC models have no bottom face,
+    so rays from below entered them, and the probe scored the board side as the mouth.
+  - The direction into the part's own board is now excluded. Port facing passes; the RJ45 sitting 5.5 mm behind
+    its opening (max 4.0) is still reported, and it is real.
+- Tests: 257 pass.
+
 ## v135: per-board stall check; archive scratch and retry once; no home-made routers (10 Nov)
 
 - **RCA (VR glasses i1, flip phone i1).**

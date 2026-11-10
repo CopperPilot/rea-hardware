@@ -676,7 +676,8 @@ def test_review_context_carries_owner_decisions(tmp_path, monkeypatch):
 
 def test_review_sees_the_other_boards(tmp_path, monkeypatch):
     """Tablet i2: each review saw one board and reported the USB-C daughterboard as missing (a P0, three rounds)."""
-    from rea_hardware import kicad, review, spec as spec_mod
+    from rea_hardware import kicad, review
+    from rea_hardware import spec as spec_mod
 
     hw = tmp_path / "hardware"
     (hw / "usbc").mkdir(parents=True)
@@ -2466,6 +2467,7 @@ def test_system_export_drops_the_brand_list_from_system_yaml():
 def test_unpromoted_staging_names_staged_work_newer_than_hardware(tmp_path):
     """A staged schematic with symbols, newer than the empty one in hardware/, is named in the fix prompt."""
     import os
+
     from rea_hardware.pipeline import _unpromoted_staging
     live = tmp_path / "hardware" / "x.kicad_sch"
     live.parent.mkdir(parents=True)
@@ -2479,3 +2481,18 @@ def test_unpromoted_staging_names_staged_work_newer_than_hardware(tmp_path):
     os.utime(live, None)  # hardware/ caught up: nothing to report
     os.utime(staged, (2000, 2000))
     assert _unpromoted_staging(tmp_path) == []
+
+
+def test_mouth_never_faces_into_its_own_board(monkeypatch):
+    """RK3588 i1: LCSC HDMI/RJ45/USB-A models have no bottom face; rays from below entered them and every port read
+    'mouth faces into the PCB'. The side towards the board is excluded when the board direction is known."""
+    import numpy as np
+
+    from rea_hardware import mech
+
+    fake = {(0, 0, 1): 1.0, (0, 1, 0): 0.72, (0, -1, 0): 0.07, (0, 0, -1): 0.07, (1, 0, 0): 0.1, (-1, 0, 0): 0.1}
+    monkeypatch.setattr(mech, "cavity_fraction", lambda mesh, ax: fake[tuple(int(x) for x in ax)])
+    mouth, _ = mech.mouth_direction(None)
+    assert mouth.tolist() == [0, 0, -1]  # without the board direction: the open bottom wins
+    mouth, _ = mech.mouth_direction(None, into_board=np.array([0.0, 0, -1]))
+    assert mouth.tolist() == [0, -1, 0]  # rays travelling +Y entered: the mouth faces -Y, out of the board edge

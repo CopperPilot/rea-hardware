@@ -330,7 +330,9 @@ def check(res, b: BoardDDR, groups) -> bool:
     for n in b.nets:
         if n.startswith("unconnected-") or _GND.match(hispeed.bare(n)) or _DDR_SUPPLY.match(hispeed.bare(n)):
             continue
-        d = classify(n, role_of.get(n))
+        # the name decides when it says the role (DM0, DQS0P): a byte-lane group declaring `role: dq` also holds
+        # its DM and DQS nets (RK3588 i1); the group role is only the fallback for names that say nothing
+        d = classify(n) or classify(n, role_of.get(n))
         named_ddr = re.search(r"DDR|DRAM|LPDDR", n, re.I)
         if d and (n in b.dram_nets or named_ddr or n in role_of) and d.role != "zq":
             dn[n] = d
@@ -398,7 +400,8 @@ def _coverage(res, dn: dict[str, DNet], groups, b: BoardDDR) -> None:
                   "channel), one for each channel's CA/CS/CKE + CK_P/N; ODT and RESET in a group too")
     for g in groups:
         ms = [dn[n] for n in hispeed.match(b.nets, g.nets) if n in dn]
-        lanes = sorted({(d.chan, d.byte) for d in ms if d.role in DATA})
+        # a group's `role:` can name a data net whose name carries no byte number (byte None): sort it first
+        lanes = sorted({(d.chan, d.byte) for d in ms if d.role in DATA}, key=_lane_key)
         if len(lanes) > 1:
             res.error(f"group {g.name} mixes {len(lanes)} byte lanes "
                       f"({', '.join(_lane(c, y) for c, y in lanes[:6])}): each byte lane is matched to its own DQS",
@@ -410,10 +413,16 @@ def _coverage(res, dn: dict[str, DNet], groups, b: BoardDDR) -> None:
     for n, d in dn.items():
         if d.role in ("dq", "dm") and n in member:
             by_lane.setdefault((d.chan, d.byte), set()).add(member[n][0])
-    for (c, y), gs in sorted(by_lane.items()):
+    for (c, y), gs in sorted(by_lane.items(), key=lambda kv: _lane_key(kv[0])):
         if len(gs) > 1:
             res.error(f"byte lane {_lane(c, y)} is split across groups {sorted(gs)}", "",
                       "put DQ0-7 + DM of a byte lane in one group")
+
+
+def _lane_key(lane: tuple) -> tuple:
+    """Sort key for (channel, byte) lanes; byte is None when a net's name carries no byte number."""
+    chan, byte = lane
+    return (chan, -1 if byte is None else byte)
 
 
 def _lane(chan: tuple, byte) -> str:
@@ -483,7 +492,7 @@ def _matching(res, dn, meas, R) -> None:
             return ck_ref[chan]
         return next(iter(ck_ref.values())) if len(ck_ref) == 1 else None
 
-    lanes = sorted({(d.chan, d.byte) for d in dn.values() if d.role in ("dq", "dm")})
+    lanes = sorted({(d.chan, d.byte) for d in dn.values() if d.role in ("dq", "dm")}, key=_lane_key)
     for lane in lanes:
         ref = lane_ref.get(lane)
         if ref is None:
@@ -504,7 +513,7 @@ def _matching(res, dn, meas, R) -> None:
                           "route the channel's CK_P/N (CK_t/CK_c)")
                 continue
             _cmp(res, R, "ca_ck", n, meas[n], c[0], c[1], R["ca_ck"], "command/address vs CK")
-    for (chan, _byte), (name, v) in sorted(lane_ref.items()) + sorted(wck_ref.items()):
+    for (chan, _byte), (name, v) in sorted(lane_ref.items(), key=lambda kv: _lane_key(kv[0])) + sorted(wck_ref.items(), key=lambda kv: _lane_key(kv[0])):
         c = clock_for(chan)
         if c is None:
             continue

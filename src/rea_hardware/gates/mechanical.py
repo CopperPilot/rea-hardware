@@ -956,7 +956,7 @@ def ports_gate(ctx: Context, res: GateResult) -> None:
         res.metrics[f.id] = {"ref": f"{pid}/{ref}", "reach_mm": round(d, 1),
                              "also_tagged": [f"{p}/{r}" for _, p, r in sorted(reach)[1:]]}
         conn = mech.component_mesh(ctx.workspace, spec, pid, ref, ctx.build)
-        mouth, _ = mech.mouth_direction(conn) if conn is not None else (None, None)
+        mouth, _ = mech.mouth_direction(conn, _into_board(spec, pid, ref)) if conn is not None else (None, None)
         if mouth is not None:
             enclosure = [p.mesh for p in _scene(ctx, res, require_pcba=False).values()
                          if p.kind == "enclosure" and p.role not in ("strap", "band", "button", "window")]
@@ -991,6 +991,15 @@ VERTICAL_CLEAR_MM = 10.0
 SCREW_SUPPORT_MM = 1.0  # case material this close to the board around a hole holds it
 
 
+def _into_board(spec, pid: str, ref: str) -> np.ndarray:
+    """World direction from a placed part into its own board (down for a top-side part on a flat main board)."""
+    bs = spec.board if pid == "pcba" else next((b for b in spec.sub_boards if f"pcba:{b.id}" == pid), spec.board)
+    tf = np.eye(4) if bs is spec.board else mech.board_transform(bs)
+    n = tf[:3, :3] @ np.array([0.0, 0, 1])
+    side = next((getattr(pl, "side", "top") for pl in bs.placement if pl.ref == ref), "top")
+    return -n if side != "bottom" else n
+
+
 def port_facing(ctx: Context, res: GateResult, board: str | None = None) -> int:
     """Each user-facing port's connector, on its 3D model, opens towards its case opening. Needs only the spec and
     the board, so it also runs in the board stage (board.port_facing). Returns how many ports were checked."""
@@ -1018,7 +1027,7 @@ def port_facing(ctx: Context, res: GateResult, board: str | None = None) -> int:
             continue
         _, pid, ref, mesh = min(near, key=lambda x: x[0])
         checked += 1
-        mouth, scores = mech.mouth_direction(mesh)
+        mouth, scores = mech.mouth_direction(mesh, _into_board(spec, pid, ref))
         res.metrics[f.id] = {"ref": f"{pid}/{ref}", "cavity_by_ray": {str(k): round(v, 2) for k, v in scores.items()}}
         if mouth is None:
             res.error(f"port {f.id} ({f.name}): the 3D model of {ref} shows no mouth on any side, so which way it "
