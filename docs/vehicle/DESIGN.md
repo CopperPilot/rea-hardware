@@ -260,3 +260,41 @@ New spec section `vehicle:`, new gates (S1-S15, D1-D12) and new pipeline stages:
     common in India, so the rear hub spline, fork length and disc pattern are known.
   - Next: the electronics PCBs (BMS, VCU, dashboard, switch clusters, lighting, charge port, harness) and the
     body panels, in parallel, once phase 1 closes.
+- **10 Nov, reference parity (supersedes the rear-suspension line of the phase 1 review).**
+  - **Rear shock.** One near-vertical shock on the gear-case side, as in walk-around frames 08 and 09 and the
+    owner's EL chassis render:
+    - lower eye just behind the axle on the swingarm end;
+    - top eye on the tail subframe mount box;
+    - motion ratio about 1.0, so about 100 mm of stroke for 100 mm of wheel travel.
+
+    It is an aftermarket scooter shock with a published eye-to-eye length, stroke and spring rate, and adjustable
+    preload. Two earlier layouts are dropped:
+    - the laid-down rev 5 proposal (ratio 0.42, 42 mm stroke);
+    - the "mid-swingarm monoshock" description. That was an inference, and the images contradict it.
+  - **Frame.** Rebuild to the reference EL layout:
+    - one large down tube from the headstock to the floor;
+    - two low floor rails, with a flat battery slab between them whose top face is at floor level;
+    - a seat-frame hoop over the battery;
+    - a rear riser to a tail subframe with a mount box, where the shock tops out.
+
+    It is sized by the same checks: SF 1.5, 100,000 km weld life, the no-bend pothole case. The rev 4 truss is
+    retired.
+  - **Parity gate.** Renders from the reference viewpoints (side profile, front 3/4, rear 3/4, top-down, rear
+    section). It checks:
+    - measured dimensions and features against the spec and the images (wheelbase 1,352 mm, seat height 770 mm,
+      ground clearance 160 mm, 14/12 wheels, shock vertical above the axle, pack low and flat, motor ahead of the
+      rear wheel);
+    - a side-by-side judge that scores each view against its reference.
+
+    Any failure blocks the phase, unless the deviation is in the table below with a reason and the owner's approval.
+  - **Styling (phase 2).** Match proportions and packaging: panel split lines, light positions and sizes, the 31 L
+    boot, floorboard and seat. Use our own unbranded surfacing and graphics, with no reference marks.
+  - **Deviations.** Keep a "deviations from reference" table (section 12) and show it at every phase check-in.
+
+## 12. Deviations from reference
+
+| Item | Reference | Ours | Why | Impact | Owner |
+|---|---|---|---|---|---|
+| Cells and pack | Not published (3.5 kWh) | 16S14P Molicel P45B, 57.6 V, about 3.6 kWh | Cells and pack not published; P45B is open-data | Pack shape follows the reference slab | approved 10 Nov |
+| Bought parts | Ather OEM parts | Indian spares or aftermarket with published drawings | Owner decision 10 Nov: no measuring, published drawings only | Small visual differences at the wheels, fork and shock | approved 10 Nov |
+| HV safety | Not published | Scooter-grade (contactor, fuse, precharge, BMS) | Owner decision 10 Nov | None visible | approved 10 Nov |
