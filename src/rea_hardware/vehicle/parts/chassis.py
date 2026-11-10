@@ -170,48 +170,61 @@ def helix_spring(r_mean: float, wire_d: float, length: float, turns: float, z0: 
 
 
 def build_shock(key: str, d: dict) -> PartModel:
+    """Coil-over single-tube shock, body down (lower eye on the swingarm end), optional piggyback reservoir.
+
+    Part frame: origin at the lower eye centre, z to the upper eye (eye_to_eye, fully extended), eye axes along y.
+    The spring sits between a threaded preload collar on the body (lower seat) and the top cap; its installed
+    length at full extension is spring_free_len - preload_set_mm (the vendor's recommended set-up)."""
     m = PartModel(key)
     L = d["eye_to_eye"]
     eo, ei, ew = d["eye_od"] / 2, d["eye_id"] / 2, d["eye_width"]
-    # lower: damper body (at the swingarm end) with the lower eye
+    rb = d.get("bush_od", d["eye_id"] + 3.0) / 2  # eye bore = bush (sleeve) OD
+    top_seat_z = L - d.get("top_cap_len", 32.0)
+    sp_len = d["spring_free_len"] - d.get("preload_set_mm", 0.0)
+    z0 = top_seat_z - sp_len  # lower spring seat (preload collar top face)
     body_top = 15 + d["body_len"]
+    if not 15 + 10 < z0 < body_top - 6:
+        raise ValueError(f"{key}: lower spring seat z {z0:.1f} is off the damper body (15..{body_top})")
+    # damper body with the lower eye
     body = occ.fuse_many([occ.cyl(d["body_od"] / 2, d["body_len"], (0, 0, 15), Z),
                           occ.cyl(eo, ew, (0, -ew / 2, 0), Y),
-                          occ.box((-eo * 0.7, -ew / 2, 0), (eo * 0.7, ew / 2, 20)),
-                          occ.cyl(d["body_od"] / 2 + 6, 8, (0, 0, 22), Z)])  # lower spring seat
-    # twin-tube: outer tube wall, inner pressure tube, oil and gas between them (oil lumped as one body)
+                          occ.box((-eo * 0.7, -ew / 2, 0), (eo * 0.7, ew / 2, 20))])
     r_in = d["body_od"] / 2 - d.get("body_wall", 1.8)
-    body = occ.cut_many(body, [occ.cyl(ei + 1.5, ew + 2, (0, -ew / 2 - 1, 0), Y),
+    body = occ.cut_many(body, [occ.cyl(rb, ew + 2, (0, -ew / 2 - 1, 0), Y),
                                occ.cyl(r_in, d["body_len"] - 8, (0, 0, 22), Z)])
     m.add("damper_body", body, "steel_painted_black")
-    m.add("pressure_tube", occ.tube(d["rod_d"] / 2 + 5.0, d["rod_d"] / 2 + 3.8, d["body_len"] - 10, (0, 0, 23), Z),
-          "steel_zinc")
     m.add("damper_oil", occ.cut(occ.cyl(r_in - 0.05, (d["body_len"] - 10) * 0.85, (0, 0, 22.05), Z),
-                                occ.cyl(d["rod_d"] / 2 + 5.05, d["body_len"], (0, 0, 22), Z)), "fork_oil")
+                                occ.cyl(d["rod_d"] / 2 + 0.05, d["body_len"], (0, 0, 22), Z)), "fork_oil")
+    res = d.get("reservoir")
+    if res:  # piggyback gas reservoir beside the body, joined to the body head by a bridge block
+        xr = d["body_od"] / 2 + res["od"] / 2 + res.get("gap", 2.0)
+        z_r0 = res.get("z0", 22.0)
+        shell = occ.fuse(occ.cyl(res["od"] / 2, res["len"], (xr, 0, z_r0), Z),
+                         occ.box((d["body_od"] / 2 - 3, -9, z_r0), (xr, 9, z_r0 + 22)))
+        shell = occ.cut(shell, occ.cyl(res["od"] / 2 - 2.0, res["len"] - 6, (xr, 0, z_r0 + 3), Z))
+        m.add("reservoir", shell, "aluminium_anodised_gold")
     # rod + top cap + upper eye
     rod_bot = body_top - 5
-    top_seat_z = L - 32
     rod = occ.cyl(d["rod_d"] / 2, top_seat_z - rod_bot, (0, 0, rod_bot), Z)
     m.add("rod", rod, "steel_chrome")
-    top = occ.fuse_many([occ.cyl(d["body_od"] / 2 + 6, 10, (0, 0, top_seat_z), Z),
+    top = occ.fuse_many([occ.cyl(d["spring_mean_d"] / 2 + d["spring_wire_d"] / 2 + 2, 10, (0, 0, top_seat_z), Z),
                          occ.cyl(14, 22, (0, 0, top_seat_z + 8), Z),
                          occ.cyl(eo, ew, (0, -ew / 2, L), Y),
                          occ.box((-eo * 0.7, -ew / 2, L - 20), (eo * 0.7, ew / 2, L))])
-    top = occ.cut(top, occ.cyl(ei + 1.5, ew + 2, (0, -ew / 2 - 1, L), Y))
+    top = occ.cut(top, occ.cyl(rb, ew + 2, (0, -ew / 2 - 1, L), Y))
     m.add("top_mount", top, "steel_painted_black")
-    # preload cam collar (anodised) on the lower seat
-    m.add("preload_cam", occ.tube(d["body_od"] / 2 + 5, d["body_od"] / 2 + 0.2, 8, (0, 0, 30), Z),
+    # threaded preload collar (lower spring seat) on the body
+    r_seat = d["spring_mean_d"] / 2 + d["spring_wire_d"] / 2 + 2
+    m.add("preload_collar", occ.tube(r_seat, d["body_od"] / 2 + 0.2, 8, (0, 0, z0 - 8), Z),
           "aluminium_anodised_gold")
-    # eye bushes
+    # eye bushes / sleeves
     for z, nm in ((0.0, "lower"), (L, "upper")):
-        m.add(f"bush_{nm}", occ.tube(ei + 1.5, ei, ew, (0, -ew / 2, z), (0, 1, 0)), "rubber_black")
-    # spring between the seats (installed length = seat gap at full extension)
-    z0 = 38.0
-    sp_len = top_seat_z - z0
+        m.add(f"bush_{nm}", occ.tube(rb, ei, ew, (0, -ew / 2, z), (0, 1, 0)), "rubber_black")
     m.add("spring", helix_spring(d["spring_mean_d"] / 2, d["spring_wire_d"], sp_len, d["spring_turns"], z0),
           "steel_spring_red")
     m.add("bump_stop", occ.tube(d["rod_d"] / 2 + 6, d["rod_d"] / 2, 18, (0, 0, top_seat_z - 18), Z), "rubber_black")
-    m.features.update(spring_installed_len=sp_len)
+    m.features.update(spring_installed_len=sp_len, spring_seat_lower_z=z0, spring_seat_upper_z=top_seat_z,
+                      rod_exposed=top_seat_z - body_top)
     return m
 
 

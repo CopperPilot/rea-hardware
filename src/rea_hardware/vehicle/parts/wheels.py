@@ -352,7 +352,8 @@ def build_disc(key: str, d: dict) -> PartModel:
 
 
 def build_caliper(key: str, d: dict) -> PartModel:
-    """Single-piston (or twin) floating caliper hung on a bracket bolted to the fork slider (axial mount).
+    """Caliper on a bracket bolted to the fork slider's axial lugs (pistons on the outboard side; for an
+    opposed-piston caliper `pistons_per_side` sets the visible row).
 
     Built in the wheel frame: centred at wheel angle `theta_deg`, straddling the disc plane `disc_y`. The bracket
     bolt points are given in the catalogue (and must coincide with the fork's caliper-mount bosses)."""
@@ -375,7 +376,7 @@ def build_caliper(key: str, d: dict) -> PartModel:
     ph = occ.transform(occ.box_c((L, d["outboard_width"], H)), R @ occ.rot((1, 0, 0), 0),
                        loc(0, gap + d["outboard_width"] / 2, 0))
     pistons = []
-    n = d["pistons"]
+    n = d.get("pistons_per_side", d["pistons"])  # opposed-piston calipers: one row per side
     for i in range(n):
         x = (i - (n - 1) / 2) * (d["piston_d"] + 6)
         pistons.append(occ.cyl(d["piston_d"] / 2 + 4, d["outboard_width"] + 4, loc(x, gap, 0), (0, sgn, 0)))
@@ -391,7 +392,8 @@ def build_caliper(key: str, d: dict) -> PartModel:
     m.add("caliper_body", body, "adc12_cast_black")
     # pads
     for s in (1, -1):
-        pad = occ.transform(occ.box_c((L * 0.75, d["pad_thickness"], H * 0.55)), R,
+        pad = occ.transform(occ.box_c((d.get("pad_length", L * 0.75), d["pad_thickness"],
+                                       d.get("pad_height", H * 0.55))), R,
                             loc(0, s * (d["disc_thickness"] / 2 + d["pad_thickness"] / 2 + 0.3), -2))
         m.add("pad_out" if s > 0 else "pad_in", pad, "brake_lining")
     # bracket: plate between the two fork-lug bolts (its outboard face is the bolt contact face, y = yb) and the
@@ -411,6 +413,51 @@ def build_caliper(key: str, d: dict) -> PartModel:
     bracket = occ.fuse_many([plate, *lugs, *pins])
     bracket = occ.cut_many(bracket, [occ.cyl(d["bolt_d"] / 2 + 0.25, bt + 2, (p[0], yb - bt - 1, p[2]), Y) for p in bolts])
     m.add("caliper_bracket", bracket, "adc12_cast_silver")
+    return m
+
+
+# ============================================================================================== drive hub + drum
+
+
+def build_drum_hub(key: str, d: dict) -> PartModel:
+    """Our rear drive hub (CNC 6061 + shrunk-in iron liner), in the wheel frame (y left = gear-case side).
+
+    One part carries: a flange bolted to the bought wheel's disc bosses (PCD / bolts / spigot from the wheel's
+    published disc pattern), the 130 mm brake drum opening towards the gear case, and a sleeve through the
+    wheel's hub bore with the internal involute spline that takes the gearbox output shaft (known by
+    construction: the same drawing defines both)."""
+    m = PartModel(key)
+    fl, dr, sl, sp = d["flange"], d["drum"], d["sleeve"], d["spline"]
+    y_f0, y_f1 = fl["face_y"], fl["face_y"] + fl["thickness"]
+    y_b1 = y_f1 + dr["back_wall"]  # drum back wall inner face (braking side)
+    y_lip = y_b1 + dr["depth"]
+    r_out = dr["id"] / 2 + dr["liner"] + dr["wall"]
+    parts = [occ.cyl(fl["od"] / 2, fl["thickness"], (0, y_f0, 0), Y),
+             occ.cyl(r_out, y_lip - y_f1, (0, y_f1, 0), Y),
+             occ.cyl(sl["od"] / 2, y_f0 - sl["y_min"] + 0.01, (0, sl["y_min"], 0), Y)]
+    for i in range(dr.get("ribs", 0)):
+        th = 360.0 * i / dr["ribs"]
+        c = _on_wheel(r_out + 2.0, th, (y_b1 + y_lip) / 2)
+        parts.append(occ.transform(occ.box_c((5.0, 3.0, dr["depth"] * 0.8)), _rot_y(th) @ occ.rot((1, 0, 0), 90), c))
+    body = occ.fuse_many(parts)
+    cuts = [occ.cyl(dr["id"] / 2 + dr["liner"], dr["depth"] + 0.01, (0, y_b1, 0), Y),  # liner seat
+            occ.cyl(sl["shaft_clear_d"] / 2, y_lip - sp["y_max"] + 1, (0, sp["y_max"], 0), Y),  # shaft / seal side
+            occ.cyl(sp["minor_d"] / 2, sp["y_max"] - sl["y_min"] + 2, (0, sl["y_min"] - 1, 0), Y)]
+    L = sp["y_max"] - sl["y_min"]
+    for i in range(sp["teeth"]):  # tooth spaces of the hub spline (minor_d .. major_d)
+        th = 360.0 * i / sp["teeth"]
+        c = _on_wheel((sp["minor_d"] + sp["major_d"]) / 4, th, (sl["y_min"] + sp["y_max"]) / 2)
+        gap = occ.box_c(((sp["major_d"] - sp["minor_d"]) / 2 + 0.4, math.pi * sp["major_d"] / sp["teeth"] / 2, L + 2))
+        cuts.append(occ.transform(gap, _rot_y(th) @ occ.rot((1, 0, 0), 90), c))
+    for i in range(fl["bolts"]):  # clearance holes on the wheel's disc PCD
+        c = _on_wheel(fl["pcd"] / 2, 90.0 + 360.0 * i / fl["bolts"], y_f0 - 1)
+        cuts.append(occ.cyl(fl["hole_d"] / 2, fl["thickness"] + 2, c, Y))
+    # spigot recess: the wheel's hub spigot pilots the flange
+    cuts.append(occ.tube(fl["spigot_d"] / 2, sl["od"] / 2, fl["spigot_depth"], (0, y_f0 - 0.01, 0), Y))
+    m.add("drive_hub", occ.cut_many(body, cuts), d.get("material", "al6061_t6_machined"))
+    m.add("drum_liner", occ.tube(dr["id"] / 2 + dr["liner"], dr["id"] / 2, dr["depth"], (0, y_b1, 0), Y),
+          "cast_iron_liner")
+    m.features.update(drum_y=[y_b1, y_lip], drum_mid_y=(y_b1 + y_lip) / 2, spline_y=[sl["y_min"], sp["y_max"]])
     return m
 
 

@@ -316,7 +316,7 @@ def load_mesh(path, scale=None):
 
 
 # ------------------------------------------------------------------------------------------- parts catalogue
-PARTS_EXPORT = Path(os.environ.get("REA_PARTS_EXPORT", "/media/NG/rea-hardware/runs/mushak-phase1/parts"))
+PARTS_EXPORT = Path(os.environ.get("REA_PARTS_EXPORT", "/media/NG/rea-hardware/runs/mushak-phase1b/parts"))
 # bodies that ride the fork lowers (the rest of the fork rides the steered upper assembly); hidden internals
 FORK_LOWER = ("slider", "dust_seal", "axle", "spacer")
 HIDDEN = ("oil", "spring_left", "spring_right", "piston_fluid", "internals", "damper_oil")
@@ -355,6 +355,7 @@ def catalogue_mounts(hp, rake_deg):
     M = {
         "front_tyre": (I, fa, "fwheel"), "front_wheel": (I, fa, "fwheel"), "front_disc": (I, fa, "fwheel"),
         "front_caliper": (I, fa, "forklow"), "rear_tyre": (I, ra, "rwheel"), "rear_wheel": (I, ra, "rwheel"),
+        "rear_drive_hub": (I, ra, "rwheel"),
         "rear_brake_shoes": (I, ra, "swingarm"), "front_fork": (R_s, O_s, "steer"), "handlebar": (R_s, bar_o, "steer"),
         "switch_left": (R_s, on_bar("switch_left"), "steer"), "switch_right": (R_s, on_bar("switch_right"), "steer"),
         "cbs_lever": (R_s, on_bar("lever_left"), "steer"),

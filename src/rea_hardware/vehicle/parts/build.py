@@ -17,7 +17,7 @@ import yaml
 from . import catalogue as C
 from .model import PartModel
 
-DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase1/parts")
+DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase1b/parts")
 
 
 def builders() -> dict[str, Callable[[str, dict], PartModel]]:
@@ -26,7 +26,7 @@ def builders() -> dict[str, Callable[[str, dict], PartModel]]:
 
     return {
         "tyre": W.build_tyre, "wheel": W.build_wheel, "disc": W.build_disc, "caliper": W.build_caliper,
-        "drum_shoes": W.build_drum_shoes, "fork": CH.build_fork, "head_bearing": CH.build_head_bearing,
+        "drum_shoes": W.build_drum_shoes, "drum_hub": W.build_drum_hub, "fork": CH.build_fork, "head_bearing": CH.build_head_bearing,
         "shock": CH.build_shock, "handlebar": CH.build_handlebar, "switch_housing": CH.build_switch_housing,
         "master_cylinder": CH.build_master_cylinder, "cbs_lever": CH.build_cbs_lever, "mirror": CH.build_mirror,
         "seat": CH.build_seat, "side_stand": CH.build_side_stand, "centre_stand": CH.build_centre_stand,

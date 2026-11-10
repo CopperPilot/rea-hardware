@@ -96,22 +96,42 @@ def test_wheel_dimensions_and_bores(models):
         assert _solid(w, (0, 0, d["bead_seat_diameter"] / 2 - d["well_depth"] - 1.0)), k  # drop-centre well
         assert _solid(w, (0, h + 1.0, d["bead_seat_diameter"] / 2 + 5.0)), k   # flange
         assert _empty(w, (0, 0, 0)), k                                        # axle / spline bore
-    fw = models["front_wheel"].body("wheel").shape
-    hub, dm = dims("front_wheel")["hub"], dims("front_wheel")["disc_mount"]
-    b = hub["bearings"]
-    assert _empty(fw, (b["od"] / 2 - 0.5, hub["y_max"] - 1, 0)) and _solid(fw, (b["od"] / 2 + 2, hub["y_max"] - 1, 0))
-    for i in range(dm["bolts"]):  # threaded bosses on the disc PCD, faces at face_y
-        th = math.radians(90 + 360 * i / dm["bolts"])
-        c = np.array([dm["pcd"] / 2 * math.cos(th), dm["face_y"] - 3, dm["pcd"] / 2 * math.sin(th)])
-        assert _empty(fw, c), i
-        assert _solid(fw, c + np.array([(dm["hole_d"] / 2 + 2) * math.cos(th), 0, (dm["hole_d"] / 2 + 2) * math.sin(th)]))
-        assert _empty(fw, c + np.array([0, 3.5, 0]) + np.array([5 * math.cos(th), 0, 5 * math.sin(th)]))  # face
-    rw = models["rear_wheel"].body("wheel").shape
-    dr = dims("rear_wheel")["drum"]
-    y_mid = dr["back_y"] + dr["depth"] / 2
-    assert _empty(rw, (dr["id"] / 2 - 1, y_mid, 0))                    # drum bore is open
-    liner = models["rear_wheel"].body("drum_liner").shape
+    for k in ("front_wheel", "rear_wheel"):  # both wheels: bearing seats + tapped disc bosses on the published PCD
+        fw = models[k].body("wheel").shape
+        hub, dm = dims(k)["hub"], dims(k)["disc_mount"]
+        b = hub["bearings"]
+        assert _empty(fw, (b["od"] / 2 - 0.5, hub["y_max"] - 1, 0)), k
+        assert _solid(fw, (b["od"] / 2 + 2, hub["y_max"] - 1, 0)), k
+        for i in range(dm["bolts"]):  # threaded bosses on the disc PCD, faces at face_y
+            th = math.radians(90 + 360 * i / dm["bolts"])
+            e = np.array([math.cos(th), 0, math.sin(th)])
+            c = np.array([dm["pcd"] / 2 * math.cos(th), dm["face_y"] - 3, dm["pcd"] / 2 * math.sin(th)])
+            assert _empty(fw, c), (k, i)
+            assert _solid(fw, c + (dm["hole_d"] / 2 + 2) * e), (k, i)
+            assert _empty(fw, c + np.array([0, 3.5, 0]) + 5 * e), (k, i)  # boss face
+
+
+def test_drive_hub_drum_and_spline(models):
+    d, m = dims("rear_drive_hub"), models["rear_drive_hub"]
+    fl, dr, sl, sp = d["flange"], d["drum"], d["sleeve"], d["spline"]
+    hub, liner = m.body("drive_hub").shape, m.body("drum_liner").shape
+    y_mid = m.features["drum_mid_y"]
+    assert y_mid == pytest.approx(iface("rear_drive_hub", "drum")["at"][1])
+    assert _empty(hub, (dr["id"] / 2 - 1, y_mid, 0)) and _empty(liner, (dr["id"] / 2 - 1, y_mid, 0))  # drum open
     assert _solid(liner, (dr["id"] / 2 + 1, y_mid, 0))                 # braking surface is the iron liner
+    assert _solid(hub, (dr["id"] / 2 + dr["liner"] + 1, y_mid, 0))
+    for i in range(fl["bolts"]):                                        # clearance holes on the wheel PCD
+        th = math.radians(90 + 360 * i / fl["bolts"])
+        e = np.array([math.cos(th), 0, math.sin(th)])
+        c = fl["pcd"] / 2 * e + [0, fl["face_y"] + fl["thickness"] / 2, 0]
+        assert _empty(hub, c) and _solid(hub, c + (fl["hole_d"] / 2 + 2) * e), i
+    ym = (sl["y_min"] + sp["y_max"]) / 2                                # spline: teeth between minor and major
+    r_mid = (sp["minor_d"] + sp["major_d"]) / 4
+    n = 8 * sp["teeth"]
+    hits = sum(_solid(hub, (r_mid * math.cos(a), ym, r_mid * math.sin(a)))
+               for a in np.linspace(0, 2 * math.pi, n, endpoint=False))
+    assert 0.25 * n <= hits <= 0.75 * n
+    assert _empty(hub, (0, ym, sp["minor_d"] / 2 - 0.3)) and _solid(hub, (0, ym, sp["major_d"] / 2 + 1.0))
 
 
 def test_disc_and_caliper_geometry(models):
@@ -226,6 +246,7 @@ def test_front_corner_assembles_without_interference():
 
 def test_rear_wheel_tyre_and_shoes_without_interference(models):
     assert _clashes([("rear_tyre", models["rear_tyre"]), ("rear_wheel", models["rear_wheel"]),
+                     ("rear_drive_hub", models["rear_drive_hub"]),
                      ("rear_brake_shoes", models["rear_brake_shoes"])]) == []
     assert _clashes([("front_tyre", models["front_tyre"]), ("front_wheel", models["front_wheel"])]) == []
 

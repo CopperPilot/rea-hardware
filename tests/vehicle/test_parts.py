@@ -58,7 +58,7 @@ def test_owner_decisions_recorded():
     assert dims("front_tyre")["od"] == 518.0  # ISO 5751
     assert dims("rear_tyre")["od"] == 486.0 and dims("rear_tyre")["slr"] == 226.0  # MRF data book
     assert dims("front_disc")["od"] == 220.0
-    assert dims("rear_wheel")["drum"]["id"] == 130.0 == dims("rear_brake_shoes")["drum_id"]
+    assert dims("rear_drive_hub")["drum"]["id"] == 130.0 == dims("rear_brake_shoes")["drum_id"]
     assert dims("front_fork")["travel"] == 90.0
 
 
@@ -111,8 +111,9 @@ def test_steering_and_axle_interfaces_agree():
     # wheel + tyre clear the sliders
     assert dims("front_tyre")["section_width"] / 2 + 8 < f["c2c"] / 2 - f["slider_od"] / 2
     # head bearings on the stem
-    assert dims("steering_bearing_lower")["bore"] == f["stem_od"] == f["lower_cone_od"] - 8
+    assert dims("steering_bearing_lower")["bore"] == f["lower_cone_od"] > f["stem_od"]
     assert dims("steering_bearing_upper")["bore"] >= f["stem_od"]
+    assert dims("steering_bearing_upper")["thread"] == f["stem_thread"]
     # handlebar clamp bore takes the stem
     assert iface("handlebar", "stem_clamp")["bore"] == f["stem_od"]
 
@@ -136,26 +137,59 @@ def test_controls_interfaces_agree():
 
 
 def test_rear_wheel_brake_interfaces_agree():
-    w, s = dims("rear_wheel"), dims("rear_brake_shoes")
-    dr = w["drum"]
-    assert s["drum_id"] == dr["id"] == iface("rear_wheel", "drum")["id"]
-    y_mid = dr["back_y"] + dr["depth"] / 2
-    assert s["centre_y"] == pytest.approx(y_mid) == iface("rear_wheel", "drum")["at"][1]
+    """Grom wheel disc bosses = drive-hub flange; drum = shoes; the splined sleeve passes the wheel's hub bore."""
+    w, h, s = dims("rear_wheel"), dims("rear_drive_hub"), dims("rear_brake_shoes")
+    dm, fl, dr, sl, sp = w["disc_mount"], h["flange"], h["drum"], h["sleeve"], h["spline"]
+    assert (dm["pcd"], dm["bolts"], dm["face_y"]) == (fl["pcd"], fl["bolts"], fl["face_y"])
+    assert fl["hole_d"] > 8.0 > dm["hole_d"]                       # M8 clearance in the hub, tapped in the wheel
+    assert fl["spigot_d"] > iface("rear_wheel", "disc_mount")["spigot_d"] == w["hub"]["od"]
+    assert s["drum_id"] == dr["id"] == iface("rear_drive_hub", "drum")["id"]
+    y_mid = fl["face_y"] + fl["thickness"] + dr["back_wall"] + dr["depth"] / 2
+    assert s["centre_y"] == pytest.approx(y_mid) == iface("rear_drive_hub", "drum")["at"][1]
     assert s["lining_width"] < dr["depth"]
-    assert iface("rear_wheel", "spline")["teeth"] == w["hub"]["spline"]["teeth"]
+    # sleeve through the empty bearing seats / hub cavity, spline inside the wheel hub
+    assert sl["od"] < w["hub"]["bearings"]["od"] - 5.0
+    assert sl["y_min"] == w["hub"]["y_min"] and w["hub"]["y_min"] <= sp["y_max"] - sp["length"]
+    assert sp["minor_d"] == pytest.approx(sp["major_d"] - 2 * sp["module"])
+    assert sp["teeth"] == iface("rear_drive_hub", "spline")["teeth"]
+    assert sl["shaft_clear_d"] / 2 < sl["od"] / 2 - 2.0
 
 
 def test_shock_geometry_consistent():
     d = dims("rear_shock")
     assert iface("rear_shock", "upper_eye")["at"][2] - iface("rear_shock", "lower_eye")["at"][2] == d["eye_to_eye"]
-    # spring must not go solid within the stroke: installed length - stroke > solid length (turns x wire)
-    installed = d["eye_to_eye"] - 32 - 38  # chassis.build_shock seat positions
-    assert installed - d["stroke"] > (d["spring_turns"] + 1) * d["spring_wire_d"]
+    assert iface("rear_shock", "stroke")["mm"] == d["stroke"]
+    assert iface("rear_shock", "stroke")["preload_range_mm"] == d["preload_range_mm"]
+    lo, hi = d["preload_range_mm"]
+    assert lo <= d["preload_set_mm"] <= hi
+    # spring must not go solid within the stroke even at full preload: free - preload - stroke > solid length
+    solid = (d["spring_turns"] + 1) * d["spring_wire_d"]
+    assert d["spring_free_len"] - hi - d["stroke"] > solid
+    # rate of the modelled helix ~ the published initial rate (G = 79.3 GPa, active = total - 1.5 closed turns)
+    k = 79300 * d["spring_wire_d"] ** 4 / (8 * d["spring_mean_d"] ** 3 * (d["spring_turns"] - 1.5))
+    assert k == pytest.approx(d["spring_rate_n_per_mm"], rel=0.15)
+
+
+def test_rear_shock_meets_reference_requirement():
+    """DESIGN.md s11 reference parity: one near-vertical shock, MR ~1.0, 100 mm of wheel travel -> about 100 mm of
+    stroke (at least 95), eye-to-eye 320-360, adjustable preload, all published (catalogue confidence)."""
+    e, d = CAT["rear_shock"], dims("rear_shock")
+    assert e["confidence"] in ("catalogue", "drawing", "vendor_cad")
+    assert {"eye_to_eye", "stroke", "spring_rate_n_per_mm", "preload_range_mm"} <= set(e["measured_from"])
+    assert 320 <= d["eye_to_eye"] <= 360 and d["stroke"] >= 95
+    assert d["preload_range_mm"][1] > d["preload_range_mm"][0] >= 0
+    lo, hi = d["spring_rate_range_n_per_mm"]
+    assert lo == d["spring_rate_n_per_mm"] <= hi
+
+
+def test_rear_shock_stroke_fits_reference_layout():
+    """At the reference layout (MR <= 0.995 at the frame's eyes) the stroke covers 100 mm of wheel travel."""
+    assert dims("rear_shock")["stroke"] >= 0.995 * 100.0 - 1e-9
 
 
 def test_rear_shock_stroke_covers_wheel_travel():
-    """The dynamics' shock eyes (frame rev-5 proposal, MR ~0.42) fit 100 mm of wheel travel into the catalogue
-    stroke (0.5 mm tolerance: 42.2 mm needed). frame_p1.yaml rev 4 does not (MR 0.86): see the next test."""
+    """The dynamics' shock eyes (rough_scooter, frame rev-5 proposal, MR ~0.42) fit 100 mm of wheel travel into the
+    catalogue stroke."""
     from rea_hardware.vehicle import model as vm
     from rea_hardware.vehicle.model.hardpoints import ShockGeometry
 
@@ -166,11 +200,9 @@ def test_rear_shock_stroke_covers_wheel_travel():
     assert dims("rear_shock")["stroke"] >= need - 0.5
 
 
-@pytest.mark.xfail(strict=True, reason="open question rear_shock_stroke: frame_p1.yaml rev 4 shock eyes give MR 0.86 "
-                                       "(86 mm stroke for 100 mm travel); the rev-5 proposal fixes it but fails S11 "
-                                       "statics (SF 1.39) - catalogue open_questions")
 def test_released_frame_shock_stroke_covers_wheel_travel():
-    import numpy as np
+    """frame_p1.yaml rev 4 eyes (MR 0.86, 86 mm for 100 mm of travel) fit the Öhlins HO 227 stroke (99.5 mm).
+    Was an expected failure with the 42 mm Ntorq-class shock (open question rear_shock_stroke, closed)."""
 
     from rea_hardware.vehicle.model.hardpoints import ShockGeometry, frame_geometry
 

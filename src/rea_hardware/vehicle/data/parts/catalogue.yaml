@@ -21,15 +21,20 @@
 # Steering-family parts (fork, bearings, handlebar group) use the steer frame: z up ALONG the steer axis,
 # x forward perpendicular to it, so they are independent of the rake (nominal 26 deg, rough_scooter.yaml).
 #
-# Donor choice. No Indian scooter ships with the 14"/12" split or a 90/90-14 tyre, so the front end and the
-# rear wheel come from different donors:
-#   front end (fork, 220 mm disc, caliper, master cylinder, bar, head bearings): Aprilia SR 125 CBS (Piaggio
-#     India, Baramati); the only Indian 14" scooter with a 220 mm disc, a 30 mm fork and CBS.
-#   front wheel: Yamaha Aerox 155 (14 x MT2.50, a rim inside the 90/90-14 permitted range; the SR's rim is
-#     sized for 120/70-14). OPEN: its hub disc pattern and width are unpublished; modelled to take the SR disc.
-#   rear wheel + shoes: TVS Jupiter 125 (12", integral 130 mm drum, unit-swing splined hub).
-#   rear shock: TVS Ntorq 125 OE unit-swing shock (dims from the published Honda Click/Vario class reference).
-#   seat Honda Activa 125; mirrors Varroc (Activa 6G); stands Hero Destini 125 / Maestro Edge 125.
+# Donor choice (rev 2, 10 Nov: "unpublished bought-part dimensions: swap to bought parts with published drawings,
+# even if they are less common in India"). Every mating interface now comes from a published source or from our
+# own drawing; what is still estimated is listed per part (measured_from) and in DESIGN.md section 12:
+#   rear shock: Öhlins STX 36 HO 227 (datasheet + mounting instruction: 343.5 mm, 99.5 mm stroke, 200 mm spring
+#     18-27.5 N/mm, preload 0-22 mm), one unit of the Dax 125 pair. Not sold through Indian OEM channels.
+#   rear wheel: Honda Grom / MSX125 2014-20 front wheel (12 x MT2.75; 4 x M8 disc bosses on PCD 78, 58 mm
+#     spigot, from the NG / Galfer disc data) + our rear_drive_hub (JLCCNC 6061, 130 mm iron-lined drum,
+#     DIN 5480 N20x1.25x14 spline): the spline is known by construction.
+#   front wheel + disc: Honda PCX125/150 2018-20 front wheel (14M/C x MT2.15, 6201 bearings) + 220 mm disc on
+#     4 x PCD 125 (Galfer DF144V / RB Max 282022L / OE 45351-K96-D01).
+#   front caliper: Stage6 R/T MK2 radial 4-piston (82 mm M8) on our bracket to 42 mm axial fork lugs.
+#   fork, handlebar, stands, levers, switches, mirrors, seat: no published drawing found; Aprilia SR 125 /
+#     Honda Activa / Hero estimates kept (DESIGN.md section 12 deviations).
+#   head bearings: Piaggio 56002R (upper) / 56003R (lower) family with published race sizes.
 
 nominal_rake_deg: 26.0   # steer frame -> vehicle frame; from vehicle/data/rough_scooter.yaml (ASSUMED there)
 
@@ -55,7 +60,7 @@ parts:
       od: 518.0                 # ISO 5751 design OD = 355.6 + 2 x 0.9 x 90
       section_width: 90.0       # on the 2.15" measuring rim; ~ +1 mm on MT2.50
       bead_seat_diameter: 356.0 # ETRTO rim diameter code 14
-      bead_width: 63.5          # = fitted rim width between flanges (MT2.50)
+      bead_width: 54.6          # = fitted rim width between flanges (MT2.15, PCX front wheel)
       rim_flange: [12.5, 3.6]   # [height, thickness] of the fitted rim's flange (front_wheel)
       crown_radius: 46.0        # round motorcycle crown ~ W/2 (rough_scooter.yaml uses 45 mm)
       t_crown: 12.5             # tread (6 mm NSD) + 2-ply nylon bias carcass + cap
@@ -66,7 +71,7 @@ parts:
               centre_from: 2, centre_to: 11}
     interfaces:
       axle: {at: [0, 0, 0], dir: [0, 1, 0], note: "tyre axis = wheel axis"}
-      bead_seats: {at: [0, 0, 0], dia: 356.0, spacing: 63.5}
+      bead_seats: {at: [0, 0, 0], dia: 356.0, spacing: 54.6}
       contact_patch: {at: [0, 0, -259.0], note: "unloaded; loaded radius ~240 (estimate)"}
 
   rear_tyre:
@@ -87,8 +92,8 @@ parts:
       od: 486.0                 # MRF data book
       section_width: 100.0
       bead_seat_diameter: 305.0 # ETRTO rim diameter code 12
-      bead_width: 54.6          # fitted rim MT2.15 (Jupiter 125 rear)
-      rim_flange: [12.0, 5.0]   # [height, thickness] of the fitted rim's flange (rear_wheel)
+      bead_width: 69.85         # fitted rim MT2.75 (Grom / MSX125 wheel at the rear)
+      rim_flange: [12.5, 3.6]   # [height, thickness] of the fitted rim's flange (rear_wheel)
       crown_radius: 51.0
       t_crown: 13.0             # 6.7 mm NSD (MRF) + carcass
       t_side: 6.5
@@ -99,146 +104,205 @@ parts:
               centre_from: 3, centre_to: 13}
     interfaces:
       axle: {at: [0, 0, 0], dir: [0, 1, 0]}
-      bead_seats: {at: [0, 0, 0], dia: 305.0, spacing: 54.6}
+      bead_seats: {at: [0, 0, 0], dia: 305.0, spacing: 69.85}
       contact_patch: {at: [0, 0, -243.0], note: "unloaded; static loaded radius 226 (MRF)"}
 
   # ------------------------------------------------------------------------------------------ wheels
   front_wheel:
     kind: wheel
-    name: "Yamaha Aerox 155 front cast alloy wheel, 14M/C x MT2.50"
-    fits: "Yamaha Aerox 155 (India); takes the 90/90-14 front tyre (MT2.50 is inside its 1.85-2.50 range)"
-    oem_pn: null   # Yamaha India EPC not public
+    name: "Honda PCX125 / PCX150 (2018-20) front cast alloy wheel, 14M/C x MT2.15, 4-bolt 220 mm disc"
+    fits: "Honda PCX125 JF81 / PCX150 KF30 2018-20 (non-2021 platform); takes the 90/90-14 front tyre (MT2.15 is
+           inside its 1.85-2.50 range)"
+    oem_pn: "Honda 44650-K35-V00ZA (PCX150 2018) / 44650-K97-T00ZA (2019); bearings 91052-K24-901 (6201U) x 2;
+             disc bolts 90105-KGH-900 (8x24) x 4"
     sources:
-      - "Yamaha Aerox 155 owner's manual, specifications (manualshive.com copy, p.108): front rim 14M/C x MT2.50"
-      - https://shop.heromotocorp.com/en/product/bearing-ball-radial-6201-u-   # 6201 class bearing
-    confidence: photo_estimated
-    measured_from: [bead_seat_diameter, rim_width_in]
+      - https://www.motoroids.com/?p=316504   # PCX125 2018-20 spec: front rim 14M/C x MT2.15, 220 mm disc
+      - https://motoscoot.net/en/products/disco-de-freno-delantero-honda-pcx-125-18-20-galfer   # disc: 4 on PCD 125
+      - https://motoscoot.net/en/products/brake-disc-front-honda-pcx-125-18-20-rb-max           # 4 holes 10.6 mm
+      - https://shop.suncitymotorcycles.com.au/partFinder/fiche/honda-motorcycles/2018/pcx150/front-wheel  # 6201U, 8x24
+    confidence: catalogue
+    measured_from: [bead_seat_diameter, rim_width_in, disc_mount.pcd, disc_mount.bolts, disc_mount.thread,
+                    hub.bearings, hub.axle_d]
     material: a356_t6_painted_black
-    mass: {kg: 3.05, basis: estimate, range: [2.8, 3.3], tol: 0.15, note: "bare wheel, no bearings"}
+    mass: {kg: 3.0, basis: estimate, range: [2.7, 3.3], tol: 0.15,
+           note: "not published; class-typical 14 x 2.15 cast wheel, bare (no bearings)"}
     dims:
       bead_seat_diameter: 356.0
-      rim_width_in: 2.50
-      flange_height: 12.5       # MT flange (ETRTO MT rims ~12-14)
+      rim_width_in: 2.15
+      flange_height: 12.5       # MT flange (ETRTO MT rims ~12-14); estimate
       rim_wall: 3.6
-      bead_seat_width: 13.0
+      bead_seat_width: 13.5
       well_depth: 13.0
-      well_width: 22.0
+      well_width: 18.0
       rim_offset: 0.0
       valve_hole_d: 11.3        # TR412 snap-in valve
       hub: {od: 52.0, y_min: -55.0, y_max: 55.0, axle_d: 12.0,
-            bearings: {designation: "6201-2RS", id: 12.0, od: 32.0, width: 10.0}}
-      spokes: {count: 5, style: split, split_deg: 16, split_at: 0.45, width_hub: 24, width_rim: 15,
-               thick_hub: 30, thick_rim: 18, y_hub: 0.0}
-      disc_mount: {pcd: 120.0, bolts: 6, hole_d: 6.0, boss_d: 15.0, face_y: 59.0}   # threaded M6 bosses
+            bearings: {designation: "6201-2RS (Honda 91052-K24-901, 6201U)", id: 12.0, od: 32.0, width: 10.0}}
+      spokes: {count: 8, style: straight, width_hub: 18, width_rim: 13, thick_hub: 26, thick_rim: 16, y_hub: 0.0}
+      disc_mount: {pcd: 125.0, bolts: 4, hole_d: 6.8, boss_d: 17.0, face_y: 59.0}   # M8 tapped bosses
     interfaces:
-      axle: {at: [0, 0, 0], dir: [0, 1, 0], dia: 12.0}
-      hub_faces: {y: [-55.0, 55.0], note: "bearing inner-race faces; fork spacers fill to the lug faces"}
-      disc_mount: {at: [0, 59.0, 0], dir: [0, 1, 0], pcd: 120.0, bolts: 6, thread: "M6x1.0",
-                   torque_nm: 10, note: "OPEN: Aerox OE disc is 230 mm; pattern to be measured on the part"}
-      rim: {bead_seat_diameter: 356.0, width_in: 2.50, designation: "14M/C x MT2.50"}
+      axle: {at: [0, 0, 0], dir: [0, 1, 0], dia: 12.0, note: "6201 bore = 12 mm axle (inferred from the bearing)"}
+      hub_faces: {y: [-55.0, 55.0], note: "bearing inner-race faces (ESTIMATE: hub width unpublished); fork spacers
+                  fill to the lug faces"}
+      disc_mount: {at: [0, 59.0, 0], dir: [0, 1, 0], pcd: 125.0, bolts: 4, thread: "M8x1.25", spigot_d: 105.0,
+                   bolt: "Honda 90105-KGH-900 8x24", torque_nm: 20,
+                   note: "pattern published via the disc makers (Galfer DF144V, RB Max 282022L, OE 45351-K96-D01);
+                          face offset y = 59 and spigot ~105 are estimates; torque class value"}
+      rim: {bead_seat_diameter: 356.0, width_in: 2.15, designation: "14M/C x MT2.15"}
 
   rear_wheel:
     kind: wheel
-    name: "TVS Jupiter 125 rear cast alloy wheel with integral 130 mm drum, 12 x MT2.15"
-    fits: "TVS Jupiter 125 / Jupiter 110 (unit-swing; splined to the final-drive shaft)"
-    oem_pn: null
+    name: "Honda MSX125 / Grom (2014-20, non-ABS, 4-bolt disc) front cast wheel, 12 x MT2.75, used at the rear"
+    fits: "Honda Grom / MSX125 2014-20 front (non-ABS, 4-bolt disc hub). At the rear the disc bosses take our
+           drive hub (rear_drive_hub: drum + spline), the 6301 bearings are left out and the hub bore pilots the
+           drive-hub sleeve. 12 x MT2.75 is inside the 2.15-2.75 range of the 100/90-12 rear tyre."
+    oem_pn: "Honda front wheel (Grom 2014-20); bearings 91053-KSS-902 (6301U) not fitted; axle 44301-K26-900 not used"
     sources:
-      - https://www.tvsmotor.com   # Jupiter 110 owner's manual PDF: rear drum 130 mm, 12" rear
-      - "Honda NSC125 service manual: drum 130.0-130.2, service limit 131.0 (class reference)"
-    confidence: photo_estimated
-    measured_from: [bead_seat_diameter, drum_id]
+      - https://en.50factory.com/parts%20news/121775-front-right-brake-disc-honda-msx-125-o220-mm-ng-brakes.html   # NG D311125F540: 4 holes, 55/78 mm fixing distances, 10 mm holes, ID 58
+      - https://www.drowsports.com/products/galfer-220mm-wave-front-brake-rotor-honda-grom-125-non-abs-14   # Galfer DF078W: 4 holes, 78 mm BC, ID 58
+      - https://www.revzilla.com/oem/honda/2014-honda-grom-msx125/front-wheel   # 6301 bearings
+      - https://brocksperformance.com/bst-wheel-and-tire-package-oem-size-for-abs-honda-grom-14-25-and-monkey-19-24   # OEM size 2.75 x 12, OEM wheel ~5.8 lb
+    confidence: catalogue
+    measured_from: [bead_seat_diameter, rim_width_in, disc_mount.pcd, disc_mount.bolts, disc_mount.spigot_d,
+                    hub.bearings]
     material: a356_t6_painted_black
-    mass: {kg: 4.0, basis: estimate, range: [3.5, 4.5], tol: 0.15, note: "incl. the cast drum, no tyre"}
+    mass: {kg: 2.65, basis: estimate, range: [2.4, 3.0], tol: 0.15,
+           note: "BST quotes the OE wheel at ~5.8 lb (2.6 kg); not a Honda figure"}
     dims:
       bead_seat_diameter: 305.0
-      rim_width_in: 2.15        # estimate (OE tyre 90/90-12); 100/90-12 permits 2.15-2.75
-      flange_height: 12.0
-      rim_wall: 5.0
+      rim_width_in: 2.75
+      flange_height: 12.5       # MT flange; estimate
+      rim_wall: 3.6
       bead_seat_width: 13.5
       well_depth: 12.0
-      well_width: 20.0
+      well_width: 22.0
       rim_offset: 0.0
       valve_hole_d: 11.3
-      hub: {od: 80.0, y_min: -34.0, y_max: 6.0,
-            spline: {teeth: 19, major_d: 17.0, minor_d: 15.0}}   # estimate; measure on the part
-      spokes: {count: 6, style: straight, width_hub: 34, width_rim: 22, thick_hub: 32, thick_rim: 22,
-               y_hub: -6.0}
-      drum: {id: 130.0, depth: 33.0, wall: 8.0, liner: 3.5, back_y: 2.0, back_wall: 8.0, open_side: left, ribs: 16}
+      hub: {od: 58.0, y_min: -40.0, y_max: 44.0, axle_d: 12.0,   # y_max: the 58 mm disc spigot stands 2 mm proud
+            bearings: {designation: "6301 seats (Honda 91053-KSS-902), left empty", id: 12.0, od: 37.0, width: 12.0}}
+      spokes: {count: 5, style: split, split_deg: 16, split_at: 0.45, width_hub: 22, width_rim: 14,
+               thick_hub: 28, thick_rim: 18, y_hub: 0.0}
+      disc_mount: {pcd: 78.0, bolts: 4, hole_d: 6.8, boss_d: 18.0, face_y: 42.0}   # M8 tapped bosses
     interfaces:
-      axle: {at: [0, 0, 0], dir: [0, 1, 0], note: "final-drive output shaft (gearbox, +y side)"}
-      spline: {at: [0, -14.0, 0], dir: [0, 1, 0], teeth: 19, major_d: 17.0, minor_d: 15.0,
-               nut: "M14x1.5 castle nut, ~110 N m (estimate)", note: "OPEN: gearbox output shaft is cut to suit"}
-      drum: {at: [0, 18.5, 0], dir: [0, 1, 0], id: 130.0, depth: 33.0, service_limit_id: 131.0,
-             opening_y: 35.0, note: "brake panel / shoes on the gearbox case"}
-      rim: {bead_seat_diameter: 305.0, width_in: 2.15, designation: "12 x MT2.15"}
+      axle: {at: [0, 0, 0], dir: [0, 1, 0], note: "wheel axis = gearbox output shaft (+y gear-case side)"}
+      hub_bore: {at: [0, 0, 0], dir: [0, 1, 0], dia: 37.0, y: [-40.0, 44.0],
+                 note: "6301 seats; the drive-hub sleeve (31 mm) passes through"}
+      disc_mount: {at: [0, 42.0, 0], dir: [0, 1, 0], pcd: 78.0, bolts: 4, thread: "M8x1.25", spigot_d: 58.0,
+                   bolt: "M8x1.25 x 25, 10.9, threadlock", torque_nm: 30,
+                   note: "4 x 78 PCD / 58 ID from NG and Galfer disc data; the hub width, face offset y = 42 and
+                          thread pitch are ESTIMATES (measure one wheel)"}
+      rim: {bead_seat_diameter: 305.0, width_in: 2.75, designation: "12 x MT2.75"}
+
+  rear_drive_hub:
+    kind: drum_hub
+    name: "Rear drive hub with integral 130 mm brake drum (our part: CNC 6061-T6 + shrunk-in grey-iron liner)"
+    fits: "bolts to the rear_wheel disc bosses (4 x M8 on PCD 78, 58 mm spigot); internal DIN 5480 spline on the
+           gearbox output shaft; drum for the TVS 130 x 28 shoes on the gear-case brake panel"
+    oem_pn: "mushak RDH-01 (JLCCNC; drawing = these dims)"
+    sources:
+      - "this catalogue entry is the drawing (known by construction); wheel interface from rear_wheel sources"
+      - "DIN 5480-1/-2 involute spline, hub N20x1.25x14 (30 deg pressure angle)"
+      - "Honda NSC125 service manual: drum 130.0-130.2, service limit 131.0 (class reference)"
+    confidence: drawing
+    measured_from: [flange, drum, sleeve, spline]
+    material: al6061_t6_machined
+    mass: {kg: 1.15, basis: estimate, range: [1.05, 1.3], tol: 0.10,
+           note: "from the CAD (6061 body + iron liner); our own part"}
+    dims:
+      flange: {od: 100.0, thickness: 10.0, face_y: 42.0, pcd: 78.0, bolts: 4, hole_d: 8.5, spigot_d: 58.2,
+               spigot_depth: 2.2}
+      drum: {id: 130.0, depth: 33.0, liner: 3.5, wall: 5.0, back_wall: 8.0, ribs: 12, open_side: left}
+      sleeve: {od: 31.0, y_min: -40.0, shaft_clear_d: 26.5}
+      spline: {standard: "DIN 5480 N20x1.25x14 9H (hub)", teeth: 14, module: 1.25, pressure_angle_deg: 30,
+               major_d: 20.0, minor_d: 17.5, y_max: 0.0, length: 40.0}
+    interfaces:
+      axle: {at: [0, 0, 0], dir: [0, 1, 0]}
+      wheel_flange: {at: [0, 42.0, 0], dir: [0, 1, 0], pcd: 78.0, bolts: 4, spigot_d: 58.2,
+                     note: "flange face on the rear_wheel disc bosses"}
+      spline: {at: [0, -20.0, 0], dir: [0, 1, 0], standard: "DIN 5480 N20x1.25x14 9H", teeth: 14, major_d: 20.0,
+               minor_d: 17.5, module: 1.25, y: [-40.0, 0.0], nut: "M16x1.5 castle nut + washer on the y = -40 face",
+               note: "gearbox output shaft must be cut DIN 5480 W20x1.25x14 8f over 40 mm (gearbox.yaml still holds
+                      the old Jupiter 19 T estimate)"}
+      drum: {at: [0, 76.5, 0], dir: [0, 1, 0], id: 130.0, depth: 33.0, service_limit_id: 131.0,
+             opening_y: 93.0, note: "brake panel / shoes on the gearbox case; drum mid-plane y = 76.5"}
 
   # ------------------------------------------------------------------------------------------ brakes
   front_disc:
     kind: disc
-    name: "Piaggio/Aprilia 220 mm front brake disc, 6-bolt, solid"
-    fits: "Aprilia SR 125/150/160 (2018-24), Typhoon II 50, Vespa GTS 125-310 (2022-26)"
-    oem_pn: "Piaggio 1C003293 (aftermarket Moto-Master 110967)"
+    name: "220 mm front brake disc, 4-bolt on PCD 125, 3.5 mm, solid (Honda PCX125 2018-20 pattern)"
+    fits: "Honda PCX125 / PCX150 2018-20 front (OE Honda 45351-K96-D01)"
+    oem_pn: "Galfer DF144V (alt. RB Max 282022L, NG 1804); OE Honda 45351-K96-D01"
     sources:
-      - https://www.easyparts.com/Brake-disc-front-PIAGGIO-Typhoon-50-2018-2020-p33526395
-      - https://jackyethunder.com/en/brakes/67254-moto-master-brake-disc-nitro-scooter-piagg-8790497874926.html
+      - https://motoscoot.net/en/products/disco-de-freno-delantero-honda-pcx-125-18-20-galfer   # OD 220, ID 105.5, 3.5, 4 mounts, PCD 125
+      - https://motoscoot.net/en/products/brake-disc-front-honda-pcx-125-18-20-rb-max           # 220 / 105 / 3.5, 4 holes 10.6
+      - https://www.madhornets.com/2018-2020-honda-pcx-125-front-brake-disc-rotor-45351-k96-d01-generic  # bolt spacing 125
     confidence: catalogue
-    measured_from: [od, bore, bolts, pcd, thickness]
+    measured_from: [od, bore, bolts, pcd, bolt_hole_d, thickness]
     material: stainless_disc
-    mass: {kg: 0.72, basis: estimate, range: [0.65, 0.75], tol: 0.15,
-           note: "listing 1 kg is a shipping weight (upper bound)"}
+    mass: {kg: 0.72, basis: estimate, range: [0.62, 0.80], tol: 0.15,
+           note: "not published; solid 220 x 3.5 stainless with carrier"}
     dims:
       od: 220.0
-      bore: 105.3
-      thickness: 4.0
-      min_thickness: 3.5        # Piaggio norm for 4 mm scooter discs; estimate
-      ring_id: 150.0            # pad track inner edge (estimate)
-      pcd: 120.0
-      bolts: 6
-      bolt_hole_d: 6.5
+      bore: 105.5
+      thickness: 3.5
+      min_thickness: 3.0        # Honda class value for 3.5 mm scooter discs; estimate (not published)
+      ring_id: 140.0            # pad track inner edge (pad friction height ~36 mm on r 90.5)
+      pcd: 125.0
+      bolts: 4
+      bolt_hole_d: 10.6
       window_d: 13.0
-      windows_per_gap: 2
+      windows_per_gap: 0
       face_y: 59.0              # mounts on the wheel bosses (wheel frame)
-      drill: {count: 24, d: 5.5, rows: [[84.0, 0.0], [94.0, 5.0], [103.0, 10.0]]}   # rows: [radius mm, angle offset deg]
+      drill: {count: 20, d: 5.5, rows: [[78.0, 0.0], [88.0, 6.0], [98.0, 12.0]]}   # rows: [radius mm, angle offset deg]
       wave: null
     interfaces:
-      axis: {at: [0, 61.0, 0], dir: [0, 1, 0], note: "disc mid-plane y = 61"}
-      mount: {at: [0, 59.0, 0], dir: [0, 1, 0], pcd: 120.0, bolts: 6, bolt: "M6x1.0 x 16, 10.9, threadlock",
-              torque_nm: 10}
-      friction_ring: {r_in: 75.0, r_out: 110.0}
+      axis: {at: [0, 60.75, 0], dir: [0, 1, 0], note: "disc mid-plane y = 60.75"}
+      mount: {at: [0, 59.0, 0], dir: [0, 1, 0], pcd: 125.0, bolts: 4, bolt: "Honda 90105-KGH-900 M8 x 24, threadlock",
+              torque_nm: 20}
+      friction_ring: {r_in: 70.0, r_out: 110.0}
 
   front_caliper:
     kind: caliper
-    name: "Brembo India (Bybre) floating front caliper, 2 x 26 mm pistons, with bracket and pads"
-    fits: "Aprilia SR 125/150/160 (2018-24), SXR 50/160, Vespa VXL 125/150"
-    oem_pn: "Piaggio 1C005952R; pads Piaggio 1C002634 (FT3234)"
+    name: "Stage6 R/T MK2 radial 4-piston front caliper (4 x 25 mm) on our axial-to-radial bracket"
+    fits: "any fork with 2-bolt axial caliper lugs; Stage6 publishes the 82 mm radial pattern and a 42 mm
+           fork-spacing adapter (S6-140065) for Minarelli / Piaggio Brembo scooter forks; 220 mm disc"
+    oem_pn: "Stage6 S6-1400376/BK (caliper); bracket mushak FCB-01 (JLCCNC) after the S6-140065 pattern"
     sources:
-      - https://www.easyparts.com/Front-brake-caliper-APRILIA-SXR-50-160-2021-2022-(Brembo-India)-p33813495
-    confidence: photo_estimated
-    measured_from: [pistons, piston_d]
+      - https://stage6-racing.com/en/wp-json/wp/v2/product/105269   # M8, 82 mm spacing, 4 x 25 mm pistons, pads 61.9 x 46.5 x 7.5
+      - https://www.brixiamoto.com/en/stage6-r-t-brake-caliper-bracket-s6-140065-1462444.html   # fork 42 / caliper 82
+    confidence: catalogue
+    measured_from: [pistons, piston_d, caliper_bolt_spacing, fork_bolt_spacing, pad_outline]
     material: adc12_cast_black
-    mass: {kg: 0.55, basis: estimate, range: [0.5, 0.6], tol: 0.20}
+    mass: {kg: 0.90, basis: estimate, range: [0.80, 1.0], tol: 0.20,
+           note: "caliper ~0.70 kg (retailer listing, not Stage6) + 6061 bracket ~0.15 kg"}
     dims:
       theta_deg: 190.0          # wheel angle of the pad centre (0 = forward, 90 = up): low behind the fork leg
-      pad_radius: 94.0
-      disc_y: 61.0
-      disc_thickness: 4.0
-      pad_thickness: 8.0
-      pistons: 2
-      piston_d: 26.0
-      body_length: 78.0
-      body_height: 40.0
-      outboard_width: 22.0
-      inboard_width: 9.0
+      pad_radius: 90.5
+      disc_y: 60.75
+      disc_thickness: 3.5
+      pad_thickness: 7.5        # published pad 61.9 x 46.5 x 7.5 (backing outline)
+      pad_length: 61.9
+      pad_height: 36.0          # friction height on a 220 disc (estimate; the 46.5 outline includes the tab)
+      pistons: 4
+      pistons_per_side: 2
+      piston_d: 25.0
+      caliper_bolt_spacing: 82.0   # radial, M8 (published)
+      fork_bolt_spacing: 42.0      # axial, on the bracket = fork caliper lugs (Stage6 adapter value)
+      body_length: 105.0
+      body_height: 52.0
+      outboard_width: 24.0
+      inboard_width: 20.0
       bridge_clear: 6.0
       bracket_thickness: 12.0
       bolt_d: 8.0
-      mount_bolts: [[-81.22, 108.0, 18.24], [-49.65, 108.0, -46.47]]   # wheel frame; = fork caliper_mount (rake 26)
+      mount_bolts: [[-74.64, 108.0, 4.76], [-56.23, 108.0, -32.99]]   # wheel frame; = fork caliper_mount (rake 26)
     interfaces:
-      mount_bolts: {at: [[-81.22, 108.0, 18.24], [-49.65, 108.0, -46.47]], dir: [0, 1, 0],
+      mount_bolts: {at: [[-74.64, 108.0, 4.76], [-56.23, 108.0, -32.99]], dir: [0, 1, 0],
                     bolt: "M8x1.25 x 30, 8.8, threadlock", torque_nm: 25, frame: wheel,
-                    note: "axial mount; 72 mm spacing (estimate; measure). y = bracket/lug contact face"}
+                    note: "axial fork lugs, 42 mm apart (Stage6 S6-140065 fork side). y = bracket/lug contact face"}
+      radial_bolts: {spacing: 82.0, bolt: "M8x1.25, 10.9", note: "caliper to bracket (published)"}
       banjo: {thread: "M10x1.25", note: "hose from the right master cylinder; CBS secondary input (see below)"}
-      pads: {area_mm2_each: 1150, note: "per pad, estimate from FT3234 outline"}
+      pads: {outline_mm: [61.9, 46.5, 7.5], note: "Stage6 sintered pads"}
 
   rear_brake_shoes:
     kind: drum_shoes
@@ -261,11 +325,11 @@ parts:
       web_t: 8.0
       web_depth: 24.0
       gap_deg: 26.0
-      centre_y: 18.5            # wheel frame; = drum interface y
+      centre_y: 76.5            # wheel frame; = rear_drive_hub drum interface y
     interfaces:
-      axis: {at: [0, 18.5, 0], dir: [0, 1, 0]}
-      cam: {at: [0, 18.5, 52.0], note: "S-cam / flat cam at the top, on the gearbox-case brake panel"}
-      anchor_pin: {at: [0, 18.5, -52.0]}
+      axis: {at: [0, 76.5, 0], dir: [0, 1, 0]}
+      cam: {at: [0, 76.5, 52.0], note: "S-cam / flat cam at the top, on the gearbox-case brake panel"}
+      anchor_pin: {at: [0, 76.5, -52.0]}
 
   front_master_cylinder:
     kind: master_cylinder
@@ -323,8 +387,12 @@ parts:
       - https://www.easyparts.com/Spd-Assembly-Front-Fork-p33599991
       - https://www.apriliaindia.com/aprilia-SR-race-160cc-scooter   # 30 mm telescopic fork
       - "Piaggio Typhoon 50 service manual (shared stem/bearings): ring nuts 30-40 / 8-13 N m, axle nut 45-50 N m"
+      - https://bikeadvice.in/aprilia-sr-150-specs-released-same-as-vespa-150s/   # press: 32 mm (conflicts with 30)
+      - https://www.brixiamoto.com/en/stage6-r-t-brake-caliper-bracket-s6-140065-1462444.html   # Piaggio/Minarelli Brembo fork lugs 42 mm
+      - https://www.mofakult.de/en/rms-upper-control-bearing-set-vespa-largeframe-smallframe-39775   # stem thread MF30x1.5
     confidence: photo_estimated
-    measured_from: [stanchion_d]
+    measured_from: [stanchion_d, stem_thread]
+    deviation: "no published fork drawing found (DESIGN.md section 12): length, c2c, offsets, lug width are estimates"
     material: steel_painted_black
     mass: {kg: 5.0, basis: estimate, range: [4.5, 5.5], tol: 0.15, note: "incl. springs, oil, axle and spacers"}
     dims:
@@ -343,18 +411,21 @@ parts:
       stem_od: 30.0
       stem_wall: 3.2
       stem_len: 300.0           # above the bridge top face
-      lower_cone_od: 38.0
+      lower_cone_od: 34.95      # lower cone seat on the stem = Piaggio 56003R cone bore (RMS 39776)
+      stem_thread: "MF30x1.5"   # upper cone / ring nuts (RMS 39775)
       fork_oil_cc_per_leg: 80   # estimate
       spring_rate_n_per_mm: 7.0 # per leg, estimate (rough_scooter wheel rate 14 N/mm for the pair)
-      caliper_lugs: [[-30.0, 108.0, -548.0], [-30.0, 108.0, -620.0]]   # fork frame, see caliper mount_bolts
+      caliper_lugs: [[-30.0, 108.0, -563.0], [-30.0, 108.0, -605.0]]   # fork frame, 42 mm apart (Stage6 S6-140065)
     interfaces:
       steer_axis: {at: [0, 0, 0], dir: [0, 0, 1], note: "origin on the steer axis at the bottom-bridge top face"}
-      lower_bearing_seat: {at: [0, 0, 0], dir: [0, 0, 1], cone_od: 38.0}
+      lower_bearing_seat: {at: [0, 0, 0], dir: [0, 0, 1], cone_od: 34.95}
       stem_top: {at: [0, 0, 300.0], dia: 30.0, note: "threaded for the ring nuts; handlebar clamps above the upper race"}
       axle: {at: [35.0, 0, -600.0], dir: [0, 1, 0], dia: 12.0, nut: "M12x1.25, 45-50 N m",
              lug_inner_y: [-72.0, 72.0], note: "topped out; at full bump the axle is 90 mm higher along z"}
-      caliper_mount: {at: [[-30.0, 108.0, -548.0], [-30.0, 108.0, -620.0]], dir: [0, 1, 0],
-                      bolt: "M8x1.25", note: "left leg, rear; lug face y = 108 (lug spans 108-122)"}
+      caliper_mount: {at: [[-30.0, 108.0, -563.0], [-30.0, 108.0, -605.0]], dir: [0, 1, 0],
+                      bolt: "M8x1.25", spacing: 42.0,
+                      note: "left leg, rear; lug face y = 108 (lug spans 108-122); 42 mm = Stage6 adapter fork side
+                             (Piaggio/Minarelli Brembo forks), not confirmed on the SR leg"}
       travel: {mm: 90.0, rate_n_per_mm_each: 7.0}
 
   steering_bearing_upper:
@@ -364,12 +435,15 @@ parts:
     oem_pn: "Piaggio 564257 -> 65069345 (MC3-56002R; CM061303)"
     sources:
       - https://www.easyparts.com/Steering-Bearing-Assy.-Mc3-56002r-p33616692
+      - https://www.mofakult.de/en/rms-upper-control-bearing-set-vespa-largeframe-smallframe-39775   # OD 42.95, frame 36.65, MF30x1.5, ID 30.9, 1/8in
+      - https://www.pedparts.co.uk/product/3724/top-steering-bearing-set--piaggio-vespa   # ~43 OD x 31 ID, fits Typhoon
     confidence: catalogue
-    measured_from: [bore, od, ball_d]
+    measured_from: [bore, od, ball_d, thread, head_tube_seat]
     material: bearing_steel
     mass: {kg: 0.040, basis: estimate, range: [0.03, 0.06], tol: 0.30,
            note: "solid 31/43 x 12 annulus would be 60 g; cup + cone sections ~2/3 of that"}
-    dims: {bore: 30.9, od: 42.95, ball_d: 3.175, height: 12.0, contact_deg: 45, n_balls: 24}
+    dims: {bore: 30.9, od: 42.95, ball_d: 3.175, height: 12.0, contact_deg: 45, n_balls: 24,
+           thread: "MF30x1.5", head_tube_seat_d: 36.65}   # height and ball count: estimates
     interfaces:
       axis: {at: [0, 0, 0], dir: [0, 0, 1], note: "origin at the ball centre plane; stem top region"}
       cup_seat: {dia: 42.95, note: "pressed into the head tube top"}
@@ -378,51 +452,71 @@ parts:
 
   steering_bearing_lower:
     kind: head_bearing
-    name: "Lower fork bearing (cup + cone + caged 3/16in balls)"
-    fits: "Aprilia SR 125/150/160 (2018-22), Typhoon II 50"
-    oem_pn: "Piaggio 1C006665"
+    name: "Lower steering bearing (cup + cone + caged 1/4in balls), Piaggio 56003R family"
+    fits: "Piaggio Typhoon 50/125, Aprilia SR (Piaggio), Vespa; replaces the unpublished SR 125 1C006665"
+    oem_pn: "Piaggio 650075 / 56003R (CM061304); RMS 39776; was 1C006665 (no published data)"
     sources:
-      - https://www.easyparts.com/Fork-bearing-lower-PIAGGIO-Typhoon-50-2018-2020-p33968026
-    confidence: photo_estimated
-    measured_from: []
+      - https://www.mofakult.at/en/rms-lower-control-bearing-set-vespa-largeframe-smallframe-39776   # OD 47.05 (and 64), ID 34.95 (and 36.95), balls 1/4in
+      - https://www.pedparts.co.uk/product/4587/lower-steering-bearings--piaggio-vespa   # 6.3 mm balls x 17, fits Typhoon 50/125
+    confidence: catalogue
+    measured_from: [od, bore]
     material: bearing_steel
-    mass: {kg: 0.075, basis: estimate, range: [0.05, 0.1], tol: 0.30}
-    dims: {bore: 30.0, od: 47.0, ball_d: 4.763, height: 15.0, contact_deg: 45, n_balls: 21}
+    mass: {kg: 0.04, basis: estimate, range: [0.03, 0.06], tol: 0.30, note: "not published"}
+    dims: {bore: 34.95, od: 47.05, ball_d: 4.763, height: 15.0, contact_deg: 45, n_balls: 22}
+          # RMS 39776 lists two cup ODs (64 / 47.05) and two cone IDs (36.95 / 34.95); the published 1/4in balls
+          # (PedParts: 6.3 mm x 17 on a 53 mm cage) cannot fit a 34.95 / 47.05 race pair (6.05 mm radial room), so
+          # they belong to the 64 mm largeframe cup. Ball size, count and height here are ESTIMATES (3/16in)
     interfaces:
       axis: {at: [0, 0, 0], dir: [0, 0, 1], note: "origin at the ball centre plane"}
-      cup_seat: {dia: 47.0, note: "pressed into the head tube bottom"}
-      cone_bore: {dia: 30.0, note: "pressed on the stem at the bridge (fork lower_bearing_seat)"}
+      cup_seat: {dia: 47.05, note: "pressed into the head tube bottom"}
+      cone_bore: {dia: 34.95, note: "pressed on the stem seat at the bridge (fork lower_bearing_seat)"}
 
   rear_shock:
     kind: shock
-    name: "Rear unit-swing monoshock, twin-tube, 3-step cam preload"
-    fits: "TVS Ntorq 125 OE (Gabriel AM-30003806 aftermarket); dims from the Honda Click 125i / Vario class"
-    oem_pn: "TVS N6090910 / NF090150"
+    name: "Öhlins STX 36 rear shock HO 227 (single tube, piggyback, rebound adj.), one unit of the pair"
+    fits: "Honda Dax 125 (2022-23) twin-shock kit (2 per kit); one unit is our single near-vertical shock on the
+           gear-case side at motion ratio ~1.0"
+    oem_pn: "Öhlins HO 227 (type S36PR1C1), mounted spring 60360-05"
     sources:
-      - https://kalpurze.com/rear-shock-absorber-tvs-ntorq-rsantr1
-      - https://teknikmotorsport.com   # Ohlins HO545 (Honda Click 125i): 328 mm eye-eye, 40 mm stroke, 31-35 N/mm
-    confidence: photo_estimated
-    measured_from: []
+      - https://www.ohlins.eu/en/products/motorcycle/ho-227--7510.pdf   # datasheet: length 343.5, stroke 99.5, 18-27.5 N/mm, spring 60360-05
+      - https://www.ohlins.eu/download/db/Ohlins_DTC_mounting-instruction-oehlins-motorcycle-ho--00004281.pdf   # MI HO 227: free length 200, preload range 0-22, set-up 3 mm
+      - https://www.ohlins.com/storage/A9BF2D4D810E7286AC4457CE017ABA884D0B7C8270CE939D94382612089E0E7E/543f4b5025aa47098fc1763fe31bd074/pdf/media/a4cd200cf54d4fdc948b15071a3eb878/MI_HO545_EN.pdf   # STX 36 scooter eye sleeve 10/13.9/20; 60360-08 spring 31-35 N/mm
+    confidence: catalogue
+    measured_from: [eye_to_eye, stroke, spring_rate_n_per_mm, spring_rate_range_n_per_mm, spring_free_len,
+                    preload_range_mm, preload_set_mm]
     material: steel_painted_black
-    mass: {kg: 1.5, basis: estimate, range: [1.2, 1.8], tol: 0.20}
+    mass: {kg: 1.8, basis: estimate, range: [1.5, 2.1], tol: 0.20,
+           note: "not published; STX 36 piggyback scooter shock class"}
     dims:
-      eye_to_eye: 330.0         # extended; class reference 328-330
-      stroke: 42.0              # class reference 40 (metal to metal); see open question on motion ratio
-      body_od: 38.0
-      body_len: 175.0
-      rod_d: 12.5
-      spring_mean_d: 50.0
+      eye_to_eye: 343.5         # Öhlins "Length" (extended, eye centre to eye centre)
+      stroke: 99.5              # Öhlins "Stroke"
+      spring_rate_n_per_mm: 18.0           # initial rate of the progressive 60360-05 (Öhlins "Prog 18-27.5")
+      spring_rate_range_n_per_mm: [18.0, 27.5]
+      spring_part: "60360-05"
+      spring_free_len: 200.0
+      preload_range_mm: [0.0, 22.0]        # Öhlins "Preload adj. range [0-22] mm" (threaded collar, tool supplied)
+      preload_set_mm: 3.0                  # Öhlins recommended set-up (Dax 125)
+      alt_spring: {part: "60360-08", rate_n_per_mm: [31.0, 35.0], free_len: 200.0, preload_range_mm: [0.0, 17.0],
+                   note: "HO 545 (Click 125i) spring of the same 60360 family; 2-up-biased option, confirm fit with Öhlins"}
+      body_od: 46.0             # estimate (36 mm piston, single tube)
+      body_len: 170.0
+      body_wall: 3.0
+      rod_d: 12.0               # estimate
+      reservoir: {od: 30.0, len: 80.0, z0: 22.0, gap: 2.0}   # piggyback, estimate (photo)
+      spring_mean_d: 56.0       # estimate; 7.5 active turns of 7.0 mm wire gives ~18 N/mm (G 79.3 GPa)
       spring_wire_d: 7.0
-      spring_free_len: 205.0
-      spring_turns: 9.5
-      spring_rate_n_per_mm: 33.0
-      eye_id: 10.0
-      eye_od: 24.0
-      eye_width: 24.0
+      spring_turns: 9.0
+      top_cap_len: 32.0
+      eye_id: 10.0              # sleeve bore (M10 bolt)
+      bush_od: 13.9             # Öhlins STX 36 scooter sleeve 10/13.9/20 (MI HO545 kit); confirm for HO 227
+      eye_od: 26.0
+      eye_width: 20.0
     interfaces:
-      lower_eye: {at: [0, 0, 0], dir: [0, 1, 0], bush_id: 10.0, width: 24.0, bolt: "M10x1.25, 8.8, 40 N m"}
-      upper_eye: {at: [0, 0, 330.0], dir: [0, 1, 0], bush_id: 10.0, width: 24.0, bolt: "M10x1.25, 8.8, 40 N m"}
-      stroke: {mm: 42.0, rate_n_per_mm: 33.0, preload_steps: 3}
+      lower_eye: {at: [0, 0, 0], dir: [0, 1, 0], bush_id: 10.0, width: 20.0, bolt: "M10x1.25, 8.8, 40 N m"}
+      upper_eye: {at: [0, 0, 343.5], dir: [0, 1, 0], bush_id: 10.0, width: 20.0, bolt: "M10x1.25, 8.8, 40 N m"}
+      stroke: {mm: 99.5, rate_n_per_mm: 18.0, rate_range_n_per_mm: [18.0, 27.5], preload_range_mm: [0.0, 22.0],
+               note: "100 mm of wheel travel needs motion ratio <= 0.995 at the frame's eyes; the piggyback sits
+                      on the body head (lower end) and needs ~35 mm clearance on one side"}
 
   # ------------------------------------------------------------------------------------------ controls
   handlebar:
@@ -434,6 +528,7 @@ parts:
       - https://www.easyparts.com/Handlebar-With-I.P.-Sr-160-125-My-21-Spd-p33919563
     confidence: photo_estimated
     measured_from: []
+    deviation: "no published drawing found (DESIGN.md section 12); dims are estimates"
     material: steel_painted_black
     mass: {kg: 1.8, basis: estimate, range: [1.6, 2.0], tol: 0.15, note: "bar + post + grips"}
     dims:
@@ -558,6 +653,7 @@ parts:
       - https://shop.heromotocorp.com/product/hero-sensor-assy-side-stand-35140abs00099s
     confidence: photo_estimated
     measured_from: [material]
+    deviation: "no published drawing found (DESIGN.md section 12); dims are estimates"
     material: steel_painted_black
     mass: {kg: 0.75, basis: estimate, range: [0.6, 0.9], tol: 0.20}
     dims: {length: 300.0, tube_od: 25.4, tube_wall: 3.2, pivot_d: 10.0, boss_od: 26.0, boss_w: 30.0,
@@ -578,6 +674,7 @@ parts:
       - https://www.indianbikesspares.com   # Activa 6G kit D04918, pin VP488
     confidence: photo_estimated
     measured_from: []
+    deviation: "no published drawing found (DESIGN.md section 12); dims are estimates"
     material: steel_painted_black
     mass: {kg: 1.55, basis: estimate, range: [1.3, 1.8], tol: 0.20}
     dims: {leg_len: 250.0, pivot_spacing: 130.0, foot_width: 280.0, tube_od: 25.4, tube_wall: 2.3,
@@ -590,26 +687,37 @@ parts:
 # ------------------------------------------------------------------------------------------ open questions
 # Buy-and-measure list (all under ~Rs 15,000): the numbers below are photo_estimated until measured.
 open_questions:
+  - id: rear_shock_layout
+    text: "Öhlins HO 227: 99.5 mm stroke, so 100 mm of wheel travel needs the frame's shock motion ratio <= 0.995
+           (target ~0.97-0.99 to keep ~2 mm of top-out margin). Mounted spring 60360-05 (18-27.5 N/mm prog, preload
+           0-22 mm): ~25 mm solo / ~48 mm 2-up static sag at MR 1.0 with 22 mm preload (rear sprung load ~1.0 / 1.6
+           kN), and ~2.7 kN spring force at full stroke (before the bump rubber). A stiffer 60360-08 (31-35 N/mm, HO 545) is the 2-up option: confirm with
+           Öhlins that it clears coil bind on the HO 227 body. Eye sleeves 10/13.9/20 are the STX 36 scooter value
+           (HO 545 kit), not printed for HO 227. Piggyback reservoir needs side clearance."
+    test: tests/vehicle/test_parts.py::test_rear_shock_stroke_fits_reference_layout
+  - id: rear_wheel_drive_hub
+    text: "Grom wheel at the rear: the drum moves 58 mm towards the gear case (drum mid-plane y 76.5, was 18.5 on the
+           Jupiter wheel). The gearbox output shaft must change to DIN 5480 W20x1.25x14 over 40 mm + M16x1.5 nut, and
+           the brake panel / output bearing move out by the same amount (gearbox.yaml still has the Jupiter 19 T
+           estimate). Grom hub width and disc-face offset (y 42) are estimates; buy one wheel and check. A Vespa
+           bolt-on rim (3.00x12 ET20, 5 x 86, CB 46, fully published) keeps the drum where it was but needs a 3.00 rim,
+           i.e. a 110/70-12 rear tyre instead of the owner's 100/90-12 (owner decision)."
   - id: front_wheel_disc_pattern
-    text: "Aerox 155 front hub disc pattern / hub width unpublished; its OE disc is 230 mm. Either the hub takes the
-           SR 220 disc (6 x M6 on 120 PCD, modelled) or we switch to the Aerox 230 mm disc (owner decision: 220)."
-  - id: rear_shock_stroke
-    text: "Indian unit-swing shocks are ~40-42 mm stroke. The released frame (frame_p1.yaml rev 4) puts the eyes at
-           MR 0.86 (86 mm of stroke for 100 mm of wheel travel; the old 0.55 was an unchecked assumption). The rev-5
-           proposal (frame_p1_rev5_proposal.yaml: lower eye 130 mm ahead of the axle, top eye on a seat-post node)
-           gives MR 0.40-0.45, 42.2 mm for 100 mm, and the dynamics use it; it passes fatigue but not yet the S11
-           statics (SF 1.39 at the new node). It also needs a ~75 N/mm spring instead of the class 33 N/mm."
-    test: tests/vehicle/test_parts.py::test_released_frame_shock_stroke_covers_wheel_travel (xfail until resolved)
-  - id: rear_spline
-    text: "Jupiter 125 hub spline (teeth, diameters) and nut size unpublished; the gearbox output shaft is cut to suit."
+    text: "PCX front disc pattern (4 x M8 on PCD 125, bore 105.5) is published by the disc makers, not Honda; the hub
+           width (+-55 modelled) and disc-face offset (y 59) are not published."
+  - id: caliper_bracket
+    text: "Stage6 R/T radial caliper on our bracket: the SR fork's axial lug spacing is not published; 42 mm (Stage6
+           adapter for Piaggio/Minarelli Brembo forks) is assumed."
   - id: fork_geometry
-    text: "SR fork axle-to-bridge (600 modelled), c2c 170, offset 35 and caliper lug spacing are estimates; the frame
+    text: "No free dimensioned drawing of any scooter fork was found. SR fork axle-to-bridge (600 modelled), c2c 170,
+           offset 35 are estimates; the only published scooter fork lengths are 400 mm (Stage6 R/T MK2, axle to upper
+           mount) and 432 mm (NCY GY6). Stanchion 30 mm (SR owner's manual excerpt; press says 32). The frame
            (structure/rough_frame.yaml fork_crown_s 730) must be re-based on the measured fork."
   - id: cbs_linkage
     text: "SR 125 CBS mechanism (equaliser vs secondary master cylinder) and its front/rear split are unpublished."
   - id: masses
-    text: "No published part masses; every catalogue mass is a class estimate with a stated range (or a shipping
-           weight used as an upper bound). Weigh the parts on arrival and update mass.kg / basis: catalogue."
+    text: "Almost no published part masses; every catalogue mass is a class estimate with a stated range (or a
+           shipping weight used as an upper bound). Weigh the parts on arrival and update mass.kg / basis: catalogue."
   - id: mrf_rim_code
-    text: "MRF data book prints recommended rim '1.9' for 100/90-12 (likely a typo); 12 x MT2.15 is used, inside the
-           ETRTO permitted 2.15-2.75 range."
+    text: "MRF data book prints recommended rim '1.9' for 100/90-12 (likely a typo); 12 x MT2.75 (Grom) is used, at
+           the top of the ETRTO permitted 2.15-2.75 range."

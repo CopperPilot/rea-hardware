@@ -139,7 +139,7 @@ def frame_items(as_built_kg: float | None = None) -> list[Item]:
 # ------------------------------------------------------------------------------------------------ bought parts
 CAT_SUBSYSTEM = {
     "front_tyre": "wheels + tyres", "rear_tyre": "wheels + tyres", "front_wheel": "wheels + tyres",
-    "rear_wheel": "wheels + tyres", "front_disc": "wheels + tyres",
+    "rear_wheel": "wheels + tyres", "rear_drive_hub": "wheels + tyres", "front_disc": "wheels + tyres",
     "front_caliper": "brakes", "rear_brake_shoes": "brakes", "front_master_cylinder": "brakes",
     "cbs_lever": "brakes", "front_fork": "steering + suspension", "steering_bearing_upper": "steering + suspension",
     "steering_bearing_lower": "steering + suspension", "rear_shock": "steering + suspension",

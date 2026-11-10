@@ -120,6 +120,12 @@ materials:
     base_color: [0.85, 0.88, 0.92]
     metallic: 1.0
     roughness: 0.02
+  al6061_t6_machined:
+    density: 2.70
+    note: "EN AW-6061-T6 CNC-machined from bar (JLCCNC), clear anodised"
+    base_color: [0.70, 0.71, 0.73]
+    metallic: 1.0
+    roughness: 0.30
   cast_iron_liner:
     density: 7.20
     note: "grey cast-iron drum liner cast into the aluminium hub"
