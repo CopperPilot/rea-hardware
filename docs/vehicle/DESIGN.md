@@ -239,3 +239,24 @@ New spec section `vehicle:`, new gates (S1-S15, D1-D12) and new pipeline stages:
     suspension travel; cameras; telemetry.
   - Uncertainty shown as ghost vehicles and shaded bands.
   - A render-quality checklist graded by the critic.
+- **10 Nov, phase 1 review.**
+  - Rear suspension matches the reference layout: 100 mm of wheel travel from a monoshock on a mid-swingarm mount
+    (ratio about 0.45). The shock is a motorcycle-type monoshock with published stroke (about 45-50 mm). The frame's
+    shock node is designed for that force from the start; the near-axle mount (ratio 0.86) and the 42 mm Ntorq-class
+    shock are dropped.
+  - Frame: 19 kg as built is acceptable. Add a "no permanent bend" target (SF >= 1.0 against yield) for the
+    abuse case: 100 mm pothole, 20 km/h, 2-up, suspension bottomed.
+  - Drive: compact two-stage gearbox with the motor near the axle (165 mm, 30 deg up); the higher rear unsprung
+    mass goes into the dynamics. Gearbox mass 9.4 kg accepted for the prototype. Upgrade stage 2 now, so that
+    22.5 Nm continuous also gives 100,000 km.
+  - Grip band: +-10 % around each surface value (dry 0.72-0.88); safety-critical events pass at the worst corner.
+  - Battery case: JLCCNC cuts and bends 5052 panels; a local shop TIG-welds the seams (IP67).
+  - HV safety: scooter-grade, not full FS EV segmentation: one contactor, main fuse, precharge, BMS. FS HV
+    segment and maintenance-plug rules are dropped. Precharge, discharge, insulation and shutdown checks stay in
+    the scorecard as scooter-level safety checks.
+  - Stability (D10): hands-off stability from 30 km/h upward. Below 30 km/h the rider model must hold a straight
+    line and a slalom with normal steer effort.
+  - Unpublished bought-part dimensions: swap to bought parts with published drawings, even if they are less
+    common in India, so the rear hub spline, fork length and disc pattern are known.
+  - Next: the electronics PCBs (BMS, VCU, dashboard, switch clusters, lighting, charge port, harness) and the
+    body panels, in parallel, once phase 1 closes.
