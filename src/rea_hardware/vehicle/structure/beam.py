@@ -156,19 +156,19 @@ def circ_tube(od: float, t: float, name: str | None = None, nu: float = 0.3) -> 
     ri = od / 2 - t
     ro = od / 2
     A = np.pi * (ro**2 - ri**2)
-    I = np.pi / 4 * (ro**4 - ri**4)
-    J = 2 * I
+    I2 = np.pi / 4 * (ro**4 - ri**4)
+    J = 2 * I2
     # Cowper shear coefficient for a thin circular tube
     m = ri / ro
     kappa = 6 * (1 + nu) * (1 + m * m) ** 2 / ((7 + 6 * nu) * (1 + m * m) ** 2 + (20 + 12 * nu) * m * m)
-    return Section(name or f"CHS {od*1e3:.1f}x{t*1e3:.1f}", "circ_tube", A, I, I, J, kappa * A, kappa * A, (od, t))
+    return Section(name or f"CHS {od*1e3:.1f}x{t*1e3:.1f}", "circ_tube", A, I2, I2, J, kappa * A, kappa * A, (od, t))
 
 
 def circ_solid(d: float, name: str | None = None, nu: float = 0.3) -> Section:
     A = np.pi * d * d / 4
-    I = np.pi * d**4 / 64
+    I2 = np.pi * d**4 / 64
     kappa = 6 * (1 + nu) / (7 + 6 * nu)
-    return Section(name or f"ROD {d*1e3:.1f}", "circ_solid", A, I, I, 2 * I, kappa * A, kappa * A, (d,))
+    return Section(name or f"ROD {d*1e3:.1f}", "circ_solid", A, I2, I2, 2 * I2, kappa * A, kappa * A, (d,))
 
 
 def rect_tube(b: float, h: float, t: float, name: str | None = None) -> Section:
@@ -366,7 +366,7 @@ class Model:
                 ids.append(end_node)
             else:
                 ids.append(self.add_node(x, group=group))
-        for a, b in zip(ids[:-1], ids[1:]):
+        for a, b in zip(ids[:-1], ids[1:], strict=True):
             self.add_element(a, b, sec, mat, ref=ref, member=member, shear=shear)
         return ids
 
@@ -421,9 +421,9 @@ class Model:
             cols.append(cc.ravel())
             kv.append(ks.ravel())
             mv.append(np.zeros(ks.size))
-        for (nd, m, I) in self.point_masses:
+        for (nd, m, rot) in self.point_masses:
             dofs = np.r_[DOF * nd:DOF * nd + 6]
-            mg = np.diag([m, m, m, I[0], I[1], I[2]])
+            mg = np.diag([m, m, m, rot[0], rot[1], rot[2]])
             rr, cc = np.meshgrid(dofs, dofs, indexing="ij")
             rows.append(rr.ravel())
             cols.append(cc.ravel())

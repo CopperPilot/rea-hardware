@@ -230,10 +230,12 @@ def describe_mode(veh: FR.Vehicle, phi: np.ndarray, M) -> str:
     dom = max(share, key=share.get)
     # direction on frame nodes
     fn = veh.frame_nodes()
-    tr = np.array([np.sum(phi[6 * fn + k] ** 2) for k in range(3)])
     _, d, sol, _ = elastic_deformation(veh, phi, fn)
     rigid_frac = 1 - np.sum(d**2) / max(np.sum(np.column_stack([phi[6 * fn + k] for k in range(3)]) ** 2), 1e-30)
-    dirn = ["fore-aft", "lateral", "vertical"][int(tr.argmax())]
+    de = np.sum(d**2, axis=0)  # elastic motion by direction on the frame
+    sy = de[1] / max(de.sum(), 1e-30)
+    dirn = ("side-view (x-z) bending" if sy < 0.3 else "lateral bending / torsion" if sy > 0.7
+            else "mixed side-view + lateral")
     # torsion indicator: correlation of lateral displacement sign with height on the frame
     if rigid_frac > 0.85:
         w = sol[3:]
@@ -242,16 +244,18 @@ def describe_mode(veh: FR.Vehicle, phi: np.ndarray, M) -> str:
                 else "yaw" if abs(w[2]) * 0.6 > np.linalg.norm(t) else ["surge", "sway", "bounce"][int(np.abs(t).argmax())])
         body = f"frame rigid {kind}"
     else:
-        # localise: frame member with most strain-free motion
+        # localise on the raw mode shape (elastic modes are already mass-orthogonal to rigid motion; removing a
+        # least-squares rigid fit would move the apparent peak)
+        U = np.column_stack([phi[k::6] for k in range(3)])
         mags = {}
         for mem, eids in veh.member_elems.items():
             if not veh.member_meta[mem]["frame"]:
                 continue
             ns = np.unique([n for e in eids for n in (m.elements[e].i, m.elements[e].j)])
-            mags[veh.member_meta[mem]["base"]] = max(mags.get(veh.member_meta[mem]["base"], 0),
-                                                       np.linalg.norm(d[np.searchsorted(fn, ns)], axis=1).max())
+            base = veh.member_meta[mem]["base"]
+            mags[base] = max(mags.get(base, 0), np.linalg.norm(U[ns], axis=1).max())
         top = sorted(mags, key=mags.get, reverse=True)[:2]
-        body = f"frame {dirn} bending/torsion, largest at {', '.join(top)}"
+        body = f"frame {dirn}, largest at {', '.join(top)}"
     parts = ", ".join(f"{k} {100 * v:.0f}%" for k, v in sorted(share.items(), key=lambda t: -t[1]))
     if dom in ("wheels", "fork", "swingarm", "riders", "pack/motor") and share[dom] > 0.5:
         return f"{dom}-dominated ({parts}); {body}"

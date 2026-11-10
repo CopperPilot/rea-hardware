@@ -24,15 +24,15 @@ def test_cantilever_tip_deflection_and_root_stress(shear):
     F = np.zeros(m.ndof)
     F[6 * ids[-1] + 2] = -P
     r = m.solve_static(F, fixed=fixed)
-    E, I = STEEL.E, TUBE.Iy
-    expect = P * L**3 / (3 * E * I) + (P * L / (STEEL.G * TUBE.Asz) if shear else 0.0)
+    E, Iy = STEEL.E, TUBE.Iy
+    expect = P * L**3 / (3 * E * Iy) + (P * L / (STEEL.G * TUBE.Asz) if shear else 0.0)
     tip = -r["u"][6 * ids[-1] + 2]
     assert tip == pytest.approx(expect, rel=1e-6)
     st = m.element_stresses(r["u"])
-    sig_root = P * L * (TUBE.dims[0] / 2) / I
+    sig_root = P * L * (TUBE.dims[0] / 2) / Iy
     assert st["sigma_max"][0, 0] == pytest.approx(sig_root, rel=1e-6)
     # tip rotation (shear does not change the end slope for a tip load in Timoshenko theory)
-    assert r["u"][6 * ids[-1] + 4] == pytest.approx(P * L**2 / (2 * E * I), rel=1e-6)
+    assert r["u"][6 * ids[-1] + 4] == pytest.approx(P * L**2 / (2 * E * Iy), rel=1e-6)
 
 
 def test_cantilever_torsion_and_axial():
@@ -59,8 +59,8 @@ def test_cantilever_udl_fixed_end_moment():
     st = m.element_stresses(r["u"], r["fe_local"])
     My_root = st["internal"][0, 0, 4]
     assert abs(My_root) == pytest.approx(abs(w) * L**2 / 2, rel=1e-9)
-    E, I = STEEL.E, TUBE.Iy
-    expect = abs(w) * L**4 / (8 * E * I) + abs(w) * L**2 / (2 * STEEL.G * TUBE.Asz)
+    E, Iy = STEEL.E, TUBE.Iy
+    expect = abs(w) * L**4 / (8 * E * Iy) + abs(w) * L**2 / (2 * STEEL.G * TUBE.Asz)
     assert -r["u"][6 * ids[-1] + 2] == pytest.approx(expect, rel=1e-6)
 
 
@@ -180,11 +180,11 @@ def test_rigid_link_and_springs():
     F = np.zeros(m.ndof)
     F[6 * off + 0] = P  # axial at an offset of 0.1 m -> moment P*0.1 about y at the tip
     r = m.solve_static(F, fixed=np.r_[fixed, 6 * base + np.arange(6)])
-    E, I = STEEL.E, TUBE.Iy
+    E, Iy = STEEL.E, TUBE.Iy
     Mtip = P * 0.1
     # tip moment My=+P*0.1 gives w = -M L^2/(2EI); spring reacts the vertical motion
-    w_free = -Mtip * L**2 / (2 * E * I)
-    kb = 3 * E * I / L**3 / (1 + 3 * E * I / (STEEL.G * TUBE.Asz * L**2))
+    w_free = -Mtip * L**2 / (2 * E * Iy)
+    kb = 3 * E * Iy / L**3 / (1 + 3 * E * Iy / (STEEL.G * TUBE.Asz * L**2))
     w = w_free * kb / (kb + k)
     assert r["u"][6 * ids[-1] + 2] == pytest.approx(w, rel=1e-6)
 

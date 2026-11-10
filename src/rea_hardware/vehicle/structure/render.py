@@ -56,7 +56,7 @@ def tubes_polydata(veh: FR.Vehicle, chains, disp: np.ndarray | None, scale: floa
     m = veh.model
     pts, lines, rad, sca = [], [], [], []
     off = 0
-    for name, (chain, eids) in chains.items():
+    for chain, eids in chains.values():
         X = m.nodes[chain] + (scale * disp[chain] if disp is not None else 0.0)
         r = m.elements[eids[0]].sec.outer_radius
         pts.append(X)
@@ -111,7 +111,7 @@ def _setup(pl, focus):
     pl.camera.up = (0, 0, 1)
 
 
-def _orbit(pl, focus, az_deg, el_deg=22.0, dist=2.6):
+def _orbit(pl, focus, az_deg, el_deg=22.0, dist=3.0):
     a, e = np.radians(az_deg), np.radians(el_deg)
     pos = np.asarray(focus) + dist * np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
     pl.camera.position = pos
@@ -130,7 +130,7 @@ def nice_scale(max_disp_m: float, target_m: float = 0.06) -> float:
 
 
 def render_case(veh: FR.Vehicle, res, elastic_U: np.ndarray, out_path: Path, title: str, subtitle: str,
-                clim=(0.0, 215.0), seconds=6.0, frame_png: Path | None = None, arrows=None):
+                clim=(0.0, 215.0), seconds=6.0, frame_png: Path | None = None, arrows=None, az0=-125.0):
     """Deformed frame coloured by von Mises (MPa). elastic_U: (n, 3) m, rigid motion removed."""
     pv = _pv()
     frame_members = [k for k, v in veh.member_meta.items() if v["frame"]]
@@ -147,7 +147,7 @@ def render_case(veh: FR.Vehicle, res, elastic_U: np.ndarray, out_path: Path, tit
     pack = _pack_ghost(veh)
     ground = pv.Plane(center=(0.55, 0, 0), direction=(0, 0, 1), i_size=2.6, j_size=1.4, i_resolution=26,
                       j_resolution=14)
-    focus = np.array([0.6, 0.0, 0.45])
+    focus = np.array([0.6, 0.0, 0.40])
     pl = pv.Plotter(off_screen=True, window_size=(W, H))
     _setup(pl, focus)
     pl.open_movie(str(out_path), framerate=FPS, quality=8)
@@ -158,14 +158,17 @@ def render_case(veh: FR.Vehicle, res, elastic_U: np.ndarray, out_path: Path, tit
     pl.add_mesh(pack, color="#3a6ea5", opacity=0.15)
     pl.add_mesh(ghost_frame, color="#555555", opacity=0.12)
     if arrows:
-        for start, vec, lab in arrows:
+        for start, vec, _label in arrows:
             L = np.linalg.norm(vec)
             if L < 1e-9:
                 continue
             pl.add_mesh(pv.Arrow(start=start, direction=vec, scale=float(L), tip_length=0.25, tip_radius=0.08,
                                  shaft_radius=0.03), color="#c0392b")
     pl.add_text(title, position="upper_left", font_size=13, color="#222222")
-    pl.add_text(subtitle, position="lower_left", font_size=9, color="#333333")
+    pl.add_text(subtitle, position="lower_left", font_size=10, color="#333333")
+    pl.add_text(f"frame deformation x{scale:g} (rigid motion removed; max {maxd * 1e3:.1f} mm)\n"
+                "ghosts: undeformed frame, fork, swingarm, wheels, pack.  arrows: applied forces (100 mm per kN)",
+                position=(12, H - 80), font_size=10, color="#444444")
     n = int(seconds * FPS)
     sargs = dict(title="von Mises [MPa]", color="#222222", fmt="%.0f", n_labels=6, vertical=True,
                  position_x=0.88, position_y=0.2, height=0.6, width=0.05, title_font_size=14, label_font_size=12)
@@ -175,7 +178,7 @@ def render_case(veh: FR.Vehicle, res, elastic_U: np.ndarray, out_path: Path, tit
         tube = tubes_polydata(veh, chains_f, elastic_U, scale * amp, elem_scalar=vm)
         pl.add_mesh(tube, scalars="s", cmap="turbo", clim=clim, name="frame", smooth_shading=True,
                     scalar_bar_args=sargs, show_scalar_bar=(k == 0))
-        _orbit(pl, focus, az_deg=-125 + 70 * t, el_deg=20 + 8 * np.sin(np.pi * t))
+        _orbit(pl, focus, az_deg=az0 + np.sign(-az0) * 70 * t, el_deg=20 + 8 * np.sin(np.pi * t))
         pl.write_frame()
         if frame_png is not None and k == int(0.8 * n):
             pl.screenshot(str(frame_png))
@@ -205,7 +208,9 @@ def render_mode(veh: FR.Vehicle, phi: np.ndarray, f_hz: float, out_path: Path, t
     pl.add_mesh(ground, color="#d9d4c7", style="wireframe", line_width=1, opacity=0.6)
     pl.add_mesh(ghost, color="#555555", opacity=0.12)
     pl.add_text(title, position="upper_left", font_size=13, color="#222222")
-    pl.add_text(subtitle, position="lower_left", font_size=9, color="#333333")
+    pl.add_text(subtitle, position="lower_left", font_size=10, color="#333333")
+    pl.add_text(f"amplitude exaggerated to {target_mm:.0f} mm peak; blue box: pack (rigid body on bushings)",
+                position=(12, H - 60), font_size=10, color="#444444")
     sargs = dict(title="|modal displacement| (norm.)", color="#222222", fmt="%.1f", n_labels=6, vertical=True,
                  position_x=0.88, position_y=0.2, height=0.6, width=0.05, title_font_size=14, label_font_size=12)
     n = int(seconds * FPS)

@@ -128,7 +128,8 @@ def run(out: Path, video: bool = True, frame_yaml: Path | None = None, log=print
                 v, c, U, out / f"case_{c.name}.mp4",
                 title=f"{c.name}   max VM {crit['vm_max_MPa']:.0f} MPa ({crit['member']}),  min SF {crit['SF_yield']:.2f}",
                 subtitle=_wrap(c.description, 120),
-                frame_png=stills / f"case_{c.name}.png", arrows=arrows)
+                frame_png=stills / f"case_{c.name}.png", arrows=arrows,
+                az0=125.0 if c.name == "pillion_step_on" else -125.0)  # peg load is on the left side
             res["cases"][c.name]["render_scale"] = scale
             log(f"  film case_{c.name}.mp4 (deformation x{scale:g})")
         for k in range(3):
@@ -219,7 +220,7 @@ def summary_text(res) -> str:
              f"portal sway err {100 * v['portal_frame']['sway_err']:.2f} %, base moment "
              f"{100 * v['portal_frame']['base_moment_err']:.2f} %; mass err {v['mass']['err']:.1e}")
     for k, mm in v["modes"].items():
-        L.append(f"  {k}: " + ", ".join(f"{a:.2f} Hz ({100 * e:+.2f} %)" for a, e in zip(mm["fe_Hz"], mm["err"])))
+        L.append(f"  {k}: " + ", ".join(f"{a:.2f} Hz ({100 * e:+.2f} %)" for a, e in zip(mm["fe_Hz"], mm["err"], strict=True)))
     c = res["calculix"]
     if c.get("ok"):
         L.append(f"CalculiX B32R portal: sway {100 * c['sway_err']:+.2f} %, mid-span {100 * c['mid_err']:+.2f} %, "

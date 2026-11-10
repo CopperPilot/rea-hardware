@@ -198,7 +198,7 @@ def build_vehicle(spec: dict | None = None, occupants=("rider", "pillion"), runn
             nodes = [node_at(xyz, name, group) for name, xyz in path]
             ref = mem.get("ref")
             eids = []
-            for a_, b_ in zip(nodes[:-1], nodes[1:]):
+            for a_, b_ in zip(nodes[:-1], nodes[1:], strict=True):
                 n0 = len(m.elements)
                 m.mesh_polyline([m.nodes[a_], m.nodes[b_]], sec, mat, max_len=max_len_mm * MM, ref=ref,
                                 member=mname, group=group, start_node=a_, end_node=b_, shear=shear)

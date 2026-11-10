@@ -152,7 +152,7 @@ def road_history(veh: FR.Vehicle, seed: int = 0, mission=MISSION, dt=1 / 2000.0)
     pieces = []
     rng = np.random.default_rng(seed)
     segs = []
-    for k, (cls, length, v) in enumerate(mission["segments"]):
+    for cls, length, v in mission["segments"]:
         x, zr = iso8608_profile(length, cls, seed=int(rng.integers(1 << 30)))
         segs.append((x, zr, v / 3.6, f"road_{cls}", 1.0))
     # discrete events are simulated once and weighted by their rate per km (rates may be fractional)
