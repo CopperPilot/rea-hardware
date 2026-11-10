@@ -169,7 +169,7 @@ class Vehicle:
         sl = x[2 * NQ:]
         r, R, Jv, av, Jw, aw = self.kinematics(q, u)
         m = self.mass
-        I = self.I
+        I = self.I  # noqa: E741
         w_b = np.einsum("bij,j->bi", Jw, u)  # body-frame angular velocities
         Iw = np.einsum("bij,bj->bi", I, w_b)
         M = np.einsum("b,bki,bkj->ij", m, Jv, Jv) + np.einsum("bki,bkl,blj->ij", Jw, I, Jw)

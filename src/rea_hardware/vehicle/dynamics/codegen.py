@@ -71,7 +71,7 @@ def derive():
     RT = me.ReferenceFrame("RT")
     RT.orient_axis(W, W.y, p["gear"] * spin_r)
 
-    O = me.Point("O")
+    O = me.Point("O")  # noqa: E741
     Co = me.Point("Co")
     Co.set_pos(O, x * N.x + y * N.y + z * N.z)
     A = Co.locatenew("A", p["ax"] * C.x + p["az"] * C.z)
@@ -89,8 +89,8 @@ def derive():
     frames = {"chassis": C, "steer": S, "forklow": S, "fwheel": FW, "swingarm": W, "rwheel": RW, "rotor": RT}
 
     # plain symbols for codegen
-    qs = sm.symbols("q0:%d" % NQ)
-    us = sm.symbols("u0:%d" % NQ)
+    qs = sm.symbols(f"q0:{NQ}")
+    us = sm.symbols(f"u0:{NQ}")
     sub_d = dict(zip(qd, us, strict=True))
     sub_q = dict(zip(q, qs, strict=True))
 

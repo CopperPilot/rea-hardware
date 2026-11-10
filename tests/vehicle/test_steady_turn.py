@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from rea_hardware.vehicle import model as vm
-from rea_hardware.vehicle.dynamics.multibody import IX, Vehicle
+from rea_hardware.vehicle.dynamics.multibody import Vehicle
 from rea_hardware.vehicle.events.common import simulate
 from rea_hardware.vehicle.rider import Path, Rider, arc, line
 

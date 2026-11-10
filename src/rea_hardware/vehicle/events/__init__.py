@@ -174,7 +174,7 @@ def d3_skidpad(out: Path = DEFAULT_OUT, params="rough_scooter", a_lat_g=0.65, R=
     metrics["checks"] = checks
     metrics["pass"] = all(checks.values())
     metrics["note"] = ("Lean-angle limit only; hard-part (footboard, stand) contact at lean is gate S3 and needs the "
-                       "CAD.  Speed chosen for {:.2f} g on the driving line, not optimised.".format(a_lat_g))
+                       f"CAD.  Speed chosen for {a_lat_g:.2f} g on the driving line, not optimised.")
     scene = {"kind": "skidpad", "path": pts[::20].tolist(), "cones": skidpad_cones(), "R": R}
     d_out = Path(out) / "d3_skidpad"
     write_replay(d_out / "replay.h5", rec, "D3", scene, m)

@@ -7,7 +7,7 @@ import pytest
 
 from rea_hardware.vehicle import model as vm
 from rea_hardware.vehicle.dynamics.codegen import BODY_NAMES
-from rea_hardware.vehicle.dynamics.multibody import IX, Inputs, NQ, Vehicle
+from rea_hardware.vehicle.dynamics.multibody import IX, NQ, Inputs, Vehicle
 
 
 @pytest.fixture(scope="module")
