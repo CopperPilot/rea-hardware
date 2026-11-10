@@ -227,3 +227,15 @@ New spec section `vehicle:`, new gates (S1-S15, D1-D12) and new pipeline stages:
   - Dashboard: 7" with a Bluetooth link to the phone; no cellular.
   - Features: mechanical key, park assist, AutoHold, combined braking (CBS).
   - The final film shows every feature working.
+- **10 Nov, simulation visuals.**
+  - Event videos in the BikeSim/CarSim animator style, with Adams-style overlays (force vectors, CoM, section cuts)
+    when explaining a result.
+  - Renderer: pyvista with PBR materials, an HDR environment, shadows and reflections.
+  - Real road surfaces (asphalt, painted IRC:99 hump, pothole, FS skidpad), with a toggle to a studio grid.
+  - Riders: a generic 50th-percentile crash-test-dummy rider with an active upper-body lean DOF and glowing sensor
+    markers, plus a pillion dummy.
+  - Vehicle: the real frame and bought parts now; body panels when they exist.
+  - Configurable views: panel transparency or section; frame stress, strain, fatigue or temperature; tyre forces;
+    suspension travel; cameras; telemetry.
+  - Uncertainty shown as ghost vehicles and shaded bands.
+  - A render-quality checklist graded by the critic.
