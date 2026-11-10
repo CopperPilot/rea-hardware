@@ -197,3 +197,33 @@ New spec section `vehicle:`, new gates (S1-S15, D1-D12) and new pipeline stages:
 4. **Bought-part data gaps:** the QS motor and Fardriver controller maps need datasheets or test data; values are
    flagged until confirmed.
 5. **Tooling:** CalculiX via a user-space conda install (no sudo); PyChrono is not used.
+
+## 11. Decisions log
+
+- **10 Nov, motor.** Option A, matching the reference: 16 Nm peak at the motor, two-stage 10:1 gearbox.
+  - D11 (16° hill start) is judged 1-up (about 204 kg); the 2-up maximum grade is reported (about 13°).
+  - The gearbox, swingarm and drive mounts are rated for 22.5 Nm at the motor, so more current can be allowed later.
+  - The motor needs a 58 V winding that reaches at least 7,900 rpm. We are asking QS for phase resistance, Kv and
+    peak torque.
+- **10 Nov, scorecard.** Section 6 approved. Changes from the draft:
+  - D7 speed breakers: a clean pass up to 30 km/h (no wheel lift over 50 ms, no bottoming). At 40 km/h the pass mark
+    is only no bottoming and no loss of control.
+  - S11 fatigue mission: 70 % solo / 30 % 2-up, ISO 8608 class C road, plus 2 IRC:99 speed breakers and one
+    100 mm pothole per km. Target life is 100,000 km or more.
+- **10 Nov, tyres.**
+  - Front: CEAT Lyfe Max 90/90-14 52P. Rear: MRF 100/90-12 59J. Both bias-ply tubeless.
+  - Pressures: 26/30 psi solo, 26/36 psi 2-up.
+  - Peak friction: 0.8 dry and 0.45 wet. Painted markings (wet) 0.4; gravel and dust 0.35.
+  - No paid papers and no physical tests. Parameters come from open literature, with uncertainty bands.
+  - Safety-critical results must pass at the worst corner of the band: wobble and weave stability, braking, lean
+    clearance, and peak loads into the frame. Every other result is reported across the band.
+  - Priority: vertical stiffness and impact behaviour first (frame loads and fatigue), handling second.
+- **10 Nov, bought parts.** Standard Indian scooter spares with published dimensions. Their models are tested against
+  those dimensions and masses.
+- **10 Nov, other parts.** Gears are catalogue helical, re-bored and keyed. The frame is IS 3074 / STKM 13A ERW tube,
+  MIG-welded in a jig, e-coated and powder-coated.
+- **10 Nov, charging and features.**
+  - Charging: 450 W onboard, plus an optional 450 W offboard charger; IP67 AC inlet; no DC fast charging.
+  - Dashboard: 7" with a Bluetooth link to the phone; no cellular.
+  - Features: mechanical key, park assist, AutoHold, combined braking (CBS).
+  - The final film shows every feature working.
