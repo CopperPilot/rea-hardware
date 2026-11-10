@@ -230,8 +230,10 @@ def _local_frame(xi: np.ndarray, xj: np.ndarray, ref: np.ndarray | None) -> tupl
     return np.vstack([ex, ey, ez]), L
 
 
-def beam_stiffness_local(E, G, sec: Section, L: float, shear: bool = True) -> np.ndarray:
-    A, Iy, Iz, J = sec.A, sec.Iy, sec.Iz, sec.J
+def beam_stiffness_local(E, G, sec: Section, L: float, shear: bool = True, kflex: float = 1.0) -> np.ndarray:
+    """kflex: bending flexibility factor (> 1 on tube bends: ovalisation, ASME B31.3 Appendix D / Karman);
+    divides the bending stiffness only. Stress recovery keeps the section's I (nominal stress)."""
+    A, Iy, Iz, J = sec.A, sec.Iy / kflex, sec.Iz / kflex, sec.J
     phy = 12 * E * Iz / (G * sec.Asy * L * L) if shear else 0.0  # bending in x-y plane (v, rz)
     phz = 12 * E * Iy / (G * sec.Asz * L * L) if shear else 0.0  # bending in x-z plane (w, ry)
     k = np.zeros((12, 12))
@@ -313,6 +315,7 @@ class Element:
     member: str = ""
     shear: bool = True
     mass: bool = True  # include self-mass (rigid-ish massless helpers set False)
+    kflex: float = 1.0  # bending flexibility factor (tube bends)
 
 
 @dataclass
@@ -344,13 +347,13 @@ class Model:
         self.node_group.append(group)
         return n
 
-    def add_element(self, i, j, sec, mat, ref=None, member="", shear=True, mass=True) -> int:
+    def add_element(self, i, j, sec, mat, ref=None, member="", shear=True, mass=True, kflex=1.0) -> int:
         self.elements.append(Element(i, j, sec, mat, None if ref is None else np.asarray(ref, float), member,
-                                     shear, mass))
+                                     shear, mass, kflex))
         return len(self.elements) - 1
 
     def mesh_polyline(self, pts, sec, mat, max_len=0.04, ref=None, member="", group="", start_node=None,
-                      end_node=None, shear=True) -> list[int]:
+                      end_node=None, shear=True, kflex=1.0) -> list[int]:
         pts = np.asarray(pts, float)
         coords = [pts[0]]
         for s in range(len(pts) - 1):
@@ -367,7 +370,7 @@ class Model:
             else:
                 ids.append(self.add_node(x, group=group))
         for a, b in zip(ids[:-1], ids[1:], strict=True):
-            self.add_element(a, b, sec, mat, ref=ref, member=member, shear=shear)
+            self.add_element(a, b, sec, mat, ref=ref, member=member, shear=shear, kflex=kflex)
         return ids
 
     def add_point_mass(self, node: int, m: float, inertia=(0.0, 0.0, 0.0)):
@@ -397,7 +400,7 @@ class Model:
         for e in self.elements:
             R, L = self._elem_data(e)
             T = _T12(R)
-            kl = beam_stiffness_local(e.mat.E, e.mat.G, e.sec, L, e.shear)
+            kl = beam_stiffness_local(e.mat.E, e.mat.G, e.sec, L, e.shear, e.kflex)
             kg = T.T @ kl @ T
             if e.mass:
                 mg = T.T @ beam_mass_local(e.mat.rho, e.sec, L, lumped) @ T
@@ -617,7 +620,7 @@ class Model:
             R, L = self._elem_data(e)
             T = _T12(R)
             ue = np.r_[u[DOF * e.i:DOF * e.i + 6], u[DOF * e.j:DOF * e.j + 6]]
-            f = beam_stiffness_local(e.mat.E, e.mat.G, e.sec, L, e.shear) @ (T @ ue)
+            f = beam_stiffness_local(e.mat.E, e.mat.G, e.sec, L, e.shear, e.kflex) @ (T @ ue)
             if fe_local and ei in fe_local:
                 f = f - fe_local[ei]
             out[ei] = f

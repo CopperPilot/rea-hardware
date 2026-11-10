@@ -1,0 +1,233 @@
+# mushak-e-scooter phase-1 frame: IS 3074 / JIS G 3445 STKM 13A ERW tube, MIG-welded in a jig, e-coat + powder coat.
+#
+# Units: mm, kg, N. Axes: x forward from the rear contact patch, y left, z up. `mirror: true` points are given for the
+# left side and mirrored to <name>_L / <name>_R; `side: both` members are built on both sides. `between: [a, b], t`
+# puts a point exactly on the straight a -> b. `clr` on a member bends it at its interior vertices (centre-line radius,
+# mm; vertices become virtual intersection points, nothing may attach there).
+# Vehicle-level inputs (suspension, tyres, motor) are in vehicle_p1.yaml.
+#
+# Design history (results: python -m rea_hardware.vehicle.structure.run_phase1):
+#   rough_frame.yaml revs 0-3: phase 0 (see that file). Rev 3 passed the S11 static cases but failed fatigue: 5,100 km
+#     at the right rear rail / shock cross tube and ~9,700 km at the down-tube bends (phase-0 mission, IIW FAT 71 on
+#     nominal stress). Re-run on the agreed phase-1 mission with tube-joint hot-spot SCFs it is far worse
+#     (see the "before" column of the phase-1 report), and its peak D8 pothole load gives SF 1.2.
+#     Causes: (1) two triangles of the front pyramid met at one node (dt_bend) -> the whole front moment went through
+#     down-tube bending at a welded bend; (2) the shock pushed on a cross tube mid-way along the rear rails -> rail
+#     bending; (3) six tubes met the rear rail at the pivot / kick-up with small brace-to-chord ratios -> chord-saddle
+#     SCFs of 5-7 on the floor-truss upper rail.
+#   p1 rev 4 (this file, first phase-1 layout):
+#     - front: two chords from the head tube to the floor (down tube from the head-tube bottom to the floor's lower
+#       node, a strut from the head-tube top to the floor's upper node) closed by a floor diagonal: the front moment
+#       becomes axial force in a truss instead of down-tube bending;
+#     - floor: Warren truss (lower chord carries the pack, upper chord the floorboard; no posts), K-joints;
+#     - rear: the shock tops out at a node (st) where a straight shock strut runs to the pivot node and the rear rail
+#       runs to the seat-front node (ht); seat post ht -> pv closes the triangle: the shock force reaches the pivot
+#       structure in axial load;
+#     - nodes with 4-6 members (pv, fl, fu, st, head) are gusseted (crotch plates) instead of tube-to-tube;
+#     - no welds on bends; every bend CLR >= 2 x OD.
+#     Iterations inside rev 4 (each a full run_phase1 evaluation):
+#       a. first layout with bent chords into the pivot node and the floor truss joined to the rear only at the
+#          pivot node: SF 0.5-0.9 at the pivot node (the same "two substructures on one node" hinge as phase 0).
+#       b. straight chords; upper chord ends at a gusseted node u3 with a diagonal to the pivot node and a
+#          seat-front post u3 -> ht (second floor-to-rear connection): static SF 1.43-4, worst weld 37k km.
+#       c. weld toes of gusseted nodes evaluated at the gusset end (not the node); down tube 42.7, rear rail 38.1,
+#          dt cross removed (its tube joint was the life limiter), front diagonal 34.0x2.3 for the D8 peak.
+#       d. mass pass on members with SF > 3 and lives > 1e6 km; pack on 3e5 N/m isolators (pack modes 24-65 Hz,
+#          out of the 73-128 Hz motor band); plan diagonals under the pack tried and dropped (+0.6 kg, torsion
+#          +4 %, did not move the 101 Hz pivot-sway mode).
+#     Result: frame beams 17.2 kg (as built with gussets / lugs / weld ~19.0 kg), static SF >= 1.65, D7/D8 peak SF
+#     1.55 at the worst tyre corner, worst weld 167,000 km (worst corner) / 352,000 km (nominal).
+
+name: mushak-frame-p1
+revision: 4
+kerb_kg: 129.0
+
+geometry:
+  wheelbase: 1352
+  rake_deg: 26.0
+  fork_offset: 35
+  front_tyre_radius: 259
+  rear_tyre_radius: 242
+  fork_crown_s: 730
+  head_tube_s: [775, 935]
+  down_tube_s: 805           # down tubes meet the head tube 30 mm above its bottom
+  gusset_s: 912              # front struts meet the head tube near its top
+  handlebar_s: 1180
+  fork_slider_s: 480
+  fork_leg_half_track: 80
+  hub_bearing_half_span: 50
+
+sections:
+  head_tube:   {shape: circ_tube, od: 54.0, t: 4.0, material: STKM13A,
+                why: "bearing cups pressed in (46 mm bore); 4 mm wall for the cup seats and facing"}
+  down_tube:   {shape: circ_tube, od: 42.7, t: 2.3, material: STKM13A,
+                why: "front lower chord: head-tube bottom to the floor's front lower node, mostly axial"}
+  strut:       {shape: circ_tube, od: 31.8, t: 2.0, material: STKM13A,
+                why: "front upper chord: head-tube top to the floor's front upper node"}
+  lower_chord: {shape: circ_tube, od: 25.4, t: 2.0, material: STKM13A,
+                why: "floor lower chord: carries the pack crosses; 2.3 wall for ground strikes; kicks up into the pivot node"}
+  upper_chord: {shape: circ_tube, od: 28.6, t: 1.6, material: STKM13A,
+                why: "floor upper chord at floorboard level; bends down into the pivot node"}
+  floor_web:   {shape: circ_tube, od: 25.4, t: 1.6, material: STKM13A,
+                why: "floor-truss diagonals (Warren); beta ~0.85-0.9 on the chords keeps the joint SCFs low"}
+  diag_front:  {shape: circ_tube, od: 34.0, t: 2.3, material: STKM13A,
+                why: "front floor diagonal: closes the front triangle (head - floor lower node - floor upper node)"}
+  floor_web_light: {shape: circ_tube, od: 22.2, t: 1.6, material: STKM13A,
+                why: "mid / rear floor diagonals (low shear)"}
+  rear_chord:  {shape: circ_tube, od: 28.6, t: 1.6, material: STKM13A,
+                why: "floor lower chord, rising rear part into the pivot node (pack rear cross)"}
+  seat_front_post: {shape: circ_tube, od: 28.6, t: 2.0, material: STKM13A,
+                why: "floor-truss rear upper node to the seat-front node: second floor-to-rear connection"}
+  cross:       {shape: circ_tube, od: 25.4, t: 1.6, material: STKM13A,
+                why: "front / floor cross members (floorboard, leg-shield mounts)"}
+  pack_cross:  {shape: circ_tube, od: 25.4, t: 1.6, material: STKM13A,
+                why: "pack-mount cross members (M8 weld nuts / bosses at y = +-100)"}
+  seat_post:   {shape: circ_tube, od: 25.4, t: 1.6, material: STKM13A,
+                why: "pivot node to the seat-front node: closes the rear triangle; carries the rider"}
+  shock_strut: {shape: circ_tube, od: 28.6, t: 2.0, material: STKM13A,
+                why: "straight from the pivot node to the shock-top node: the shock force goes to the pivot in compression"}
+  rear_rail:   {shape: circ_tube, od: 38.1, t: 2.0, material: STKM13A,
+                why: "seat-front node -> shock-top node -> tail: seat, boot, pillion; ties the rear triangle"}
+  tail:        {shape: circ_tube, od: 22.2, t: 1.6, material: STKM13A,
+                why: "tail loop (tail-lamp / grab-rail mount)"}
+  hoop_cross:  {shape: circ_tube, od: 31.8, t: 1.6, material: STKM13A,
+                why: "seat front cross bar (seat hinge)"}
+  shock_cross: {shape: circ_tube, od: 28.6, t: 1.6, material: STKM13A,
+                why: "ties the shock-top nodes: the right-hand shock load is shared by both sides"}
+  pivot_cross: {shape: circ_tube, od: 31.8, t: 2.0, material: STKM13A,
+                why: "ties the pivot nodes so the pivot moment and lateral loads are shared"}
+  pivot_lug:   {shape: rect_solid, b: 60.0, h: 8.0, material: SS400,
+                why: "pivot lug plate, bolt through its thickness (local z = global y); 8 mm: local laser shop"}
+  shock_lug:   {shape: rect_solid, b: 40.0, h: 6.0, material: SS400,
+                why: "shock top clevis plate under the right shock-top node"}
+  peg_stub:    {shape: circ_tube, od: 27.2, t: 3.2, material: STKM13A,
+                why: "pillion footpeg outrigger: 2 x 75 kg step-on on a ~100 mm cantilever"}
+  # running gear (bought; simplified equivalents for load paths and modes; unchanged from phase 0)
+  steerer:     {shape: circ_solid, d: 33.0, material: S45C_QT}
+  bar_stem:    {shape: circ_tube, od: 31.8, t: 3.0, material: STKM13C}
+  fork_crown:  {shape: rect_tube, b: 45.0, h: 35.0, t: 5.0, material: STKM13A}
+  stanchion:   {shape: circ_tube, od: 33.0, t: 3.5, material: S45C_QT}
+  slider:      {shape: circ_tube, od: 45.0, t: 5.0, material: A356T6}
+  front_axle:  {shape: circ_solid, d: 17.0, material: S45C_QT}
+  swingarm_left:  {shape: rect_tube, b: 50.0, h: 80.0, t: 5.0, material: A356T6}
+  swingarm_right: {shape: rect_tube, b: 30.0, h: 50.0, t: 4.0, material: A356T6}
+  swingarm_cross: {shape: rect_tube, b: 60.0, h: 60.0, t: 5.0, material: A356T6}
+  rear_axle:   {shape: circ_solid, d: 22.0, material: S45C_QT}
+
+points:
+  # front lower / upper nodes (gusseted) and the floor truss
+  fl:      {xyz: [940, 135, 190], mirror: true}
+  fu:      {xyz: [840, 175, 350], mirror: true}
+  l2:      {xyz: [650, 135, 190], mirror: true}
+  u3:      {xyz: [540, 175, 350], mirror: true}
+  uf:      {between: [fu, u3], t: 0.5, mirror: true}            # floorboard / feet load point (no joint)
+  pcf:     {xyz: [820, 135, 190], mirror: true}                 # pack front cross on the lower chord
+  pcr:     {between: [l2, pv], t: 0.375, mirror: true}          # pack rear cross (x = 560) on the rising rear chord
+  dtm:     {between: [ht_dt, fl], t: 0.45, mirror: true}         # down-tube cross / leg-shield mounts
+  # rear: pivot node, seat-front node, shock-top node, rails
+  pv:      {xyz: [410, 135, 225], mirror: true}
+  ht:      {xyz: [470, 120, 640], mirror: true}
+  st:      {xyz: [157.2, 115, 624], mirror: true}               # on the shock axis, 25 mm above the top eye
+  rs:      {between: [ht, st], t: 0.476, mirror: true}         # seat / boot load point
+  rb:      {between: [ht, st], t: 1.365, mirror: true}         # rear-rail bend VIP (x = 40)
+  tl:      {xyz: [-200, 85, 700], mirror: true}
+  tc:      {xyz: [-245, 45, 700], mirror: true}
+  rseat:   {between: [st, rb], t: 0.3, mirror: true}           # pillion seat load point
+  rmid:    {between: [rb, tl], t: 0.33, mirror: true}
+  pivot:   {xyz: [400, 110, 250], mirror: true}                 # swingarm pivot axis (bolt)
+  shock_top_R: {xyz: [150, -115, 600]}                          # shock top eye (shock plane y = -115)
+  peg_tip: {xyz: [360, 235, 300], mirror: true}
+  # running gear
+  sa_axle:    {xyz: [0, 110, 242], mirror: true}
+  sa_shock_R: {xyz: [60, -115, 300]}
+  sa_motor:   {xyz: [300, 110, 245]}
+
+members:
+  # ---- frame (welded; frame shop)
+  - {name: head_tube, section: head_tube, path: [ht_bot, ht_dt, ht_gusset, ht_top], frame: true, ref: [0, 1, 0]}
+  - {name: down_tube, section: down_tube, path: [ht_dt, dtm, fl], side: both, frame: true}
+  - {name: strut, section: strut, path: [ht_gusset, fu], side: both, frame: true}
+  - {name: lower_chord, section: lower_chord, path: [fl, pcf, l2], side: both, frame: true}
+  - {name: rear_chord, section: rear_chord, path: [l2, pcr, pv], side: both, frame: true}
+  - {name: upper_chord, section: upper_chord, path: [fu, uf, u3], side: both, frame: true}
+  - {name: diag_front, section: diag_front, path: [fl, fu], side: both, frame: true}
+  - {name: diag_mid, section: floor_web_light, path: [fu, l2], side: both, frame: true}
+  - {name: diag_rear, section: floor_web_light, path: [l2, u3], side: both, frame: true}
+  - {name: diag_pivot, section: floor_web, path: [u3, pv], side: both, frame: true}
+  - {name: cross_front, section: cross, path: [fl_L, fl_R], frame: true}
+  - {name: upper_cross_front, section: cross, path: [fu_L, fu_R], frame: true}
+  - {name: upper_cross_rear, section: cross, path: [u3_L, u3_R], frame: true}
+  - {name: pack_cross_front, section: pack_cross, path: [pcf_L, [820, 100, 190], [820, -100, 190], pcf_R], frame: true}
+  - {name: pack_cross_rear, section: pack_cross, path: [pcr_L, [560, 100, 203.125], [560, -100, 203.125], pcr_R], frame: true}
+  - {name: seat_post, section: seat_post, path: [pv, ht], side: both, frame: true}
+  - {name: seat_front_post, section: seat_front_post, path: [u3, ht], side: both, frame: true}
+  - {name: shock_strut, section: shock_strut, path: [pv, st], side: both, frame: true}
+  - {name: rear_rail, section: rear_rail, path: [ht, rs, st, rseat, rb, rmid, tl], side: both, frame: true,
+     clr: [null, null, null, 90, null]}
+  - {name: tail_loop, section: tail, path: [tl_L, tc_L, tc_R, tl_R], frame: true, clr: [55, 55]}
+  - {name: hoop_cross, section: hoop_cross, path: [ht_L, ht_R], frame: true}
+  - {name: shock_cross, section: shock_cross, path: [st_L, st_R], frame: true}
+  - {name: pivot_cross, section: pivot_cross, path: [pv_L, pv_R], frame: true}
+  - {name: pivot_lug, section: pivot_lug, path: [pv, pivot], side: both, frame: true, ref: [0, 1, 0]}
+  - {name: shock_lug, section: shock_lug, path: [st_R, shock_top_R], frame: true, ref: [0, 1, 0]}
+  - {name: peg_stub, section: peg_stub, path: [pv, peg_tip], side: both, frame: true}
+  # ---- running gear
+  - {name: steerer, section: steerer, path: [crown_c, st_bot, st_top], group: fork}
+  - {name: bar_stem, section: bar_stem, path: [st_top, bar], group: fork}
+  - {name: fork_crown, section: fork_crown, path: [crown_L, crown_c, crown_R], group: fork, ref: [0, 0, 1]}
+  - {name: stanchion, section: stanchion, path: [crown, fs_up], side: both, group: fork}
+  - {name: slider, section: slider, path: [fs_lo, fax], side: both, group: fork}
+  - {name: front_axle, section: front_axle, path: [fax_L, fbr_L, fwc, fbr_R, fax_R], group: fork}
+  - {name: swingarm_left, section: swingarm_left, path: [sa_piv_L, sa_motor, sa_axle_L], group: swingarm, ref: [0, 0, 1]}
+  - {name: swingarm_right, section: swingarm_right, path: [sa_piv_R, sa_axle_R], group: swingarm, ref: [0, 0, 1]}
+  - {name: swingarm_cross, section: swingarm_cross, path: [sa_piv_L, sa_piv_R], group: swingarm, ref: [0, 0, 1]}
+  - {name: rear_axle, section: rear_axle, path: [sa_axle_L, rbr_L, rwc, rbr_R, sa_axle_R], group: swingarm}
+
+# Crotch gusset plates (laser-cut SS400, welded both sides to both tubes). `between` names the members (base names)
+# the plate joins at `node`; legs are measured from the node along each member.
+gussets:
+  - {node: ht_dt, between: [head_tube, down_tube], leg: [70, 90], t: 3.0, both_sides_of: down_tube}
+  - {node: ht_gusset, between: [head_tube, strut], leg: [60, 80], t: 3.0, both_sides_of: strut}
+  - {node: fl, mirror: true, between: [down_tube, lower_chord, diag_front, cross_front], leg: [80, 80], t: 3.0}
+  - {node: fu, mirror: true, between: [strut, upper_chord, diag_front, diag_mid, upper_cross_front], leg: [70, 70], t: 3.0}
+  - {node: l2, mirror: true, between: [lower_chord, rear_chord, diag_mid, diag_rear], leg: [70, 70], t: 3.0}
+  - {node: u3, mirror: true, between: [upper_chord, diag_rear, diag_pivot, upper_cross_rear, seat_front_post], leg: [70, 70], t: 3.0}
+  - {node: pv, mirror: true, between: [rear_chord, diag_pivot, seat_post, shock_strut, pivot_cross, pivot_lug, peg_stub],
+     leg: [90, 90], t: 3.0}
+  - {node: st, mirror: true, between: [rear_rail, shock_strut, shock_cross, shock_lug], leg: [70, 70], t: 3.0}
+  - {node: ht, mirror: true, between: [rear_rail, seat_post, seat_front_post, hoop_cross], leg: [60, 60], t: 3.0}
+
+masses:
+  pack:        {kg: 25.0, at: [690, 0, 292], box: [400, 340, 110],
+                mounts: [[820, 100, 190], [820, -100, 190], [560, 100, 203.125], [560, -100, 203.125]],
+                bush_k: [3.0e+5, 3.0e+5, 3.0e+5],
+                why: "16S14P P45B cells 16 kg + enclosure, BMS, busbars, tray 9 kg"}
+  motor_gearbox: {kg: 14.0, at: [320, 60, 270], box: [180, 150, 160], node: sa_motor,
+                  why: "QS 138-class 4 kW mid-drive ~9.5 kg + 10:1 two-stage gearbox ~4.5 kg on the swingarm"}
+  rear_wheel:  {kg: 8.5, node: rhub, inertia: [0.22, 0.40, 0.22]}
+  front_wheel: {kg: 7.0, node: fhub, inertia: [0.20, 0.36, 0.20]}
+  fork_extra:  {kg: 2.5, spread: [fs_up_L, fs_up_R]}
+  bars:        {kg: 7.0, node: bar}
+  front_body:  {kg: 6.0, spread: [dtm_L, dtm_R, ht_dt], why: "headlamp, leg shield, front panels"}
+  floor_body:  {kg: 8.0, spread: [fu_L, fu_R, uf_L, uf_R, u3_L, u3_R], why: "floorboard, side panels, under-guard"}
+  seat_boot:   {kg: 9.0, spread: [ht_L, ht_R, rseat_L, rseat_R, rmid_L, rmid_R], why: "seat, 31 L boot, rear body"}
+  controller:  {kg: 4.5, spread: [rs_L, rs_R], why: "controller + 450 W charger enclosure under the seat"}
+  balance:     {kg: auto, spread_frame: true, why: "DC-DC, VCU, harness, lights, stands, fasteners: rest of the 129 kg"}
+
+occupants:
+  rider:   {kg: 75.0, at: [440, 0, 1020], contacts: [ht_L, ht_R, rs_L, rs_R, fu_L, fu_R, uf_L, uf_R], k: [3.0e4, 3.0e4, 5.0e4]}
+  pillion: {kg: 75.0, at: [170, 0, 1040], contacts: [rseat_L, rseat_R, rmid_L, rmid_R, peg_tip_L, peg_tip_R], k: [3.0e4, 3.0e4, 5.0e4]}
+
+fatigue:
+  unsprung_front_kg: 10.0
+  unsprung_rear_kg: 12.0
+
+suspension:  # replaced by vehicle_p1.yaml in phase-1 runs; kept so the frame builds on its own
+  front_rate_axis: 14000
+  rear_wheel_rate: 16000
+  front_travel: 90
+  rear_travel: 100
+  damping_ratio: 0.30
+  tyre_rate_front: 110000
+  tyre_rate_rear: 125000
+  steer_lock_rate: 2.0e5

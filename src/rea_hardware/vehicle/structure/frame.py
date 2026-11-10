@@ -113,13 +113,23 @@ def derived_points(spec) -> tuple[dict[str, np.ndarray], dict]:
 
 def _resolve_points(spec) -> tuple[dict[str, np.ndarray], dict]:
     pts, info = derived_points(spec)
-    for name, v in spec["points"].items():
-        xyz = np.asarray(v["xyz"], float)
-        if v.get("mirror"):
-            pts[f"{name}_L"] = xyz
-            pts[f"{name}_R"] = xyz * np.array([1, -1, 1])
-        else:
-            pts[name] = xyz
+    # explicit points first, then `between` points (exactly on the straight between two left-side points)
+    for between in (False, True):
+        for name, v in spec["points"].items():
+            if ("between" in v) != between:
+                continue
+            if between:
+                a, b = v["between"]
+                pa = pts[a] if a in pts else pts[f"{a}_L"]
+                pb = pts[b] if b in pts else pts[f"{b}_L"]
+                xyz = pa + float(v["t"]) * (pb - pa)
+            else:
+                xyz = np.asarray(v["xyz"], float)
+            if v.get("mirror"):
+                pts[f"{name}_L"] = xyz
+                pts[f"{name}_R"] = xyz * np.array([1, -1, 1])
+            else:
+                pts[name] = xyz
     return pts, info
 
 
@@ -186,6 +196,7 @@ def build_vehicle(spec: dict | None = None, occupants=("rider", "pillion"), runn
         return name, pts_mm[name]
 
     # ---- members
+    bend_vertices: dict[str, str] = {}  # bent vertex point name -> member (not a node: nothing may attach there)
     for mem in spec["members"]:
         group = mem.get("group", "frame")
         if not running_gear and group in rg_groups:
@@ -195,18 +206,37 @@ def build_vehicle(spec: dict | None = None, occupants=("rider", "pillion"), runn
         for side in sides:
             mname = f"{mem['name']}_{side}" if side else mem["name"]
             path = [tok(t, side) for t in mem["path"]]
-            nodes = [node_at(xyz, name, group) for name, xyz in path]
+            pieces, bends = expand_bends(path, mem.get("clr"), sec)
+            for b in bends:
+                if b["vertex"]:
+                    bend_vertices[b["vertex"]] = mname
             ref = mem.get("ref")
             eids = []
-            for a_, b_ in zip(nodes[:-1], nodes[1:], strict=True):
+            for (na, xa), (nb, xb), kflex in pieces:
+                if np.linalg.norm(np.asarray(xb, float) - np.asarray(xa, float)) < 1e-6:
+                    continue
+                a_ = node_at(xa, na, group)
+                b_ = node_at(xb, nb, group)
                 n0 = len(m.elements)
                 m.mesh_polyline([m.nodes[a_], m.nodes[b_]], sec, mat, max_len=max_len_mm * MM, ref=ref,
-                                member=mname, group=group, start_node=a_, end_node=b_, shear=shear)
+                                member=mname, group=group, start_node=a_, end_node=b_, shear=shear, kflex=kflex)
                 eids += list(range(n0, len(m.elements)))
             veh.member_elems[mname] = eids
             veh.member_meta[mname] = {"section": mem["section"], "section_name": sec.name, "material": mat.name,
                                       "frame": bool(mem.get("frame", False)), "group": group, "why": why,
-                                      "base": mem["name"]}
+                                      "base": mem["name"], "side": side,
+                                      "vertices": [(nm, np.asarray(x, float).tolist()) for nm, x in path],
+                                      "bends": bends}
+    for mem in spec["members"]:
+        for side in (("L", "R") if mem.get("side") == "both" else ("",)):
+            for t in mem["path"]:
+                if isinstance(t, str):
+                    nm = f"{t}_{side}" if side and f"{t}_{side}" in pts_mm else t
+                    owner = bend_vertices.get(nm)
+                    mname = f"{mem['name']}_{side}" if side else mem["name"]
+                    if owner and owner != mname:
+                        raise ValueError(f"{mname} attaches at {nm}, which is a bend vertex of {owner} (not on the "
+                                         "tube): move the joint onto a straight")
 
     nid = veh.nid
     g = spec["geometry"]
@@ -239,7 +269,8 @@ def build_vehicle(spec: dict | None = None, occupants=("rider", "pillion"), runn
                 frame_nd = node_at(mt)
                 sl = unique_node(f"{key}_mount{k}", mt, "mass")
                 m.add_rigid(cg, sl)
-                m.add_spring(sl, frame_nd, [5e6, 5e6, 5e6, 0, 0, 0], name=f"{key}_bush{k}")
+                kb = mv.get("bush_k", [5e6, 5e6, 5e6])  # N/m per mount (x, y, z)
+                m.add_spring(sl, frame_nd, [*kb, 0, 0, 0], name=f"{key}_bush{k}")
         elif "node" in mv and "at" in mv:  # rigid body rigidly linked to a node
             cg = unique_node(f"{key}_cg", mv["at"], "mass")
             m.add_rigid(nid[mv["node"]], cg)
@@ -282,8 +313,12 @@ def build_vehicle(spec: dict | None = None, occupants=("rider", "pillion"), runn
         mp = mass_properties(pre)
         Wf, Wr = mp["Wf"], mp["Wr"]
         eps = np.radians(g["rake_deg"])
-        k_fork_axis = susp["bump_g"] * Wf * np.cos(eps) / (susp["front_travel"] * MM)  # both legs
-        k_rear_wheel = susp["bump_g"] * Wr / (susp["rear_travel"] * MM)
+        if "front_rate_axis" in susp:  # explicit spring rates (phase 1: from the dynamics parameter set)
+            k_fork_axis = float(susp["front_rate_axis"])
+            k_rear_wheel = float(susp["rear_wheel_rate"])
+        else:  # phase 0: linear rates sized so the 3 g bump uses the full travel
+            k_fork_axis = susp["bump_g"] * Wf * np.cos(eps) / (susp["front_travel"] * MM)  # both legs
+            k_rear_wheel = susp["bump_g"] * Wr / (susp["rear_travel"] * MM)
         R_fork = np.vstack([a_ax, n_ax, [0, 1, 0]])
         for s in ("L", "R"):
             m.add_spring(nid[f"fs_up_{s}"], nid[f"fs_lo_{s}"], [k_fork_axis / 2, 1e8, 1e8, 1e6, 1e6, 1e6],
@@ -340,6 +375,79 @@ def build_vehicle(spec: dict | None = None, occupants=("rider", "pillion"), runn
         veh.mass_items[occ] = kg
 
     return veh
+
+
+def bend_factors(sec: B.Section, clr_m: float) -> tuple[float, float]:
+    """ASME B31.3 Appendix D (Table D300) for a pipe bend: flexibility characteristic h = t R / r^2,
+    flexibility factor k = 1.65 / h (>= 1), in-plane stress intensification factor i = 0.9 / h^(2/3) (>= 1)."""
+    if sec.kind != "circ_tube":
+        return 1.0, 1.0
+    od, t = sec.dims
+    r = (od - t) / 2
+    h = t * clr_m / r**2
+    return max(1.0, 1.65 / h), max(1.0, 0.9 / h ** (2 / 3))
+
+
+def expand_bends(path, clr, sec: B.Section, max_arc_deg: float = 15.0):
+    """Replace the interior vertices of a member polyline with tangent circular arcs of centre-line radius ``clr``
+    (mm; scalar for every interior vertex, or a list with None for vertices that stay sharp nodes).
+
+    path: [(name | None, xyz_mm)]. Returns (pieces, bends): pieces = [((name, xyz), (name, xyz), kflex)] straight
+    or arc segments in order; bends = per bent vertex {vertex, vip_mm, angle_deg, clr_mm, tangent_mm, start_mm,
+    end_mm, arc_mm, kflex, sif}."""
+    n = len(path)
+    if not clr or n < 3:
+        return [(path[k], path[k + 1], 1.0) for k in range(n - 1)], []
+    clrs = list(clr) if isinstance(clr, (list, tuple)) else [clr] * (n - 2)
+    if len(clrs) != n - 2:
+        raise ValueError("clr list needs one entry per interior vertex")
+    X = [np.asarray(x, float) for _, x in path]
+    bends = []
+    cuts = {}  # vertex index -> (start point, end point, arc points)
+    for k in range(1, n - 1):
+        R = clrs[k - 1]
+        d1 = X[k] - X[k - 1]
+        d2 = X[k + 1] - X[k]
+        L1, L2 = np.linalg.norm(d1), np.linalg.norm(d2)
+        d1, d2 = d1 / L1, d2 / L2
+        ang = float(np.arccos(np.clip(d1 @ d2, -1, 1)))
+        if R is None or np.degrees(ang) < 0.5:
+            continue
+        T = R * np.tan(ang / 2)
+        p0, p1 = X[k] - T * d1, X[k] + T * d2
+        nrm = np.cross(d1, d2)
+        nrm /= np.linalg.norm(nrm)
+        inward = np.cross(nrm, d1)  # towards the centre
+        c = p0 + R * inward
+        m_ = max(2, int(np.ceil(np.degrees(ang) / max_arc_deg)))
+        arc = []
+        for j in range(m_ + 1):
+            th = ang * j / m_
+            arc.append(c + R * (-np.cos(th) * inward + np.sin(th) * d1))
+        kf, sif = bend_factors(sec, R * MM)
+        cuts[k] = (p0, p1, arc, kf)
+        bends.append({"vertex": path[k][0], "index": k, "vip_mm": X[k].tolist(), "angle_deg": float(np.degrees(ang)),
+                      "clr_mm": float(R), "tangent_mm": float(T), "start_mm": p0.tolist(), "end_mm": p1.tolist(),
+                      "arc_mm": float(R * ang), "plane_normal": nrm.tolist(), "kflex": kf, "sif": sif})
+    # straights must hold both tangents
+    for k in range(n - 1):
+        need = (bends and sum(b["tangent_mm"] for b in bends if b["index"] in (k, k + 1))) or 0.0
+        if need > np.linalg.norm(X[k + 1] - X[k]) + 1e-6:
+            raise ValueError(f"bends at vertices {k}/{k + 1} overlap: tangents {need:.0f} mm > segment "
+                             f"{np.linalg.norm(X[k + 1] - X[k]):.0f} mm (reduce clr)")
+    pieces = []
+    cur = path[0]
+    for k in range(1, n):
+        if k in cuts:
+            p0, p1, arc, kf = cuts[k]
+            pieces.append((cur, (None, p0), 1.0))
+            for a_, b_ in zip(arc[:-1], arc[1:], strict=True):
+                pieces.append(((None, a_), (None, b_), kf))
+            cur = (None, p1)
+        else:
+            pieces.append((cur, path[k], 1.0))
+            cur = path[k]
+    return pieces, bends
 
 
 def ground_fixed_dofs(veh: Vehicle) -> np.ndarray:
