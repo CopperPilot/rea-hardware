@@ -308,6 +308,13 @@ def ddr_gate(ctx: Context, res: GateResult) -> None:
 
     per_board(ctx, res, one)
     if not applied:
+        declared = sorted(g.name for g in groups if g.role or any(re.search(r"DDR|DRAM", p, re.I) for p in
+                                                                  [g.name, *g.nets]))
+        if declared:  # the spec promises DDR: an empty or DRAM-less board must not read as a pass
+            res.error(f"the spec declares DDR groups ({', '.join(declared[:6])}{' ...' if len(declared) > 6 else ''})"
+                      " but no LPDDR part with DDR nets is on the PCB", "",
+                      "place the DRAM and the SoC on the PCB (from the schematic) and route the DDR nets")
+            return
         raise NotApplicable("no LPDDR memory on the boards")
 
 

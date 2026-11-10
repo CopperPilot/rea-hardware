@@ -238,7 +238,8 @@ def test_gate_is_registered():
 
 
 def test_gate_runs_on_a_workspace(tmp_path):
-    """Through run_gate: the spec's groups reach the check; a board without DRAM is not applicable."""
+    """Through run_gate: the spec's groups reach the check; a board without DRAM fails while the spec
+    declares DDR groups, and is not applicable once it does not."""
     from importlib import resources
 
     import yaml
@@ -257,5 +258,9 @@ def test_gate_runs_on_a_workspace(tmp_path):
     assert r.status == "FAIL" and any("DDR_CH0_DM0_A" in f.message and "no `electrical" in f.message
                                       for f in r.findings), r.findings
     (hw / f"{d['product']['slug']}.kicad_pcb").write_text(f"(kicad_pcb (setup {_stack()}))")
+    r = run_gate(Context(tmp_path), "board.ddr")  # the spec still declares DDR groups: an empty board fails
+    assert r.status == "FAIL" and any("declares DDR groups" in f.message for f in r.findings), r.findings
+    d["electrical"]["high_speed"] = []
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(d))
     r = run_gate(Context(tmp_path), "board.ddr")
     assert r.status == "PASS" and "not applicable" in r.findings[-1].message

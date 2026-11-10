@@ -3500,3 +3500,12 @@ layout yet. Before launching it:
   last contact (AFC01-S45: tabs 46 and 47). With a grounded tab, the 45-way hinge flex compared pin 1 with pin 47.
 - **Film captions name the board's fab house from its profile.** The Lion Circuits camera said "Made for JLCPCB".
 - Tests: 254 pass.
+
+## v134: `board.ddr` fails when the spec promises DDR and the board has none (10 Nov)
+
+- The RK3588 schematic was built one sheet per CopperPilot task (8 sheets, 330 parts, all 14 SoC units, ERC 0) and
+  promoted into `rk3588-devboard-i1`. On the still-empty PCB, `board.ddr` read **PASS** ("not applicable: no
+  LPDDR memory"), because not-applicable is reported as a pass. With DDR byte-lane groups declared in the spec,
+  that is wrong: it now fails with "the spec declares DDR groups ... but no LPDDR part with DDR nets is on the
+  PCB". With no DDR groups in the spec it stays not applicable.
+- Tests: `tests/test_ddr.py` 16 pass.
