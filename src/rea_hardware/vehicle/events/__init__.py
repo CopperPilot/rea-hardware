@@ -2,7 +2,9 @@
 
     python -m rea_hardware.vehicle.events [d1 d3 d7 ...] [--out DIR] [--params rough_scooter]
 
-Phase 0 implements D1 (acceleration), D3 (skidpad) and D7 (speed breakers, 1-up).
+Implemented: D1 (acceleration), D3 (skidpad) and D7 (speed breakers, 1-up and 2-up).  Every event takes a
+variant: tyre-band ``corner`` (nominal / soft_low / stiff_high, dynamics/tyre.py), ``surface`` (dry 0.8 / wet 0.45)
+and ``pillion`` (2-up).  The rider leans his upper body into turns (``LEAN_IN``) on the multibody rider DOF.
 """
 
 from __future__ import annotations
@@ -15,25 +17,63 @@ import numpy as np
 from .. import model as vmodel
 from ..dynamics.multibody import IX, Vehicle
 from ..dynamics.road import Hump, Road
+from ..dynamics.tyre import SURFACE_MU, band_overrides
 from ..rider import Path as RPath
 from ..rider import Rider, arc, line
 from .common import DEFAULT_OUT, first_time, iso2631_wk, longest_run, simulate, write_metrics, write_replay
 
 KMH = 1 / 3.6
+LEAN_IN = 0.25  # rider trunk lean-in as a fraction of the bike's lean (a commuter leaning slightly into turns)
+# Pillion: a second 50th-percentile adult male, 75 kg, because DESIGN.md section 3 specifies a 75 kg pillion (GVW
+# ~280 kg) for braking, potholes and endurance, and S11 / D7 2-up loads are sized on it; a smaller (5th-percentile
+# female, ~50 kg) pillion would understate the frame and suspension loads the 2-up runs exist to check.
+# Seated on the rear seat (H-point 320 mm behind the rider's), rigid on the chassis (no lean DOF), feet on the
+# pillion pegs (frame peg_tip, rough_frame.yaml).
+PILLION = {"mass": 75.0, "com": [0.235, 0.0, 1.06], "inertia": [[6.0, 0, 0], [0, 6.5, 0], [0, 0, 2.0]],
+           "hip": [0.20, 0.0, 0.845], "pegs": [0.36, 0.235, 0.30]}
+REAR_KZ_2UP = 36.0 / 30.0 * 0.95  # 2-up rear pressure 36 psi vs 30 psi solo (DESIGN.md 11): radial rate ~ +14 %
 
 
 def _deg(x):
     return float(np.degrees(x))
 
 
+def load_variant(params="rough_scooter", corner="nominal", surface="dry", pillion=False):
+    """Model for one variant + a JSON-able description of it (stored in the replay)."""
+    base = vmodel.load(params)
+    ov = band_overrides(base.raw, corner, surface, rear_kz_factor=REAR_KZ_2UP if pillion else 1.0)
+    if pillion:
+        ov["bodies"] = {"pillion": {k: PILLION[k] for k in ("mass", "com", "inertia")}}
+    m = vmodel.load(params, ov)
+    mu = m.raw["tyres"]["front"]["mux"]
+    var = {"corner": corner, "surface": surface, "pillion": bool(pillion), "mu": mu,
+           "mu_surface": SURFACE_MU[surface], "pillion_body": PILLION if pillion else None,
+           "label": f"{'2-up' if pillion else 'solo'}, {surface} mu {mu:.2f}, tyre {corner.replace('_', '/')}"}
+    return m, var
+
+
+def variant_suffix(corner="nominal", surface="dry", pillion=False):
+    s = "_2up" if pillion else ""
+    if corner != "nominal" or surface != "dry":
+        s += f"_{corner}_{surface}"
+    return s
+
+
+def _rider(m, path, v_ref, **kw):
+    r = Rider(m, path, v_ref=v_ref, **kw)
+    r.lean_in = LEAN_IN
+    return r
+
+
 # ---------------------------------------------------------------------------------------------- D1
-def d1_acceleration(out: Path = DEFAULT_OUT, params="rough_scooter", distance=75.0, t_max=20.0):
+def d1_acceleration(out: Path = DEFAULT_OUT, params="rough_scooter", distance=75.0, t_max=20.0,
+                    corner="nominal", surface="dry", pillion=False):
     """D1: standing start, full throttle, 75 m.  Pass: 0-40 km/h <= 4.7 s; no wheelie; slip <= 10 %."""
-    m = vmodel.load(params)
+    m, var = load_variant(params, corner, surface, pillion)
     veh = Vehicle(m)
     x0 = veh.static_equilibrium(0.0)
     path = RPath(line((-5.0, 0.0), (distance + 60.0, 0.0)))
-    rider = Rider(m, path, v_ref=0.0, throttle_only=True)
+    rider = _rider(m, path, 0.0, throttle_only=True)
     xs = x0[IX["x"]]
 
     def stop(t, x, r):
@@ -63,10 +103,11 @@ def d1_acceleration(out: Path = DEFAULT_OUT, params="rough_scooter", distance=75
     }
     metrics["checks"] = checks
     metrics["pass"] = all(checks.values())
+    metrics["variant"] = var
     scene = {"kind": "straight", "length": distance, "start_x": float(xs), "finish_x": float(xs + distance),
-             "path": path.pts[::40].tolist()}
-    d_out = Path(out) / "d1_acceleration"
-    write_replay(d_out / "replay.h5", rec, "D1", scene, m)
+             "path": path.pts[::40].tolist(), "surface": surface}
+    d_out = Path(out) / ("d1_acceleration" + variant_suffix(corner, surface, pillion))
+    write_replay(d_out / "replay.h5", rec, "D1", scene, m, var)
     write_metrics(d_out / "metrics.json", metrics)
     return metrics
 
@@ -112,17 +153,22 @@ def configure(rider, cfg: dict | None):
     return rider
 
 
-def d3_skidpad(out: Path = DEFAULT_OUT, params="rough_scooter", a_lat_g=0.65, R=9.125, rider_cfg=None):
-    """D3: figure eight, both directions.  Pass: completes, stays in the 3 m lane, lean <= 40 deg."""
-    m = vmodel.load(params)
+def d3_skidpad(out: Path = DEFAULT_OUT, params="rough_scooter", a_lat_g=None, R=9.125, rider_cfg=None,
+               corner="nominal", surface="dry", pillion=False):
+    """D3: figure eight, both directions.  Pass: completes, stays in the 3 m lane, lean <= 40 deg.
+    Speed: 0.65 g on the driving line in the dry (every dry band corner at the same speed, so the corners are
+    comparable); in the wet the rider slows to 0.65 x the wet peak friction (~0.29 g)."""
+    m, var = load_variant(params, corner, surface, pillion)
     veh = Vehicle(m)
+    if a_lat_g is None:
+        a_lat_g = 0.65 if surface == "dry" else 0.65 * SURFACE_MU[surface]
     v = math.sqrt(a_lat_g * m.g * R)
     entry = 15.0
     pts = skidpad_path(R, entry=entry)
     path = RPath(pts)
     x0 = veh.static_equilibrium(v)
     x0[IX["x"]] = -entry
-    rider = configure(Rider(m, path, v_ref=v), rider_cfg)
+    rider = configure(_rider(m, path, v), rider_cfg)
     lap = 2 * math.pi * R
     marks = [entry + lap, entry + 2 * lap, entry + 3 * lap, entry + 4 * lap]
     lat_err = []
@@ -175,27 +221,29 @@ def d3_skidpad(out: Path = DEFAULT_OUT, params="rough_scooter", a_lat_g=0.65, R=
     metrics["pass"] = all(checks.values())
     metrics["note"] = ("Lean-angle limit only; hard-part (footboard, stand) contact at lean is gate S3 and needs the "
                        f"CAD.  Speed chosen for {a_lat_g:.2f} g on the driving line, not optimised.")
-    scene = {"kind": "skidpad", "path": pts[::20].tolist(), "cones": skidpad_cones(), "R": R}
-    d_out = Path(out) / "d3_skidpad"
-    write_replay(d_out / "replay.h5", rec, "D3", scene, m)
+    metrics["variant"] = var
+    scene = {"kind": "skidpad", "path": pts[::20].tolist(), "cones": skidpad_cones(), "R": R, "surface": surface,
+             "timing_marks_s": tm}
+    d_out = Path(out) / ("d3_skidpad" + variant_suffix(corner, surface, pillion))
+    write_replay(d_out / "replay.h5", rec, "D3", scene, m, var)
     write_metrics(d_out / "metrics.json", metrics)
     return metrics
 
 
 # ---------------------------------------------------------------------------------------------- D7
 def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scooter", hump_x=12.0, height=0.10,
-                     chord=3.7):
-    """D7: IRC:99-1988 hump (circular, radius ~17 m, chord 3.7 m, height 100 mm) at constant speed, 1-up.
+                     chord=3.7, corner="nominal", surface="dry", pillion=False, run_out=10.0):
+    """D7: IRC:99-1988 hump (circular, radius ~17 m, chord 3.7 m, height 100 mm) at constant speed, 1-up or 2-up.
     Pass: no bottom-out (hard stop) on fork or shock; no wheel lift longer than 50 ms."""
-    m = vmodel.load(params)
+    m, var = load_variant(params, corner, surface, pillion)
     hump = Hump(hump_x, chord=chord, height=height)
     road = Road([hump])
     veh = Vehicle(m, road=road)
     v = speed_kmh * KMH
     x0 = veh.static_equilibrium(v)
     path = RPath(line((-5.0, 0.0), (hump_x + chord + 40.0, 0.0)))
-    rider = Rider(m, path, v_ref=v)
-    x_end = hump_x + chord + 6.0
+    rider = _rider(m, path, v)
+    x_end = hump_x + chord + run_out
 
     def stop(t, x, r):
         return "finished" if x[IX["x"]] >= x_end else None
@@ -231,6 +279,8 @@ def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scoo
         "seat_az_wk_peak_g": float(np.abs(azw).max() / m.g),
         "seat_az_wk_rms_ms2": float(np.sqrt(np.mean(azw**2))),
         "seat_vdv_ms175": float(np.sum(azw**4 / fs) ** 0.25),
+        "helmet_az_peak_g": float(np.abs(ch["helmet_az"]).max() / m.g),
+        "rider_hunch_range_deg": [_deg(ch["rider_hunch"].min()), _deg(ch["rider_hunch"].max())],
         "pass_marks": {"bottom_out": "none (hard stop not reached)", "wheel_lift_s": "<= 0.050",
                        "seat": "ISO 2631 Wk peak reported"},
     }
@@ -242,30 +292,43 @@ def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scoo
     }
     metrics["checks"] = {k: bool(v) for k, v in checks.items()}
     metrics["pass"] = all(checks.values())
+    if speed_kmh > 30:  # DESIGN.md 11: above 30 km/h only no bottoming and no loss of control
+        metrics["pass_40kmh_rule"] = bool(checks["no_fork_bottom_out"] and checks["no_shock_bottom_out"]
+                                          and checks["finished"])
+    metrics["variant"] = var
     xs = np.linspace(hump_x - 1, hump_x + chord + 1, 200)
     scene = {"kind": "hump", "path": path.pts[::40].tolist(),
              "hump": {"x0": hump_x, "chord": chord, "height": height},
-             "profile": [xs.tolist(), road.height(xs).tolist()]}
-    d_out = Path(out) / f"d7_speed_breaker_{speed_kmh:.0f}kmh"
-    write_replay(d_out / "replay.h5", rec, "D7", scene, m)
+             "profile": [xs.tolist(), road.height(xs).tolist()], "surface": surface}
+    d_out = Path(out) / (f"d7_speed_breaker_{speed_kmh:.0f}kmh" + variant_suffix(corner, surface, pillion))
+    write_replay(d_out / "replay.h5", rec, "D7", scene, m, var)
     write_metrics(d_out / "metrics.json", metrics)
     return metrics
 
 
 EVENTS = {"d1": d1_acceleration, "d3": d3_skidpad}
+BAND_RUNS = (("nominal", "dry"), ("soft_low", "dry"), ("stiff_high", "dry"), ("nominal", "wet"))
 
 
-def run_all(names=("d1", "d3", "d7"), out=DEFAULT_OUT, params="rough_scooter", d7_speeds=(10, 20, 30, 40)):
+def run_all(names=("d1", "d3", "d7"), out=DEFAULT_OUT, params="rough_scooter", d7_speeds=(10, 20, 30, 40),
+            band=False, two_up=True, workers=12):
+    """Run events (and with ``band`` every tyre-band corner of each; ``two_up`` adds 2-up D7 runs)."""
     from concurrent.futures import ProcessPoolExecutor
 
+    variants = BAND_RUNS if band else (("nominal", "dry"),)
     jobs = []
-    with ProcessPoolExecutor(max_workers=8) as ex:
+    with ProcessPoolExecutor(max_workers=workers) as ex:
         for n in names:
-            if n == "d7":
-                for s in d7_speeds:
-                    jobs.append((f"d7_{s}", ex.submit(d7_speed_breaker, float(s), out, params)))
-            else:
-                jobs.append((n, ex.submit(EVENTS[n], out, params)))
+            for corner, surface in variants:
+                tag = variant_suffix(corner, surface)
+                if n == "d7":
+                    for s in d7_speeds:
+                        for pil in ((False, True) if two_up else (False,)):
+                            k = f"d7_{s:g}{variant_suffix(corner, surface, pil)}"
+                            jobs.append((k, ex.submit(d7_speed_breaker, float(s), out, params, corner=corner,
+                                                      surface=surface, pillion=pil)))
+                else:
+                    jobs.append((n + tag, ex.submit(EVENTS[n], out, params, corner=corner, surface=surface)))
         results = {k: f.result() for k, f in jobs}
     summary = {k: {"pass": v["pass"], **{kk: vv for kk, vv in v.items() if kk not in ("pass_marks", "checks")}}
                for k, v in results.items()}

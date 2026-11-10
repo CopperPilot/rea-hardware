@@ -112,14 +112,14 @@ tyres:
     Kx: 18.0                # [ASSUMED] slip stiffness / Fz [-]
     Cx: 1.6                 # [ASSUMED] MF shape (Sharp 2004-like)
     Ex: 0.0                 # [ASSUMED]
-    mux: 1.05               # [ASSUMED] dry asphalt, scooter compound
+    mux: 0.80               # [decided 10 Nov] peak dry friction 0.8 (wet 0.45: tyre band in dynamics/tyre.py)
     Ky: 12.0                # [ASSUMED] cornering stiffness / Fz [1/rad]
     Kg: 1.0                 # [ASSUMED] camber stiffness / Fz [1/rad]
     Cy: 0.90                # [ASSUMED]
     Cg: 0.70                # [ASSUMED]
     Ey: -0.5                # [ASSUMED]
     Eg: -1.0                # [ASSUMED]
-    muy: 1.05               # [ASSUMED]
+    muy: 0.80               # [decided] dry
     dmu: -0.10              # [ASSUMED] grip load sensitivity per unit (Fz-Fz0)/Fz0
     Byk: 6.0                # [ASSUMED] combined-slip weighting  Gy(kappa) = cos(Cyk atan(Byk kappa))
     Cyk: 1.1                # [ASSUMED]
@@ -139,14 +139,14 @@ tyres:
     Kx: 18.0                # [ASSUMED]
     Cx: 1.6                 # [ASSUMED]
     Ex: 0.0                 # [ASSUMED]
-    mux: 1.05               # [ASSUMED]
+    mux: 0.80               # [decided] dry
     Ky: 11.0                # [ASSUMED]
     Kg: 0.95                # [ASSUMED]
     Cy: 0.90                # [ASSUMED]
     Cg: 0.70                # [ASSUMED]
     Ey: -0.5                # [ASSUMED]
     Eg: -1.0                # [ASSUMED]
-    muy: 1.05               # [ASSUMED]
+    muy: 0.80               # [decided] dry
     dmu: -0.10              # [ASSUMED]
     Byk: 6.0                # [ASSUMED]
     Cyk: 1.1                # [ASSUMED]

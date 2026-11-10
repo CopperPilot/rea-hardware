@@ -53,3 +53,35 @@ class MFTyre:
         t = q["t0"] * cos(atan(q["Bt"] * alpha))
         Mz = -t * Fy_slip + q["ktw"] * Fz * gamma
         return Fx, Fy, Mz, Fyg * Gyk
+
+
+# ------------------------------------------------------------------------------------------ uncertainty band
+# DESIGN.md 11 (10 Nov, tyres): peak friction 0.8 dry / 0.45 wet; no MF data exists for these tyres, so every
+# result is reported across a band and safety-critical ones must pass at its worst corner.  A corner scales all
+# stiffnesses together (radial kz, slip Kx, cornering Ky, camber Kg: one carcass, so they move together) and the
+# grip level; the surface sets the nominal peak friction.
+SURFACE_MU = {"dry": 0.80, "wet": 0.45}
+BAND = 0.20  # +-20 % (the owner's band is 20-25 %; pass band=0.25 for the wide band)
+CORNERS = {
+    "nominal": (1.0, 1.0),  # (stiffness factor sign, grip factor sign) -> 1 + sign * band
+    "soft_low": (-1.0, -1.0),  # softer carcass, less grip: worst for handling and stability margins
+    "stiff_high": (1.0, 1.0),  # stiffer, grippier: worst for peak loads into the frame
+}
+
+
+def band_overrides(raw: dict, corner: str = "nominal", surface: str = "dry", band: float = BAND,
+                   rear_kz_factor: float = 1.0) -> dict:
+    """``model.load`` overrides for one tyre-band corner on one surface."""
+    sk, sg = CORNERS[corner]
+    if corner == "nominal":
+        sk = sg = 0.0
+    kf, gf = 1.0 + sk * band, 1.0 + sg * band
+    mu = SURFACE_MU[surface] * gf
+    out = {}
+    for w in ("front", "rear"):
+        p = raw["tyres"][w]
+        o = {"mux": mu, "muy": mu, "Kx": p["Kx"] * kf, "Ky": p["Ky"] * kf, "Kg": p["Kg"] * kf, "kz": p["kz"] * kf}
+        if w == "rear":
+            o["kz"] *= rear_kz_factor
+        out[w] = o
+    return {"tyres": out}

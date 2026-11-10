@@ -211,6 +211,10 @@ class Rider:
     follower: str = "preview"  # "preview" (curvature preview + error feedback) or "pure_pursuit"
     max_lean: float = 0.64  # rider never asks for more kinematic lean (37 deg; ~39 deg with the tyre-width term)
     phid_ff: float = 0.0  # feed-forward of the roll-reference rate (off: it removes roll damping in transitions)
+    # active upper-body lean (needs the multibody rider DOF): the rider leans his trunk into the turn by this
+    # fraction of the bike's lean ("lean-in"; 0 = "lean with", the default; events use 0.25), through a lag
+    lean_in: float = 0.0
+    lean_tau: float = 0.20  # [s] first-order lag of the lean command (~ voluntary trunk reaction time)
     log: dict = field(default_factory=dict)
 
     def __post_init__(self):
@@ -229,6 +233,14 @@ class Rider:
         self.rho = 0.5 * (m.raw["wheels"]["front"]["crown_radius"] + m.raw["wheels"]["rear"]["crown_radius"])
         self._phi0 = 0.0
         self.progress = 0.0
+        # lean-in moves the system CoM inboard: the bike itself needs less lean, by 1 / (1 + lean_in * w),
+        # w = (upper-body mass x its CoM height) / (total mass x CoM height)
+        rider = m.raw.get("bodies", {}).get("rider", {})
+        m_tot = float(m.mass.sum())
+        m_up = 0.491 * float(rider.get("mass", 0.0))  # de Leva upper-body fraction (dynamics/occupant.py)
+        h_up = float(m.hardpoints["seat"][2]) + 0.33
+        self._w_lean = m_up * h_up / (m_tot * (self.h_cg + 0.03)) if m_up > 0 else 0.0
+        self._lean_cmd = 0.0
 
     def __call__(self, t, x, dt):
         q, u = x[:NQ], x[NQ:2 * NQ]
@@ -246,6 +258,9 @@ class Rider:
         self._phi0 = phi0
         # round-crown tyres: the contact moves sideways by rho sin(phi), so the bike leans further
         phi_ref = -(phi0 + math.asin(self.rho * math.sin(phi0) / (self.h_cg - self.rho)))
+        phi_ref /= 1.0 + self.lean_in * self._w_lean
+        a = min(dt / max(self.lean_tau, dt), 1.0)
+        self._lean_cmd += a * (self.lean_in * phi_ref - self._lean_cmd)
         # steer feed-forward follows the lean the bike is asked to hold, not the raw path curvature (steering
         # into a curve before leaning would throw the bike outward)
         kappa_ff = self.g * math.tan(phi0) / max(v * v, 1.0)
@@ -272,5 +287,7 @@ class Rider:
                 bf, brr = 0.6 * Tb, 0.4 * Tb
         Tm = self.motor.step(T_req, w_motor, dt)
         self.log = {"phi_ref": phi_ref, "steer_ref": dref, "kappa_cmd": kappa, "v_ref": vr, "feet": feet,
-                    "T_motor": Tm, "w_motor": w_motor, "steer_torque": Ts, "brake_f": bf, "brake_r": brr}
-        return Inputs(steer_torque=Ts, motor_torque=Tm, brake_front=bf, brake_rear=brr, feet=feet)
+                    "T_motor": Tm, "w_motor": w_motor, "steer_torque": Ts, "brake_f": bf, "brake_r": brr,
+                    "lean_cmd": self._lean_cmd}
+        return Inputs(steer_torque=Ts, motor_torque=Tm, brake_front=bf, brake_rear=brr, feet=feet,
+                      lean_cmd=self._lean_cmd)

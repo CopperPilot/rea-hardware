@@ -9,10 +9,18 @@ from pathlib import Path
 
 import numpy as np
 
-from ..dynamics.codegen import BODY_NAMES
+from ..dynamics.codegen import ALL_BODIES
 from ..dynamics.multibody import IB, IX, NQ, Vehicle, rk4_step
+from ..dynamics.occupant import Occupant
 
-DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase0/dynamics")
+DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase1/dynamics")
+
+
+def helmet_point(veh: Vehicle) -> np.ndarray:
+    """Helmet accelerometer location (rider head CoM) in chassis coordinates at the reference posture."""
+    occ = veh.occupant or Occupant()
+    lm = occ.trunk_landmarks(veh.hip, occ.trunk_axis())
+    return lm["VERT"] - 0.5 * occ.seg["head"]["L"] * occ.trunk_axis()
 
 
 def _quat(R):
@@ -46,12 +54,22 @@ class Recorder:
         self.veh = veh
         self.t = []
         self.ch: dict[str, list] = {}
-        self.pos = {b: [] for b in BODY_NAMES}
-        self.quat = {b: [] for b in BODY_NAMES}
+        self.pos = {b: [] for b in ALL_BODIES}
+        self.quat = {b: [] for b in ALL_BODIES}
         m = veh.m
-        self.seat_rel = m.hardpoints["seat"] - m.com_ref[IB["chassis"]]
+        # sensors: seat accelerometer (chassis, at the seat H-point) and helmet accelerometer (rider head CoM)
+        self.seat_rel = m.hardpoints["seat"] - veh.com_ref[IB["chassis"]]
+        self.helmet_rel = helmet_point(veh) - veh.com_ref[IB["rider"]]
         self.arm = m.raw.get("suspension", {}).get("rear", {}).get("arm", 0.0)
         self.mr = m.raw.get("suspension", {}).get("rear", {}).get("motion_ratio", 1.0)
+
+    @staticmethod
+    def _point_acc(b, rel_body, R, Jv, av, Jw, aw, u, ud):
+        Rb = R[b]
+        w = Rb @ (Jw[b] @ u)
+        al = Rb @ (Jw[b] @ ud + aw[b])
+        rr = Rb @ rel_body
+        return Jv[b] @ ud + av[b] + np.cross(al, rr) + np.cross(w, np.cross(w, rr))
 
     def add(self, t, x, inp, rider_log):
         out = {}
@@ -66,6 +84,8 @@ class Recorder:
         rs = Rc @ self.seat_rel
         a_seat = Jv[c] @ ud + av[c] + np.cross(al, rs) + np.cross(w, np.cross(w, rs))
         a_cg = Jv[c] @ ud + av[c]
+        a_helmet = self._point_acc(IB["rider"], self.helmet_rel, R, Jv, av, Jw, aw, u, ud)
+        com = (self.veh.mass[:, None] * r).sum(0) / self.veh.mass.sum()
         v = math.hypot(u[IX["x"]], u[IX["y"]])
         rec = {
             "speed": v, "x": q[IX["x"]], "y": q[IX["y"]], "z": q[IX["z"]],
@@ -79,7 +99,15 @@ class Recorder:
             "wheel_torque": out["Tw"],
             "front_P_x": out["front_P"][0], "front_P_y": out["front_P"][1],
             "rear_P_x": out["rear_P"][0], "rear_P_y": out["rear_P"][1],
+            "front_P_z": out["front_P"][2], "rear_P_z": out["rear_P"][2],
+            "rider_lean": q[IX["lean"]], "rider_hunch": q[IX["hunch"]],
+            "rider_lean_rate": u[IX["lean"]], "rider_hunch_rate": u[IX["hunch"]],
+            "helmet_ax": a_helmet[0], "helmet_ay": a_helmet[1], "helmet_az": a_helmet[2],
+            "com_x": com[0], "com_y": com[1], "com_z": com[2],
         }
+        for w in ("front", "rear"):
+            F = out[f"{w}_Fw"]
+            rec[f"{w}_Fw_x"], rec[f"{w}_Fw_y"], rec[f"{w}_Fw_z"] = F
         for k, val in out.items():
             if k.startswith(("front_", "rear_")) and np.ndim(val) == 0:
                 rec[k] = float(val)
@@ -87,7 +115,7 @@ class Recorder:
         self.t.append(t)
         for k, val in rec.items():
             self.ch.setdefault(k, []).append(float(val))
-        for b in BODY_NAMES:
+        for b in ALL_BODIES:
             i = IB[b]
             self.pos[b].append(r[i].copy())
             self.quat[b].append(_quat(R[i]))
@@ -124,22 +152,29 @@ def simulate(veh: Vehicle, rider, x0, t_end, dt=1e-3, record_every=2, stop=None,
     return rec, x, status, wall
 
 
-def write_replay(path: Path, rec: Recorder, event: str, scene: dict, model):
+def write_replay(path: Path, rec: Recorder, event: str, scene: dict, model, variant: dict | None = None):
+    """HDF5 replay.  Body poses are CoM position + quaternion; ``com_ref`` gives each body's CoM in chassis
+    coordinates at the reference configuration, so geometry drawn there maps to world as r + R (X - com_ref)."""
     import h5py
     import yaml
 
+    veh = rec.veh
     path.parent.mkdir(parents=True, exist_ok=True)
     t, ch = rec.arrays()
     with h5py.File(path, "w") as f:
         f.attrs["event"] = event
         f.attrs["scene"] = json.dumps(scene)
+        f.attrs["variant"] = json.dumps(variant or {})
         f.attrs["model_yaml"] = yaml.safe_dump(model.raw, sort_keys=False)
-        f.attrs["body_names"] = json.dumps(BODY_NAMES)
-        f.attrs["com_ref"] = json.dumps({b: model.com_ref[IB[b]].tolist() for b in BODY_NAMES})
+        f.attrs["body_names"] = json.dumps(ALL_BODIES)
+        f.attrs["com_ref"] = json.dumps({b: veh.com_ref[IB[b]].tolist() for b in ALL_BODIES})
         f.attrs["hardpoints"] = json.dumps({k: np.asarray(v).tolist() for k, v in model.hardpoints.items()})
+        f.attrs["rider"] = json.dumps({"hip": veh.hip.tolist(), "mass": float(veh.mass[IB["rider"]]),
+                                       "rider_dof": veh.rider_dof, "helmet": helmet_point(veh).tolist(),
+                                       "total_mass": veh.total_mass})
         f.create_dataset("time", data=t)
         g = f.create_group("bodies")
-        for b in BODY_NAMES:
+        for b in ALL_BODIES:
             gb = g.create_group(b)
             gb.create_dataset("pos", data=np.array(rec.pos[b]), compression="gzip")
             gb.create_dataset("quat", data=np.array(rec.quat[b]), compression="gzip")

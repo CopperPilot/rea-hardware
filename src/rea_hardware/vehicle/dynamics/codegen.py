@@ -9,6 +9,9 @@ The model is a tree of rigid bodies derived with ``sympy.physics.mechanics``:
        C -> W  swingarm with motor + gearbox (rotation ``swing`` about the pivot's y axis, positive = wheel up)
        W -> RW rear wheel (relative spin ``spin_r``)
        W -> RT motor rotor (spin ``G * spin_r``: the gearbox is a kinematic coupling, not a DOF)
+       C -> H  rider upper body (head, trunk above the pelvis, arms) on a 2-DOF hip joint at the seat H-point:
+               ``lean`` about the chassis x axis (+ = to the right, like roll), then ``hunch`` about the body's own
+               y axis (+ = forward / nose-down, like pitch).  Pelvis and legs stay on the chassis.
 
 Generalized speeds are u = dq/dt.  For every body we generate the CoM position, the body rotation matrix, the
 partial velocities (Kane's v_r and w_r, i.e. the Jacobians Jv in N and Jw in body axes) and the velocity-dependent
@@ -28,8 +31,11 @@ import sympy as sm
 import sympy.physics.mechanics as me
 from sympy.printing.pycode import PythonCodePrinter
 
-Q_NAMES = ["x", "y", "z", "yaw", "roll", "pitch", "steer", "fork", "swing", "spin_f", "spin_r"]
+Q_NAMES = ["x", "y", "z", "yaw", "roll", "pitch", "steer", "fork", "swing", "spin_f", "spin_r", "lean", "hunch"]
+# Bodies carried by the parameter model (model/__init__.py builds masses for these, rider merged into chassis) ...
 BODY_NAMES = ["chassis", "steer", "forklow", "fwheel", "swingarm", "rwheel", "rotor"]
+# ... and every body the kinematics generates: the rider's upper body is split off the chassis by multibody.py
+ALL_BODIES = BODY_NAMES + ["rider"]
 # Kinematic parameter vector (all lengths in chassis axes at the reference configuration q = 0).
 P_NAMES = [
     "rake",  # steer-axis tilt from vertical [rad]
@@ -44,8 +50,13 @@ P_NAMES = [
     "gear",  # rotor speed / wheel speed
     "cc_x", "cc_y", "cc_z",  # chassis CoM relative to the chassis origin
 ]
+# Rider upper-body parameters, appended to P_NAMES by multibody.py (the parameter model does not know them)
+P_RIDER = [
+    "hx", "hz",  # hip joint (seat H-point) in chassis coordinates
+    "ub_x", "ub_z",  # upper-body CoM relative to the hip in the rider frame at lean = hunch = 0
+]
 NQ = len(Q_NAMES)
-NB = len(BODY_NAMES)
+NB = len(ALL_BODIES)
 BLOCK = 3 + 9 + 3 * NQ + 3 + 3 * NQ + 3  # r, R, Jv, av, Jw, aw
 
 
@@ -53,8 +64,9 @@ def derive():
     t = me.dynamicsymbols._t
     q = me.dynamicsymbols(" ".join(Q_NAMES))
     qd = [qi.diff(t) for qi in q]
-    p = dict(zip(P_NAMES, sm.symbols(" ".join(P_NAMES)), strict=True))
-    x, y, z, yaw, roll, pitch, steer, fork, swing, spin_f, spin_r = q
+    PN = P_NAMES + P_RIDER
+    p = dict(zip(PN, sm.symbols(" ".join(PN)), strict=True))
+    x, y, z, yaw, roll, pitch, steer, fork, swing, spin_f, spin_r, lean, hunch = q
 
     N = me.ReferenceFrame("N")
     C = me.ReferenceFrame("C")
@@ -70,6 +82,8 @@ def derive():
     RW.orient_axis(W, W.y, spin_r)
     RT = me.ReferenceFrame("RT")
     RT.orient_axis(W, W.y, p["gear"] * spin_r)
+    H = me.ReferenceFrame("H")
+    H.orient_body_fixed(C, (lean, hunch, 0), "XYZ")
 
     O = me.Point("O")  # noqa: E741
     Co = me.Point("Co")
@@ -86,7 +100,10 @@ def derive():
     coms["swingarm"] = P.locatenew("wc", p["wc_x"] * W.x + p["wc_y"] * W.y + p["wc_z"] * W.z)
     coms["rwheel"] = P.locatenew("ra", p["ra_x"] * W.x + p["ra_z"] * W.z)
     coms["rotor"] = P.locatenew("ro", p["ro_x"] * W.x + p["ro_z"] * W.z)
-    frames = {"chassis": C, "steer": S, "forklow": S, "fwheel": FW, "swingarm": W, "rwheel": RW, "rotor": RT}
+    hip = Co.locatenew("hip", p["hx"] * C.x + p["hz"] * C.z)
+    coms["rider"] = hip.locatenew("ub", p["ub_x"] * H.x + p["ub_z"] * H.z)
+    frames = {"chassis": C, "steer": S, "forklow": S, "fwheel": FW, "swingarm": W, "rwheel": RW, "rotor": RT,
+              "rider": H}
 
     # plain symbols for codegen
     qs = sm.symbols(f"q0:{NQ}")
@@ -100,7 +117,7 @@ def derive():
     qv = sm.Matrix(qs)
     uv = sm.Matrix(us)
     out = []
-    for b in BODY_NAMES:
+    for b in ALL_BODIES:
         fr = frames[b]
         r = plain(coms[b].pos_from(O).to_matrix(N))
         R = plain(N.dcm(fr))  # columns: body axes in N
@@ -112,7 +129,7 @@ def derive():
         for blk in (r, R, Jv, av, Jw, aw):
             out.extend(list(blk))
     assert len(out) == NB * BLOCK
-    return out, qs, us, [p[n] for n in P_NAMES]
+    return out, qs, us, [p[n] for n in PN]
 
 
 def generate(path: Path | None = None) -> Path:

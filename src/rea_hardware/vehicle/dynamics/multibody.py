@@ -1,12 +1,21 @@
 """Two-wheeler multibody model: Kane's equations from the generated kinematics + tyre / suspension forces.
 
-State x = [q (11), u = dq/dt (11), slip states (4)]:
-    q = x, y, z, yaw, roll, pitch, steer, fork, swing, spin_f, spin_r       (see codegen.Q_NAMES)
+State x = [q (13), u = dq/dt (13), slip states (4)]:
+    q = x, y, z, yaw, roll, pitch, steer, fork, swing, spin_f, spin_r, lean, hunch   (see codegen.Q_NAMES)
     slip states = kappa_f, alpha_f, kappa_r, alpha_r (relaxed longitudinal slip and tan(sideslip))
 
 Sign conventions: x forward, y left, z up.  roll > 0 leans right, pitch > 0 is nose down, steer > 0 steers left,
 fork / swing > 0 compress the suspension.  Wheel spins are relative to their carrier (fork, swingarm), so a
 motor or brake torque between carrier and wheel is a generalized force on that one coordinate.
+
+Rider upper body (phase 1).  The parameter model lumps the rider into the chassis.  Here the rider's upper body
+(head, trunk above the pelvis, arms: 49 % of his mass, de Leva 1996, see occupant.py) is split off onto a 2-DOF
+hip joint at the seat H-point: ``lean`` (relative roll, + right) and ``hunch`` (relative pitch, + forward).  The
+split preserves the lumped chassis + rider mass, CoM and inertia exactly, so with both DOFs at zero the model is
+the phase-0 model.  Each DOF has a passive spring-damper to the seat (trunk muscles / spine) whose neutral angle
+the rider controller moves (``Inputs.lean_cmd`` / ``hunch_cmd``: active lean into corners); a constant posture
+torque holds the hunch DOF against gravity at the reference posture.  ``rider_dof=False`` locks both (rigid
+rider, as in phase 0).  An optional ``pillion`` body (rigid, on the chassis) is merged into the chassis here.
 """
 
 from __future__ import annotations
@@ -17,13 +26,38 @@ from dataclasses import dataclass
 import numpy as np
 
 from ._kin_gen import BLOCK, NB, NQ, kin
-from .codegen import BODY_NAMES, Q_NAMES
+from .codegen import ALL_BODIES, P_NAMES, Q_NAMES
+from .occupant import Occupant, split_rider
 from .road import FLAT, Road
 from .tyre import MFTyre
 
 IX = {n: i for i, n in enumerate(Q_NAMES)}
-IB = {n: i for i, n in enumerate(BODY_NAMES)}
+IB = {n: i for i, n in enumerate(ALL_BODIES)}
 NX = 2 * NQ + 4
+RIDER_Q = ("lean", "hunch")
+# [ASSUMED] passive trunk stiffness / damping about the hip for a seated rider holding the bars.  Gives an upper-body
+# lateral mode of ~2.5 Hz and fore-aft ~2.3 Hz at ~0.3 of critical damping: inside the 1.5-3.5 Hz band reported for
+# seated-human trunk sway / rider lean modes (e.g. Cossalter, "Motorcycle Dynamics" 2006, ch. 9 rider model;
+# Doria & Tognazzo 2014, Proc IMechE K 228:316, rider lean impedance).  Replace when rider-lean data is chosen.
+RIDER_DOF_DEFAULTS = {"lean_k": 1200.0, "lean_c": 60.0, "hunch_k": 1500.0, "hunch_c": 80.0, "lean_max_deg": 30.0}
+
+
+def grip_points(hp: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Left and right grip centres (chassis coordinates, steer = 0) from the model hardpoints."""
+    es = np.asarray(hp["steer_dir"], float)
+    hb = np.asarray(hp["head_top"], float) + 0.10 * es + np.array([-0.05, 0.0, 0.0])
+    return hb + np.array([0.0, 0.31, 0.0]), hb + np.array([0.0, -0.31, 0.0])
+
+
+def _merge(m1, c1, I1, m2, c2, I2):
+    m = m1 + m2
+    c = (m1 * c1 + m2 * c2) / m
+
+    def sh(mi, ci, Ii):
+        d = ci - c
+        return Ii + mi * (d @ d * np.eye(3) - np.outer(d, d))
+
+    return m, c, sh(m1, c1, I1) + sh(m2, c2, I2)
 
 
 @dataclass
@@ -33,6 +67,8 @@ class Inputs:
     brake_front: float = 0.0  # brake torque capacity [N m]
     brake_rear: float = 0.0
     feet: float = 0.0  # 0..1: rider's feet on the ground (roll support at walking speed / standstill)
+    lean_cmd: float = 0.0  # rider's commanded upper-body lean relative to the seat [rad] (+ right)
+    hunch_cmd: float = 0.0  # rider's commanded upper-body hunch relative to the seat [rad] (+ forward)
 
 
 def _sat_damp(v, c, knee, ratio):
@@ -66,16 +102,18 @@ def _cross(a, b):
 
 
 class Vehicle:
-    def __init__(self, model, road: Road | None = None, locked: tuple[str, ...] = ()):
+    def __init__(self, model, road: Road | None = None, locked: tuple[str, ...] = (), rider_dof: bool | None = None):
         self.m = model
         self.road = road or FLAT
-        self.locked = [IX[n] for n in locked]
-        self.free = np.array([i for i in range(NQ) if i not in self.locked])
-        self.mass = model.mass
-        self.I = model.inertia
-        self.p = model.p
         self.g = model.g
         raw = model.raw
+        self._split_bodies(model, raw)
+        if rider_dof is None:
+            rider_dof = self.mass[IB["rider"]] > 0
+        self.rider_dof = bool(rider_dof)
+        locked = tuple(locked) + (() if self.rider_dof else RIDER_Q)
+        self.locked = sorted({IX[n] for n in locked})
+        self.free = np.array([i for i in range(NQ) if i not in self.locked])
         self.tyre_f = MFTyre(raw["tyres"]["front"])
         self.tyre_r = MFTyre(raw["tyres"]["rear"])
         self.wf = raw["wheels"]["front"]
@@ -85,11 +123,59 @@ class Vehicle:
         self.motor = raw.get("motor", {"gear_ratio": 1.0, "gear_efficiency": 1.0})
         self.brakes = raw.get("brakes", {"omega_eps": 0.5})
         self.aero = raw.get("aero", {"CdA": 0.0, "rho": 1.2, "centre": [0, 0, 0]})
-        com_c = model.com_ref[IB["chassis"]]
+        com_c = self.com_ref[IB["chassis"]]
         self.aero_r = np.array(self.aero["centre"], float) - com_c
         self.road.prepare("front", self.wf["radius"])
         self.road.prepare("rear", self.wr["radius"])
         self.mg = np.outer(self.mass, np.array([0, 0, -self.g]))
+
+    # ------------------------------------------------------------------ rider upper body / pillion
+    def _split_bodies(self, model, raw):
+        """Mass, CoM, inertia and kinematic parameters for ALL_BODIES (model bodies + rider upper body)."""
+        ic = IB["chassis"]
+        mass = np.append(model.mass, 0.0)
+        com = np.vstack([model.com_ref, np.zeros(3)])
+        inertia = np.concatenate([model.inertia, np.zeros((1, 3, 3))])
+        hp = model.hardpoints
+        hip = np.asarray(hp["seat"], float).copy()
+        hip[1] = 0.0
+        rider = raw.get("bodies", {}).get("rider")
+        self.occupant = None
+        self.rprm = dict(RIDER_DOF_DEFAULTS, **raw.get("rider_dof", {}))
+        if rider and float(rider.get("mass", 0.0)) > 0:
+            occ = Occupant(mass=float(rider["mass"]))
+            m_up, c_up, I_up = occ.upper_body(hip, grip_points(hp))
+            m_r, c_r, I_r = split_rider(mass[ic], com[ic], inertia[ic], m_up, c_up, I_up)
+            if np.linalg.eigvalsh(I_r).min() <= 0:
+                raise ValueError("rider split leaves a non-positive chassis inertia; check the rider inertia")
+            mass[ic], com[ic], inertia[ic] = m_r, c_r, I_r
+            mass[IB["rider"]], com[IB["rider"]], inertia[IB["rider"]] = m_up, c_up, I_up
+            self.occupant = occ
+        else:
+            com[IB["rider"]] = hip
+        pil = raw.get("bodies", {}).get("pillion")
+        if pil and float(pil.get("mass", 0.0)) > 0:
+            mass[ic], com[ic], inertia[ic] = _merge(mass[ic], com[ic], inertia[ic], float(pil["mass"]),
+                                                    np.asarray(pil["com"], float), np.asarray(pil["inertia"], float))
+        self.mass, self.com_ref, self.I = mass, com, inertia
+        self.hip = hip
+        p = dict(zip(P_NAMES, model.p, strict=True))
+        p["cc_x"], p["cc_y"], p["cc_z"] = com[ic]
+        ub = com[IB["rider"]] - hip
+        self.p = np.array(list(p.values()) + [hip[0], hip[2], ub[0], ub[2]], float)
+        # posture torque that holds the upper body at hunch = 0 against gravity (CoM ahead of / behind the hip)
+        self.hunch_t0 = -mass[IB["rider"]] * self.g * ub[0]
+
+    @property
+    def total_mass(self) -> float:
+        return float(self.mass.sum())
+
+    def com_total(self, q=None):
+        """Whole-vehicle CoM (world) for configuration q (reference configuration if None)."""
+        if q is None:
+            return (self.mass[:, None] * self.com_ref).sum(0) / self.mass.sum()
+        r = self.kinematics(q, np.zeros(NQ))[0]
+        return (self.mass[:, None] * r).sum(0) / self.mass.sum()
 
     # ------------------------------------------------------------------ kinematics
     def kinematics(self, q, u):
@@ -147,6 +233,9 @@ class Vehicle:
             Fx -= b * cx * Vsx
             Fy -= b * cy * Vsy
         F = Fx * el + Fy * et + Fz * n
+        if out is not None:
+            out[f"{which}_Fw"] = F  # world-frame contact force (for the renderer's force arrows)
+            out[f"{which}_mu_use"] = math.hypot(Fx, Fy) / (max(tyre.p["mux"], tyre.p["muy"]) * Fz) if Fz > 0 else 0.0
         # rolling resistance is a moment about the axle (forward-shifted pressure), not a contact force
         Mrr = -tyre.p["fr"] * Fz * math.sqrt(rP @ rP) * math.tanh(Vx / 0.5) * a
         sk = tyre.p["sigma_k"]
@@ -207,6 +296,19 @@ class Vehicle:
         if abs(d) > lock:
             tq -= st.get("lock_k", 0.0) * (d - math.copysign(lock, d)) + 5.0 * u[IX["steer"]]
         f[IX["steer"]] += tq
+
+        # rider upper body: passive trunk spring-damper about a commanded neutral, posture torque, end stops
+        if self.rider_dof:
+            rp = self.rprm
+            il, ih = IX["lean"], IX["hunch"]
+            lean, hunch = q[il], q[ih]
+            f[il] -= rp["lean_k"] * (lean - inp.lean_cmd) + rp["lean_c"] * u[il]
+            f[ih] -= rp["hunch_k"] * (hunch - inp.hunch_cmd) + rp["hunch_c"] * u[ih]
+            f[ih] += self.hunch_t0
+            lim = math.radians(rp["lean_max_deg"])
+            for i, a in ((il, lean), (ih, hunch)):
+                if abs(a) > lim:
+                    f[i] -= 20.0 * rp["lean_k"] * (a - math.copysign(lim, a)) + 2.0 * rp["lean_c"] * u[i]
 
         # drive and brakes (relative spin coordinates)
         G = self.motor.get("gear_ratio", 1.0)
@@ -278,10 +380,10 @@ class Vehicle:
         return x
 
     def static_equilibrium(self, v: float = 0.0, q0=None, tol=1e-9, settle: float = 2.0):
-        """Solve for z, pitch, fork and swing with zero accelerations (upright, straight)."""
+        """Solve for z, pitch, fork, swing (and rider hunch) with zero accelerations (upright, straight)."""
         from scipy.optimize import fsolve
 
-        idx = [i for i in (IX["z"], IX["pitch"], IX["fork"], IX["swing"]) if i not in self.locked]
+        idx = [i for i in (IX["z"], IX["pitch"], IX["fork"], IX["swing"], IX["hunch"]) if i not in self.locked]
         if q0 is None:
             q = np.zeros(NQ)
             kz = self.tyre_f.p["kz"] + self.tyre_r.p["kz"]
@@ -304,7 +406,7 @@ class Vehicle:
         x = self.rolling_state(v, q) if v > 0 else self.state(q)
         for _ in range(int(settle / 1e-3)):
             x = rk4_step(self, x, Inputs(feet=1.0), 1e-3)
-            for k in ("y", "yaw", "roll", "steer"):
+            for k in ("y", "yaw", "roll", "steer", "lean"):
                 x[NQ + IX[k]] = 0.0
                 x[IX[k]] = 0.0
             x[NQ + IX["x"]] = v
