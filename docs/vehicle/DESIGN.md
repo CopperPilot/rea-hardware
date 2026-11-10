@@ -314,3 +314,8 @@ New spec section `vehicle:`, new gates (S1-S15, D1-D12) and new pipeline stages:
 
 Every geometry change made for parity re-runs the affected simulations. The phase report shows the parity sheets
 next to the simulation results and videos, with before/after numbers for each change.
+
+**Decision (owner, 10 Nov night): rear shock side.** One shock on the vehicle's RIGHT side. The gear case and motor are
+on the LEFT. This follows the real photos: chassis_internal and walk-around frames 01-16 show the right side, with the
+shock beside a plain wheel face. The owner's EL render (left side, shock beside the gear case) is treated as a
+different variant for this one feature. This supersedes "on the gear-case side" above.
