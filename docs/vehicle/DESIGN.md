@@ -1,0 +1,199 @@
+# rea-hardware for vehicles: design (mushak-e-scooter)
+
+Status: draft for owner review, 10 Nov 2026. The first product is `mushak-e-scooter`, an original step-through electric
+scooter in the class of a 3.5 kWh / 4.7 kW / 70 km/h commuter scooter. Decisions recorded with the owner are marked
+**[decided]**.
+
+## 1. Goal
+
+Today rea-hardware turns photos plus a brief into a gated design: boards, enclosure, assembly and film. A vehicle needs
+four more things:
+
+- **A structure:** a welded tube frame plus sheet and machined parts, each with a manufacturing route.
+- **A drivetrain:** a bought motor driving a 10:1 two-stage gearbox that we design, on a swingarm.
+- **A wiring harness:** routed through the whole vehicle.
+- **Physics:** dynamics, structure, powertrain and thermal behaviour, tested against Formula Student EV style events
+  adapted to a scooter, each with a video.
+
+The output is a manufacturable design package:
+- PCBs for JLCPCB.
+- Sheet-metal and machined parts for JLCCNC (sheet only: at most 800 mm long, 0.5-6 mm thick; no tube work).
+- A frame fab pack for a local frame shop: tube spec, cut list, bend table, weld map and jig.
+- A bought-parts list with 3D models.
+- An assembly video.
+- Simulation videos for every event. **[decided]**
+
+## 2. Principles carried over
+
+1. **The spec is the contract.** `rea/spec.yaml` gains a `vehicle:` section (section 5). Later stages change it only
+   with a reason.
+2. **Agents design, deterministic code decides.** All physics and fabrication checks are rea-hardware code (gates).
+   Agents cannot edit them. Each failing check reports what to change and by how much. **[decided]**
+3. **Every simulation is a test and a film.** Each run writes an HDF5 replay. A gate scores it, and a renderer makes the
+   video. Frames are looked at before anything is released.
+4. **Bought parts are modelled faithfully.**
+   - Use the vendor's STEP file where one exists. Otherwise build from datasheet drawings, checked against photos.
+   - Record each part's source and confidence.
+   - Custom parts state their material, stock form and process. **[decided]**
+
+## 3. Product baseline [decided]
+
+| Item | Value |
+|---|---|
+| Layout | Step-through scooter; steel tube spine frame; flat floor; pack under the floor; duck-tail rear |
+| Geometry targets | Wheelbase 1352 mm, seat 770 mm, ground clearance 160 mm, boot about 31 L |
+| Wheels and tyres | 14" front with 90/90-14 tyre; 12" rear with 100/90-12 tyre; alloy rims |
+| Suspension | 90 mm telescopic fork; 100 mm monoshock on the motor-carrying swingarm |
+| Brakes | 220 mm front disc; 130 mm rear drum; combined braking (CBS) from the left lever |
+| Drivetrain | Bought 48-60 V PMSM (QS 138-class mid-drive), about 4-4.7 kW peak, driving a 10:1 two-stage gearbox (catalogue module gears, re-bored and keyed, in a CNC housing) |
+| Pack | 16S14P Molicel P45B 21700 cells: 57.6 V nominal, 67.2 V full charge, about 3.6 kWh, about 16 kg of cells |
+| BMS | Our design: TI BQ76952 (16S) with a MOSFET pack switch, precharge, insulation monitoring and shutdown chain |
+| Controller and charger | Bought Fardriver-class controller (CAN) and about 450 W charger module, in one enclosure we design |
+| Our PCBs | BMS, vehicle control unit (interlocks, key, side stand, park assist, CAN gateway, throttle plausibility (APPS) and brake/power plausibility (BSPD) logic), 7" dashboard, left and right switch clusters, headlight / tail / indicator LED boards, charge port |
+| Performance targets | 70 km/h top speed; 0-40 km/h in 4.7 s; 130 km range on the Indian Driving Cycle (IDC); 16° gradeability; kerb weight about 129 kg |
+| Rider | 75 kg rider for all events; plus a 75 kg pillion (GVW about 280 kg) for braking, potholes and endurance |
+
+**Voltage note.** A 16S pack is 67.2 V when full. Formula Student's 60 V DC line therefore puts it in the tractive
+system (high-voltage) class, so the scrutineering gates apply the HV checks:
+- precharge;
+- insulation monitoring (IMD);
+- discharge to below 60 V within 5 s;
+- the tractive-system-active light (TSAL) indicator.
+
+## 4. Architecture
+
+```
+rea/spec.yaml  (vehicle: geometry, masses, parts, frame members, joints, harness, tyre/motor/pack params)
+   │
+   ├── design agents (CopperPilot): boards (KiCad), frame + brackets + gearbox + body (CadQuery), harness routes
+   │
+   └── rea_hardware.vehicle  (deterministic; agents cannot edit)
+        ├── model/      parameters → one VehicleModel (masses, inertias and hardpoints from the CAD, not hand-typed)
+        ├── dynamics/   13-DOF symbolic multibody: chassis 6, steer, fork, swingarm, 2 wheel spins, rider lean, motor.
+        │               Motorcycle Magic Formula tyres with relaxation length, enveloping 2D road contact,
+        │               fixed-step solver, codegen
+        ├── rider/      roll PID → steer torque; preview / pure-pursuit path follower; PI speed loop;
+        │               VCU logic (APPS, BSPD, interlocks, shutdown) as a state machine in the loop
+        ├── powertrain/ PMSM efficiency/flux map, inverter losses, gearbox mesh + churning, 2-RC battery model
+        │               (Molicel P45B), BMS limits, regen; lumped thermal RC for windings, magnets, inverter, pack
+        ├── structure/  3D Timoshenko beam + shell FEM (CalculiX once installed); static load cases,
+        │               modal analysis, rainflow, IIW weld fatigue classes; gears to ISO 6336
+        ├── fab/        per-part manufacturing route checks (tube bend radius and length, sheet thickness and
+        │               flange, CNC access); weld and fastener inventory; frame fab pack
+        ├── harness/    3D routes as swept splines: bend radius, clips, chafe and heat clearance, length;
+        │               WireViz diagrams and BOM
+        ├── events/     every test in section 6, each → HDF5 replay + metrics + pass/fail
+        ├── lapsim/     quasi-steady lean-limited lap solver for endurance energy and parameter sweeps
+        └── render/     HDF5 replay → pyvista (engineering view) or Blender/bpy (hero) + telemetry overlay → MP4
+```
+
+**Coupling.**
+- Plain-Python fixed-step co-simulation: vehicle at 1 kHz, powertrain and thermal at 100 Hz.
+- FMI (fmpy) only to import the cross-check models.
+- Event sweeps run in a process pool across the 24 cores.
+
+**Data.**
+- `params.yaml` is generated from the spec plus the CAD (mass properties of every part).
+- One HDF5 replay per run: time, body poses (quaternions), channels and events.
+- `metrics.json` per event, read by the gates.
+
+## 5. Spec additions (`vehicle:`)
+
+- **`geometry`:** wheelbase, rake, trail, seat height, ground clearance, lean clearance target.
+- **`parts[]`:** every rigid part, with mass from CAD, material, process (`tube_bend`, `tube_laser`, `sheet_laser_bend`,
+  `cnc_mill`, `cnc_turn`, `fdm`, `mjf`, `bought`), stock form (for example tube 31.8 × 2.0 STKM 13A, CRC 3.0 mm) and
+  vendor model source.
+- **`frame.members[]`:** centre-line polyline, section, bends (CLR, angle), end cuts (fish-mouth), joints.
+- **`joints[]`:** weld (type, size, length, FAT class) or bolt (size, grade, length, torque, thread engagement, locking).
+  Every joint maps to an assembly step.
+- **`suspension`, `steering`, `brakes`, `tyres` (MF parameter file), `motor` (map), `gearbox` (stages, module, teeth,
+  face width, material), `pack` (cells, layout, thermal), `harness.runs[]` (from, to, gauge, route waypoints, clips).**
+
+## 6. Scorecard: scrutineering + dynamic events (adapted from FS-Rules 2024)
+
+Each line is a gate. Pass marks are proposals for the owner to confirm.
+
+**Static / scrutineering**
+
+| ID | Test | Pass mark |
+|---|---|---|
+| S1 | Dimensions | Wheelbase 1352 ± 10 mm; seat 770 ± 10 mm; ground clearance ≥ 160 mm at kerb + rider |
+| S2 | Weight | Kerb ≤ 132 kg; front:rear split reported; centre of mass height reported |
+| S3 | Lean clearance | No contact (footboard, stand, exhaust-free underside, panels) before 40° lean at static ride height |
+| S4 | Tilt | Side stand holds on a 6° slope (uphill and downhill); centre stand stable; pack, battery tray and all mounted parts retain at a 60° tilt (FS IN.9) |
+| S5 | Fasteners | Every bolt has size, grade (≥ 8.8 on critical joints), torque, thread engagement ≥ 1 × d (steel) or 1.5 × d (aluminium), and a locking method on critical joints; none missing from the assembly |
+| S6 | Welds | Every weld has type, size and length; FAT class meets the fatigue result (S11); the jig has access |
+| S7 | Steering and suspension | Lock-to-lock steer angle; zero free play by design (bearing preload specified); full fork and shock travel with no contact; tyre clearance at full bump with full steer |
+| S8 | Brakes (static) | Lever ratios, pad and drum areas and line pressures give ≥ 1 g wheel-lock capacity front and rear |
+| S9 | Electrical safety | Precharge time; discharge to < 60 V in ≤ 5 s; insulation ≥ 500 Ω/V (pack to chassis); shutdown chain (kill switch, BMS fault, IMD, BSPD, side stand) opens the pack switch; TSAL behaviour |
+| S10 | Plausibility | Throttle (APPS): dual sensors, > 10 % disagreement for > 100 ms cuts torque; BSPD: hard braking with > 5 kW for > 500 ms opens the shutdown chain; brake + throttle overlap cuts torque; ready-to-ride chime (1-3 s) gated by stand up + brake + start |
+| S11 | Structure | Static load cases at 2-up GVW: 3 g vertical bump, 1 g braking, 1 g cornering, pillion step-on. Stress ≤ yield / 1.5. Modal: first frame mode clear of wheel-hop and motor orders. Fatigue life ≥ 100,000 km on the derived road spectrum |
+| S12 | Gearbox | ISO 6336 bending and pitting safety factors ≥ 1.4 / 1.1 at peak torque; mesh losses and gearbox temperature within limits on endurance |
+| S13 | Rain / IP | Every electrical enclosure and connector rated ≥ IP65 (pack and motor IP67); no water path to connectors in the harness routes; simulated 120 s spray with the system active causes no shutdown |
+| S14 | Harness | Every connection routed; bend radius ≥ 6 × cable OD; clips ≤ 200 mm apart; ≥ 25 mm from moving parts over full steer and travel; ≥ 50 mm from brake rotor and motor hot spots; lengths in the BOM |
+| S15 | Manufacturability | Every part's route is valid: tube CLR ≥ 2 × OD and straight length between bends; sheet ≤ 800 mm at JLCCNC thicknesses; CNC tool access; assembly path collision-free with every nut and bolt placed |
+
+**Dynamic events (each with a video)**
+
+| ID | Event | Pass mark |
+|---|---|---|
+| D1 | Acceleration, 75 m | 0-40 km/h ≤ 4.7 s; 75 m time reported; no wheelie or traction loss beyond 10 % slip |
+| D2 | Braking | 60-0 km/h within the ECE R78 / AIS-style distance, with and without CBS; stable (no lock-up when CBS is used) |
+| D3 | Skidpad (15.25 m inner circle, figure eight) | Completes both directions; lean ≤ 40° with no hard-part contact; lap time reported |
+| D4 | Autocross (about 1 km, D6.1 rules generator) | Completes without leaving the 3 m track; lap time reported |
+| D5 | Endurance (about 22 km) + efficiency | At 45 °C ambient: no component past its limit (cells ≤ 55 °C, windings ≤ 150 °C, magnets ≤ 120 °C, inverter junction ≤ 125 °C); Wh/km and the FS efficiency factor reported |
+| D6 | Range | IDC cycle range ≥ 130 km at 25 °C |
+| D7 | Speed breakers | IRC:99 humps at 10-40 km/h, 1-up and 2-up: no bottom-out, no wheel lift > 50 ms, seat ISO 2631 vertical peak reported |
+| D8 | Potholes | 100 mm deep × 500 mm wide at 20/30/40 km/h: no bottoming of fork or shock; frame loads go to S11 |
+| D9 | Ride and vibration | ISO 8608 class B and C roads at 40 km/h: ISO 2631 weighted RMS reported against comfort bands; no resonance with motor orders |
+| D10 | Stability | Weave and wobble damping positive from 5 km/h to top speed + 10 %; self-stable range reported |
+| D11 | Gradeability and park assist | Hill start on 16° at GVW; park assist holds 5 km/h forward and 3 km/h reverse |
+| D12 | Top speed | ≥ 70 km/h on the flat, 1-up |
+
+## 7. Validation of the simulator itself
+
+- **Bicycle benchmark:** reproduce the Meijaard 2007 benchmark-bicycle eigenvalues.
+- **Motorcycle modes:** match the Sharp 2004 weave and wobble root loci with that paper's parameters.
+- **Cross-check:** run the same manoeuvres on the TUM MBSim motorcycle FMU.
+- **Sanity checks:** coast-down, bounce and pitch frequencies (1.2-2 Hz), steady-turn steer torque.
+- **Beam FEM:** check against closed-form cantilever, frame and modal cases (CalculiX once installed).
+- **Biggest risk: tyres.** No published Magic Formula data exists for 90/90-14 or 100/90-12 tyres. We scale the Sharp
+  2004 sets, report sensitivity to ±20 % stiffness and grip, and keep a refit path from coast-down and steady-turn tests.
+
+## 8. Pipeline integration
+
+New spec section `vehicle:`, new gates (S1-S15, D1-D12) and new pipeline stages:
+
+| Stage | Owner | What happens |
+|---|---|---|
+| scope | Agent | Spec plus vehicle baseline from photos and brief |
+| architecture | Agent + gates | Layout, mass budget, hardpoints, cell layout, gear ratios; lapsim and quick checks |
+| frame / mech | Agent | Frame members, brackets, gearbox, body panels |
+| electrical | Agent | One per board |
+| harness | Agent | 3D routes plus WireViz |
+| physics | Deterministic | All events and structure; failures go back to the owning stage as fix prompts |
+| integration | Deterministic | Assembly path, fasteners, collisions, harness clearances over full steer and travel |
+| package | Deterministic | Fab packs (JLCPCB, JLCCNC, frame shop), bought-parts list, assembly guide |
+| film | Deterministic | Assembly film plus one video per event, then the critic and owner review |
+
+## 9. Phases (owner check-in after each)
+
+| Phase | Contents |
+|---|---|
+| 0 | This document. Proofs of concept on a rough scooter: D1, D3 and D7 with videos; beam FEM of a rough frame (static + modal); pack and powertrain on the IDC with heat. Validation: bicycle benchmark, beam closed-form cases. Scorecard sign-off. |
+| 1 | Architecture and packaging: frame layout, hardpoints, gearbox concept, pack layout, mass budget, lapsim targets |
+| 2 | Frame, gearbox and body CAD with fab routes; structure gates |
+| 3 | Electronics (BMS, VCU, dash, clusters, lights) |
+| 4 | Harness and full assembly |
+| 5 | Full event suite and iteration across all subsystems |
+| 6 | Packages and films |
+
+## 10. Risks
+
+1. **Tyre parameters (above).**
+2. **Frame, fork and swingarm stiffness:** these drive wobble and weave, so they come from the FEM, not guesses.
+3. **Agent capability on large CAD:** the RK3588 experience shows big single tasks stall, so the work is split per
+   member or part.
+4. **Bought-part data gaps:** the QS motor and Fardriver controller maps need datasheets or test data; values are
+   flagged until confirmed.
+5. **Tooling:** CalculiX via a user-space conda install (no sudo); PyChrono is not used.
