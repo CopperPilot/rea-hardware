@@ -1,0 +1,152 @@
+# Materials for the bought-part models: density for mass properties, and a PBR appearance
+# (metallic-roughness, glTF 2.0 semantics; base_color is linear-ish sRGB 0-1) for the renderers.
+#
+# density is g/cm^3.  Where a body stands for a composite (a tyre is rubber + nylon cord + steel bead wire,
+# a seat cushion is PU foam + vinyl cover), the density is the effective value for that body and the
+# `note` says what it lumps together.
+
+materials:
+  tyre_rubber:
+    density: 1.20
+    note: "tread/sidewall compound (~1.13) + nylon bias plies + steel bead bundle, lumped"
+    base_color: [0.035, 0.035, 0.038]
+    metallic: 0.0
+    roughness: 0.88
+  a356_t6_painted_black:
+    density: 2.68
+    note: "A356-T6 gravity/LP die-cast alloy wheel, gloss black powder coat"
+    base_color: [0.025, 0.025, 0.028]
+    metallic: 0.35
+    roughness: 0.32
+  a356_t6_machined:
+    density: 2.68
+    note: "A356-T6, diamond-cut / machined bare alloy (rim lip, hub faces)"
+    base_color: [0.80, 0.80, 0.81]
+    metallic: 1.0
+    roughness: 0.22
+  adc12_cast_silver:
+    density: 2.70
+    note: "ADC12 die-cast aluminium, silver paint (fork sliders, brake drum hub, caliper bracket)"
+    base_color: [0.62, 0.63, 0.65]
+    metallic: 0.85
+    roughness: 0.40
+  adc12_cast_black:
+    density: 2.70
+    note: "ADC12 die-cast aluminium, black paint (caliper body, master cylinder, levers' perch)"
+    base_color: [0.04, 0.04, 0.045]
+    metallic: 0.3
+    roughness: 0.45
+  aluminium_anodised_gold:
+    density: 2.70
+    note: "anodised aluminium (shock preload collar / caliper accents)"
+    base_color: [0.78, 0.58, 0.20]
+    metallic: 1.0
+    roughness: 0.30
+  aluminium_lever:
+    density: 2.70
+    note: "forged/die-cast aluminium brake lever, satin silver"
+    base_color: [0.70, 0.71, 0.73]
+    metallic: 1.0
+    roughness: 0.35
+  steel_chrome:
+    density: 7.85
+    note: "hard-chromed steel (fork stanchions, shock rod, mirror stems)"
+    base_color: [0.95, 0.95, 0.96]
+    metallic: 1.0
+    roughness: 0.06
+  steel_painted_black:
+    density: 7.85
+    note: "pressed / tubular mild steel, black powder coat or e-coat (stands, handlebar, fork bridge)"
+    base_color: [0.03, 0.03, 0.03]
+    metallic: 0.2
+    roughness: 0.45
+  steel_spring_red:
+    density: 7.85
+    note: "SWOSC-V / 55SiCr spring steel, red powder coat"
+    base_color: [0.60, 0.04, 0.03]
+    metallic: 0.3
+    roughness: 0.35
+  steel_zinc:
+    density: 7.85
+    note: "zinc-plated steel (axles, bolts, stems)"
+    base_color: [0.72, 0.73, 0.75]
+    metallic: 1.0
+    roughness: 0.30
+  stainless_disc:
+    density: 7.70
+    note: "SUS410 martensitic stainless brake disc, ground faces"
+    base_color: [0.66, 0.66, 0.67]
+    metallic: 1.0
+    roughness: 0.28
+  bearing_steel:
+    density: 7.81
+    note: "SUJ2 / 52100 bearing steel races and balls"
+    base_color: [0.75, 0.75, 0.77]
+    metallic: 1.0
+    roughness: 0.15
+  brake_lining:
+    density: 2.2
+    note: "non-asbestos organic brake lining"
+    base_color: [0.20, 0.18, 0.16]
+    metallic: 0.0
+    roughness: 0.9
+  abs_black:
+    density: 1.05
+    note: "ABS / PC-ABS moulding, black textured (switch housings, mirror heads, reservoir cap)"
+    base_color: [0.02, 0.02, 0.02]
+    metallic: 0.0
+    roughness: 0.62
+  pp_black:
+    density: 0.92
+    note: "PP-talc moulding (seat base pan)"
+    base_color: [0.03, 0.03, 0.03]
+    metallic: 0.0
+    roughness: 0.7
+  seat_foam_vinyl:
+    density: 0.085
+    note: "PU moulded foam (~0.05) + PVC leatherette cover, lumped over the cushion volume"
+    base_color: [0.015, 0.015, 0.015]
+    metallic: 0.0
+    roughness: 0.55
+  grip_rubber:
+    density: 1.10
+    note: "TPE / rubber handlebar grip"
+    base_color: [0.025, 0.025, 0.025]
+    metallic: 0.0
+    roughness: 0.9
+  mirror_glass:
+    density: 2.50
+    note: "chrome-backed mirror glass"
+    base_color: [0.85, 0.88, 0.92]
+    metallic: 1.0
+    roughness: 0.02
+  cast_iron_liner:
+    density: 7.20
+    note: "grey cast-iron drum liner cast into the aluminium hub"
+    base_color: [0.40, 0.40, 0.41]
+    metallic: 0.9
+    roughness: 0.55
+  switch_internals:
+    density: 2.0
+    note: "switch mechanisms, brass contacts, PCB and wire stubs lumped (hidden inside the housing)"
+    base_color: [0.6, 0.5, 0.2]
+    metallic: 0.3
+    roughness: 0.5
+  harness_cable:
+    density: 2.6
+    note: "multi-core PVC-sheathed copper switch harness, lumped"
+    base_color: [0.03, 0.03, 0.03]
+    metallic: 0.0
+    roughness: 0.7
+  fork_oil:
+    density: 0.87
+    note: "SAE 10W fork oil (hidden inside the stanchions)"
+    base_color: [0.45, 0.30, 0.05]
+    metallic: 0.0
+    roughness: 0.2
+  rubber_black:
+    density: 1.20
+    note: "rubber (shock bump stop, stand foot pad, boots, valve)"
+    base_color: [0.03, 0.03, 0.03]
+    metallic: 0.0
+    roughness: 0.85
