@@ -66,29 +66,33 @@ def jobs(run_dir=DEFAULT_OUT):
     # uncertainty: D3 entry across the tyre band (nominal solid; soft/low and stiff/high corners as ghosts)
     c = preset("D3")
     c.title = "D3 Skidpad entry across the tyre band"
-    c.subtitle = "solid: nominal (mu 0.80)   ghosts: soft/low -20 % (mu 0.64), stiff/high +20 % (mu 0.96)   0.65 g"
+    c.subtitle = "solid: nominal   ghosts: soft/low and stiff/high band corners   0.65 g"
     c.t_range = (0.0, 9.0)
     c.shots = [Shot("chase", t1=4.5, distance=5.6, height=2.1, azimuth_deg=-30, fov_deg=44),
                Shot("top", t0=4.5, height=8.0, fov_deg=48)]
     c.slowmo = [SlowMo(1.6, 3.2, 0.33, "worst corner loses the front")]
-    c.ghosts = [Ghost(str(run_dir / "d3_skidpad_soft_low_dry" / "replay.h5"), "soft/low grip (mu 0.64)", "#d64541",
+    c.ghosts = [Ghost(str(run_dir / "d3_skidpad_soft_low_dry" / "replay.h5"), "soft/low corner (mu 0.64)", "#d64541",
                       0.30),
-                Ghost(str(run_dir / "d3_skidpad_stiff_high_dry" / "replay.h5"), "stiff/high grip (mu 0.96)",
+                Ghost(str(run_dir / "d3_skidpad_stiff_high_dry" / "replay.h5"), "stiff/high corner (mu 0.96)",
                       "#2f80ed", 0.30)]
     c.telemetry.plots = [p for p in c.telemetry.plots if p.title != "Speed"] + [
         Plot("Friction use", [_c("front", "front_mu_use*100", "%", "#c0392b"),
                               _c("rear", "rear_mu_use*100", "%", "#1f5fa8")], hlines=[(100.0, "grip limit")])]
-    c.explain = [{"t0": 1.6, "t1": 3.4, "text": "At 0.65 g the -20 % grip corner (mu 0.64) cannot hold the turn: "
-                                                "front friction use passes 100 % and the scooter falls (red ghost). "
-                                                "Nominal and stiff/high corners complete the skidpad; shaded bands "
-                                                "in the plots span the corners."}]
+    ms = _metrics(run_dir, "d3_skidpad_soft_low_dry")
+    fell = ms.get("lean_max_deg", 0) > 45 or ms.get("status") == "fell"
+    c.explain = [{"t0": 1.6, "t1": 3.4, "text": (
+        "At 0.65 g the soft/low corner (mu 0.64) cannot hold the turn: front friction use passes 100 % and the "
+        "scooter falls (red ghost). " if fell else
+        "All three tyre-band corners hold the 0.65 g turn (soft/low: mu 0.64). ") +
+        "Corners: soft/low = mu 0.64, Ky 11, Kg 0.9 /rad, relaxation 96 mm; stiff/high = mu 0.96, Ky 15.5, Kg 1.3, "
+        "54 mm. Shaded bands in the plots span the corners."}]
     c.stills = (2.2, 2.75, 5.0)
     J["d3_uncertainty_ghosts"] = ("d3_skidpad", c)
     # Adams-style explanation: D7 40 km/h 2-up with force vectors, CoM, section view and captions
     n = "d7_speed_breaker_40kmh_2up"
     c = _d7(run_dir, n, 40)
     m = _metrics(run_dir, n)
-    c.title = "Why 2-up at 40 km/h hits the rear bump stop"
+    c.title = "2-up at 40 km/h over the hump: rear suspension and loads"
     c.subtitle = "D7 IRC:99 hump, 2-up, dry mu 0.80  |  section view, tyre forces, whole-vehicle CoM, gravity"
     c.vehicle.section = True
     c.vehicle.body_panels = "section"
@@ -107,12 +111,47 @@ def jobs(run_dir=DEFAULT_OUT):
              "text": f"Front tyre climbs the hump: fork to {m['fork_travel_max_mm']:.0f} mm, front wheel airborne "
                      f"{1000 * m['front_wheel_lift_s']:.0f} ms over the crest."},
             {"t0": t0 + 0.45 * span, "t1": t1,
-             "text": f"Rear: the shock reaches the bump stop ({m['rear_wheel_travel_max_mm']:.0f} mm), rear load "
-                     f"peaks at {m['peak_rear_Fz_N'] / 1000:.1f} kN ({m['peak_rear_Fz_N'] / m['static_rear_Fz_N']:.1f}x"
-                     f" static) and the seat sees {m['seat_az_peak_g']:.1f} g; the rear wheel then leaves the "
-                     f"road for {1000 * m['rear_wheel_lift_s']:.0f} ms. No hard bottom-out: passes the 40 km/h rule."},
+             "text": f"Rear: wheel to {m['rear_wheel_travel_max_mm']:.0f} mm (shock {m['shock_stroke_max_mm']:.0f} of "
+                     f"{m['shock_stroke_available_mm']:.0f} mm{', on the bump stop' if m['rear_bumpstop_engaged'] else ''}),"
+                     f" rear load peaks at {m['peak_rear_Fz_N'] / 1000:.1f} kN "
+                     f"({m['peak_rear_Fz_N'] / m['static_rear_Fz_N']:.1f}x static), seat {m['seat_az_peak_g']:.1f} g; "
+                     f"rear wheel airborne {1000 * m['rear_wheel_lift_s']:.0f} ms. "
+                     + ("No hard bottom-out: passes the 40 km/h rule." if m.get("pass_40kmh_rule") else
+                        "Bottoms out: FAILS the 40 km/h rule.")},
         ]
     J["d7_40kmh_2up_explained"] = (n, c)
+    # D10 wobble / weave: steer-torque pulse, compliant frame solid, rigid frame as the ghost
+    for s in (60, 70):
+        n = f"d10_steer_pulse_{s}kmh"
+        if not (run_dir / n / "replay.h5").exists():
+            continue
+        m, mr = _metrics(run_dir, n), _metrics(run_dir, n + "_rigidframe")
+        c = preset("D10")
+        p = m.get("pulse", {"t0_s": 1.0, "torque_Nm": 25, "width_s": 0.05})
+        c.title = f"D10 steer kick, {s} km/h"
+        c.subtitle = (f"{p['torque_Nm']:.0f} N m x {1000 * p['width_s']:.0f} ms at the bars | solid: compliant frame "
+                      f"(FEM hinges) | ghost: rigid")
+        c.t_range = (p["t0_s"] - 0.4, p["t0_s"] + 1.6)
+        c.slowmo = [SlowMo(p["t0_s"] - 0.05, p["t0_s"] + 0.9, 0.2, "pulse and wobble decay")]
+        c.stills = (p["t0_s"] + 0.03, p["t0_s"] + 0.12, p["t0_s"] + 0.5)
+        if mr:
+            c.ghosts = [Ghost(str(run_dir / (n + "_rigidframe") / "replay.h5"), "rigid frame", "#2f80ed", 0.30)]
+            c.band_from_ghosts = True
+
+        def _lin(d):
+            w = (d or {}).get("wobble_linear") or {}
+            return f"{w['f_Hz']:.1f} Hz, zeta {w['zeta']:.2f}" if w.get("f_Hz") else "-"
+
+        c.explain = [{"t0": p["t0_s"], "t1": p["t0_s"] + 1.6,
+                      "text": f"Wobble (linearized): compliant {_lin(m)}, rigid {_lin(mr)}. So well damped that the "
+                              f"steer kick dies out in about one cycle; peak frame twist "
+                              f"{m.get('frame_twist_peak_deg', 0):.3f} deg, bend {m.get('frame_bend_peak_deg', 0):.3f} deg."}]
+        J[n] = (n, c)
+    n = "d8_pothole_30kmh_2up"
+    if (run_dir / n / "replay.h5").exists():
+        c = _d7(run_dir, n, 30)
+        c.slowmo[0].label = "through the pothole, 2-up"
+        J[n] = (n, c)
     return J
 
 
@@ -168,7 +207,9 @@ MONTAGE = [  # (video, title, subtitle, excerpt start s, duration s): keeps the 
     ("d7_speed_breaker_40kmh", "D7 Speed breaker", "IRC:99 hump, 40 km/h, solo", 1.5, 5.5),
     ("d7_speed_breaker_40kmh_2up", "D7 Speed breaker", "IRC:99 hump, 40 km/h, 2-up", 1.5, 5.5),
     ("d8_pothole_30kmh", "D8 Pothole", "100 mm deep x 500 mm, 30 km/h, solo", 1.0, 5.0),
-    ("d3_uncertainty_ghosts", "Tyre uncertainty band", "D3 entry: nominal vs +-20 % corners", 1.0, 9.0),
+    ("d3_uncertainty_ghosts", "Tyre uncertainty band", "D3 entry: nominal vs band corners", 1.0, 9.0),
+    ("d10_steer_pulse_60kmh", "D10 Wobble", "steer-torque pulse, 60 km/h, compliant vs rigid frame", 0.0, 6.0),
+    ("d10_steer_pulse_70kmh", "D10 Wobble", "steer-torque pulse, 70 km/h, compliant vs rigid frame", 0.0, 6.0),
     ("d7_40kmh_2up_explained", "Explained", "D7 40 km/h 2-up: forces, CoM, section", 0.0, 9.0),
 ]
 

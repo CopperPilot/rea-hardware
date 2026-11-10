@@ -52,8 +52,33 @@ def _merge(m1, c1, I1, m2, c2, I2):
     return m, c, shift(m1, c1, I1) + shift(m2, c2, I2)
 
 
+def _apply_frame(raw: dict) -> dict | None:
+    """Take the steering axis, wheelbase, swingarm pivot and shock eyes from the frame definition named in
+    ``geometry.frame`` (model/hardpoints.py).  Values written here replace any in the parameter file; the
+    replaced values are kept under ``geometry.superseded`` for the record."""
+    geo = raw["geometry"]
+    ref = geo.get("frame")
+    if not ref:
+        return None
+    from .hardpoints import frame_geometry
+
+    fg = frame_geometry(ref)
+    wb = fg["wheelbase_frame"]
+    trail = float(fg["steer_ground"][0] - wb)  # the axis meets the ground `trail` ahead of the front contact
+    old = {k: geo.get(k) for k in ("wheelbase", "rake_deg", "trail", "swingarm_pivot") if k in geo}
+    geo.update(wheelbase=wb, rake_deg=math.degrees(fg["rake"]), trail=trail,
+               swingarm_pivot=[float(fg["pivot"][0]), float(fg["pivot"][2])])
+    geo["superseded"] = old
+    rear = raw.get("suspension", {}).get("rear")
+    if rear is not None and "shock" in rear:
+        rear["shock"]["top_eye"] = fg["shock_top"].tolist()
+        rear["shock"]["lower_eye"] = fg["shock_lower"].tolist()
+    return {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in fg.items()}
+
+
 def build(raw: dict) -> VehicleModel:
     raw = copy.deepcopy(raw)
+    frame = _apply_frame(raw)
     geo = raw["geometry"]
     wf, wr = raw["wheels"]["front"], raw["wheels"]["rear"]
     Rf, Rr = wf["radius"], wr["radius"]
@@ -98,6 +123,18 @@ def build(raw: dict) -> VehicleModel:
         "ro_x": (rotor - pivot)[0], "ro_z": (rotor - pivot)[2], "gear": gear,
         "cc_x": cc[0], "cc_y": cc[1], "cc_z": cc[2],
     }
+    fc = raw.get("frame_compliance") or {}
+    if fc.get("stiffness") and frame and not fc.get("hinges"):
+        from ..dynamics.compliance import fit, predict
+
+        head = 0.5 * (np.asarray(frame["head_tube_bottom"]) + np.asarray(frame["head_tube_top"]))
+        fc["hinges"] = fit(fc["stiffness"], head, pivot)
+        fc["check"] = {"fem": {k: float(v) for k, v in fc["stiffness"].items()},
+                       "lumped": {k: float(v) for k, v in
+                                  predict(fc["hinges"], head, pivot, np.asarray(frame["steer_dir"])).items()}}
+    hinge = fc.get("hinges") or {}
+    pv.update(tw_x=hinge.get("twist_x", A[0]), tw_z=hinge.get("twist_z", 0.0), tw_b=hinge.get("twist_axis_angle", 0.0),
+              bd_x=hinge.get("bend_x", A[0]), bd_z=hinge.get("bend_z", A[2]), bd_b=hinge.get("bend_axis_tilt", 0.0))
     p = np.array([pv[n] for n in P_NAMES], float)
     bodies = {
         "chassis": (mc, cc, Ic), "steer": (ms, cs, Is), "forklow": (ml, cl, Il),
@@ -108,7 +145,7 @@ def build(raw: dict) -> VehicleModel:
     com = np.array([bodies[n][1] for n in BODY_NAMES], float)
     inertia = np.array([bodies[n][2] for n in BODY_NAMES], float)
     if "rear" in raw.get("suspension", {}):
-        raw["suspension"]["rear"].setdefault("arm", float(abs(rear_axle[0] - pivot[0])))
+        raw["suspension"]["rear"]["arm"] = float(abs(rear_axle[0] - pivot[0]))
     hp = {
         "front_axle": front_axle, "rear_axle": rear_axle, "steer_point": A, "steer_dir": es, "pivot": pivot,
         "rotor": rotor, "head_top": A + geo.get("steer_axis_top", 0.7) * es,
@@ -116,6 +153,14 @@ def build(raw: dict) -> VehicleModel:
         "rider_com": np.array(b.get("rider", {}).get("com", cc), float),
         "chassis_com_no_rider": np.array(b["chassis"]["com"], float),
     }
+    if frame:
+        hp["head_tube_bottom"] = np.array(frame["head_tube_bottom"])
+        hp["head_tube_top"] = np.array(frame["head_tube_top"])
+        raw["geometry"]["frame_hardpoints"] = frame
+    sh = raw.get("suspension", {}).get("rear", {}).get("shock")
+    if sh and "top_eye" in sh:
+        hp["shock_top"] = np.array(sh["top_eye"], float)
+        hp["shock_lower"] = np.array(sh["lower_eye"], float)
     return VehicleModel(name=raw.get("name", "vehicle"), raw=raw, p=p, mass=mass, inertia=inertia,
                         com_ref=com, hardpoints=hp, g=float(raw.get("gravity", 9.81)))
 

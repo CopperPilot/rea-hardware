@@ -1,7 +1,7 @@
 """Two-wheeler multibody model: Kane's equations from the generated kinematics + tyre / suspension forces.
 
-State x = [q (13), u = dq/dt (13), slip states (4)]:
-    q = x, y, z, yaw, roll, pitch, steer, fork, swing, spin_f, spin_r, lean, hunch   (see codegen.Q_NAMES)
+State x = [q (15), u = dq/dt (15), slip states (4)]:
+    q = x, y, z, yaw, roll, pitch, steer, fork, swing, spin_f, spin_r, lean, hunch, twist, bend  (codegen.Q_NAMES)
     slip states = kappa_f, alpha_f, kappa_r, alpha_r (relaxed longitudinal slip and tan(sideslip))
 
 Sign conventions: x forward, y left, z up.  roll > 0 leans right, pitch > 0 is nose down, steer > 0 steers left,
@@ -16,6 +16,14 @@ the phase-0 model.  Each DOF has a passive spring-damper to the seat (trunk musc
 the rider controller moves (``Inputs.lean_cmd`` / ``hunch_cmd``: active lean into corners); a constant posture
 torque holds the hunch DOF against gravity at the reference posture.  ``rider_dof=False`` locks both (rigid
 rider, as in phase 0).  An optional ``pillion`` body (rigid, on the chassis) is merged into the chassis here.
+
+Frame compliance (phase 1).  ``twist`` and ``bend`` are lumped elastic hinges between the rear frame (chassis) and
+the steering head, fitted to the frame FEM (dynamics/compliance.py).  ``frame_compliance=False`` locks them (rigid
+frame); a parameter set without a ``frame_compliance`` section is always rigid (e.g. the Meijaard benchmark).
+
+Rear suspension.  With ``suspension.rear.shock`` (eye positions from the frame, model/hardpoints.py) the shock
+force acts along the real shock line: generalized force on ``swing`` = -F_shock(s, ds/dt) ds/dswing, so the
+motion ratio and its progression come from the geometry.  Without it the phase-0 wheel-rate model is used.
 """
 
 from __future__ import annotations
@@ -35,11 +43,17 @@ IX = {n: i for i, n in enumerate(Q_NAMES)}
 IB = {n: i for i, n in enumerate(ALL_BODIES)}
 NX = 2 * NQ + 4
 RIDER_Q = ("lean", "hunch")
-# [ASSUMED] passive trunk stiffness / damping about the hip for a seated rider holding the bars.  Gives an upper-body
-# lateral mode of ~2.5 Hz and fore-aft ~2.3 Hz at ~0.3 of critical damping: inside the 1.5-3.5 Hz band reported for
-# seated-human trunk sway / rider lean modes (e.g. Cossalter, "Motorcycle Dynamics" 2006, ch. 9 rider model;
-# Doria & Tognazzo 2014, Proc IMechE K 228:316, rider lean impedance).  Replace when rider-lean data is chosen.
-RIDER_DOF_DEFAULTS = {"lean_k": 1200.0, "lean_c": 60.0, "hunch_k": 1500.0, "hunch_c": 80.0, "lean_max_deg": 30.0}
+FRAME_Q = ("twist", "bend")
+# [ESTIMATE from open literature, see events/trunk_band.py] passive trunk stiffness / damping about the hip for a
+# seated rider (upper body 36.8 kg, I about the hip ~4.8 kg m^2).  Roll: Sharp, Evangelou & Limebeer 2004 rider
+# upper body 380 N m/rad, 34 N m s/rad (matched to Nishimi et al. 1985 tests), 760 N m/rad for a tense rider
+# (Cossalter et al. 2006, quoted) -> 800 / 75, the tense end: a rider cornering at 0.65 g is braced, and with the
+# relaxed 400 / 35 the D3 rider-model loop (rider/ controller, tuned on a stiff trunk) falls [open question].  Pitch:
+# seated-occupant lumbar pitch fits 100-371 N m/rad, 12-100 N m s/rad (Desai, Papaioannou & Happee 2024; van Drunen
+# et al. 2015) -> 350 / 90 (heavily damped, as measured).  Band used for D7: hunch 200-1200 N m/rad, 20-200 N m s/rad; lean 200-800,
+# 15-75.  The phase-1 values (lean 1200 / 60, hunch 1500 / 80) had no source and sit above the literature range.
+RIDER_DOF_DEFAULTS = {"lean_k": 800.0, "lean_c": 75.0, "hunch_k": 350.0, "hunch_c": 90.0, "lean_max_deg": 30.0}
+RIDER_DOF_PHASE1 = {"lean_k": 1200.0, "lean_c": 60.0, "hunch_k": 1500.0, "hunch_c": 80.0, "lean_max_deg": 30.0}
 
 
 def grip_points(hp: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -102,7 +116,8 @@ def _cross(a, b):
 
 
 class Vehicle:
-    def __init__(self, model, road: Road | None = None, locked: tuple[str, ...] = (), rider_dof: bool | None = None):
+    def __init__(self, model, road: Road | None = None, locked: tuple[str, ...] = (), rider_dof: bool | None = None,
+                 frame_compliance: bool | None = None, frame_stiffness_scale: float = 1.0):
         self.m = model
         self.road = road or FLAT
         self.g = model.g
@@ -111,7 +126,11 @@ class Vehicle:
         if rider_dof is None:
             rider_dof = self.mass[IB["rider"]] > 0
         self.rider_dof = bool(rider_dof)
-        locked = tuple(locked) + (() if self.rider_dof else RIDER_Q)
+        fc = raw.get("frame_compliance") or {}
+        if frame_compliance is None:
+            frame_compliance = bool(fc.get("enabled", False))
+        self.frame_compliance = bool(frame_compliance and fc.get("hinges"))
+        locked = tuple(locked) + (() if self.rider_dof else RIDER_Q) + (() if self.frame_compliance else FRAME_Q)
         self.locked = sorted({IX[n] for n in locked})
         self.free = np.array([i for i in range(NQ) if i not in self.locked])
         self.tyre_f = MFTyre(raw["tyres"]["front"])
@@ -128,6 +147,54 @@ class Vehicle:
         self.road.prepare("front", self.wf["radius"])
         self.road.prepare("rear", self.wr["radius"])
         self.mg = np.outer(self.mass, np.array([0, 0, -self.g]))
+        self._setup_frame(fc, frame_stiffness_scale)
+        self._setup_shock()
+
+    # ------------------------------------------------------------------ frame compliance / rear shock
+    def _setup_frame(self, fc, scale):
+        self.fk = np.zeros(2)
+        self.fc = np.zeros(2)
+        if not self.frame_compliance:
+            return
+        h = fc["hinges"]
+        zeta = float(fc.get("damping_ratio", 0.02))
+        q0 = np.zeros(NQ)
+        _, _, Jv, _, Jw, _ = self.kinematics(q0, np.zeros(NQ))
+        M = np.einsum("b,bki,bkj->ij", self.mass, Jv, Jv) + np.einsum("bki,bkl,blj->ij", Jw, self.I, Jw)
+        for k, (name, key) in enumerate((("twist", "K_twist"), ("bend", "K_bend"))):
+            K = float(h[key]) * scale
+            self.fk[k] = K
+            self.fc[k] = 2.0 * zeta * math.sqrt(K * M[IX[name], IX[name]])
+
+    def _setup_shock(self):
+        from ..model.hardpoints import ShockGeometry
+
+        sr = self.sus.get("rear") or {}
+        sh = sr.get("shock")
+        self.shock = None
+        if not sh or "top_eye" not in sh:
+            return
+        hp = self.m.hardpoints
+        self.shock = ShockGeometry(hp["pivot"], np.asarray(sh["top_eye"], float), np.asarray(sh["lower_eye"], float),
+                                   hp["rear_axle"])
+        self.shock_prm = {"travel": sh["stroke"], "rate": sh["rate"], "preload": sh["preload"],
+                          "c_bump": sh["c_bump"], "c_rebound": sh["c_rebound"], "v_knee": sh["v_knee"],
+                          "knee_ratio": sh["knee_ratio"], "bumpstop_gap": sh["bumpstop_gap"],
+                          "bumpstop_k": sh["bumpstop_k"]}
+        self.shock_stops = (float(sh["topout_k"]), float(sh["hardstop_k"]))
+        L_ext = float(sh.get("eye_to_eye", self.shock.L0))
+        self.shock_s0 = L_ext - self.shock.L0  # compression at the reference (0 when the frame eyes sit at full length)
+
+    def shock_state(self, swing: float, swing_rate: float = 0.0):
+        """(shock compression s, ds/dt, ds/dswing) for a swing angle (rear shock model only)."""
+        s, ds = self.shock.compression(swing)
+        return s + self.shock_s0, ds * swing_rate, ds
+
+    def rear_wheel_travel(self, swing: float) -> float:
+        """Vertical axle rise relative to the chassis (m)."""
+        if self.shock is not None:
+            return self.shock.wheel_travel(swing)
+        return self.sus.get("rear", {}).get("arm", 0.0) * swing
 
     # ------------------------------------------------------------------ rider upper body / pillion
     def _split_bodies(self, model, raw):
@@ -285,8 +352,21 @@ class Vehicle:
         if sf and IX["fork"] not in self.locked:
             f[IX["fork"]] -= susp_force(q[IX["fork"]], u[IX["fork"]], sf, tk, hk)
         if sr and IX["swing"] not in self.locked:
-            arm = sr["arm"]
-            f[IX["swing"]] -= arm * susp_force(arm * q[IX["swing"]], arm * u[IX["swing"]], sr, tk, hk)
+            if self.shock is not None:
+                s, sd, ds = self.shock_state(q[IX["swing"]], u[IX["swing"]])
+                Fs = susp_force(s, sd, self.shock_prm, *self.shock_stops)
+                f[IX["swing"]] -= Fs * ds
+                if out is not None:
+                    out["shock_s"], out["shock_F"], out["shock_mr"] = s, Fs, ds / self.shock.dwheel_dth(q[IX["swing"]])
+            else:
+                arm = sr["arm"]
+                f[IX["swing"]] -= arm * susp_force(arm * q[IX["swing"]], arm * u[IX["swing"]], sr, tk, hk)
+
+        # frame compliance: lumped elastic hinges between the rear frame and the steering head
+        if self.frame_compliance:
+            for k, name in enumerate(FRAME_Q):
+                i = IX[name]
+                f[i] -= self.fk[k] * q[i] + self.fc[k] * u[i]
 
         # steering: rider torque, damping, lock stops
         st = self.steer
@@ -406,10 +486,11 @@ class Vehicle:
         x = self.rolling_state(v, q) if v > 0 else self.state(q)
         for _ in range(int(settle / 1e-3)):
             x = rk4_step(self, x, Inputs(feet=1.0), 1e-3)
-            for k in ("y", "yaw", "roll", "steer", "lean"):
+            for k in ("y", "yaw", "roll", "steer", "lean", "twist", "bend"):
                 x[NQ + IX[k]] = 0.0
                 x[IX[k]] = 0.0
             x[NQ + IX["x"]] = v
+            x[IX["x"]] = q[IX["x"]]  # settle in place: do not roll onto a road feature (hump, pothole)
         q = x[:NQ].copy()
         q[IX["x"]] = 0.0
         y0 = q[idx]

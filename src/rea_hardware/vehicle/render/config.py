@@ -249,6 +249,15 @@ def default_plots(event: str) -> list:
                                                                      "#7a3ea1")])]
     if event == "D3":
         return [speed, lean, lat, loads]
+    if event == "D10":
+        return [Plot("Steer (wobble)", [_ch("steer", "deg(steer)", "deg", "#2e8b57"),
+                                        _ch("pulse torque /10", "in_pulse_torque/10", "x10 N m", "#5d6d7e")]),
+                Plot("Frame compliance", [_ch("twist x10", "10*deg(frame_twist)", "deg", "#c0392b"),
+                                          _ch("bend x10", "10*deg(frame_bend)", "deg", "#1f5fa8")]),
+                Plot("Roll / yaw rate", [_ch("bike lean", "deg(roll)", "deg", "#d9822b"),
+                                         _ch("yaw rate", "deg(yaw_rate)", "deg/s", "#7a3ea1")]),
+                Plot("Front tyre", [_ch("Fy", "front_Fy/1000", "kN", "#c0392b"),
+                                    _ch("Fz", "front_Fz/1000", "kN", "#5d6d7e")])]
     return [travel, loads, accel, Plot("Pitch / rider hunch", [_ch("pitch", "deg(pitch)", "deg", "#d9822b"),
                                                                _ch("rider hunch", "deg(rider_hunch)", "deg",
                                                                    "#7a3ea1")])]
@@ -267,6 +276,8 @@ def preset(event: str, **over) -> RenderConfig:
                      Shot("top", t0=14.0, t1=20.0, height=8.0, fov_deg=45),
                      Shot("onboard", t0=20.0, t1=24.0, fov_deg=78),
                      Shot("chase", t0=24.0, distance=5.2, height=2.0, azimuth_deg=30, fov_deg=42)]
+    elif event == "D10":
+        cfg.shots = [Shot("front34", distance=3.6, height=1.5, azimuth_deg=-30, fov_deg=36)]
     else:
         cfg.shots = [Shot("side", distance=7.2, height=1.0, fov_deg=30, azimuth_deg=-6)]
     for k, v in over.items():

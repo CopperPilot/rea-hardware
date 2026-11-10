@@ -13,17 +13,17 @@
 name: mushak-e-scooter rough (phase 0)
 
 geometry:
-  wheelbase: 1.352          # [spec] 1352 mm (at the topped-out reference; static sag shortens it by ~3 mm)
-  rake_deg: 26.0            # [ASSUMED] steer-axis tilt from vertical.  Commuter scooters with 12-14" front
-                            #   wheels sit at 25-27.5 deg (e.g. Honda PCX125 27 deg, Activa class 26-27 deg);
-                            #   26 deg keeps the 14" wheel clear of the floorboard at full bump with full lock.
-  trail: 0.085              # [ASSUMED] ground trail at the reference.  Same class quotes 75-90 mm; 85 mm gives
-                            #   the self-centring a 75 kg rider expects at 20-70 km/h without heavy low-speed
-                            #   steering.  Fork offset is derived: d = R_f sin(rake) - trail cos(rake) = 37 mm.
-  steer_axis_top: 0.70      # [ASSUMED] distance along the steer axis from the axle-offset point to the top of the
-                            #   head tube (for drawing only)
-  swingarm_pivot: [0.43, 0.30]   # [ASSUMED] (x, z).  Unit-swing layout: the motor + gearbox case is the swingarm;
-                                  #   pivot 430 mm ahead of the rear axle, slightly above it.
+  frame: structure/frame_p1_rev5_proposal.yaml  # [frame] single source of truth for the hardpoints
+                            #   (model/hardpoints.py): the wheelbase (1352 mm [spec]), the steering axis (rake 26 deg,
+                            #   fork offset 35 mm -> trail 87.4 mm with the 14" tyre), the swingarm pivot (400, 250) mm
+                            #   and the rear shock eyes are read from the frame definition, not typed here.  The rev-5
+                            #   PROPOSAL carries the shock mounts that fit the 42 mm catalogue shock (MR 0.42); the
+                            #   released frame_p1.yaml rev 4 (MR 0.86) is identical everywhere else the dynamics looks
+                            #   (pivot, head tube).  Switch back to structure/frame_p1.yaml to run rev 4.  Phase-0 values they
+                            #   replace: wheelbase 1.352, rake 26.0, trail 0.085, pivot (0.43, 0.30) (kept in
+                            #   geometry.superseded of the built model).
+  steer_axis_top: 0.70      # [ASSUMED] distance along the steer axis from the axle-offset point to the bar-clamp
+                            #   reference (grips are placed from it; the frame's head-tube top is ~36 mm lower)
   rotor_axis: [0.30, 0.27]  # [ASSUMED] (x, z) of the motor shaft (QS 138-class mid-drive mounted on the swingarm
                             #   ahead of the gearbox).
   seat_point: [0.52, 0.0, 0.80]  # [ASSUMED] seat H-point at the reference (spec seat 770 mm is at static sag)
@@ -77,20 +77,43 @@ suspension:
     knee_ratio: 0.40        # [ASSUMED] slope ratio above the knee
     bumpstop_gap: 0.012     # [ASSUMED] elastomer engages in the last 12 mm
     bumpstop_k: [2.0e+5, 3.0e+7]   # [ASSUMED] linear + quadratic coefficients, N/m and N/m^2
-  rear:                     # monoshock, expressed as a wheel rate at the axle (motion ratio folded in)
-    travel: 0.100           # [spec] 100 mm, taken as wheel travel  [ASSUMED interpretation]
-    arm: 0.43               # [derived] pivot to axle horizontal distance; wheel travel = arm * swing angle
-    rate: 16000.0           # [ASSUMED] N/m at the wheel; rear ~1.8 Hz
-    preload: 450.0          # [ASSUMED] N at the wheel
-    c_bump: 900.0           # [ASSUMED]
-    c_rebound: 2200.0       # [ASSUMED]
-    v_knee: 0.30            # [ASSUMED]
-    knee_ratio: 0.40        # [ASSUMED]
-    bumpstop_gap: 0.012     # [ASSUMED]
-    bumpstop_k: [2.5e+5, 3.0e+7]   # [ASSUMED]
-    motion_ratio: 0.55      # [ASSUMED] shock stroke / wheel travel (reporting only: 55 mm shock stroke)
+  rear:                     # monoshock on the unit-swing swingarm, modelled along the real shock line
+    travel: 0.100           # [spec] 100 mm wheel travel (reported; the physical stop is the shock stroke)
+    shock:                  # eyes from the frame (geometry.frame); force = spring + damper + stops along the shock
+      eye_to_eye: 0.330     # [catalogue rear_shock] extended length = the eye distance at the topped-out reference
+      stroke: 0.042         # [catalogue rear_shock] metal to metal
+      rate: 75000.0         # [TUNED] N/m at the shock: wheel rate 12.7 (solo) - 13.4 (2-up) kN/m at MR 0.40-0.42
+                            #   (rear ~1.6 Hz solo). NOT the catalogue 33 N/mm spring (wheel rate ~5.5 kN/m at
+                            #   this MR: bottoms 2-up): a ~75 N/mm spring is a vendor item [open question]
+      preload: 1500.0       # [TUNED] N at the shock (20 mm spring preload): solo static sag 30 mm (30 %)
+      preload_2up_extra: 750.0   # [TUNED] +10 mm on the 3-step preload cam for 2-up: 2-up static sag 52 mm (52 %)
+      c_bump: 5100.0        # [ASSUMED] N s/m at the shock = phase-0 wheel values (900 / 2200) / MR^2 at ~0.41
+      c_rebound: 12500.0
+      v_knee: 0.13          # [ASSUMED] m/s at the shock (= 0.30 m/s at the wheel x MR 0.42)
+      knee_ratio: 0.40      # [ASSUMED]
+      bumpstop_gap: 0.006   # [ASSUMED] elastomer in the last 6 mm of stroke (~14 mm of wheel travel)
+      bumpstop_k: [1.4e+6, 3.6e+8]   # [ASSUMED] phase-0 wheel values (2.5e5 N/m, 3e7 N/m^2) moved to the shock
+      topout_k: 1.1e+7      # [ASSUMED] phase-0 2e6 N/m at the wheel / MR^2
+      hardstop_k: 2.8e+7    # [ASSUMED] phase-0 5e6 N/m at the wheel / MR^2
   topout_k: 2.0e+6           # [ASSUMED] topout stop stiffness, N/m at the wheel / along the fork
   hardstop_k: 5.0e+6         # [ASSUMED] metal-to-metal beyond full travel ("bottom-out")
+
+# Frame compliance (dynamics/compliance.py): lumped twist + bend hinges between the rear frame and the steering
+# head, fitted exactly to four of these frame-FEM stiffnesses and checked against the other two.  Values copied from
+# the structure export of the frame in geometry.frame (run_phase1 on it); tests/vehicle/test_frame_compliance.py checks they still match the export when it is present.
+frame_compliance:
+  enabled: true
+  damping_ratio: 0.02       # [ASSUMED] structural damping of a welded steel frame, fraction of critical
+  source: "structure_rev5_proposal/export/stiffness.json, frame_p1_rev5_proposal (bare frame, pivots / head tube
+    clamped). Released rev 4 for comparison: head lateral 448, torsion 1.82, steer-axis twist 1.23, pivot y 132.6,
+    pivot roll 1681, pivot yaw 945."
+  stiffness:
+    head_lateral_N_per_mm: 548.35
+    head_torsion_roll_kNm_per_deg: 1.8991
+    head_twist_about_steer_axis_kNm_per_deg: 1.2431
+    pivot_y_N_per_mm: 134.14
+    pivot_axis_roll_Nm_per_deg: 1739.78
+    pivot_axis_yaw_Nm_per_deg: 958.17
 
 steering:
   damping: 1.5              # [ASSUMED] N m s/rad: bearing + seal friction; no hydraulic steering damper
@@ -107,14 +130,14 @@ steering:
 tyres:
   front:
     Fz0: 900.0              # [ASSUMED] nominal load, N
-    kz: 130000.0            # [ASSUMED] radial stiffness at ~2.0 bar, N/m
+    kz: 110000.0            # [decided 10 Nov] radial stiffness at 26 psi, N/m (band +-20 %, dynamics/tyre.py)
     cz: 150.0               # [ASSUMED] radial damping, N s/m
     Kx: 18.0                # [ASSUMED] slip stiffness / Fz [-]
     Cx: 1.6                 # [ASSUMED] MF shape (Sharp 2004-like)
     Ex: 0.0                 # [ASSUMED]
     mux: 0.80               # [decided 10 Nov] peak dry friction 0.8 (wet 0.45: tyre band in dynamics/tyre.py)
-    Ky: 12.0                # [ASSUMED] cornering stiffness / Fz [1/rad]
-    Kg: 1.0                 # [ASSUMED] camber stiffness / Fz [1/rad]
+    Ky: 13.25               # [band midpoint] cornering stiffness / Fz [1/rad]; band 11-15.5 (owner, 10 Nov)
+    Kg: 1.10                # [band midpoint] camber stiffness / Fz [1/rad]; band 0.9-1.3 (owner, 10 Nov)
     Cy: 0.90                # [ASSUMED]
     Cg: 0.70                # [ASSUMED]
     Ey: -0.5                # [ASSUMED]
@@ -129,19 +152,19 @@ tyres:
     Bt: 10.0                # [ASSUMED] pneumatic trail decay with slip
     ktw: 0.010              # [ASSUMED] twisting-torque coefficient, Mz = ktw Fz gamma [m/rad]
     sigma_k: 0.08           # [ASSUMED] longitudinal relaxation length, m
-    sigma_a: 0.10           # [ASSUMED] lateral relaxation length, m
-    fr: 0.015               # [ASSUMED] rolling-resistance coefficient
+    sigma_a: 0.075          # [band midpoint] lateral relaxation length, m; band 54-96 mm (owner, 10 Nov)
+    fr: 0.0115              # [band midpoint] rolling resistance; band 9-14 N/kN (owner, 10 Nov)
     v_low: 1.0              # [ASSUMED] below this speed the slip states get extra damping (low-speed blend)
   rear:
     Fz0: 1200.0             # [ASSUMED]
-    kz: 150000.0            # [ASSUMED] at ~2.25 bar
+    kz: 125000.0            # [decided 10 Nov] at 30 psi solo (2-up 36 psi: x1.16, events/__init__.py)
     cz: 150.0               # [ASSUMED]
     Kx: 18.0                # [ASSUMED]
     Cx: 1.6                 # [ASSUMED]
     Ex: 0.0                 # [ASSUMED]
     mux: 0.80               # [decided] dry
-    Ky: 11.0                # [ASSUMED]
-    Kg: 0.95                # [ASSUMED]
+    Ky: 13.25               # [band midpoint]
+    Kg: 1.10                # [band midpoint]
     Cy: 0.90                # [ASSUMED]
     Cg: 0.70                # [ASSUMED]
     Ey: -0.5                # [ASSUMED]
@@ -156,8 +179,8 @@ tyres:
     Bt: 10.0                # [ASSUMED]
     ktw: 0.010              # [ASSUMED]
     sigma_k: 0.08           # [ASSUMED]
-    sigma_a: 0.12           # [ASSUMED]
-    fr: 0.015               # [ASSUMED]
+    sigma_a: 0.075          # [band midpoint]
+    fr: 0.0115              # [band midpoint]
     v_low: 1.0              # [ASSUMED]
 
 motor:

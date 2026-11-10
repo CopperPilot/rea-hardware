@@ -594,9 +594,12 @@ open_questions:
     text: "Aerox 155 front hub disc pattern / hub width unpublished; its OE disc is 230 mm. Either the hub takes the
            SR 220 disc (6 x M6 on 120 PCD, modelled) or we switch to the Aerox 230 mm disc (owner decision: 220)."
   - id: rear_shock_stroke
-    text: "Indian unit-swing shocks are ~40-42 mm stroke; 100 mm wheel travel at motion ratio 0.55
-           (rough_scooter.yaml) needs 55 mm. Either MR ~0.42 (re-place the shock top mount) or a longer YSS-class unit."
-    test: tests/vehicle/test_parts.py::test_rear_shock_stroke_covers_wheel_travel (xfail until resolved)
+    text: "Indian unit-swing shocks are ~40-42 mm stroke. The released frame (frame_p1.yaml rev 4) puts the eyes at
+           MR 0.86 (86 mm of stroke for 100 mm of wheel travel; the old 0.55 was an unchecked assumption). The rev-5
+           proposal (frame_p1_rev5_proposal.yaml: lower eye 130 mm ahead of the axle, top eye on a seat-post node)
+           gives MR 0.40-0.45, 42.2 mm for 100 mm, and the dynamics use it; it passes fatigue but not yet the S11
+           statics (SF 1.39 at the new node). It also needs a ~75 N/mm spring instead of the class 33 N/mm."
+    test: tests/vehicle/test_parts.py::test_released_frame_shock_stroke_covers_wheel_travel (xfail until resolved)
   - id: rear_spline
     text: "Jupiter 125 hub spline (teeth, diameters) and nut size unpublished; the gearbox output shaft is cut to suit."
   - id: fork_geometry

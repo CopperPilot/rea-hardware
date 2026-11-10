@@ -42,7 +42,12 @@ MOTOR_BAND_HZ = (73.0, 128.0)
 
 def load(frame_yaml: Path) -> dict:
     spec = FR.load_spec(frame_yaml)
+    over = spec.pop("vehicle_overrides", None)  # frame-specific vehicle inputs (e.g. a different shock setup)
     spec.update(yaml.safe_load(VEHICLE_YAML.read_text()))
+    if over:
+        from ..model import _deep_update
+
+        _deep_update(spec, over)
     return spec
 
 

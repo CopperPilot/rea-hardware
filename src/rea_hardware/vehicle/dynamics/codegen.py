@@ -3,7 +3,11 @@
 The model is a tree of rigid bodies derived with ``sympy.physics.mechanics``:
 
     N (ground) -> C chassis (x, y, z, yaw, roll, pitch; Euler sequence Z-X-Y, z up, x forward, y left)
-       C -> S  steered front assembly (rotation ``steer`` about the steer axis, tilted back by the rake)
+       C -> F  front frame (steering head): two lumped frame compliances (phase 1, Sharp 1971 / Cossalter 2006
+               style), ``twist`` about an axis in the plane of symmetry at angle tw_b above the x axis through
+               (tw_x, tw_z), then ``bend`` about an axis tilted bd_b back from vertical through (bd_x, bd_z).
+               Both are zero at the reference; locked (or infinitely stiff) they reproduce the rigid frame.
+       F -> S  steered front assembly (rotation ``steer`` about the steer axis, tilted back by the rake)
        S -> L  fork lower / sliders (translation ``fork`` along the steer axis, positive = compression)
        L -> FW front wheel (relative spin ``spin_f`` about the axle)
        C -> W  swingarm with motor + gearbox (rotation ``swing`` about the pivot's y axis, positive = wheel up)
@@ -31,7 +35,8 @@ import sympy as sm
 import sympy.physics.mechanics as me
 from sympy.printing.pycode import PythonCodePrinter
 
-Q_NAMES = ["x", "y", "z", "yaw", "roll", "pitch", "steer", "fork", "swing", "spin_f", "spin_r", "lean", "hunch"]
+Q_NAMES = ["x", "y", "z", "yaw", "roll", "pitch", "steer", "fork", "swing", "spin_f", "spin_r", "lean", "hunch",
+           "twist", "bend"]
 # Bodies carried by the parameter model (model/__init__.py builds masses for these, rider merged into chassis) ...
 BODY_NAMES = ["chassis", "steer", "forklow", "fwheel", "swingarm", "rwheel", "rotor"]
 # ... and every body the kinematics generates: the rider's upper body is split off the chassis by multibody.py
@@ -49,6 +54,8 @@ P_NAMES = [
     "ro_x", "ro_z",  # motor rotor axis relative to pivot
     "gear",  # rotor speed / wheel speed
     "cc_x", "cc_y", "cc_z",  # chassis CoM relative to the chassis origin
+    "tw_x", "tw_z", "tw_b",  # frame twist axis: a point (y = 0) and its angle above the chassis x axis [rad]
+    "bd_x", "bd_z", "bd_b",  # frame bend axis: a point (y = 0) and its tilt back from the chassis z axis [rad]
 ]
 # Rider upper-body parameters, appended to P_NAMES by multibody.py (the parameter model does not know them)
 P_RIDER = [
@@ -66,14 +73,18 @@ def derive():
     qd = [qi.diff(t) for qi in q]
     PN = P_NAMES + P_RIDER
     p = dict(zip(PN, sm.symbols(" ".join(PN)), strict=True))
-    x, y, z, yaw, roll, pitch, steer, fork, swing, spin_f, spin_r, lean, hunch = q
+    x, y, z, yaw, roll, pitch, steer, fork, swing, spin_f, spin_r, lean, hunch, twist, bend = q
 
     N = me.ReferenceFrame("N")
     C = me.ReferenceFrame("C")
     C.orient_body_fixed(N, (yaw, roll, pitch), "ZXY")
-    es = -sm.sin(p["rake"]) * C.x + sm.cos(p["rake"]) * C.z  # steer axis, pointing up
+    F1 = me.ReferenceFrame("F1")
+    F1.orient_axis(C, sm.cos(p["tw_b"]) * C.x + sm.sin(p["tw_b"]) * C.z, twist)
+    F = me.ReferenceFrame("F")
+    F.orient_axis(F1, -sm.sin(p["bd_b"]) * F1.x + sm.cos(p["bd_b"]) * F1.z, bend)
+    es = -sm.sin(p["rake"]) * F.x + sm.cos(p["rake"]) * F.z  # steer axis (in the front frame), pointing up
     S = me.ReferenceFrame("S")
-    S.orient_axis(C, es, steer)
+    S.orient_axis(F, es, steer)
     FW = me.ReferenceFrame("FW")
     FW.orient_axis(S, S.y, spin_f)
     W = me.ReferenceFrame("W")
@@ -88,7 +99,9 @@ def derive():
     O = me.Point("O")  # noqa: E741
     Co = me.Point("Co")
     Co.set_pos(O, x * N.x + y * N.y + z * N.z)
-    A = Co.locatenew("A", p["ax"] * C.x + p["az"] * C.z)
+    Tw = Co.locatenew("Tw", p["tw_x"] * C.x + p["tw_z"] * C.z)
+    Bd = Tw.locatenew("Bd", (p["bd_x"] - p["tw_x"]) * F1.x + (p["bd_z"] - p["tw_z"]) * F1.z)
+    A = Bd.locatenew("A", (p["ax"] - p["bd_x"]) * F.x + (p["az"] - p["bd_z"]) * F.z)
     es_S = -sm.sin(p["rake"]) * S.x + sm.cos(p["rake"]) * S.z  # same axis, expressed in S
     coms = {
         "chassis": Co.locatenew("cc", p["cc_x"] * C.x + p["cc_y"] * C.y + p["cc_z"] * C.z),

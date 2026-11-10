@@ -285,6 +285,11 @@ def find_frame_export(hint_dirs=()):
     env = os.environ.get("REA_FRAME_MESH")
     if env and Path(env).exists():
         return Path(env)
+    rank = {".stl": 0, ".vtp": 1, ".ply": 2, ".obj": 3, ".glb": 4}  # plain meshes first (glTF carries Y-up transforms)
+    for d in hint_dirs:  # an explicit hint (the export of the frame the dynamics used) wins over recency
+        hits = [p for ext in rank for p in glob.glob(str(Path(d) / "export" / f"frame.{ext}"))]
+        if hits:
+            return Path(sorted(hits, key=lambda p: rank[os.path.splitext(p)[1]])[0])
     pats = []
     for d in list(hint_dirs) + [REPO_VEHICLE / "structure", Path("/media/NG/rea-hardware/runs/mushak-phase1/structure")]:
         d = Path(d)
@@ -527,7 +532,13 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
 
     # ---------------- frame
     src = getattr(look, "frame_source", "auto") if look is not None else "auto"
-    fpath = find_frame_export([Path(run_dir).parent / "structure"] if run_dir else []) if src != "rough" else None
+    hints = []
+    if run_dir:  # the export of the frame file the dynamics read (structure_<suffix> for frame_p1_<suffix>.yaml)
+        stem = Path(str(model["geometry"].get("frame", ""))).stem
+        if stem.startswith("frame_p1_"):
+            hints.append(Path(run_dir).parent / f"structure_{stem[len('frame_p1_'):]}")
+        hints.append(Path(run_dir).parent / "structure")
+    fpath = find_frame_export(hints) if src != "rough" else None
     if fpath is not None:
         fm = load_mesh(fpath)
         g.sources["frame"] = f"structure export {fpath}"
@@ -582,7 +593,14 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
                group="trim", role="fender"))
     # ---------------- rear shock (coil-over, drawn per frame between its eyes: see render.shock_matrices)
     fh = g.sources.get("frame_hardpoints")
-    if fh:  # phase-1 frame: shock eyes from the structure export (top on the frame, lower on the swingarm)
+    if "shock_top" in hp and "shock_lower" in hp:  # the dynamics' own eyes (model/hardpoints.py: the frame YAML)
+        upper = np.asarray(hp["shock_top"], float)
+        lower = np.asarray(hp["shock_lower"], float)
+        if fh:  # report, do not hide, any disagreement with the structure export the frame mesh came from
+            d = np.r_[np.asarray(fh["shock"]["top_eye"], float) * 1e-3 - upper,
+                      np.asarray(fh["shock"]["lower_eye_on_swingarm"], float) * 1e-3 - lower]
+            g.sources["shock_eye_offset_mm"] = float(1e3 * np.abs(d).max())
+    elif fh:  # phase-1 frame: shock eyes from the structure export (top on the frame, lower on the swingarm)
         upper = np.asarray(fh["shock"]["top_eye"], float) * 1e-3
         lower = np.asarray(fh["shock"]["lower_eye_on_swingarm"], float) * 1e-3
     else:

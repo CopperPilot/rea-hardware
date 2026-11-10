@@ -16,7 +16,7 @@ import pytest
 from rea_hardware.vehicle import model as vm
 from rea_hardware.vehicle.dynamics.multibody import IB, IX, NQ, Inputs, Vehicle
 from rea_hardware.vehicle.dynamics.occupant import Occupant, two_link
-from rea_hardware.vehicle.dynamics.tyre import band_overrides
+from rea_hardware.vehicle.dynamics.tyre import band_overrides, stability_corners
 from rea_hardware.vehicle.events import PILLION, load_variant
 from rea_hardware.vehicle.events.common import simulate
 from rea_hardware.vehicle.rider import Path, Rider, arc, line
@@ -81,9 +81,14 @@ def test_upper_body_mode_frequencies(m):
     keep = [IX["lean"], IX["hunch"], NQ + IX["lean"], NQ + IX["hunch"]]
     # upper body against a held chassis: the 2-DOF sub-block (other states frozen)
     lam = np.linalg.eigvals(A[np.ix_(keep, keep)])
+    # literature trunk values (multibody.RIDER_DOF_DEFAULTS): lean oscillatory ~1.5-2.5 Hz; pitch (hunch) heavily
+    # damped, near / above critical as measured for seated occupants (Desai et al. 2024)
+    assert all(z.real < 0 for z in lam)
     f = sorted({round(abs(z.imag) / (2 * math.pi), 3) for z in lam if abs(z.imag) > 1e-6})
-    assert len(f) == 2
-    assert all(1.5 < fi < 3.5 for fi in f), f
+    assert len(f) in (1, 2) and 1.0 < f[-1] < 3.0, f
+    for z in lam:
+        if abs(z.imag) > 1e-6 and abs(z.imag) / (2 * math.pi) < f[-1] - 1e-3:
+            assert -z.real / abs(z) > 0.6  # a second (hunch) pair, if any, is heavily damped
 
 
 @pytest.mark.slow
@@ -118,8 +123,20 @@ def test_lean_in_keeps_steady_turn_balance(m):
 
 def test_tyre_band_and_pillion(m):
     o = band_overrides(m.raw, "soft_low", "dry")["tyres"]["front"]
-    assert o["mux"] == pytest.approx(0.64) and o["Ky"] == pytest.approx(0.8 * m.raw["tyres"]["front"]["Ky"])
+    # owner's bands (DESIGN.md 11): Ky 11-15.5, Kg 0.9-1.3, relaxation 54-96 mm, rolling resistance 9-14 N/kN
+    assert o["mux"] == pytest.approx(0.64) and o["Ky"] == pytest.approx(11.0) and o["Kg"] == pytest.approx(0.9)
+    assert o["sigma_a"] == pytest.approx(0.096) and o["fr"] == pytest.approx(0.014)
+    assert o["kz"] == pytest.approx(0.8 * m.raw["tyres"]["front"]["kz"])
+    hi = band_overrides(m.raw, "stiff_high", "dry")["tyres"]["rear"]
+    assert hi["Ky"] == pytest.approx(15.5) and hi["sigma_a"] == pytest.approx(0.054) and hi["fr"] == pytest.approx(0.009)
+    # the nominal set sits at the band midpoints / owner's pressures
+    t = m.raw["tyres"]["front"]
+    assert (t["Ky"], t["Kg"], t["sigma_a"], t["fr"]) == pytest.approx((13.25, 1.10, 0.075, 0.0115))
+    assert t["kz"] == pytest.approx(110e3) and m.raw["tyres"]["rear"]["kz"] == pytest.approx(125e3)
     assert band_overrides(m.raw, "nominal", "wet")["tyres"]["rear"]["muy"] == pytest.approx(0.45)
+    for surf, mu in (("painted", 0.40), ("gravel", 0.35)):
+        assert band_overrides(m.raw, "nominal", surf)["tyres"]["front"]["mux"] == pytest.approx(mu)
+    assert len(stability_corners()) == 8
     assert m.raw["tyres"]["front"]["mux"] == pytest.approx(0.80)  # owner decision: dry peak friction 0.8
     m2, var = load_variant(pillion=True)
     veh1, veh2 = Vehicle(m), Vehicle(m2)

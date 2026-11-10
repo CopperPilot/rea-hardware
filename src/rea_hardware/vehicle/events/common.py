@@ -91,8 +91,11 @@ class Recorder:
             "speed": v, "x": q[IX["x"]], "y": q[IX["y"]], "z": q[IX["z"]],
             "yaw": q[IX["yaw"]], "roll": q[IX["roll"]], "pitch": q[IX["pitch"]], "steer": q[IX["steer"]],
             "roll_rate": u[IX["roll"]], "yaw_rate": u[IX["yaw"]], "steer_rate": u[IX["steer"]],
-            "fork_travel": q[IX["fork"]], "rear_travel": self.arm * q[IX["swing"]],
-            "shock_travel": self.mr * self.arm * q[IX["swing"]],
+            "fork_travel": q[IX["fork"]], "rear_travel": self.veh.rear_wheel_travel(q[IX["swing"]]),
+            "shock_travel": (self.veh.shock_state(q[IX["swing"]])[0] if self.veh.shock is not None
+                             else self.mr * self.arm * q[IX["swing"]]),
+            "frame_twist": q[IX["twist"]], "frame_bend": q[IX["bend"]],
+            "frame_twist_moment": self.veh.fk[0] * q[IX["twist"]], "frame_bend_moment": self.veh.fk[1] * q[IX["bend"]],
             "spin_rate_f": u[IX["spin_f"]], "spin_rate_r": u[IX["spin_r"]],
             "seat_az": a_seat[2], "seat_ax": a_seat[0], "seat_ay": a_seat[1],
             "ax_cg": a_cg[0], "ay_cg": a_cg[1],
@@ -169,6 +172,8 @@ def write_replay(path: Path, rec: Recorder, event: str, scene: dict, model, vari
         f.attrs["body_names"] = json.dumps(ALL_BODIES)
         f.attrs["com_ref"] = json.dumps({b: veh.com_ref[IB[b]].tolist() for b in ALL_BODIES})
         f.attrs["hardpoints"] = json.dumps({k: np.asarray(v).tolist() for k, v in model.hardpoints.items()})
+        f.attrs["frame_compliance"] = json.dumps({"enabled": veh.frame_compliance, "K": veh.fk.tolist(),
+                                                  "c": veh.fc.tolist()})
         f.attrs["rider"] = json.dumps({"hip": veh.hip.tolist(), "mass": float(veh.mass[IB["rider"]]),
                                        "rider_dof": veh.rider_dof, "helmet": helmet_point(veh).tolist(),
                                        "total_mass": veh.total_mass})

@@ -50,16 +50,21 @@ def test_sag_matches_spring_calc(static):
     W_uf = (m.mass[i["forklow"]] + m.mass[i["fwheel"]]) * g
     F_axial = (out["front_Fz"] - W_uf) * math.cos(rake)
     sag_f = (F_axial - sus["front"]["preload"]) / sus["front"]["rate"]
-    # rear: moments about the swingarm pivot (wheel-rate spring at the axle)
-    arm = sus["rear"]["arm"]
-    lever_sa = abs(m.com_ref[i["swingarm"], 0] - m.hardpoints["pivot"][0])
-    F_wheel = out["rear_Fz"] - m.mass[i["rwheel"]] * g - m.mass[i["swingarm"]] * g * lever_sa / arm
-    sag_r = (F_wheel - sus["rear"]["preload"]) / sus["rear"]["rate"]
+    # rear: moments about the swingarm pivot in the deformed configuration (tyre load at the contact point,
+    # wheel + swingarm weight) against the shock: F_shock(s) * ds/dswing (the shock line from the frame eyes)
+    r = out["r"]
+    piv = r[i["chassis"]] + out["R"][i["chassis"]] @ (m.hardpoints["pivot"] - veh.com_ref[i["chassis"]])
+    M_hand = (out["rear_Fz"] * (piv[0] - out["rear_P"][0]) - m.mass[i["rwheel"]] * g * (piv[0] - r[i["rwheel"], 0])
+              - m.mass[i["swingarm"]] * g * (piv[0] - r[i["swingarm"], 0]))
+    sh = sus["rear"]["shock"]
+    s, _, ds = veh.shock_state(x[IX["swing"]])
+    M_shock = (sh["preload"] + sh["rate"] * s) * ds
     got_f = x[IX["fork"]]
-    got_r = arm * x[IX["swing"]]
-    print(f"fork sag {1000 * got_f:.1f} mm (hand {1000 * sag_f:.1f}), rear {1000 * got_r:.1f} mm (hand {1000 * sag_r:.1f})")
+    got_r = veh.rear_wheel_travel(x[IX["swing"]])
+    print(f"fork sag {1000 * got_f:.1f} mm (hand {1000 * sag_f:.1f}), rear {1000 * got_r:.1f} mm, pivot moment "
+          f"{M_shock:.1f} N m (hand {M_hand:.1f})")
     assert got_f == pytest.approx(sag_f, abs=1.5e-3)
-    assert got_r == pytest.approx(sag_r, abs=1.5e-3)
+    assert M_shock == pytest.approx(M_hand, rel=0.01)
     # and the sag is a sensible fraction of travel (rider sag target ~20-35 %)
     assert 0.15 < got_f / sus["front"]["travel"] < 0.40
     assert 0.15 < got_r / sus["rear"]["travel"] < 0.40

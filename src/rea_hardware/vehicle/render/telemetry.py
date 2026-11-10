@@ -100,6 +100,8 @@ class Panel:
             m = rp.model
             sf, sr = m["suspension"]["front"], m["suspension"]["rear"]
             specs = [("fork", "fork_travel", sf), ("rear wheel", "rear_travel", sr)]
+            if "shock" in sr and "shock_travel" in rp.ch:  # the rear stop is the shock stroke (geometric MR)
+                specs[1] = ("rear shock", "shock_travel", sr["shock"] | {"travel": sr["shock"]["stroke"]})
             for k, (lab, chn, s) in enumerate(specs):
                 y0 = 0.905 - k * 0.05
                 ax = self.fig.add_axes([0.22, y0, 0.58, 0.030])

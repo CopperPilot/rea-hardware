@@ -31,31 +31,56 @@ LEAN_IN = 0.25  # rider trunk lean-in as a fraction of the bike's lean (a commut
 # pillion pegs (frame peg_tip, rough_frame.yaml).
 PILLION = {"mass": 75.0, "com": [0.235, 0.0, 1.06], "inertia": [[6.0, 0, 0], [0, 6.5, 0], [0, 0, 2.0]],
            "hip": [0.20, 0.0, 0.845], "pegs": [0.36, 0.235, 0.30]}
-REAR_KZ_2UP = 36.0 / 30.0 * 0.95  # 2-up rear pressure 36 psi vs 30 psi solo (DESIGN.md 11): radial rate ~ +14 %
+# 2-up rear pressure 36 psi vs 30 psi solo (DESIGN.md 11): 145 vs 125 kN/m, the structure's assumption
+# (structure/vehicle_p1.yaml tyres.rear.k_2up: bias-ply rate ~15 % carcass + 85 % proportional to pressure)
+REAR_KZ_2UP = 145000.0 / 125000.0
+
+
+def two_up_overrides(raw: dict) -> dict:
+    """2-up rear shock preload: the rider turns the preload cam up for a pillion (suspension.rear.shock)."""
+    sh = raw.get("suspension", {}).get("rear", {}).get("shock")
+    if not sh or not sh.get("preload_2up_extra"):
+        return {}
+    return {"suspension": {"rear": {"shock": {"preload": sh["preload"] + sh["preload_2up_extra"]}}}}
 
 
 def _deg(x):
     return float(np.degrees(x))
 
 
-def load_variant(params="rough_scooter", corner="nominal", surface="dry", pillion=False):
-    """Model for one variant + a JSON-able description of it (stored in the replay)."""
+def load_variant(params="rough_scooter", corner="nominal", surface="dry", pillion=False, rigid_frame=False,
+                 rider_dof=None):
+    """Model for one variant + a JSON-able description of it (stored in the replay).
+    ``rigid_frame`` locks the frame-compliance hinges; ``rider_dof`` overrides the passive trunk parameters
+    (multibody.RIDER_DOF_DEFAULTS keys)."""
     base = vmodel.load(params)
     ov = band_overrides(base.raw, corner, surface, rear_kz_factor=REAR_KZ_2UP if pillion else 1.0)
     if pillion:
+        ov.update(two_up_overrides(base.raw))
         ov["bodies"] = {"pillion": {k: PILLION[k] for k in ("mass", "com", "inertia")}}
+    if rigid_frame:
+        ov["frame_compliance"] = {"enabled": False}
+    if rider_dof:
+        ov["rider_dof"] = dict(rider_dof)
     m = vmodel.load(params, ov)
     mu = m.raw["tyres"]["front"]["mux"]
+    tyres = {k: m.raw["tyres"]["front"][k] for k in ("kz", "Ky", "Kg", "sigma_a", "fr", "Kx")}
+    tyres["kz_rear"] = m.raw["tyres"]["rear"]["kz"]
+    fc_on = bool((m.raw.get("frame_compliance") or {}).get("enabled", False))
     var = {"corner": corner, "surface": surface, "pillion": bool(pillion), "mu": mu,
            "mu_surface": SURFACE_MU[surface], "pillion_body": PILLION if pillion else None,
-           "label": f"{'2-up' if pillion else 'solo'}, {surface} mu {mu:.2f}, tyre {corner.replace('_', '/')}"}
+           "tyre": tyres, "frame": "compliant" if fc_on else "rigid", "rider_dof": rider_dof,
+           "label": f"{'2-up' if pillion else 'solo'}, {surface} mu {mu:.2f}, tyre {corner.replace('_', '/')}"
+                    + (", rigid frame" if rigid_frame else "")}
     return m, var
 
 
-def variant_suffix(corner="nominal", surface="dry", pillion=False):
+def variant_suffix(corner="nominal", surface="dry", pillion=False, rigid_frame=False):
     s = "_2up" if pillion else ""
     if corner != "nominal" or surface != "dry":
         s += f"_{corner}_{surface}"
+    if rigid_frame:
+        s += "_rigidframe"
     return s
 
 
@@ -232,12 +257,13 @@ def d3_skidpad(out: Path = DEFAULT_OUT, params="rough_scooter", a_lat_g=None, R=
 
 # ---------------------------------------------------------------------------------------------- D7
 def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scooter", hump_x=12.0, height=0.10,
-                     chord=3.7, corner="nominal", surface="dry", pillion=False, run_out=10.0, feature="hump"):
+                     chord=3.7, corner="nominal", surface="dry", pillion=False, run_out=10.0, feature="hump",
+                     rigid_frame=False, rider_dof=None, tag=""):
     """D7: IRC:99-1988 hump (circular, radius ~17 m, chord 3.7 m, height 100 mm) at constant speed, 1-up or 2-up.
     Pass: no bottom-out (hard stop) on fork or shock; no wheel lift longer than 50 ms.
     ``feature="pothole"`` runs the D8 pothole instead (100 mm deep x 500 mm, DESIGN.md section 6) through the
     same machinery and pass marks."""
-    m, var = load_variant(params, corner, surface, pillion)
+    m, var = load_variant(params, corner, surface, pillion, rigid_frame, rider_dof)
     if feature == "pothole":
         chord, height = 0.5, 0.10
         hump = Pothole(hump_x, width=chord, depth=height)
@@ -258,6 +284,7 @@ def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scoo
     t, ch = rec.arrays()
     sus = m.susp
     ff, rr = sus["front"], sus["rear"]
+    rshock = rr.get("shock") or {"stroke": rr["travel"], "bumpstop_gap": rr["bumpstop_gap"]}
     fs = 1.0 / (t[1] - t[0])
     az = ch["seat_az"]
     azw = iso2631_wk(az, fs)
@@ -278,8 +305,12 @@ def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scoo
         "rear_wheel_travel_static_mm": 1000 * float(ch["rear_travel"][0]),
         "rear_wheel_travel_available_mm": 1000 * rr["travel"],
         "shock_stroke_max_mm": 1000 * float(ch["shock_travel"].max()),
+        "shock_stroke_static_mm": 1000 * float(ch["shock_travel"][0]),
+        "shock_stroke_available_mm": 1000 * rshock["stroke"],
         "front_bumpstop_engaged": bool(ch["fork_travel"].max() > ff["travel"] - ff["bumpstop_gap"]),
-        "rear_bumpstop_engaged": bool(ch["rear_travel"].max() > rr["travel"] - rr["bumpstop_gap"]),
+        "rear_bumpstop_engaged": bool(ch["shock_travel"].max() > rshock["stroke"] - rshock["bumpstop_gap"]),
+        "frame_twist_max_deg": _deg(np.abs(ch["frame_twist"]).max()),
+        "frame_bend_max_deg": _deg(np.abs(ch["frame_bend"]).max()),
         "front_wheel_lift_s": lift_f, "rear_wheel_lift_s": lift_r,
         "peak_front_Fz_N": float(ch["front_Fz"].max()), "peak_rear_Fz_N": float(ch["rear_Fz"].max()),
         "static_front_Fz_N": float(ch["front_Fz"][0]), "static_rear_Fz_N": float(ch["rear_Fz"][0]),
@@ -294,7 +325,7 @@ def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scoo
     }
     checks = {
         "no_fork_bottom_out": ch["fork_travel"].max() < ff["travel"],
-        "no_shock_bottom_out": ch["rear_travel"].max() < rr["travel"],
+        "no_shock_bottom_out": ch["shock_travel"].max() < rshock["stroke"],
         "wheel_lift_ok": max(lift_f, lift_r) <= 0.050,
         "finished": status == "finished",
     }
@@ -312,8 +343,122 @@ def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scoo
     if feature == "pothole":
         scene.update(kind="pothole", hump=None, potholes=[{"x0": hump_x, "width": chord, "depth": height}])
         name, ev = f"d8_pothole_{speed_kmh:.0f}kmh", "D8"
-    d_out = Path(out) / (name + variant_suffix(corner, surface, pillion))
+    d_out = Path(out) / (name + variant_suffix(corner, surface, pillion, rigid_frame) + tag)
     write_replay(d_out / "replay.h5", rec, ev, scene, m, var)
+    write_metrics(d_out / "metrics.json", metrics)
+    return metrics
+
+
+# ---------------------------------------------------------------------------------------------- D10 (time domain)
+class _Pulsed:
+    """Rider + a steer-torque pulse (a kick at the bars: pothole edge, gust, hand slip)."""
+
+    def __init__(self, rider, t0, width, torque):
+        self.rider, self.t0, self.width, self.torque = rider, t0, width, torque
+        self.path = rider.path
+
+    @property
+    def log(self):
+        return self.rider.log
+
+    @property
+    def progress(self):
+        return self.rider.progress
+
+    def __call__(self, t, x, dt):
+        inp = self.rider(t, x, dt)
+        on = self.t0 <= t < self.t0 + self.width
+        inp.steer_torque += self.torque if on else 0.0
+        self.rider.log["pulse_torque"] = self.torque if on else 0.0
+        return inp
+
+
+def decay(t, y, t_start, band=(3.0, 25.0)):
+    """Frequency [Hz] and damping ratio from the band-passed free decay of y after t_start: least-squares fit of
+    log(amplitude) over the successive positive peaks above 2 % of the first (two peaks = one log decrement)."""
+    from scipy import signal
+
+    fs = 1.0 / (t[1] - t[0])
+    b, a = signal.butter(2, [band[0] / (fs / 2), band[1] / (fs / 2)], "bandpass")
+    yf = signal.filtfilt(b, a, y)
+    w = t >= t_start
+    tw, yw = t[w], yf[w]
+    pk, _ = signal.find_peaks(yw)
+    pk = [k for k in pk if yw[k] > 0]
+    if len(pk) < 2:
+        return None, None, yf
+    amp = yw[pk]
+    keep = [0]
+    for k in range(1, len(pk)):
+        if amp[k] < 0.02 * amp[0] or amp[k] > amp[keep[-1]] * 1.05:  # noise floor / a different (growing) motion
+            break
+        keep.append(k)
+    if len(keep) < 2:
+        return None, None, yf
+    tp, ap = tw[pk][keep], amp[keep]
+    f = 1.0 / float(np.mean(np.diff(tp)))
+    slope = np.polyfit(tp, np.log(ap), 1)[0]  # amplitude ~ exp(-zeta w_n t), w_n ~ 2 pi f / sqrt(1 - zeta^2)
+    delta = -slope / f
+    zeta = delta / math.sqrt(4 * math.pi**2 + delta**2)
+    return f, zeta, yf
+
+
+def d10_steer_pulse(speed_kmh=60.0, out: Path = DEFAULT_OUT, params="rough_scooter", corner="nominal",
+                    surface="dry", pillion=False, rigid_frame=False, torque=25.0, width=0.05, t_pulse=1.0,
+                    t_end=4.0):
+    """D10 in the time domain: straight running at constant speed, a steer-torque pulse at the bars (``torque`` N m
+    for ``width`` s) on top of the rider's own steering; the rider keeps the line and the speed.  Wobble frequency
+    and damping from the free decay of the steer angle (log decrement, 3-25 Hz band), compared with the linearized
+    wobble mode (events/stability.py).  Pass: the oscillation decays (damping > 0) and the rider stays up."""
+    from ..dynamics import linear
+    from .stability import classify
+
+    m, var = load_variant(params, corner, surface, pillion, rigid_frame)
+    veh = Vehicle(m)
+    v = speed_kmh * KMH
+    x0 = veh.static_equilibrium(v)
+    A, keep, _ = linear.reduced_A(veh, v, x0)
+    weave_l, wobble_l, _ = classify(A, keep)
+    path = RPath(line((-5.0, 0.0), (v * t_end + 60.0, 0.0)))
+    rider = _Pulsed(_rider(m, path, v), t_pulse, width, torque)
+    rec, x, status, wall = simulate(veh, rider, x0, t_end, record_every=1)
+    t, ch = rec.arrays()
+    # free decay of the steer angle in a band around the linearized wobble frequency (the weave / rider-lean response
+    # at ~2 Hz is filtered out)
+    fw = wobble_l["f_Hz"] if wobble_l else 8.0
+    f, zeta, steer_f = decay(t, ch["steer"], t_pulse + width + 0.02, band=(0.6 * fw, min(1.6 * fw, 40.0)))
+    after = t >= t_pulse
+    pk = np.abs(steer_f[after]).max()
+    late = t >= t_end - 1.0
+    settles = bool(np.abs(steer_f[late]).max() < 0.05 * pk)
+    metrics = {
+        "event": f"D10 steer-torque pulse {speed_kmh:.0f} km/h ({'rigid' if rigid_frame else 'compliant'} frame)",
+        "status": status, "wall_s": wall, "speed_kmh": speed_kmh,
+        "pulse": {"torque_Nm": torque, "width_s": width, "t0_s": t_pulse},
+        "wobble_time_domain": {"f_Hz": f, "zeta": zeta, "band_Hz": [0.6 * fw, min(1.6 * fw, 40.0)],
+                               "residual_last_1s_fraction": float(np.abs(steer_f[late]).max() / pk) if pk > 0 else 0.0},
+        "wobble_linear": wobble_l and {"f_Hz": wobble_l["f_Hz"], "zeta": wobble_l["zeta"]},
+        "weave_linear": weave_l and {"f_Hz": weave_l["f_Hz"], "zeta": weave_l["zeta"]},
+        "steer_peak_deg": _deg(np.abs(ch["steer"][after]).max()),
+        "roll_peak_deg": _deg(np.abs(ch["roll"][after]).max()),
+        "frame_twist_peak_deg": _deg(np.abs(ch["frame_twist"][after]).max()),
+        "frame_bend_peak_deg": _deg(np.abs(ch["frame_bend"][after]).max()),
+        "frame_twist_moment_peak_Nm": float(np.abs(ch["frame_twist_moment"][after]).max()),
+        "lateral_offset_max_m": float(np.abs(ch["y"]).max()),
+        "pass_marks": {"wobble_zeta": "> 0 (decays; or, too damped to show two peaks, < 5 % left in the last 1 s)",
+                       "status": "completed (no fall)"},
+    }
+    checks = {"decays": (zeta is not None and zeta > 0.0) or (zeta is None and settles),
+              "completed": status == "completed"}
+    metrics["checks"] = checks
+    metrics["pass"] = all(checks.values())
+    metrics["variant"] = var
+    scene = {"kind": "straight", "length": v * t_end, "start_x": float(x0[IX["x"]]),
+             "finish_x": float(x0[IX["x"]] + v * t_end), "path": path.pts[::40].tolist(),
+             "surface": surface, "pulse_t": t_pulse}
+    name = f"d10_steer_pulse_{speed_kmh:.0f}kmh" + variant_suffix(corner, surface, pillion, rigid_frame)
+    d_out = Path(out) / name
+    write_replay(d_out / "replay.h5", rec, "D10", scene, m, var)
     write_metrics(d_out / "metrics.json", metrics)
     return metrics
 
@@ -322,9 +467,11 @@ EVENTS = {"d1": d1_acceleration, "d3": d3_skidpad}
 BAND_RUNS = (("nominal", "dry"), ("soft_low", "dry"), ("stiff_high", "dry"), ("nominal", "wet"))
 
 
-def run_all(names=("d1", "d3", "d7"), out=DEFAULT_OUT, params="rough_scooter", d7_speeds=(10, 20, 30, 40),
-            band=False, two_up=True, workers=12):
-    """Run events (and with ``band`` every tyre-band corner of each; ``two_up`` adds 2-up D7 runs)."""
+def run_all(names=("d1", "d3", "d7", "d8", "d10"), out=DEFAULT_OUT, params="rough_scooter",
+            d7_speeds=(10, 20, 30, 40), d8_speeds=(20, 30, 40), d10_speeds=(60, 70), band=False, two_up=True,
+            workers=12):
+    """Run events (and with ``band`` every tyre-band corner of each; ``two_up`` adds 2-up D7 / D8 runs).
+    D10 runs the steer-torque pulse with the compliant and the rigid frame at each speed."""
     from concurrent.futures import ProcessPoolExecutor
 
     variants = BAND_RUNS if band else (("nominal", "dry"),)
@@ -333,12 +480,19 @@ def run_all(names=("d1", "d3", "d7"), out=DEFAULT_OUT, params="rough_scooter", d
         for n in names:
             for corner, surface in variants:
                 tag = variant_suffix(corner, surface)
-                if n == "d7":
-                    for s in d7_speeds:
+                if n in ("d7", "d8"):
+                    for s in (d7_speeds if n == "d7" else d8_speeds):
                         for pil in ((False, True) if two_up else (False,)):
-                            k = f"d7_{s:g}{variant_suffix(corner, surface, pil)}"
+                            k = f"{n}_{s:g}{variant_suffix(corner, surface, pil)}"
                             jobs.append((k, ex.submit(d7_speed_breaker, float(s), out, params, corner=corner,
-                                                      surface=surface, pillion=pil)))
+                                                      surface=surface, pillion=pil,
+                                                      feature="hump" if n == "d7" else "pothole")))
+                elif n == "d10":
+                    for s in d10_speeds:
+                        for rigid in (False, True):
+                            k = f"d10_{s:g}{variant_suffix(corner, surface, False, rigid)}"
+                            jobs.append((k, ex.submit(d10_steer_pulse, float(s), out, params, corner=corner,
+                                                      surface=surface, rigid_frame=rigid)))
                 else:
                     jobs.append((n + tag, ex.submit(EVENTS[n], out, params, corner=corner, surface=surface)))
         results = {k: f.result() for k, f in jobs}

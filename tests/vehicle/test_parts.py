@@ -153,14 +153,30 @@ def test_shock_geometry_consistent():
     assert installed - d["stroke"] > (d["spring_turns"] + 1) * d["spring_wire_d"]
 
 
-@pytest.mark.xfail(strict=True, reason="open question rear_shock_stroke: class shocks have ~42 mm stroke; "
-                                       "100 mm wheel travel at MR 0.55 needs 55 mm (catalogue open_questions)")
 def test_rear_shock_stroke_covers_wheel_travel():
-    import yaml
+    """The dynamics' shock eyes (frame rev-5 proposal, MR ~0.42) fit 100 mm of wheel travel into the catalogue
+    stroke (0.5 mm tolerance: 42.2 mm needed). frame_p1.yaml rev 4 does not (MR 0.86): see the next test."""
+    from rea_hardware.vehicle import model as vm
+    from rea_hardware.vehicle.model.hardpoints import ShockGeometry
 
-    rough = yaml.safe_load((C.DATA.parent / "rough_scooter.yaml").read_text())
-    need = rough["suspension"]["rear"]["travel"] * rough["suspension"]["rear"]["motion_ratio"] * 1e3
-    assert dims("rear_shock")["stroke"] >= need
+    m = vm.load("rough_scooter")
+    sh = m.raw["suspension"]["rear"]["shock"]
+    sg = ShockGeometry(m.hardpoints["pivot"], sh["top_eye"], sh["lower_eye"], m.hardpoints["rear_axle"])
+    need = sg.summary(m.raw["suspension"]["rear"]["travel"])["stroke_for_travel_mm"]
+    assert dims("rear_shock")["stroke"] >= need - 0.5
+
+
+@pytest.mark.xfail(strict=True, reason="open question rear_shock_stroke: frame_p1.yaml rev 4 shock eyes give MR 0.86 "
+                                       "(86 mm stroke for 100 mm travel); the rev-5 proposal fixes it but fails S11 "
+                                       "statics (SF 1.39) - catalogue open_questions")
+def test_released_frame_shock_stroke_covers_wheel_travel():
+    import numpy as np
+
+    from rea_hardware.vehicle.model.hardpoints import ShockGeometry, frame_geometry
+
+    g = frame_geometry("structure/frame_p1.yaml")
+    sg = ShockGeometry(g["pivot"], g["shock_top"], g["shock_lower"], np.array([0.0, 0.0, 0.2424]))
+    assert dims("rear_shock")["stroke"] >= sg.summary(0.100)["stroke_for_travel_mm"]
 
 
 def test_generated_mass_properties_within_catalogue_tolerance():
