@@ -298,3 +298,14 @@ New spec section `vehicle:`, new gates (S1-S15, D1-D12) and new pipeline stages:
 | Cells and pack | Not published (3.5 kWh) | 16S14P Molicel P45B, 57.6 V, about 3.6 kWh | Cells and pack not published; P45B is open-data | Pack shape follows the reference slab | approved 10 Nov |
 | Bought parts | Ather OEM parts | Indian spares or aftermarket with published drawings | Owner decision 10 Nov: no measuring, published drawings only | Small visual differences at the wheels, fork and shock | approved 10 Nov |
 | HV safety | Not published | Scooter-grade (contactor, fuse, precharge, BMS) | Owner decision 10 Nov | None visible | approved 10 Nov |
+
+**Rule (owner, 10 Nov): visual parity never replaces the simulations.** A phase passes only when both of these hold:
+- **Parity:** the parity gate passes.
+- **The full simulation scorecard passes on the same model:**
+  - structure: static safety factors, weld fatigue, the no-bend abuse case, modes and stiffness;
+  - dynamics: D1-D12 over the tyre band, including suspension travel, bump-stop use and frame compliance;
+  - powertrain and pack thermal;
+  - assembly feasibility.
+
+Every geometry change made for parity re-runs the affected simulations. The phase report shows the parity sheets
+next to the simulation results and videos, with before/after numbers for each change.
