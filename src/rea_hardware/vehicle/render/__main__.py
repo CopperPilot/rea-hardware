@@ -30,8 +30,9 @@ def _d7(run_dir, name, speed):
     rp = Replay(Path(run_dir) / name / "replay.h5")
     v = speed / 3.6
     fx = rp.hp["front_axle"][0]
-    t_front = (rp.scene["hump"]["x0"] - fx - 0.4) / v  # front tyre meets the hump
-    t_out = (rp.scene["hump"]["x0"] + rp.scene["hump"]["chord"] + 1.2) / v  # rear tyre leaves it
+    f = rp.scene.get("hump") or {"x0": rp.scene["potholes"][0]["x0"], "chord": rp.scene["potholes"][0]["width"]}
+    t_front = (f["x0"] - fx - 0.4) / v  # front tyre meets the hump / pothole
+    t_out = (f["x0"] + f["chord"] + 1.2) / v  # rear tyre leaves it
     cfg = preset("D7")
     cfg.t_range = (max(0.0, t_front - 1.0), min(rp.t[-1], t_out + 0.9))
     cfg.slowmo = [SlowMo(t_front - 0.05, t_out + 0.25, 0.25, "over the hump")]
@@ -56,18 +57,24 @@ def jobs(run_dir=DEFAULT_OUT):
         for tag in ("", "_2up"):
             n = f"d7_speed_breaker_{s}kmh{tag}"
             J[n] = (n, _d7(run_dir, n, s))
+    # pothole (D8 profile, 100 x 500 mm) at 30 km/h solo: uses the pothole scene
+    n = "d8_pothole_30kmh"
+    if (run_dir / n / "replay.h5").exists():
+        c = _d7(run_dir, n, 30)
+        c.slowmo[0].label = "through the pothole"
+        J[n] = (n, c)
     # uncertainty: D3 entry across the tyre band (nominal solid; soft/low and stiff/high corners as ghosts)
     c = preset("D3")
     c.title = "D3 Skidpad entry across the tyre band"
     c.subtitle = "solid: nominal (mu 0.80)   ghosts: soft/low -20 % (mu 0.64), stiff/high +20 % (mu 0.96)   0.65 g"
     c.t_range = (0.0, 9.0)
-    c.shots = [Shot("chase", t1=4.5, distance=6.5, height=2.6, azimuth_deg=-25, fov_deg=44),
+    c.shots = [Shot("chase", t1=4.5, distance=5.6, height=2.1, azimuth_deg=-30, fov_deg=44),
                Shot("top", t0=4.5, height=8.0, fov_deg=48)]
     c.slowmo = [SlowMo(1.6, 3.2, 0.33, "worst corner loses the front")]
     c.ghosts = [Ghost(str(run_dir / "d3_skidpad_soft_low_dry" / "replay.h5"), "soft/low grip (mu 0.64)", "#d64541",
-                      0.22),
+                      0.30),
                 Ghost(str(run_dir / "d3_skidpad_stiff_high_dry" / "replay.h5"), "stiff/high grip (mu 0.96)",
-                      "#2f80ed", 0.18)]
+                      "#2f80ed", 0.30)]
     c.telemetry.plots = [p for p in c.telemetry.plots if p.title != "Speed"] + [
         Plot("Friction use", [_c("front", "front_mu_use*100", "%", "#c0392b"),
                               _c("rear", "rear_mu_use*100", "%", "#1f5fa8")], hlines=[(100.0, "grip limit")])]
@@ -150,28 +157,29 @@ def main():
             print(n, res[n][0], "quality machine pass:", res[n][2])
     if not a.no_montage and not a.only:
         from .engine import montage
+        print(build_montage(a.run_dir, montage))
 
-        order = ["d1_acceleration", "d3_skidpad", "d7_speed_breaker_30kmh", "d7_speed_breaker_30kmh_2up",
-                 "d7_speed_breaker_40kmh", "d7_speed_breaker_40kmh_2up", "d3_uncertainty_ghosts",
-                 "d7_40kmh_2up_explained"]
-        titles = {"d1_acceleration": ("D1 Acceleration", "0-40 km/h and 75 m, full throttle"),
-                  "d3_skidpad": ("D3 Skidpad", "FS figure eight at 0.65 g, rider leaning in"),
-                  "d7_speed_breaker_30kmh": ("D7 Speed breaker", "IRC:99 hump, 30 km/h, solo"),
-                  "d7_speed_breaker_30kmh_2up": ("D7 Speed breaker", "IRC:99 hump, 30 km/h, 2-up"),
-                  "d7_speed_breaker_40kmh": ("D7 Speed breaker", "IRC:99 hump, 40 km/h, solo"),
-                  "d7_speed_breaker_40kmh_2up": ("D7 Speed breaker", "IRC:99 hump, 40 km/h, 2-up"),
-                  "d3_uncertainty_ghosts": ("Tyre uncertainty band", "D3 entry: nominal vs +-20 % corners"),
-                  "d7_40kmh_2up_explained": ("Explained", "D7 40 km/h 2-up: forces, CoM, section")}
-        # excerpts (start s, duration s) so the montage stays short (~75 s)
-        cuts = {"d1_acceleration": (0.0, 7.0), "d3_skidpad": (3.0, 8.0), "d7_speed_breaker_30kmh": (1.5, 5.5),
-                "d7_speed_breaker_30kmh_2up": (1.5, 5.5), "d7_speed_breaker_40kmh": (1.5, 5.5),
-                "d7_speed_breaker_40kmh_2up": (1.5, 5.5), "d3_uncertainty_ghosts": (1.0, 9.0),
-                "d7_40kmh_2up_explained": (0.0, 9.0)}
-        vids = [Path(a.run_dir) / "videos" / f"{n}.mp4" for n in order]
-        vids = [v for v in vids if v.exists()]
-        out = montage([(v, *cuts[v.stem]) for v in vids], Path(a.run_dir) / "videos" / "phase1_montage.mp4",
-                      titles=[titles[v.stem] for v in vids])
-        print(out)
+
+MONTAGE = [  # (video, title, subtitle, excerpt start s, duration s): keeps the montage short (~75 s)
+    ("d1_acceleration", "D1 Acceleration", "0-40 km/h and 75 m, full throttle", 0.0, 7.0),
+    ("d3_skidpad", "D3 Skidpad", "FS figure eight at 0.65 g, rider leaning in", 3.0, 8.0),
+    ("d7_speed_breaker_30kmh", "D7 Speed breaker", "IRC:99 hump, 30 km/h, solo", 1.5, 5.5),
+    ("d7_speed_breaker_30kmh_2up", "D7 Speed breaker", "IRC:99 hump, 30 km/h, 2-up", 1.5, 5.5),
+    ("d7_speed_breaker_40kmh", "D7 Speed breaker", "IRC:99 hump, 40 km/h, solo", 1.5, 5.5),
+    ("d7_speed_breaker_40kmh_2up", "D7 Speed breaker", "IRC:99 hump, 40 km/h, 2-up", 1.5, 5.5),
+    ("d8_pothole_30kmh", "D8 Pothole", "100 mm deep x 500 mm, 30 km/h, solo", 1.0, 5.0),
+    ("d3_uncertainty_ghosts", "Tyre uncertainty band", "D3 entry: nominal vs +-20 % corners", 1.0, 9.0),
+    ("d7_40kmh_2up_explained", "Explained", "D7 40 km/h 2-up: forces, CoM, section", 0.0, 9.0),
+]
+
+
+def build_montage(run_dir, montage=None):
+    if montage is None:
+        from .engine import montage
+    v = Path(run_dir) / "videos"
+    rows = [r for r in MONTAGE if (v / f"{r[0]}.mp4").exists()]
+    return montage([(v / f"{r[0]}.mp4", r[3], r[4]) for r in rows], v / "phase1_montage.mp4",
+                   titles=[(r[1], r[2]) for r in rows])
 
 
 if __name__ == "__main__":

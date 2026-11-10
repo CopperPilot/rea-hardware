@@ -290,11 +290,12 @@ def find_frame_export(hint_dirs=()):
         d = Path(d)
         for ext in ("glb", "stl", "vtp", "ply", "obj"):
             pats += glob.glob(str(d / "**" / f"*frame*.{ext}"), recursive=True)
-    pats = sorted(pats, key=lambda p: os.path.getmtime(p), reverse=True)
+    rank = {".stl": 0, ".vtp": 1, ".ply": 2, ".obj": 3, ".glb": 4}  # plain meshes first (glTF carries Y-up transforms)
+    pats = sorted(pats, key=lambda p: (-os.path.getmtime(os.path.dirname(p)), rank[os.path.splitext(p)[1]]))
     return Path(pats[0]) if pats else None
 
 
-def load_mesh(path):
+def load_mesh(path, scale=None):
     """Read STL / GLB / VTP / PLY / OBJ -> one PolyData in metres (mm meshes are detected by size and scaled)."""
     pv = _pv()
     m = pv.read(str(path))
@@ -302,68 +303,117 @@ def load_mesh(path):
         m = m.combine().extract_surface()
     if not isinstance(m, pv.PolyData):
         m = m.extract_surface()
-    if max(abs(np.asarray(m.bounds))) > 20.0:  # millimetres
+    if scale is not None:
+        m = m.scale(scale, inplace=False)
+    elif max(abs(np.asarray(m.bounds))) > 20.0:  # millimetres
         m = m.scale(1e-3, inplace=False)
     return m.triangulate().compute_normals(split_vertices=True, feature_angle=40)
 
 
 # ------------------------------------------------------------------------------------------- parts catalogue
-ROLE_BODY = [("tyre_f", "fwheel"), ("rim_f", "fwheel"), ("disc", "fwheel"), ("front_wheel", "fwheel"),
-             ("tyre_r", "rwheel"), ("rim_r", "rwheel"), ("rear_wheel", "rwheel"), ("drum", "rwheel"),
-             ("slider", "forklow"), ("calliper", "forklow"), ("caliper", "forklow"), ("fork", "steer"),
-             ("handlebar", "steer"), ("grip", "steer"), ("mirror", "steer"), ("headlamp", "steer"),
-             ("lever", "steer"), ("dash", "steer"), ("motor", "swingarm"), ("gearbox", "swingarm"),
-             ("swingarm", "swingarm"), ("shock", "shock")]
+PARTS_EXPORT = Path(os.environ.get("REA_PARTS_EXPORT", "/media/NG/rea-hardware/runs/mushak-phase1/parts"))
+# bodies that ride the fork lowers (the rest of the fork rides the steered upper assembly); hidden internals
+FORK_LOWER = ("slider", "dust_seal", "axle", "spacer")
+HIDDEN = ("oil", "spring_left", "spring_right", "piston_fluid", "internals", "damper_oil")
 
 
-def load_catalogue(parts_dir: Path = PARTS_DIR):
-    """Parts with a mesh and a placement; returns (parts, notes)."""
-    import yaml
+def _rot_y(deg):
+    a = math.radians(deg)
+    return np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
 
-    parts, notes = [], []
-    if not parts_dir.exists():
-        return parts, ["no parts catalogue yet (data/parts missing): stand-ins used"]
-    for y in sorted(parts_dir.rglob("*.yaml")):
-        try:
-            doc = yaml.safe_load(y.read_text())
-        except Exception as e:  # noqa: BLE001
-            notes.append(f"{y.name}: unreadable ({e})")
+
+def catalogue_mounts(hp, rake_deg):
+    """Part frame -> reference chassis coordinates (R, t in metres) for every catalogue part, from the
+    catalogue interfaces (vehicle/parts, data/parts/catalogue.yaml) and the model hardpoints:
+
+    * wheel-frame parts at the axle hardpoints (front: tyre, wheel, disc, caliper; rear: tyre, wheel, shoes);
+    * the fork in the steer frame, placed so its ``axle`` interface sits on the model's front axle;
+    * the handlebar at the fork's ``stem_top``; levers / master cylinder / switches at the bar's interfaces;
+      mirrors on the lever ``mirror_boss`` es;
+    * the seat so its ``h_point_rider`` (sitting point on the cushion) lies 75 mm under the model's H-point;
+    * stands at stand-in frame lugs, swung to the riding (retracted) pose.
+    The rear shock is returned separately (it is stretched between its eyes every frame)."""
+    from ..parts import catalogue as C
+
+    mm = 1e-3
+    r = math.radians(rake_deg)
+    R_s = np.array([[math.cos(r), 0, -math.sin(r)], [0, 1, 0], [math.sin(r), 0, math.cos(r)]])  # steer -> vehicle
+    I = np.eye(3)  # noqa: E741
+    fa, ra = np.asarray(hp["front_axle"], float), np.asarray(hp["rear_axle"], float)
+    O_s = fa - R_s @ (C.point("front_fork", "axle") * mm)
+    bar_o = O_s + R_s @ (C.point("front_fork", "stem_top") * mm)
+
+    def on_bar(name):
+        return bar_o + R_s @ (C.point("handlebar", name) * mm)
+
+    seat_t = np.asarray(hp["seat"], float) - np.array([0, 0, 0.075]) - C.point("seat", "h_point_rider") * mm
+    M = {
+        "front_tyre": (I, fa, "fwheel"), "front_wheel": (I, fa, "fwheel"), "front_disc": (I, fa, "fwheel"),
+        "front_caliper": (I, fa, "forklow"), "rear_tyre": (I, ra, "rwheel"), "rear_wheel": (I, ra, "rwheel"),
+        "rear_brake_shoes": (I, ra, "swingarm"), "front_fork": (R_s, O_s, "steer"), "handlebar": (R_s, bar_o, "steer"),
+        "switch_left": (R_s, on_bar("switch_left"), "steer"), "switch_right": (R_s, on_bar("switch_right"), "steer"),
+        "cbs_lever": (R_s, on_bar("lever_left"), "steer"),
+        "front_master_cylinder": (R_s, on_bar("master_cylinder_right"), "steer"),
+        "seat": (I, seat_t, "chassis"),
+        "side_stand": (_rot_y(80.0), np.array([0.60, 0.150, 0.215]), "chassis"),
+        "centre_stand": (_rot_y(85.0), np.array([0.40, 0.0, 0.205]), "chassis"),
+    }
+    for side, lever in (("left", "cbs_lever"), ("right", "front_master_cylinder")):
+        Rl, tl, _ = M[lever]
+        # mirror thread axis vertical in vehicle axes (rotated by the rake the heads would sit at the shoulders)
+        M[f"mirror_{side}"] = (I, tl + Rl @ (C.point(lever, "mirror_boss") * mm), "steer")
+    pts = {"grip_L": on_bar("grip_left"), "grip_R": on_bar("grip_right"),
+           "pillion_sit": seat_t + C.point("seat", "h_point_pillion") * mm,
+           "rider_sit": seat_t + C.point("seat", "h_point_rider") * mm,
+           "shock_length": float(np.linalg.norm(C.point("rear_shock", "upper_eye") - C.point("rear_shock", "lower_eye"))
+                                 * mm)}
+    return M, pts
+
+
+def catalogue_parts(hp, rake_deg, export=PARTS_EXPORT):
+    """Parts (with the catalogue's PBR materials) placed on the bodies, shock pieces (shock-local, +z from the
+    lower eye), reference points, notes."""
+    from . import assets
+
+    parts, shock, notes = [], [], []
+    if not export.exists():
+        return parts, shock, {}, [f"no parts export at {export}: stand-ins used"]
+    try:
+        mounts, pts = catalogue_mounts(hp, rake_deg)
+    except Exception as e:  # noqa: BLE001
+        return parts, shock, {}, [f"catalogue unreadable ({e}): stand-ins used"]
+    for key in list(mounts) + ["rear_shock"]:
+        js = export / f"{key}.json"
+        if not js.exists():
+            notes.append(f"{key}: not exported")
             continue
-        entries = doc if isinstance(doc, list) else (doc.get("parts") if isinstance(doc, dict) and "parts" in doc
-                                                      else [doc])
-        for e in entries or []:
-            if not isinstance(e, dict):
+        info = json.loads(js.read_text())
+        for b in info["bodies"]:
+            name = b["name"]
+            if any(h in name for h in HIDDEN):
                 continue
-            mesh_rel = e.get("mesh") or e.get("model") or e.get("render_mesh")
-            pos = e.get("position") or e.get("placement", {}).get("position") if isinstance(e.get("placement"), dict) \
-                else e.get("position")
-            if not mesh_rel or pos is None:
-                notes.append(f"{y.name}:{e.get('name', '?')}: no mesh or no vehicle placement, stand-in kept")
+            stl = export / b["stl"]
+            if not stl.exists():
                 continue
-            mp = (y.parent / mesh_rel) if not Path(mesh_rel).is_absolute() else Path(mesh_rel)
-            if not mp.exists():
-                notes.append(f"{y.name}:{e.get('name')}: mesh {mp} missing")
+            mesh = load_mesh(stl, scale=1e-3 if info.get("units", "mm").startswith("mm") else None)
+            tag = f"cat:{key}:{name}"
+            col = "#%02x%02x%02x" % tuple(int(255 * min(max(c, 0.0), 1.0) ** (1 / 2.2)) for c in b["base_color"])
+            assets.MATERIALS[tag] = dict(color=col, metallic=float(b.get("metallic", 0.0)),
+                                         roughness=float(b.get("roughness", 0.5)))
+            if key == "rear_shock":
+                # rigid with whichever eye it sits nearer (this unit is mounted body-down); the spring stretches
+                zc = 0.5 * (mesh.bounds[4] + mesh.bounds[5])
+                role = "spring" if name == "spring" else ("top" if zc > 0.5 * pts["shock_length"] else "bottom")
+                shock.append((role, mesh, tag))
                 continue
-            m = load_mesh(mp)
+            R, t, body = mounts[key]
+            if key == "front_fork" and any(s in name for s in FORK_LOWER):
+                body = "forklow"
             T = np.eye(4)
-            if "matrix" in e:
-                T = np.asarray(e["matrix"], float)
-            else:
-                from scipy.spatial.transform import Rotation
-
-                T[:3, :3] = Rotation.from_euler("xyz", e.get("rotation_deg", [0, 0, 0]), degrees=True).as_matrix()
-                p = np.asarray(pos, float)
-                T[:3, 3] = p * (1e-3 if np.abs(p).max() > 20 else 1.0)
-            m = m.transform(T, inplace=False)
-            name = str(e.get("name", mp.stem))
-            role = str(e.get("role", name)).lower()
-            body = e.get("body") or next((b for k, b in ROLE_BODY if k in role), "chassis")
-            parts.append(Part(name=name, mesh=m, material=e.get("material", "default"), body=body, group="running",
-                              role=role, source=f"catalogue:{y.relative_to(parts_dir)}"))
-    return parts, notes
-
-
-# ------------------------------------------------------------------------------------------- the vehicle
+            T[:3, :3], T[:3, 3] = R, t
+            parts.append(Part(f"{key}:{name}", mesh.transform(T, inplace=False), tag, body, group="running",
+                              role=key, source=f"catalogue:{key} ({info.get('key')})"))
+    return parts, shock, pts, notes
 def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> VehicleGeometry:
     """Geometry for one replay.  ``model`` is the parameter YAML (dict), ``hp`` the hardpoints."""
     pv = _pv()
@@ -377,14 +427,20 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
     P = g.parts.append
 
     # ---------------- catalogue parts (replace stand-ins with the same role)
-    cat, notes = ([], ["parts catalogue disabled"])
+    cat, cat_shock, cat_pts, notes = [], [], {}, ["parts catalogue disabled"]
     if look is None or getattr(look, "parts_source", "auto") != "standin":
-        cat, notes = load_catalogue()
-    have = {p.role for p in cat}
-    g.sources["parts"] = {"catalogue": [p.name for p in cat], "notes": notes}
+        cat, cat_shock, cat_pts, notes = catalogue_parts(hp, model["geometry"]["rake_deg"])
+    keys = {p.role for p in cat}
+    # catalogue part key -> the stand-in roles it replaces
+    replaces = {"front_tyre": ["tyre_f"], "rear_tyre": ["tyre_r"], "front_wheel": ["rim_f"],
+                "rear_wheel": ["rim_r", "drum"], "front_disc": ["disc"], "front_caliper": ["calliper"],
+                "front_fork": ["fork"], "handlebar": ["handlebar", "grip"], "cbs_lever": ["lever"],
+                "mirror_left": ["mirror"], "seat": ["seat"], "side_stand": ["stand"]}
+    have = {r for k in keys for r in replaces.get(k, [])}
+    g.sources["parts"] = {"catalogue": sorted(keys) + (["rear_shock"] if cat_shock else []), "notes": notes}
 
     def want(role):
-        return not any(role in h for h in have)
+        return role not in have
 
     # ---------------- wheels (tyre, rim, disc / drum)
     for which, c, w, body in (("f", fa, wf, "fwheel"), ("r", ra, wr, "rwheel")):
@@ -475,6 +531,16 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
     if fpath is not None:
         fm = load_mesh(fpath)
         g.sources["frame"] = f"structure export {fpath}"
+        hpj = fpath.parent / "hardpoints.json"
+        if hpj.exists():
+            fh = json.loads(hpj.read_text())
+            g.sources["frame_hardpoints"] = fh
+            pv_frame = np.asarray(fh["swingarm_pivot"]["left"], float)[[0, 2]]
+            off = 1000 * np.asarray([piv[0], piv[2]]) - pv_frame
+            # reported, not hidden: the swingarm is drawn about the dynamics pivot
+            g.sources["pivot_offset_mm"] = {"dynamics_minus_frame_xz": off.round(1).tolist(),
+                                            "frame_pivot_mm": pv_frame.tolist(),
+                                            "dynamics_pivot_mm": (1000 * np.array([piv[0], piv[2]])).tolist()}
     else:
         fm, finfo = frame_tubes()
         g.sources["frame"] = finfo["source"]
@@ -515,38 +581,56 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
         P(Part("standin:rear hugger", _fender(ra, wr["radius"], 0.11, a0=60, a1=150), "plastic_black", "swingarm",
                group="trim", role="fender"))
     # ---------------- rear shock (coil-over, drawn per frame between its eyes: see render.shock_matrices)
-    mr = model.get("suspension", {}).get("rear", {}).get("motion_ratio", 0.55)
-    arm = abs(ra[0] - piv[0])
-    lower = np.array([piv[0] - mr * arm, -0.115, piv[2] + 0.015])  # gives the model's motion ratio
-    upper = np.array([lower[0] - 0.035, -0.115, lower[2] + 0.30])
-    g.shock = {"top": upper, "bottom_ref": lower, "pivot": piv, "length": float(np.linalg.norm(upper - lower)),
-               "role": "shock", "standin": want("shock")}
+    fh = g.sources.get("frame_hardpoints")
+    if fh:  # phase-1 frame: shock eyes from the structure export (top on the frame, lower on the swingarm)
+        upper = np.asarray(fh["shock"]["top_eye"], float) * 1e-3
+        lower = np.asarray(fh["shock"]["lower_eye_on_swingarm"], float) * 1e-3
+    else:
+        mr = model.get("suspension", {}).get("rear", {}).get("motion_ratio", 0.55)
+        arm = abs(ra[0] - piv[0])
+        lower = np.array([piv[0] - mr * arm, -0.115, piv[2] + 0.015])  # gives the model's motion ratio
+        upper = np.array([lower[0] - 0.035, -0.115, lower[2] + 0.30])
+    g.shock = {"top": upper, "bottom_ref": lower, "pivot": piv, "role": "shock",
+               "length": cat_pts.get("shock_length", float(np.linalg.norm(upper - lower))),
+               "parts": cat_shock or _standin_shock(float(np.linalg.norm(upper - lower))),
+               "source": "catalogue:rear_shock" if cat_shock else "standin"}
 
     # ---------------- trim on the chassis: floor, pack, seat, controller, lamps, stand, pegs
     seat_hp = hp["seat"]
-    seat_top = seat_hp[2] - 0.075  # the H-point sits ~75 mm above the compressed cushion
-    g.points["floor_z"] = 0.372
-    P(Part("standin:floorboard", rounded_box([0.80, 0, 0.36], (0.50, 0.36, 0.024), 0.2), "plastic_black", "chassis",
+    # the H-point sits ~75 mm above the compressed cushion (catalogue seat: its h_point_rider)
+    seat_top = cat_pts["rider_sit"][2] if "rider_sit" in cat_pts else seat_hp[2] - 0.075
+    if "grip_L" in cat_pts:
+        g.points["grip_L"], g.points["grip_R"] = cat_pts["grip_L"], cat_pts["grip_R"]
+    if "pillion_sit" in cat_pts:
+        g.points["pillion_hip"] = cat_pts["pillion_sit"] + np.array([0.0, 0.0, 0.075])
+    g.points["floor_z"] = 0.420  # floorboard top: on the phase-1 frame upper rails (footboard mounts z 350 + rail)
+    P(Part("standin:floorboard", rounded_box([0.80, 0, 0.405], (0.52, 0.40, 0.024), 0.2), "plastic_black", "chassis",
            group="trim", role="floor"))
-    P(Part("standin:floor mat", box([0.60, -0.15, 0.371], [1.02, 0.15, 0.374]), "rubber_grip", "chassis",
+    P(Part("standin:floor mat", box([0.58, -0.15, 0.416], [0.96, 0.15, 0.420]), "rubber_grip", "chassis",
            group="trim", role="floor"))
     P(Part("standin:battery pack 16S14P", rounded_box([0.65, 0, 0.292], (0.40, 0.34, 0.11), 0.25), "battery_pack",
            "chassis", group="trim", role="pack"))
-    P(Part("standin:seat", _seat(seat_hp, seat_top), "seat_vinyl", "chassis", group="trim", role="seat"))
+    if want("seat"):
+        P(Part("standin:seat", _seat(seat_hp, seat_top), "seat_vinyl", "chassis", group="trim", role="seat"))
     P(Part("standin:controller + charger", rounded_box([0.17, 0, 0.55], (0.22, 0.16, 0.10), 0.3), "aluminium_black",
            "chassis", group="trim", role="controller"))
     P(Part("standin:tail lamp", rounded_box([-0.27, 0, 0.70], (0.05, 0.16, 0.06), 0.4), "lens_red", "chassis",
            group="trim", role="taillamp"))
-    P(Part("standin:side stand (up)", polyline_tube([[0.62, 0.15, 0.22], [0.40, 0.17, 0.24]], 0.012), "steel_e_coat",
-           "chassis", group="trim", role="stand"))
-    for s in (1, -1):
-        P(Part("standin:pillion peg", tube([0.36, 0.20 * s, 0.30], [0.36, 0.26 * s, 0.30], 0.012, 12), "rubber_grip",
+    if want("stand"):
+        P(Part("standin:side stand (up)", polyline_tube([[0.62, 0.15, 0.22], [0.40, 0.17, 0.24]], 0.012),
+               "steel_e_coat", "chassis", group="trim", role="stand"))
+    peg = np.asarray((fh or {}).get("pillion_pegs", {}).get("peg_tip_L", [360.0, 235.0, 300.0]), float) * 1e-3
+    for s in (1, -1):  # folding pillion footpegs: bracket from the frame peg stub + rubber-topped peg
+        tip = peg * [1, s, 1]
+        P(Part("standin:pillion peg bracket", rounded_box(tip - [0, 0.045 * s, 0.0], (0.05, 0.03, 0.035), 0.4),
+               "aluminium_black", "chassis", group="trim", role="peg"))
+        P(Part("standin:pillion peg", tube(tip - [0, 0.03 * s, 0], tip + [0, 0.075 * s, 0], 0.013, 16), "rubber_grip",
                "chassis", group="trim", role="peg"))
-        P(Part("standin:grab rail", polyline_tube([[0.05, 0.13 * s, 0.73], [-0.12, 0.14 * s, 0.75],
-                                                   [-0.22, 0.10 * s, 0.75]], 0.011), "aluminium_black", "chassis",
-               group="trim", role="grab_rail"))
+        P(Part("standin:grab rail", polyline_tube([[0.05, 0.13 * s, seat_top + 0.01], [-0.12, 0.14 * s, seat_top + 0.03],
+                                                   [-0.22, 0.10 * s, seat_top + 0.03]], 0.011), "aluminium_black",
+               "chassis", group="trim", role="grab_rail"))
+    g.points["pegs"] = peg
     g.points["seat_top"] = seat_top
-    g.points["pegs"] = np.array([0.36, 0.235, 0.30])
 
     # ---------------- body panels (stand-ins until the body CAD exists)
     pan = _panels(A, es, seat_top)
@@ -557,12 +641,20 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
     sp = np.array([seat_hp[0] - 0.10, -0.150, seat_top - 0.055])  # on the seat base, right side (camera side)
     g.points["seat_sensor"] = sp
     g.sources["catalogue_parts"] = len(cat)
-    for p in cat:
-        if p.body == "shock":
-            g.shock["standin"] = False
-            p.body = "chassis"
-        g.parts.append(p)
+    g.parts.extend(cat)
     return g
+
+
+def _standin_shock(L):
+    """Stand-in coil-over in shock-local coordinates (+z from the lower eye): (role, mesh, material)."""
+    pv = _pv()
+    return [("top", pv.Cylinder(center=(0, 0, L * 0.72), direction=(0, 0, 1), radius=0.022, height=L * 0.5,
+                                resolution=28), "aluminium_black"),
+            ("bottom", pv.Cylinder(center=(0, 0, L * 0.30), direction=(0, 0, 1), radius=0.008, height=L * 0.55,
+                                   resolution=16), "chrome"),
+            ("top", pv.Cylinder(center=(0, 0, L), direction=(0, 1, 0), radius=0.016, height=0.035), "steel_e_coat"),
+            ("bottom", pv.Cylinder(center=(0, 0, 0), direction=(0, 1, 0), radius=0.016, height=0.035), "steel_e_coat"),
+            ("spring", helix((0, 0, 0.04 * L), (0, 0, 0.90 * L), 0.033, 0.0055, 7.5), "spring_steel")]
 
 
 def _fender(c, R, w, a0=20, a1=150):

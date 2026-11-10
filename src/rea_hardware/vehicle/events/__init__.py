@@ -16,7 +16,7 @@ import numpy as np
 
 from .. import model as vmodel
 from ..dynamics.multibody import IX, Vehicle
-from ..dynamics.road import Hump, Road
+from ..dynamics.road import Hump, Pothole, Road
 from ..dynamics.tyre import SURFACE_MU, band_overrides
 from ..rider import Path as RPath
 from ..rider import Rider, arc, line
@@ -232,11 +232,17 @@ def d3_skidpad(out: Path = DEFAULT_OUT, params="rough_scooter", a_lat_g=None, R=
 
 # ---------------------------------------------------------------------------------------------- D7
 def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scooter", hump_x=12.0, height=0.10,
-                     chord=3.7, corner="nominal", surface="dry", pillion=False, run_out=10.0):
+                     chord=3.7, corner="nominal", surface="dry", pillion=False, run_out=10.0, feature="hump"):
     """D7: IRC:99-1988 hump (circular, radius ~17 m, chord 3.7 m, height 100 mm) at constant speed, 1-up or 2-up.
-    Pass: no bottom-out (hard stop) on fork or shock; no wheel lift longer than 50 ms."""
+    Pass: no bottom-out (hard stop) on fork or shock; no wheel lift longer than 50 ms.
+    ``feature="pothole"`` runs the D8 pothole instead (100 mm deep x 500 mm, DESIGN.md section 6) through the
+    same machinery and pass marks."""
     m, var = load_variant(params, corner, surface, pillion)
-    hump = Hump(hump_x, chord=chord, height=height)
+    if feature == "pothole":
+        chord, height = 0.5, 0.10
+        hump = Pothole(hump_x, width=chord, depth=height)
+    else:
+        hump = Hump(hump_x, chord=chord, height=height)
     road = Road([hump])
     veh = Vehicle(m, road=road)
     v = speed_kmh * KMH
@@ -258,9 +264,11 @@ def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scoo
     lift_f = longest_run(t, ch["front_Fz"] <= 0.0)
     lift_r = longest_run(t, ch["rear_Fz"] <= 0.0)
     metrics = {
-        "event": f"D7 speed breaker {speed_kmh:.0f} km/h", "status": status, "wall_s": wall,
-        "speed_kmh": speed_kmh, "hump": {"standard": "IRC:99-1988", "height_m": height, "chord_m": chord,
-                                          "radius_m": hump.radius},
+        "event": (f"D8 pothole {speed_kmh:.0f} km/h" if feature == "pothole" else
+                  f"D7 speed breaker {speed_kmh:.0f} km/h"), "status": status, "wall_s": wall,
+        "speed_kmh": speed_kmh,
+        "hump": ({"standard": "DESIGN.md D8 pothole", "depth_m": height, "width_m": chord} if feature == "pothole"
+                 else {"standard": "IRC:99-1988", "height_m": height, "chord_m": chord, "radius_m": hump.radius}),
         "fork_travel_max_mm": 1000 * float(ch["fork_travel"].max()),
         "fork_travel_min_mm": 1000 * float(ch["fork_travel"].min()),
         "fork_travel_static_mm": 1000 * float(ch["fork_travel"][0]),
@@ -300,8 +308,12 @@ def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scoo
     scene = {"kind": "hump", "path": path.pts[::40].tolist(),
              "hump": {"x0": hump_x, "chord": chord, "height": height},
              "profile": [xs.tolist(), road.height(xs).tolist()], "surface": surface}
-    d_out = Path(out) / (f"d7_speed_breaker_{speed_kmh:.0f}kmh" + variant_suffix(corner, surface, pillion))
-    write_replay(d_out / "replay.h5", rec, "D7", scene, m, var)
+    name, ev = f"d7_speed_breaker_{speed_kmh:.0f}kmh", "D7"
+    if feature == "pothole":
+        scene.update(kind="pothole", hump=None, potholes=[{"x0": hump_x, "width": chord, "depth": height}])
+        name, ev = f"d8_pothole_{speed_kmh:.0f}kmh", "D8"
+    d_out = Path(out) / (name + variant_suffix(corner, surface, pillion))
+    write_replay(d_out / "replay.h5", rec, ev, scene, m, var)
     write_metrics(d_out / "metrics.json", metrics)
     return metrics
 

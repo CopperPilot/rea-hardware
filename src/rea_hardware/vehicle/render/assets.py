@@ -77,7 +77,7 @@ def _hdr_array(name: str):
     return img, key, np.asarray(img.point_data[key], dtype=np.float32).copy()
 
 
-def environment_texture(name: str, scale: float = 0.55, clip: float = 2.5):
+def environment_texture(name: str, scale: float = 0.55, clip: float = 2.5, flip: bool = False):
     """HDR environment with the sun clipped out (the shadowing sun light replaces it: VTK's image-based lighting
     is not shadowed) and the radiance scaled.  Returns a pyvista Texture or None."""
     import pyvista as pv
@@ -87,7 +87,18 @@ def environment_texture(name: str, scale: float = 0.55, clip: float = 2.5):
         return None
     img, key, arr = got
     img = img.copy()
-    img.point_data[key] = np.minimum(arr, clip) * scale
+    out = np.minimum(arr, clip) * scale
+    if flip:  # image rows run bottom-up; the sphere-projected skybox wants the zenith at the top
+        nx, ny = img.dimensions[0], img.dimensions[1]
+        o = out.reshape(ny, nx, -1)[::-1].copy()
+        # the "puresky" zenith is a deep, nearly black blue: lift the top quarter towards the mid-sky colour so the
+        # backdrop does not read as a dark vignette once tone-mapped
+        ref = o[int(0.30 * ny)].mean(0)
+        for r in range(int(0.25 * ny)):
+            w = 1.0 - r / (0.25 * ny)
+            o[r] = np.maximum(o[r], w * ref + (1 - w) * o[r])
+        out = o.reshape(-1, out.shape[-1])
+    img.point_data[key] = out
     tex = pv.Texture(img)
     tex.mipmap = True
     tex.interpolate = True

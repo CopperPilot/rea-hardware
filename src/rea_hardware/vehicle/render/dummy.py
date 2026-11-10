@@ -203,7 +203,7 @@ class Dummy:
         self.segments = seg
 
     # ---------------------------------------------------------------- pose
-    def joints(self, Mc, Mr, grips_w, hip_ref, feet_ref, hands_on_thighs=False):
+    def joints(self, Mc, Mr, grips_w, hip_ref, feet_ref, hands_on_thighs=False, knee_hint=(1.0, 0.35, 0.7)):
         """World joint positions.  Mc: chassis 4x4 (reference chassis coords -> world); Mr: upper-body 4x4 (same
         reference coords -> world, from the dynamics rider body; = Mc for a rigid occupant)."""
         occ = self.occ
@@ -226,14 +226,14 @@ class Dummy:
             fr = np.asarray(feet_ref, float) * [1, side, 1]
             J[f"ANK_{tag}"] = tc(fr)
             J[f"KNEE_{tag}"] = two_link(J[f"HIP_{tag}"], J[f"ANK_{tag}"], occ.seg["thigh"]["L"], occ.seg["shank"]["L"],
-                                        Mc[:3, :3] @ np.array([1.0, 0.35 * side, 0.7]))
+                                        Mc[:3, :3] @ (np.array(knee_hint) * [1.0, side, 1.0]))
             if hands_on_thighs:
                 grip = J[f"HIP_{tag}"] + 0.75 * (J[f"KNEE_{tag}"] - J[f"HIP_{tag}"]) + 0.06 * J["up_c"]
             else:
                 grip = np.asarray(grips_w[0 if side > 0 else 1], float)
             d = grip - J[f"SH_{tag}"]
             wrist = grip - occ.seg["hand"]["L"] * 0.55 * d / max(np.linalg.norm(d), 1e-6)
-            hint = Mr[:3, :3] @ np.array([-0.35, 0.65 * side, -1.0])
+            hint = Mr[:3, :3] @ np.array([-0.10, 0.55 * side, -1.0])  # elbows down and slightly out
             J[f"EL_{tag}"] = two_link(J[f"SH_{tag}"], wrist, occ.seg["upper_arm"]["L"], occ.seg["forearm"]["L"], hint)
             J[f"WR_{tag}"] = wrist
             J[f"GRIP_{tag}"] = grip

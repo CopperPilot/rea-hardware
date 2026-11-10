@@ -34,6 +34,7 @@ class Look:
     studio_hdri: str = "studio_small_09_2k.hdr"
     env_scale: float = 0.30  # HDR radiance scale (the sun is clipped out of the HDR and replaced by a shadowing light)
     sun_intensity: float = 4.2
+    sky_scale: float = 4.0  # HDR radiance scale for the visible sky backdrop (filmic-mapped to LDR)
     sun_azimuth_deg: float = 125.0  # direction the sunlight comes FROM (world x-y plane): behind-left, so shadows fall towards the right-side cameras
     sun_elevation_deg: float = 52.0
     shadows: bool = True

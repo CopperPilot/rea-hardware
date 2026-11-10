@@ -28,6 +28,72 @@ CRITIC_ITEMS = [
 ]
 
 
+def capsules(J):
+    """Dummy body as capsules (name, p0, p1, radius), slightly inside the drawn shells."""
+    out = [("pelvis", J["MIDH"] - 0.02 * J["up_c"], J["MIDH"] + 0.10 * J["up_c"], 0.095),
+           ("chest", J["XYPH"], J["CERV"] - 0.03 * J["up_r"], 0.11),
+           ("head", J["NECK_TOP"] + 0.05 * J["up_r"], J["NECK_TOP"] + 0.17 * J["up_r"], 0.085)]
+    for s in ("L", "R"):
+        out += [(f"thigh_{s}", J[f"HIP_{s}"], J[f"KNEE_{s}"], 0.06), (f"shank_{s}", J[f"KNEE_{s}"], J[f"ANK_{s}"], 0.042),
+                (f"upper_arm_{s}", J[f"SH_{s}"], J[f"EL_{s}"], 0.038), (f"forearm_{s}", J[f"EL_{s}"], J[f"WR_{s}"], 0.03)]
+    return out
+
+
+def _seg_dist(p0, p1, q0, q1, n=12):
+    """Approximate min distance between two segments (dense sampling; segments are short)."""
+    a = p0 + np.linspace(0, 1, n)[:, None] * (p1 - p0)
+    b = q0 + np.linspace(0, 1, n)[:, None] * (q1 - q0)
+    return float(np.sqrt(((a[:, None, :] - b[None, :, :]) ** 2).sum(-1)).min())
+
+
+def dummy_overlaps(Jr, Jp, tol=0.01):
+    """Rider vs pillion capsule overlaps (the pillion's hands on the rider's waist are intended contact)."""
+    bad = []
+    for n1, a0, a1, r1 in capsules(Jr):
+        for n2, b0, b1, r2 in capsules(Jp):
+            if n2.startswith("forearm") and n1 in ("pelvis", "chest"):
+                continue
+            d = _seg_dist(a0, a1, b0, b1)
+            if d < r1 + r2 - tol:
+                bad.append(f"rider {n1} / pillion {n2} overlap {1000 * (r1 + r2 - d):.0f} mm")
+    return bad
+
+
+def vehicle_overlaps(R, i, J, who, tol=0.02):
+    """Vehicle surface points (chassis + steered parts) inside a dummy capsule by more than ``tol``.  Seat cushion
+    under the pelvis / thighs (foam compresses) and the bars / levers in the hands are expected contact."""
+    from scipy.spatial import cKDTree
+
+    rp = R.rp
+    key = ("vpts", i)
+    if getattr(R, "_vpts_key", None) != key:
+        pts, tags = [], []
+        for p in R.geom.parts:
+            if p.body not in ("chassis", "steer") or p.group == "panel" or p.mesh is None:
+                continue
+            M = rp.matrix(p.body, i)
+            P = np.asarray(p.mesh.points)[:: max(1, p.mesh.n_points // 4000)]
+            pts.append(P @ M[:3, :3].T + M[:3, 3])
+            tags += [p.role] * len(P)
+        R._vpts = (cKDTree(np.vstack(pts)), np.array(tags))
+        R._vpts_key = key
+    tree, tags = R._vpts
+    bad = []
+    for n, p0, p1, r in capsules(J):
+        allowed = {"seat"} if n.startswith(("pelvis", "thigh")) else set()
+        if n.startswith(("forearm", "upper_arm")):
+            allowed |= {"handlebar", "front_master_cylinder", "cbs_lever", "switch_left", "switch_right", "grip"}
+        hits = set()
+        for s in np.linspace(0, 1, 10):
+            c = p0 + s * (p1 - p0)
+            for k in tree.query_ball_point(c, r - tol):
+                if tags[k] not in allowed:
+                    hits.add(tags[k])
+        if hits:
+            bad.append(f"{who} {n} inside {sorted(hits)}")
+    return bad
+
+
 def _in_view(px, W, H, margin=0.0):
     return px is not None and margin * W <= px[0] <= (1 - margin) * W and margin * H <= px[1] <= (1 - margin) * H
 
@@ -64,6 +130,12 @@ def check_frame(R, tt, i, shot):
             a_c = Mc[:3, :3].T @ (Jw[f"ANK_{s}"] - Mc[:3, 3])
             if a_c[2] < g.points["floor_z"] + 0.03:
                 pen.append(f"ankle {s} below floor")
+    # dummies vs each other and vs the vehicle
+    jall = R.main.get("joints", {})
+    if "rider" in jall and "pillion" in jall:
+        pen += dummy_overlaps(jall["rider"][0], jall["pillion"][0])
+    for who, (Jw_, _) in jall.items():
+        pen += vehicle_overlaps(R, i, Jw_, who)
     # tyres vs road: lowest point of the round-crown tyre at its camber; allowed = physical deflection + 15 mm
     for w in ("front", "rear"):
         Mw = rp.matrix("fwheel" if w == "front" else "rwheel", i)

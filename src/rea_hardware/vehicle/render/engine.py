@@ -25,8 +25,13 @@ from .telemetry import Panel
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 FONT_M = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+# rider ankle (chassis coordinates): heel on the floorboard, behind the phase-1 frame down tubes (x > 0.85)
+RIDER_ANKLE = np.array([0.765, 0.125, 0.495])
+GHOST_SKIP = {"tyre_f", "tyre_r", "rim_f", "rim_r", "front_wheel", "rear_wheel", "disc", "front_disc", "calliper",
+              "front_caliper", "lever", "mirror", "mirror_left", "mirror_right", "cbs_lever", "front_master_cylinder",
+              "switch_left", "switch_right", "grab_rail", "peg", "stand", "side_stand", "centre_stand", "front_fork"}
 EVENT_TITLES = {"D1": "D1 Acceleration, 75 m", "D3": "D3 Skidpad, FS figure eight",
-                "D7": "D7 Speed breaker, IRC:99 hump"}
+                "D7": "D7 Speed breaker, IRC:99 hump", "D8": "D8 Pothole, 100 mm x 500 mm"}
 
 
 def _pv():
@@ -122,6 +127,15 @@ class Renderer:
             pl.set_background("#f3f1ec", top="#e2ded5")
         else:
             pl.set_background("#c9d8e6", top="#5f8fbf")
+            # The HDR itself is the visible backdrop: every frame the camera's view of the equirectangular sky is
+            # resampled into the renderer's background texture (vtkSkybox drew its lower hemisphere in front of
+            # the scene under the shadow / tone-mapping passes, and a sky dome would shadow the whole scene).
+            got = assets._hdr_array(L.hdri)
+            if got is not None:
+                img, _, arr = got
+                nx, ny = img.dimensions[0], img.dimensions[1]
+                self.sky = arr.reshape(ny, nx, -1)[:, :, :3]  # VTK rows run bottom-up: row 0 = nadir
+                pl.renderer.TexturedBackgroundOn()
         # sun: directional, shadow casting; the HDR's own sun is clipped out in assets.environment_texture
         az, el = math.radians(L.sun_azimuth_deg), math.radians(L.sun_elevation_deg)
         self.sun_dir = np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])
@@ -178,6 +192,7 @@ class Renderer:
             sh.GetShadowMapBakerPass().SetResolution(L.shadow_resolution)
             passes.AddItem(sh.GetShadowMapBakerPass())
             passes.AddItem(sh)
+            passes.AddItem(vtk.vtkTranslucentPass())  # ghosts: translucent, depth-tested against the opaque scene
             seq.SetPasses(passes)
             cam.SetDelegatePass(seq)
         else:
@@ -192,23 +207,27 @@ class Renderer:
             last = tm
         pl.renderer.SetPass(last)
         self._keep = (cam, last)
-        # overlay layer: force arrows, friction circles, CoM marker draw on top of the scene (Adams-style)
-        ov = vtk.vtkRenderer()
-        ov.SetLayer(1)
-        ov.SetActiveCamera(pl.renderer.GetActiveCamera())
-        ov.InteractiveOff()
-        pl.ren_win.SetNumberOfLayers(2)
-        pl.ren_win.AddRenderer(ov)
-        self.ov_ren = ov
+        # layer 1: ghost runs, translucent, depth-tested against the solid scene so the nominal vehicle stays in
+        # front where it is in front; layer 2: overlays (force arrows, friction circles, CoM, sensor glow) on top
+        self.gh_ren, self.ov_ren = vtk.vtkRenderer(), vtk.vtkRenderer()
+        for k, r in ((1, self.gh_ren), (2, self.ov_ren)):
+            r.SetLayer(k)
+            r.SetActiveCamera(pl.renderer.GetActiveCamera())
+            r.InteractiveOff()
+        self.gh_ren.PreserveDepthBufferOn()
+        self.gh_ren.PreserveColorBufferOn()  # draw over the scene image (no background fill)
+        pl.ren_win.SetNumberOfLayers(3)
+        pl.ren_win.AddRenderer(self.gh_ren)
+        pl.ren_win.AddRenderer(self.ov_ren)
 
     def _add(self, mesh, mat, color, opacity, ghost):
-        """Scene actor (PBR), or for a ghost run a lit translucent tint on the overlay layer (the shadow-map pass
-        does not draw translucent geometry, and on the overlay a ghost stays readable over the main vehicle)."""
+        """Scene actor (PBR), or for a ghost run a lit translucent solid on the ghost layer (the shadow-map pass
+        does not draw translucent geometry)."""
         if ghost is None:
             return add_pbr(self.pl, mesh, mat, color=color, opacity=opacity)
-        return self.add_overlay(mesh, ghost[0], ghost[1], lit=True)
+        return self.add_overlay(mesh, ghost[0], ghost[1], lit=True, ren=self.pl.renderer)
 
-    def add_overlay(self, mesh, color, opacity=1.0, scalars=None, cmap=None, lit=False):
+    def add_overlay(self, mesh, color, opacity=1.0, scalars=None, cmap=None, lit=False, ren=None):
         pv = _pv()
         mapper = pv.DataSetMapper(mesh)
         if scalars is not None:
@@ -225,7 +244,7 @@ class Renderer:
         a.prop.lighting = lit
         if lit:
             a.prop.ambient, a.prop.diffuse, a.prop.specular = 0.45, 0.65, 0.15
-        self.ov_ren.AddActor(a)
+        (ren or self.ov_ren).AddActor(a)
         return a
 
     # ---------------------------------------------------------------- vehicle actors
@@ -234,10 +253,23 @@ class Renderer:
         V = cfg.vehicle
         out = {"rp": rp, "bodies": {}, "panels": [], "frame": [], "shock": [], "dummies": [], "sensors": []}
         mode = V.body_panels
+        if ghost is not None:  # ghost wheels: plain solid discs (tread / spokes / rims would turn into a blob)
+            pv = _pv()
+            for body, c, w in (("fwheel", rp.hp["front_axle"], rp.model["wheels"]["front"]),
+                               ("rwheel", rp.hp["rear_axle"], rp.model["wheels"]["rear"])):
+                disc = pv.Cylinder(center=c, direction=(0, 1, 0), radius=w["radius"], height=2 * w["crown_radius"],
+                                   resolution=60)
+                out["bodies"].setdefault(body, []).append(self._add(disc, "rubber", None, 1.0, ghost))
+            for side in (-1, 1):  # fork leg as one tube
+                fa = rp.hp["front_axle"] + np.array([0, side * 0.08, 0])
+                leg = VG.tube(fa, fa + 0.62 * rp.hp["steer_dir"], 0.022, 16)
+                out["bodies"].setdefault("steer", []).append(self._add(leg, "chrome", None, 1.0, ghost))
         for body, parts in self.geom.by_body().items():
             for p in parts:
                 if p.group == "panel" and mode == "hidden":
                     continue
+                if ghost is not None and (p.group == "frame" or p.role in GHOST_SKIP):
+                    continue  # thin tubes, tread, spokes read as a wireframe blob when translucent
                 if p.group == "panel" and ghost is None:
                     op = V.panel_alpha if mode == "glass" else 1.0
                     a = add_pbr(pl, p.mesh, "glass" if mode == "glass" else p.material, opacity=op,
@@ -252,26 +284,8 @@ class Renderer:
                 if p.group == "frame":
                     out["frame"].append(a)
         # rear shock: body (chassis eye) + shaft / lower eye (swingarm eye) + coil spring stretched between them
-        sh = self.geom.shock
-        if sh.get("standin", True):
-            Ls = sh["length"]
-            pv = _pv()
-            parts = [("body", pv.Cylinder(center=(0, 0, Ls * 0.72), direction=(0, 0, 1), radius=0.022, height=Ls * 0.5,
-                                          resolution=28), "aluminium_black"),
-                     ("shaft", pv.Cylinder(center=(0, 0, Ls * 0.30), direction=(0, 0, 1), radius=0.008,
-                                           height=Ls * 0.55, resolution=16), "chrome"),
-                     ("eye_top", pv.Cylinder(center=(0, 0, Ls), direction=(0, 1, 0), radius=0.016, height=0.035),
-                      "steel_e_coat"),
-                     ("eye_bot", pv.Cylinder(center=(0, 0, 0), direction=(0, 1, 0), radius=0.016, height=0.035),
-                      "steel_e_coat"),
-                     ("spring", VG.helix((0, 0, 0.04 * Ls), (0, 0, 0.90 * Ls), 0.033, 0.0055, 7.5), "spring_steel"),
-                     ("seat_lo", pv.Cylinder(center=(0, 0, 0.035 * Ls), direction=(0, 0, 1), radius=0.04,
-                                             height=0.008), "aluminium_machined"),
-                     ("seat_hi", pv.Cylinder(center=(0, 0, 0.905 * Ls), direction=(0, 0, 1), radius=0.04,
-                                             height=0.008), "aluminium_machined")]
-            for nm, mesh, mat in parts:
-                a = self._add(mesh, mat, None, 1.0, ghost)
-                out["shock"].append((nm, a))
+        for role, mesh, mat in self.geom.shock["parts"]:  # catalogue shock (or stand-in), +z from the lower eye
+            out["shock"].append((role, self._add(mesh, mat, None, 1.0, ghost)))
         # dummies
         if V.show_rider and rp.rider.get("mass", 1) > 0:
             d = Dummy(role="rider")
@@ -294,7 +308,8 @@ class Renderer:
     def _dummy_actors(self, d, ghost):
         acts = {}
         for name, seg in d.segments.items():
-            acts[name] = [self._add(m, mat, None, 1.0, ghost) for m, mat in seg.meshes]
+            acts[name] = [self._add(m, mat, None, 1.0, ghost) for m, mat in seg.meshes
+                          if ghost is None or not (mat.startswith("target") or mat == "dummy_dark")]
         return acts
 
     # ---------------------------------------------------------------- overlays
@@ -362,9 +377,9 @@ class Renderer:
             n = np.linalg.norm(d)
             ez = d / n
             for nm, a in st["shock"]:
-                if nm in ("body", "eye_top", "seat_hi"):  # rigid with the top eye
+                if nm == "top":  # rigid with the top eye
                     M = segment_matrix(top - ez * L0, top, L0, lat)
-                elif nm in ("shaft", "eye_bot", "seat_lo"):  # rigid with the bottom eye
+                elif nm == "bottom":  # rigid with the bottom eye
                     M = segment_matrix(bot, bot + ez * L0, L0, lat)
                 else:  # spring: stretched between the seats
                     M = segment_matrix(bot, top, L0, lat)
@@ -376,12 +391,23 @@ class Renderer:
         joints_out = {}
         for d, acts in st["dummies"]:
             if d.role == "rider":
-                J = d.joints(Mc, Mr, grips, hip, np.array([0.875, 0.115, 0.452]))
+                J = d.joints(Mc, Mr, grips, hip, RIDER_ANKLE)
             else:
+                # rear half of the seat (catalogue h_point_pillion), feet on the frame's pillion pegs (ball of the
+                # foot on the peg, ankle behind / above it), knees splayed outside the rider's hips, hands on the
+                # rider's waist (or on his own thighs when riding alone in a ghost set)
                 pb = rp.variant.get("pillion_body") or {}
-                ph = np.asarray(pb.get("hip", [0.20, 0.0, 0.845]), float)
-                peg = np.asarray(pb.get("pegs", [0.36, 0.235, 0.30]), float)
-                J = d.joints(Mc, Mc, grips, ph, peg + np.array([0.0, -0.02, 0.06]), hands_on_thighs=True)
+                ph = np.asarray(self.geom.points.get("pillion_hip", pb.get("hip", [0.20, 0.0, 0.845])), float)
+                peg = np.asarray(self.geom.points.get("pegs", pb.get("pegs", [0.36, 0.235, 0.30])), float)
+                ankle = peg + np.array([-0.06, 0.03, 0.05])
+                rj = joints_out.get("rider")
+                if rj:
+                    Jr = rj[0]
+                    waist = [Jr["OMPH"] + 0.03 * Jr["up_c"] + s * 0.175 * Jr["lat_c"] - 0.05 * Jr["fwd_c"]
+                             for s in (1, -1)]
+                    J = d.joints(Mc, Mc, waist, ph, ankle, knee_hint=(0.55, 1.4, 0.35))
+                else:
+                    J = d.joints(Mc, Mc, grips, ph, ankle, hands_on_thighs=True, knee_hint=(0.55, 1.4, 0.35))
             Ms_ = d.matrices(J)
             for name, la in acts.items():
                 for a in la:
@@ -561,6 +587,36 @@ class Renderer:
         self.sun.position = tuple(np.array([c[0], c[1], 0.0]) + self.sun_dir * 50)
         self.sun.focal_point = (c[0], c[1], 0.0)
 
+    def _update_sky(self, w=480):
+        """Resample the HDR sky as seen by the current camera into the background texture (LDR, filmic)."""
+        sky = getattr(self, "sky", None)
+        if sky is None:
+            return
+        cam = self.pl.camera
+        p, f = np.array(cam.position), np.array(cam.focal_point)
+        fwd = (f - p) / np.linalg.norm(f - p)
+        up = np.array(cam.up, float)
+        right = np.cross(fwd, up)
+        right /= np.linalg.norm(right)
+        up = np.cross(right, fwd)
+        h = int(round(w * self.H / self.W3))
+        t = math.tan(math.radians(cam.view_angle) / 2)
+        xs = np.linspace(-1, 1, w) * t * self.W3 / self.H
+        ys = np.linspace(1, -1, h) * t
+        d = fwd[None, None, :] + xs[None, :, None] * right[None, None, :] + ys[:, None, None] * up[None, None, :]
+        d /= np.linalg.norm(d, axis=-1, keepdims=True)
+        el = np.arcsin(np.clip(d[..., 2], 0.012, 1.0))  # below the horizon: horizon haze (the ground hides it)
+        az = np.arctan2(d[..., 1], d[..., 0])
+        ny, nx = sky.shape[:2]
+        row = np.clip(((el + math.pi / 2) / math.pi * ny).astype(int), 0, ny - 1)
+        col = (((az / (2 * math.pi)) % 1.0) * nx).astype(int) % nx
+        v = np.minimum(sky[row, col], 12.0) * self.cfg.look.sky_scale
+        v = (v / (1.0 + v)) ** (1 / 2.2)
+        img = (np.clip(v, 0, 1) * 255).astype(np.uint8)
+        tex = assets.texture_from_array(img, srgb=False)
+        self._sky_tex = tex
+        self.pl.renderer.SetBackgroundTexture(tex)
+
     def project(self, p):
         """World point -> pixel (x, y) in the 3D viewport (y down) or None if behind the camera."""
         ren = self.pl.renderer
@@ -590,6 +646,7 @@ class Renderer:
             self._yaw_s = None
         self._shot = shot
         self._camera(shot, tt, i, first or self._yaw_s is None)
+        self._update_sky()
         self.pl.render()
         img = self.pl.screenshot(return_img=True)[:, :, :3]
         if self.ss > 1:
@@ -715,7 +772,7 @@ def default_title(rp: Replay):
     ev = rp.event
     title = EVENT_TITLES.get(ev, ev)
     v = rp.variant
-    if ev == "D7":
+    if ev in ("D7", "D8"):
         title = f"{title}  {rp.ch['speed'][0] * 3.6:.0f} km/h"
     who = "2-up (rider + pillion)" if v.get("pillion") else "solo rider"
     mu = v.get("mu")
@@ -786,7 +843,8 @@ def render_replay(h5path, mp4path, cfg: RenderConfig | None = None, ghosts=(), s
             if px and 0 < px[0] < R.W3 and 0 < px[1] < R.H:
                 gc = cfg.ghosts[k]
                 end = " (run ended)" if tt > g.t[-1] else ""
-                labels.append((px, (gc.label or g.name) + end, gc.color))
+                # stacked above the vehicle, one row per ghost, so labels never overlap
+                labels.append(((px[0], px[1] - 50 - 34 * k), (gc.label or g.name) + end, gc.color))
         slow = ""
         for w in cfg.slowmo:
             if w.t0 <= tt < w.t1:

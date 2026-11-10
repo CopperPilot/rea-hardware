@@ -49,6 +49,9 @@ class Scene:
             inside = d <= h["chord"] / 2
             z = np.where(inside, np.sqrt(np.maximum(R**2 - np.minimum(d, h["chord"] / 2) ** 2, 0)) - (R - h["height"]),
                          z)
+        for p in self.potholes:  # pothole floor (the rim is irregular; this is the dynamics 2D profile)
+            xx = np.asarray(x, float)
+            z = np.where((xx >= p["x0"]) & (xx <= p["x0"] + p["width"]), z - p["depth"], z)
         return z
 
 
