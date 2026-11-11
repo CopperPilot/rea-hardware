@@ -1365,7 +1365,7 @@ def test_turn_cap_holds_when_the_agent_ignores_cancel():
     s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
     s.spec = N(name="x", images=True)
     s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
-    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(),
+    s.recorder = N(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, last_activity=time.monotonic(),
                    _log=lambda k, d: logged.append(k))
     cl.CANCEL_WAIT_S = 0.2
     t0 = time.monotonic()
@@ -1816,14 +1816,14 @@ def test_turn_deadline_spans_transient_retries():
     s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
     s.spec = N(name="x", images=True)
     s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
-    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
-    old = cl.TRANSIENT_BACKOFF_S
-    cl.TRANSIENT_BACKOFF_S = (0.01,) * 50
+    s.recorder = N(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    old = cl.OUTAGE_BACKOFF_S
+    cl.OUTAGE_BACKOFF_S = (0.01,)
     try:
         t0 = time.monotonic()
         r = asyncio.run(s.prompt("hi", timeout_s=0.6))
     finally:
-        cl.TRANSIENT_BACKOFF_S = old
+        cl.OUTAGE_BACKOFF_S = old
     assert r.error == "timeout" and time.monotonic() - t0 < 1.5
 
 
@@ -1856,17 +1856,18 @@ def test_turn_dropped_by_the_service_is_continued_not_taken_as_done():
             return None
 
     s = object.__new__(cl.AgentSession)
-    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    s.recorder = N(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
     s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(s.recorder), "sid", 0, 10_000
     s.spec = N(name="x", images=True)
     s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
-    old = cl.TRANSIENT_BACKOFF_S
-    cl.TRANSIENT_BACKOFF_S = (0.01,) * 3
+    old = cl.OUTAGE_BACKOFF_S
+    cl.OUTAGE_BACKOFF_S = (0.01,)
     try:
         r = asyncio.run(s.prompt("fix the board", timeout_s=30))
     finally:
-        cl.TRANSIENT_BACKOFF_S = old
+        cl.OUTAGE_BACKOFF_S = old
     assert len(sent) == 3 and r.stop_reason == "end_turn" and r.text.endswith("All gates pass.")
+    assert [b.text for b in sent[1:]] == ["/resume", "/resume"]  # the journal is resumed, not re-prompted
     assert cl.stopped_by_outage("The turn stopped before it finished (HTTP 503).")
     assert not cl.stopped_by_outage("The turn stopped before it finished because the board is done.")
     assert not cl.stopped_by_outage("All gates pass; connection refused errors in the old log are fixed.")
@@ -1989,13 +1990,13 @@ def test_generic_hosted_failure_is_retried_as_an_outage():
     s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
     s.spec = N(name="x", images=True)
     s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
-    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
-    old = cl.TRANSIENT_BACKOFF_S
-    cl.TRANSIENT_BACKOFF_S = (0.01,) * 5
+    s.recorder = N(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    old = cl.OUTAGE_BACKOFF_S
+    cl.OUTAGE_BACKOFF_S = (0.01,)
     try:
         r = asyncio.run(s.prompt("hi", timeout_s=5))
     finally:
-        cl.TRANSIENT_BACKOFF_S = old
+        cl.OUTAGE_BACKOFF_S = old
     assert r.error is None and r.stop_reason == "end_turn" and len(calls) == 3
 
 
@@ -2402,7 +2403,7 @@ def test_a_dead_agent_process_is_restarted_and_the_turn_resent(tmp_path, monkeyp
 
     monkeypatch.setattr(client, "TRANSIENT_BACKOFF_S", (0, 0))
     s = client.AgentSession.__new__(client.AgentSession)
-    s.recorder = SimpleNamespace(message_parts=[], tool_calls=0, tokens=0, _log=lambda *a, **k: None)
+    s.recorder = SimpleNamespace(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, _log=lambda *a, **k: None)
     s.spec = SimpleNamespace(name="fake", images=False)
     s.workspace, s.log_path, s.session_id, s.effort, s.turns = tmp_path, tmp_path / "x.jsonl", "s1", None, 0
     starts, sent = [], []
@@ -2559,6 +2560,7 @@ def test_session_close_never_hangs_and_kills_the_agent(monkeypatch, tmp_path):
     """VR glasses i1 (11 Nov): acp's close never returned, two boards hung and replaced agents stayed alive."""
     import asyncio
     import time as _time
+
     from rea_hardware.acp import client
 
     monkeypatch.setattr(client, "CLOSE_WAIT_S", 0.2)
@@ -2598,6 +2600,7 @@ def test_session_close_never_hangs_and_kills_the_agent(monkeypatch, tmp_path):
 
 def test_bounded_raises_on_a_coroutine_that_ignores_cancel():
     import asyncio
+
     from rea_hardware.acp import client
 
     async def stubborn():
@@ -2655,3 +2658,125 @@ def test_workspace_commit_skips_kicad_history_repos(tmp_path):
     _git_commit(tmp_path, "test")
     files = subprocess.run(["git", "ls-files"], cwd=tmp_path, capture_output=True, text=True).stdout.split()
     assert files == ["hardware/board.kicad_pcb"]
+
+
+
+def _outage_session(cl, conn):
+    import time
+    from types import SimpleNamespace as N
+
+    s = object.__new__(cl.AgentSession)
+    s.recorder = cl._Recorder(Path("."), Path("/dev/null"))
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = conn, "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    s.recorder.last_activity = time.monotonic()
+    return s
+
+
+def test_unfinished_marker_is_resumed_until_the_service_recovers(monkeypatch):
+    """Owner (11 Nov): keep resuming while the service is down; v140 gave up after nine tries."""
+    import asyncio
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    sent = []
+    meta = {"copperpilot": {"unfinishedTurn": True, "resumable": True, "resumeWith": "/resume"}}
+
+    class Conn:
+        async def prompt(self, prompt, **_):
+            sent.append(prompt[0].text)
+            if len(sent) <= 14:  # longer than any fixed retry table
+                return N(stop_reason="max_turn_requests", field_meta=meta)
+            return N(stop_reason="end_turn", field_meta=None)
+
+        async def cancel(self, **_):
+            return None
+
+    monkeypatch.setattr(cl, "OUTAGE_BACKOFF_S", (0.0,))
+    r = asyncio.run(_outage_session(cl, Conn()).prompt("route the board", timeout_s=30))
+    assert r.stop_reason == "end_turn" and len(sent) == 15 and set(sent[1:]) == {"/resume"}
+    assert cl.outage_wait(1) == 0.0
+
+
+def test_outage_time_does_not_count_against_the_turn_cap(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    class Conn:
+        async def prompt(self, **_):
+            rec = s.recorder
+            await rec.session_update("sid", N(session_update="agent_thought_chunk", model_dump=lambda **k: {},
+                                              content=N(text="Retrying (1/8) in 5s: socket closed")))
+            await asyncio.sleep(0.6)  # the agent rides out an outage by itself
+            await rec.session_update("sid", N(session_update="agent_message_chunk", model_dump=lambda **k: {},
+                                              content=N(text="done")))
+            return N(stop_reason="end_turn", field_meta=None)
+
+        async def cancel(self, **_):
+            return None
+
+    s = _outage_session(cl, Conn())
+    t0 = time.monotonic()
+    r = asyncio.run(s.prompt("hi", timeout_s=0.4))  # shorter than the outage, longer than the work
+    assert r.stop_reason == "end_turn" and r.error is None and time.monotonic() - t0 >= 0.6
+    assert s.recorder.outage_seconds() >= 0.5
+
+
+def test_recorder_times_outages_from_the_agents_retry_lines():
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    assert cl.OUTAGE_THOUGHT.match("Waiting for CopperPilot to come back online…")
+    assert cl.OUTAGE_THOUGHT.match("Attempt 3/9 failed: socket closed")
+    assert not cl.OUTAGE_THOUGHT.match("Retrying the DRC after moving C12")
+    assert cl.unfinished_marker(N(field_meta={"copperpilot": {"unfinishedTurn": True}}))
+    assert cl.unfinished_marker(N(field_meta=None)) is None
+
+
+def test_a_dead_agent_reloads_its_session_and_resumes_the_turn(tmp_path, monkeypatch):
+    import asyncio
+
+    from rea_hardware.acp import client
+
+    monkeypatch.setattr(client, "TRANSIENT_BACKOFF_S", (0, 0))
+    s = client.AgentSession.__new__(client.AgentSession)
+    s.recorder = SimpleNamespace(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0,
+                                 _log=lambda *a, **k: None)
+    s.spec = SimpleNamespace(name="fake", images=False)
+    s.workspace, s.log_path, s.session_id, s.effort, s.turns = tmp_path, tmp_path / "x.jsonl", "s1", None, 0
+    sent, reloads = [], []
+
+    class Conn:
+        def __init__(self, die):
+            self.die = die
+
+        async def prompt(self, session_id, prompt):
+            sent.append(prompt[0].text)
+            if self.die:
+                raise ConnectionError("Connection closed")
+            return SimpleNamespace(stop_reason="end_turn", field_meta=None)
+
+    s._conn = Conn(True)
+
+    async def aenter():
+        reloads.append(s._reload_id)
+        s._conn = Conn(False)  # the session id stays: load_session succeeded
+        return s
+
+    async def aexit(*a):
+        return None
+
+    s.__aenter__, s.__aexit__ = aenter, aexit
+
+    async def watch(task, left):
+        return await task
+
+    s._watch = watch
+    r = asyncio.run(client.AgentSession.prompt(s, "fix the case"))
+    assert r.stop_reason == "end_turn" and reloads == ["s1"] and sent == ["fix the case", "/resume"]

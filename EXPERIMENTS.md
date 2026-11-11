@@ -3655,3 +3655,36 @@ Owner decision (11 Nov): FreeRouting becomes a pipeline step for dense boards. B
   - 0.092 mm tracks, about 64 ohm against 40;
   - no reference plane under many DDR runs.
 - **Tests:** 274 non-vehicle tests pass, 12 of them new (`tests/test_autoroute.py`, plus the nested-repo commit test).
+
+## v142: a turn cut by an outage is resumed from its journal for as long as the outage lasts (12 Nov)
+
+- **RCA (owner asked why a crashed agent loses its chat):**
+  - **What happened:** on 11 Nov the CopperPilot test server dropped sessions about 650 times: 553 close-code-1011
+    keepalive timeouts and 48 HTTP 503s. They came in bursts of up to 9 sessions in the same second, with heartbeat
+    timeouts in between, so the server stalled.
+  - **CLI budget:** copper-pilot-cli keeps a turn journal on disk and resumed only 8 times or 10 minutes per turn.
+    Its budget also never reset within a turn.
+  - **How it ended:** the CLI then ended the ACP prompt like a normal finish.
+  - **rea-hardware:**
+    - v140 sent "continue" at most 9 times;
+    - its socket-error retry re-sent the whole prompt, which starts a new turn;
+    - a dead agent process got a new session, which abandoned the journal.
+
+  The scooter rev-7 task lost four attempts this way: nothing on disk was lost, but nothing resumed it.
+- **Fix, copper-pilot-cli PR #52 (merged):**
+  - headless runs (ACP, `-n`, MCP) ride out 60 minutes of outage, with backoff from 5 s to a 5-minute cap;
+  - the resume budget resets after an attempt has stayed connected for 2 minutes, matching the desktop client;
+  - an unfinished turn now ends with `_meta.copperpilot.unfinishedTurn` and `resumeWith: "/resume"`.
+- **Fix, rea-hardware `acp/client.py`:**
+  - **Resume:** an unfinished turn (the marker, or the old text) is resumed with `/resume` on the same session.
+    There is no limit on resumes; backoff goes 30 s, 60 s, 2 min, 5 min and stays at 10 min.
+  - **Socket errors** retry with no limit too.
+  - **Turn clock:** time the agent spends riding out an outage is not counted against the turn's cap. Neither are
+    our own backoff waits; the recorder measures the outage from the CLI's retry and heartbeat lines.
+  - **Dead agent process:** the restarted agent reloads the old session (ACP `load_session`) and resumes it with
+    `/resume`. The replayed history is kept out of the turn's text.
+- **Tests:** 278 non-vehicle tests pass. New ones cover:
+  - 14 unfinished turns in a row resumed with `/resume`;
+  - outage time excluded from a 0.4 s cap;
+  - outage-line detection;
+  - a dead agent's session reloaded and resumed.

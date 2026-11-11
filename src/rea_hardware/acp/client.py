@@ -7,6 +7,7 @@ import base64
 import json
 import mimetypes
 import os
+import re
 import shutil
 import sys
 import time
@@ -94,6 +95,22 @@ class _Recorder:
     tokens: int = 0
     last_activity: float = field(default_factory=time.monotonic)
     echo: bool = False
+    # Time the agent spent retrying a dropped turn by itself (from its retry/heartbeat thought lines).
+    outage_s: float = 0.0
+    outage_since: float | None = None
+    replaying: bool = False  # a reloaded session replays its history: keep it out of this turn's text
+
+    def outage_seconds(self, now: float | None = None) -> float:
+        now = time.monotonic() if now is None else now
+        return self.outage_s + (now - self.outage_since if self.outage_since is not None else 0.0)
+
+    def _note_outage(self, active: bool) -> None:
+        now = time.monotonic()
+        if active and self.outage_since is None:
+            self.outage_since = now
+        elif not active and self.outage_since is not None:
+            self.outage_s += now - self.outage_since
+            self.outage_since = None
 
     def _log(self, kind: str, payload: Any) -> None:
         self.last_activity = time.monotonic()
@@ -122,14 +139,19 @@ class _Recorder:
     async def session_update(self, session_id, update, **kwargs):
         kind = getattr(update, "session_update", type(update).__name__)
         data = update.model_dump(mode="json", by_alias=False, exclude_none=True)
-        if kind == "agent_message_chunk":
+        if kind == "agent_thought_chunk":
+            thought = getattr(getattr(update, "content", None), "text", None) or ""
+            self._note_outage(bool(OUTAGE_THOUGHT.match(thought.strip())))
+        elif kind in ("agent_message_chunk", "tool_call", "tool_call_update"):
+            self._note_outage(False)
+        if kind == "agent_message_chunk" and not self.replaying:
             content = getattr(update, "content", None)
             text = getattr(content, "text", None)
             if text:
                 self.message_parts.append(text)
                 if self.echo:
                     print(text, end="", flush=True)
-        elif kind == "tool_call":
+        elif kind == "tool_call" and not self.replaying:
             self.tool_calls += 1
             if self.echo:
                 print(f"\n  [{self.label}] tool: {getattr(update, 'title', '')}", flush=True)
@@ -137,7 +159,8 @@ class _Recorder:
             used = getattr(update, "used", 0) or 0
             self.tokens += int(used)
         if kind in ("agent_thought_chunk",):
-            data = {"len": len(str(data))}
+            thought = (getattr(getattr(update, "content", None), "text", None) or "").strip()
+            data = {"len": len(str(data))} | ({"outage": thought[:160]} if OUTAGE_THOUGHT.match(thought) else {})
         self._log(kind, data)
 
     async def read_text_file(self, session_id, path, line=None, limit=None, **kwargs):
@@ -235,6 +258,29 @@ def stopped_by_outage(text: str) -> bool:
     """The agent's own message says the service dropped the turn (not that the task is done or failed)."""
     tail = (text or "")[-1500:].lower()
     return STOPPED_EARLY in tail and any(k in tail for k in TRANSIENT)
+
+
+# v142 (owner, 11 Nov): a turn cut by an outage is resumed, never abandoned, for as long as the service is down; the
+# wait does not count against the turn's time cap. Backoff grows to a 10-minute cap and then stays there.
+OUTAGE_BACKOFF_S = (30, 60, 120, 300, 600)
+# copper-pilot-cli (PR #52) marks an unfinished turn in the prompt response's _meta; "/resume" continues it from the
+# turn journal on this device (completed tools are not run again). Older CLIs only say so in the text.
+RESUME_PROMPT = "/resume"
+# Thought lines the CLI sends while it retries a dropped turn by itself: that time is an outage, not work.
+OUTAGE_THOUGHT = re.compile(r"^(Retrying \(|Attempt \d+/\d+ failed|Restarting attempt|Waiting for CopperPilot to come "
+                            r"back online|Resuming the turn|CopperPilot is (moving|under high demand))", re.I)
+
+
+def outage_wait(n: int) -> float:
+    """Seconds to wait before the n-th (1-based) resume of an outage."""
+    return float(OUTAGE_BACKOFF_S[min(max(n, 1), len(OUTAGE_BACKOFF_S)) - 1])
+
+
+def unfinished_marker(resp) -> dict | None:
+    """The CLI's machine-readable unfinished-turn marker (``_meta.copperpilot``), if the response carries one."""
+    meta = getattr(resp, "field_meta", None) or {}
+    mark = meta.get("copperpilot") if isinstance(meta, dict) else None
+    return mark if isinstance(mark, dict) and mark.get("unfinishedTurn") else None
 # The agent process or its pipe is gone (not a failed task): restart the process and resend.
 DEAD_AGENT_ERRORS = (ConnectionError, BrokenPipeError, EOFError, asyncio.IncompleteReadError)
 
@@ -290,6 +336,23 @@ class AgentSession:
             client_info=Implementation(name="rea-hardware", title="REA Hardware", version="0.1.0"),
         )
         self.recorder._log("initialize", init.model_dump(mode="json", by_alias=False, exclude_none=True))
+        reload_id = getattr(self, "_reload_id", None)
+        caps = getattr(init, "agent_capabilities", None)
+        if reload_id and getattr(caps, "load_session", False):
+            # The previous agent process died mid-turn: load its session into this one, so the turn journal and the
+            # conversation carry over (v142). Its history is replayed as updates; keep that out of this turn's text.
+            self.recorder.replaying = True
+            try:
+                loaded = await self._conn.load_session(cwd=str(self.workspace), mcp_servers=self.mcp_servers,
+                                                       session_id=reload_id)
+                self.session_id = reload_id
+                self.recorder._log("session_reloaded", {"id": reload_id})
+                await self._configure(_options(loaded))
+                return
+            except Exception as exc:  # noqa: BLE001 - fall back to a new session
+                self.recorder._log("session_reload_failed", {"id": reload_id, "error": f"{type(exc).__name__}: {exc}"[:300]})
+            finally:
+                self.recorder.replaying = False
         try:
             resp = await self._conn.new_session(cwd=str(self.workspace), mcp_servers=self.mcp_servers)
         except RequestError as exc:
@@ -365,12 +428,25 @@ class AgentSession:
         blocks = [text_block(text)] + (_image_blocks(images or []) if self.spec.images else [])
         self.recorder._log("prompt", {"text": text[:4000], "images": [str(i) for i in images or []]})
         result = TaskResult(agent=self.spec.name, session_id=self.session_id, log=str(self.log_path))
-        attempts = 0
+        attempts = outages = 0
+        paused = 0.0  # our own waits for the service to come back
+        out0 = self.recorder.outage_seconds()
+
+        def worked() -> float:
+            # Outage time (ours and the agent's own retries) does not count against the turn's cap (owner, 11 Nov).
+            return time.monotonic() - t0 - paused - (self.recorder.outage_seconds() - out0)
+
+        async def wait_out(seconds: float) -> None:
+            nonlocal paused
+            t = time.monotonic()
+            await asyncio.sleep(seconds)
+            paused += time.monotonic() - t
+
         while True:
             attempts += 1
             # One deadline for the whole turn: each transient retry used to get the full timeout again (laptop i12's
             # usb_left: a 90-minute turn ran 10,752 s across retries).
-            left = None if timeout_s is None else timeout_s - (time.monotonic() - t0)
+            left = None if timeout_s is None else timeout_s - worked()
             if left is not None and left <= 0:
                 result.error, result.stop_reason = "timeout", "timeout"
                 break
@@ -379,15 +455,16 @@ class AgentSession:
             try:
                 resp = await self._watch(task, left)
                 result.stop_reason = str(resp.stop_reason)
-                if (stopped_by_outage("".join(self.recorder.message_parts[mark:]))
-                        and attempts <= len(TRANSIENT_BACKOFF_S)):
-                    # The turn "finished" only because the service kept dropping it: wait, then ask the same
-                    # session to continue (its progress is kept there and on disk) instead of reporting done.
-                    wait = TRANSIENT_BACKOFF_S[attempts - 1]
-                    self.recorder._log("outage_continue", {"attempt": attempts, "wait_s": wait,
-                                                           "stop_reason": result.stop_reason})
-                    await asyncio.sleep(wait)
-                    blocks = [text_block("continue")]
+                marker = unfinished_marker(resp)
+                if marker or stopped_by_outage("".join(self.recorder.message_parts[mark:])):
+                    # The turn ended only because the service kept dropping it. Resume it from its journal on the same
+                    # session for as long as the outage lasts (v142; v140 gave up after nine tries).
+                    outages += 1
+                    wait = outage_wait(outages)
+                    self.recorder._log("outage_resume", {"n": outages, "wait_s": wait, "stop_reason": result.stop_reason,
+                                                         "marker": marker or None})
+                    await wait_out(wait)
+                    blocks = [text_block(str((marker or {}).get("resumeWith") or RESUME_PROMPT))]
                     continue
                 break
             except RequestError as exc:
@@ -396,12 +473,14 @@ class AgentSession:
                 if limited and attempts == 1 and await self._downgrade_effort():
                     continue
                 transient = any(k in msg.lower() for k in TRANSIENT)
-                if transient and attempts <= len(TRANSIENT_BACKOFF_S):
-                    # The hosted service is unreachable (503, refused WebSocket): wait and resend instead of failing
-                    # the turn and spending a fix round on an outage. Work done so far is on disk.
-                    wait = TRANSIENT_BACKOFF_S[attempts - 1]
-                    self.recorder._log("transient_retry", {"attempt": attempts, "wait_s": wait, "error": msg[:300]})
-                    await asyncio.sleep(wait)
+                if transient:
+                    # The hosted service is unreachable (503, refused WebSocket): wait and resend, for as long as it
+                    # stays down, instead of failing the turn and spending a fix round on an outage. The prompt may
+                    # never have reached the service, so it is sent again in full; the work so far is on disk.
+                    outages += 1
+                    wait = outage_wait(outages)
+                    self.recorder._log("transient_retry", {"n": outages, "wait_s": wait, "error": msg[:300]})
+                    await wait_out(wait)
                     blocks = [text_block("The connection to the service dropped; continue the task below from where "
                                          "the files on disk leave it.\n\n" + text)] + blocks[1:]
                     continue
@@ -419,23 +498,30 @@ class AgentSession:
             except DEAD_AGENT_ERRORS as exc:
                 # The agent process went away mid-conversation ("Connection closed"): retro i7's judge revision died
                 # on its first prompt at 01:30 on 3 Nov and the exception ended the whole build. Start a fresh agent
-                # process and session and resend; the work so far is on disk.
+                # process, reload this session into it (its turn journal survives on disk) and resume the turn.
                 if attempts > len(TRANSIENT_BACKOFF_S):
                     result.error, result.stop_reason = f"agent process lost: {type(exc).__name__}: {exc}", "error"
                     break
                 wait = TRANSIENT_BACKOFF_S[attempts - 1]
-                self.recorder._log("agent_restart", {"attempt": attempts, "wait_s": wait,
+                old = self.session_id
+                self.recorder._log("agent_restart", {"attempt": attempts, "wait_s": wait, "session": old,
                                                      "error": f"{type(exc).__name__}: {exc}"[:300]})
                 await self.__aexit__(None, None, None)
-                await asyncio.sleep(wait)
+                await wait_out(wait)
+                self._reload_id = old
                 try:
                     await self.__aenter__()
                 except Exception as exc2:  # noqa: BLE001 - counted as another attempt
                     self.recorder._log("agent_restart_failed", {"error": f"{type(exc2).__name__}: {exc2}"[:300]})
                     continue
+                finally:
+                    self._reload_id = None
                 result.session_id = self.session_id
-                blocks = [text_block("The agent process restarted; continue the task below from where the files on "
-                                     "disk leave it.\n\n" + text)] + blocks[1:]
+                if self.session_id == old:
+                    blocks = [text_block(RESUME_PROMPT)]
+                else:
+                    blocks = [text_block("The agent process restarted; continue the task below from where the files "
+                                         "on disk leave it.\n\n" + text)] + blocks[1:]
                 continue
         self.turns += 1
         result.text = "".join(self.recorder.message_parts)
@@ -449,13 +535,15 @@ class AgentSession:
 
     async def _watch(self, task: asyncio.Task, timeout_s: float | None):
         start = time.monotonic()
+        out0 = self.recorder.outage_seconds(start)
         while True:
             done, _ = await asyncio.wait({task}, timeout=min(15.0, timeout_s or DEFAULT_TURN_S))
             if done:
                 return task.result()
             now = time.monotonic()
             limit = timeout_s or DEFAULT_TURN_S
-            if now - start > limit:
+            # time the agent spends riding out an outage by itself is not working time (v142)
+            if now - start - (self.recorder.outage_seconds(now) - out0) > limit:
                 raise asyncio.TimeoutError
             if now - self.recorder.last_activity > self.idle_timeout_s:
                 raise asyncio.TimeoutError
