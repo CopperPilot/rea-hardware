@@ -3579,3 +3579,16 @@ layout yet. Before launching it:
 - **Fix prompt.** It gives the kicad-cli path, says draw the router's leftovers by hand, and forbids a home-made
   router.
 - Tests: 255 pass.
+
+## v139: brand.clean reads the product, not part sourcing data or agent scratch (11 Nov)
+
+- **RCA (flip-phone i1, v138 run, 11 Nov 18:06).**
+  - The reference phone's maker is on the brand denylist ("samsung"). Two 0402 capacitors are Samsung parts, so their
+    LCSC datasheet links and "Manufacturer" fields in the schematic, board and symbol library matched.
+  - The gate also read the agent's scratch copies of the board in `.copperpilot/tmp` (untracked, not ignored).
+  - The scope agent spent four turns (~80 min) on it, the hits came back from the library and scratch copies, and
+    the run stopped with "scope gates still failing" (16 errors, every other gate passing).
+- **Fix.** `brand.clean` skips `.copperpilot/` and strips sourcing fields (Datasheet, Manufacturer, MPN, LCSC,
+  supplier) from KiCad files before matching. Silkscreen, values, names, case and docs are still checked.
+- **Result.** The flip-phone workspace goes from 16 errors to PASS (0 hits); a planted silkscreen mark still fails
+  (test `test_brand_clean_ignores_part_sourcing_fields_and_agent_scratch`). 261 non-vehicle tests pass.

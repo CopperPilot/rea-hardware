@@ -2568,3 +2568,29 @@ def test_bounded_raises_on_a_coroutine_that_ignores_cancel():
             return str(exc)
 
     assert "handshake" in asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_brand_clean_ignores_part_sourcing_fields_and_agent_scratch(tmp_path):
+    """flip-phone 11 Nov: 'samsung' (the reference phone's maker) failed scope four times on a Samsung capacitor's
+    LCSC datasheet link and Manufacturer field, and on board copies in .copperpilot/tmp."""
+    from rea_hardware.gates import GateResult
+    from rea_hardware.gates.scope import brand_clean
+
+    (tmp_path / "hardware").mkdir()
+    (tmp_path / ".copperpilot/tmp").mkdir(parents=True)
+    sch = ('(symbol (lib_id "lcsc:CL05") (property "Value" "220n" (at 0 0 0))\n'
+           '  (property "Datasheet" "https://lcsc.com/product-detail/MLCC_SAMSUNG_CL05B224KO5NNNC_C16772.html")\n'
+           '  (property "Manufacturer" "SAMSUNG(x)") (property "MPN" "Samsung CL05B224KO5NNNC"))\n')
+    (tmp_path / "hardware/phone.kicad_sch").write_text(sch)
+    (tmp_path / ".copperpilot/tmp/copy.kicad_sch").write_text('(gr_text "Samsung")')
+    ctx = SimpleNamespace(workspace=tmp_path,
+                          spec=lambda: SimpleNamespace(fidelity=SimpleNamespace(brand_marks_excluded=["samsung"])))
+    res = GateResult("brand.clean", "scope", "t")
+    brand_clean(ctx, res)
+    assert res.metrics["hits"] == 0
+
+    # A real mark on the product still fails: silkscreen text and the value field.
+    (tmp_path / "hardware/phone.kicad_pcb").write_text('(gr_text "SAMSUNG" (layer "F.SilkS"))')
+    res = GateResult("brand.clean", "scope", "t")
+    brand_clean(ctx, res)
+    assert res.metrics["hits"] == 1

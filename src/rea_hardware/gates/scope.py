@@ -11,6 +11,21 @@ from . import Context, GateResult, Skip, gate
 TEXT_SUFFIXES = {".md", ".txt", ".yaml", ".yml", ".json", ".py", ".kicad_sch", ".kicad_pcb", ".kicad_pro",
                  ".kicad_sym", ".kicad_mod", ".csv", ".toml", "Makefile", ".html"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+# Folders brand.clean never reads: owner inputs, pipeline records, build output, and the agent's scratch
+# (.copperpilot/tmp held copies of the board; flip-phone 11 Nov failed scope four times on those copies).
+BRAND_SKIP_DIRS = {"inputs", "rea", "build", ".git", ".copperpilot"}
+# Sourcing fields name the part's maker, not the product: a Samsung capacitor's LCSC datasheet link and
+# "Manufacturer" field are not a Samsung mark on a phone. Strip them from KiCad files before matching.
+_SOURCING_FIELD = re.compile(
+    r'\((?:property\s+)?"?(?:datasheet|manufacturer|mfr|mfg|mpn|lcsc|lcsc part|supplier|supplier part|'
+    r'manufacturer part number|mfr part|mf)"?\s+"[^"]*"', re.IGNORECASE)
+_DATASHEET_TOKEN = re.compile(r'\(datasheet\s+"[^"]*"\)', re.IGNORECASE)
+
+
+def _brand_text(path: Path, text: str) -> str:
+    if path.suffix.startswith(".kicad_"):
+        text = _DATASHEET_TOKEN.sub("", _SOURCING_FIELD.sub("", text))
+    return text
 
 
 @gate("spec.valid", "scope", "Scope contract rea/spec.yaml is complete and consistent")
@@ -91,10 +106,10 @@ def brand_clean(ctx: Context, res: GateResult) -> None:
     hits = 0
     for path in _tracked_files(ctx.workspace):
         rel = path.relative_to(ctx.workspace)
-        if rel.parts[0] in {"inputs", "rea", "build", ".git"} or (path.suffix not in TEXT_SUFFIXES and path.name not in TEXT_SUFFIXES):
+        if rel.parts[0] in BRAND_SKIP_DIRS or (path.suffix not in TEXT_SUFFIXES and path.name not in TEXT_SUFFIXES):
             continue
         try:
-            text = path.read_text(errors="ignore").lower()
+            text = _brand_text(path, path.read_text(errors="ignore")).lower()
         except OSError:
             continue
         for mark, pat in pats:
