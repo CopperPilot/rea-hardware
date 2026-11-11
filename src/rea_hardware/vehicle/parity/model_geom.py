@@ -282,6 +282,11 @@ def gather(src: Sources | None = None, with_static: bool = True) -> dict:
     mv = _stl_vertices(src.gearbox / "motor_envelope_vehicle.stl")
     gv = _stl_vertices(src.gearbox / "assembly_vehicle.stl")
     if mv is not None:
+        mc0 = (mv.min(0) + mv.max(0)) / 2
+        fp = facts.get("frame_points") or {}
+        if "sa_motor" in fp:
+            sm = np.asarray(fp["sa_motor"], float)
+            mv = mv + np.array([sm[0] - mc0[0], 0.0, sm[2] - mc0[2]])
         facts["motor"] = {"centre": ((mv.min(0) + mv.max(0)) / 2).tolist(), "bbox": [mv.min(0).tolist(),
                                                                                      mv.max(0).tolist()],
                           "source": str(src.gearbox / "motor_envelope_vehicle.stl"), "body": "swingarm"}

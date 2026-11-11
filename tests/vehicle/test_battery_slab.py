@@ -35,8 +35,12 @@ def test_cells_and_groups(L):
 def test_lid_at_floor_level(L):
     spec = FR.load_spec(S.FRAME_YAML)
     floor = spec["geometry"]["floor_z"]
+    pts, _ = FR._resolve_points(spec)
+    rail_z = float(pts["pmf_L"][2])
     assert L.info["z"]["z_lid1"] <= floor + 1e-9
-    assert floor - L.info["z"]["z_lid1"] < 2.0  # top face AT floor level, not below it
+    assert abs(floor - L.info["z"]["z_lid1"]) <= 30.0  # lowered into the floor within the +-30 mm parity band
+    assert abs(L.info["z"]["z_lid1"] - rail_z) <= 30.0  # and within +-30 mm of the floor-rail centreline
+    assert L.info["envelope"]["hi_mm"][2] <= L.info["z"]["z_lid1"] + 1e-9  # switchgear moved under the floor lid
     assert L.info["z"]["z_cell_top"] < L.info["z"]["z_lid0"]
 
 
@@ -56,7 +60,8 @@ def test_clearance_to_every_rev6_member(clr):
     assert clr["min_clearance_mm"] >= clr["required_mm"]
     obs = S.obstacles()
     members = {n for n in obs[2]}
-    assert {"down_tube", "floor_loop", "hoop_leg_L", "hoop_brace_L", "pivot_cross", "swingarm_cross (swept)"} <= members
+    assert {"down_tube", "floor_loop", "hoop_leg_L", "riser_L", "pivot_cross", "swingarm_cross (swept)"} <= members
+    assert "hoop_brace_L" not in members
 
 
 def test_clearance_detects_a_collision():

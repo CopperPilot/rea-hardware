@@ -42,8 +42,8 @@ P = {
     "n_across": 11,         # cells per row (across the vehicle)
     "rows": 21,             # rows along x (231 positions)
     "cell_len": CELL_H_MAX,
-    # z stack (top down from the lid at floor level)
-    "lid_top_z": 300.0,     # <= floor level: rev-6 floor-rail top 300.25 (the floorboard seat)
+    # z stack (top down from the lid, lowered into the floor bay)
+    "lid_top_z": 280.0,     # lowered into the floor bay (within +-30 mm of both rail centre 262 and rail top 300.15)
     "lid_t": 2.5,           # 5052 2.5 mm (JLCCNC thickness)
     "gasket": 1.5,          # compressed silicone sponge (2.5 free, 40 %)
     "flange_t": 3.0,        # welded flange frame on the wall tops
@@ -62,17 +62,17 @@ P = {
     "lane": 3.0,            # side lanes inside the walls: PACK- strip (-y), sense harness (+y)
     "y_clear": 0.5,
     # x stack
-    "x_front": 870.0,       # tub front outer face: the front-brace feet (x 860, rising inward) set it
-    "x_rear": 430.0,        # tub rear outer face: the pivot-node crotch gussets reach x 420 at |y| >= 105
+    "x_front": 886.0,       # tub front outer face inside the open floor bay (clears floor_loop CLR 155 front bends)
+    "x_rear": 408.0,        # tub rear outer face ahead of the pivot cross (x 355); rear bay houses switchgear under the lid
     "x_clear": 0.5,
-    "barrier_t": 1.5,       # FR-4 between the cells and the switchgear bay
-    # raised connector box on the lid (rear, under the seat front)
-    "cbox_x": (432.0, 530.0), "cbox_y": 95.0, "cbox_top": 362.0, "cbox_t": 2.5,  # raised HV box on the lid
+    "barrier_t": 1.5,       # FR-4 between the cells and the internal rear switchgear bay
+    # internal rear switchgear bay under the floor lid (no raised hat above lid_top_z)
+    "cbox_x": (411.0, 471.0), "cbox_y": 132.0, "cbox_top": 280.0, "cbox_t": 2.5,
     # mounts (frame pack-mount nodes on the rails, frame_p1_rev6.yaml masses.pack.mounts)
     "mount_x": (840.0, 520.0),  # on the frame pack-mount nodes (pmf x 840, pmr x 520, frame_p1_rev6.yaml)
     "mount_k": 3.0e5,       # N/m per mount (frame bush_k)
     "mount_rubber_d": 22.0, "mount_rubber_h": 6.2,
-    "lug_t": 4.0, "lug_len": 40.0, "lug_y1": 157.0, "lug_z0": 232.0,  # lug under the rail (CHS 76.3: bottom 241 at y 160)
+    "lug_t": 4.0, "lug_len": 40.0, "lug_y1": 157.0, "lug_z0": 225.0,  # lug under the rail (CHS 76.3: bottom 223.85 at y 192)
     "bracket_t": 4.0, "bracket_y": (134.0, 160.0),
     # clearance policy
     "clear_static": 5.0,
@@ -180,10 +180,12 @@ def _enclosure(L: Layout):
             note="one 3.0 mm 5052 blank, 4 bends, TIG-welded corner seams"),
         Box("flange_lid", (x["x0"] - p["flange_w"], -fw, z["z_flange0"]), (x["x1"] + p["flange_w"], fw, z["z_lid1"]),
             "enclosure", "al5052", note="welded flange frame + gasket + 2.5 mm lid", explode=(0, 0, 220)),
-        Box("hv_box", (p["cbox_x"][0], -p["cbox_y"], z["z_lid1"] - 0.5), (p["cbox_x"][1], p["cbox_y"],
-                                                                                  p["cbox_top"]),
-            "enclosure", "al5052", note="raised HV box on the lid (under the seat front)", explode=(0, 0, 320)),
     ]
+    if p.get("cbox_top", z["z_lid1"]) > z["z_lid1"]:
+        L.boxes.append(
+            Box("hv_box", (p["cbox_x"][0], -p["cbox_y"], z["z_lid1"] - 0.5), (p["cbox_x"][1], p["cbox_y"], p["cbox_top"]),
+                "enclosure", "al5052", note="raised HV box on the lid", explode=(0, 0, 320))
+        )
 
 
 def _holders(L: Layout):
@@ -203,63 +205,64 @@ def _holders(L: Layout):
 
 
 def _switchgear(L: Layout):
-    """Raised HV box on the lid at the rear (under the seat front): ONE main contactor, main fuse, precharge relay
-    + resistor, shunt; HV receptacles, LV connector and vent on its top, pointing up. BMS board vertical in the
-    strip between the tub rear wall and the FR-4 barrier."""
+    """Internal rear switchgear bay under the floor lid (between the tub rear wall and the FR-4 cell barrier),
+    biased to the right (-y) side to help counter-balance the left-side swingarm/motor: ONE main contactor,
+    main fuse, precharge relay + resistor, shunt, vertical BMS board, and flush-recessed HV/LV connectors + vent."""
     p, z, x = L.p, L.info["z"], L.info["x"]
-    cx0, cx1 = p["cbox_x"]
-    xa = cx0 + p["cbox_t"] + 1.0
-    zf = z["z_lid1"]  # components on a mounting plate level with the lid top
-    ex = (0, 0, 320)
+    xa = x["bay_x0"] + 2.0
+    zf = z["z_floor_top"] + 1.5  # insulated mounting plate on the tub floor inside the rear bay
+    ex = (-160, 0, 180)
     a = K.AIR["envelope_mm"]
-    L.boxes.append(Box("main_contactor", (xa, 30.0, zf), (xa + a[0], 30.0 + a[1], zf + a[2]), "switchgear",
-                       "contactor", note=K.AIR["name"] + " (single main contactor on PACK+)", explode=ex))
+    L.boxes.append(Box("main_contactor", (xa, -128.0, zf), (xa + a[0], -128.0 + a[1], zf + a[2]), "switchgear",
+                       "contactor", note=K.AIR["name"] + " (single main contactor on PACK+, under the floor lid)",
+                       explode=ex))
     fu = K.FUSE["envelope_mm"]
-    xf = cx1 - p["cbox_t"] - 1.0 - fu[1]
-    L.boxes.append(Box("main_fuse", (xf, -88.0, zf), (xf + fu[1], -88.0 + fu[0], zf + fu[2]), "switchgear", "fuse",
+    L.boxes.append(Box("main_fuse", (xa, -70.0, zf), (xa + fu[1], -70.0 + fu[0], zf + fu[2]), "switchgear", "fuse",
                        note=K.FUSE["name"], explode=ex))
     pr = K.PRECHARGE_RELAY["envelope_mm"]
-    L.boxes.append(Box("precharge_relay", (xa, -5.0, zf), (xa + pr[0], -5.0 + pr[1], zf + pr[2]), "switchgear",
+    L.boxes.append(Box("precharge_relay", (xa, 12.0, zf), (xa + pr[0], 12.0 + pr[1], zf + pr[2]), "switchgear",
                        "relay", note=K.PRECHARGE_RELAY["name"], explode=ex))
     rr = K.PRECHARGE_RESISTOR["envelope_mm"]
-    L.boxes.append(Box("precharge_resistor", (xa, -88.0, zf), (xa + rr[0], -88.0 + rr[1], zf + rr[2]), "switchgear",
+    L.boxes.append(Box("precharge_resistor", (xa, 45.0, zf), (xa + rr[0], 45.0 + rr[1], zf + rr[2]), "switchgear",
                        "resistor", note=K.PRECHARGE_RESISTOR["name"], explode=ex))
     sh = K.SHUNT["envelope_mm"]  # 60 x 20 x 6: 60 along y
-    L.boxes.append(Box("shunt", (xf + 4.0, 0.0, zf), (xf + 4.0 + sh[1], sh[0], zf + sh[2]), "switchgear", "shunt",
-                       note=K.SHUNT["name"], explode=ex))
+    L.boxes.append(Box("shunt", (xa + 35.0, -65.0, zf), (xa + 35.0 + sh[1], -65.0 + sh[0], zf + sh[2]), "switchgear",
+                       "shunt", note=K.SHUNT["name"], explode=ex))
     bx1 = x["bay_x1"] - 1.0
-    L.boxes.append(Box("bms_board", (bx1 - 12.0, -80.0, z["z_floor_top"] + 1.5), (bx1, 80.0, z["z_top_main"] - 4.0),
-                       "bms", "pcb", note=K.BMS["name"] + "; board 160 x ~66 mm, vertical on the FR-4 barrier "
-                                                         "(phase-1b allowance, was 230 x 130)", explode=(-120, 0, 60)))
+    L.boxes.append(Box("bms_board", (bx1 - 12.0, -125.0, zf), (bx1, 35.0, z["z_top_main"] - 4.0),
+                       "bms", "pcb", note=K.BMS["name"] + "; board 160 x ~66 mm, vertical on the FR-4 barrier, "
+                                                         "offset -y", explode=(-120, 0, 120)))
     hv = K.HV_CONNECTOR["envelope_mm"]
-    xc = cx1 - p["cbox_t"] - 20.0
-    top = p["cbox_top"]
-    for nm, yc in (("HV_TS+", 25.0), ("HV_TS-", -25.0)):
-        L.boxes.append(Box(nm, (xc - hv[1] / 2, yc - hv[2] / 2, top - 6.0), (xc + hv[1] / 2, yc + hv[2] / 2, top + hv[0]),
-                           "connector", "connector", note=K.HV_CONNECTOR["name"] + " (pointing up)",
-                           explode=(0, 0, 400)))
-    L.boxes.append(Box("LV_connector", (xc - 13.0, 51.0, top - 6.0), (xc + 13.0, 73.0, top + 22.0), "connector",
-                       "connector", note="Deutsch DT 12-pin class (IP67/68): 12 V, CAN, enable, contactor coil, HVIL",
-                       explode=(0, 0, 400)))
-    L.boxes.append(Box("vent", (xa + 10.0, -77.0, top), (xa + 24.0, -63.0, top + 10.0), "connector", "vent",
-                       note=K.VENT["name"], explode=(0, 0, 400)))
+    xc = xa + 20.0
+    z_conn_top = z["z_top_main"] - 1.0
+    for nm, yc in (("HV_TS+", -95.0), ("HV_TS-", -45.0)):
+        L.boxes.append(Box(nm, (xc - hv[1] / 2, yc - hv[2] / 2, z_conn_top - hv[0]),
+                           (xc + hv[1] / 2, yc + hv[2] / 2, z_conn_top),
+                           "connector", "connector", note=K.HV_CONNECTOR["name"] + " (recessed under floor lid)",
+                           explode=(0, 0, 260)))
+    L.boxes.append(Box("LV_connector", (xc - 13.0, 82.0, z_conn_top - 22.0), (xc + 13.0, 104.0, z_conn_top),
+                       "connector", "connector",
+                       note="Deutsch DT 12-pin class (IP67/68): 12 V, CAN, enable, contactor coil, HVIL",
+                       explode=(0, 0, 260)))
+    L.boxes.append(Box("vent", (xa + 8.0, 108.0, z_conn_top - 10.0), (xa + 22.0, 122.0, z_conn_top), "connector",
+                       "vent", note=K.VENT["name"], explode=(0, 0, 260)))
 
 
 def _cables(L: Layout):
-    """PACK- strip (front bottom plate -> -y side lane -> rear strip -> up into the HV box) and the PACK+ lead
-    (rear bottom plate -> up into the HV box), both 25 mm2 class."""
+    """PACK- strip (front bottom plate -> -y side lane -> rear bay) and the PACK+ lead
+    (rear bottom plate -> internal rear switchgear bay), both 25 mm2 class."""
     p, z, y, x = L.p, L.info["z"], L.info["y"], L.info["x"]
     zl = z["z_floor_top"] + 4.0
     yl = -(y["half_in"] - 1.5)
-    xr = x["x0"] + p["wall_t"] + 5.0           # rear strip, behind the BMS board
-    zup = z["z_lid1"] + 10.0
+    xr = x["x0"] + p["wall_t"] + 5.0           # rear strip inside the switchgear bay
+    zup = z["z_floor_top"] + 32.0
     g1 = L.cells[L.group == 1]
     pts = [(g1[:, 0].max(), g1[:, 1].min(), zl), (g1[:, 0].max(), yl, zl), (xr, yl, zl), (xr, -86.0, zl),
            (xr, -86.0, zup)]
     L.cables.append({"name": "strip_PACK-", "net": "PACK- (G1-)", "pts": np.array(pts), "area_mm2": 25.0,
                      "note": "20 x 1.25 mm C11000 strip, Kapton + PET sleeve, in the -y side lane"})
     g16 = L.cells[L.group == N_SERIES]
-    pts = [(g16[:, 0].min(), 86.0, zl), (xr, 86.0, zl), (xr, 86.0, zup)]
+    pts = [(g16[:, 0].min(), -86.0, zl), (xr, -86.0, zl), (xr, -86.0, zup)]
     L.cables.append({"name": "lead_PACK+", "net": "PACK+ (G16+)", "pts": np.array(pts), "area_mm2": 25.0})
     for c in L.cables:
         c["length_mm"] = float(np.sum(np.linalg.norm(np.diff(c["pts"], axis=0), axis=1)))
@@ -473,12 +476,14 @@ def sheet_parts(L: Layout) -> list:
         {"part": "flange frame (welded on the wall tops)", "t": p["flange_t"],
          "flat": (Lx + 2 * fw, Wy + 2 * fw), "process": "laser cut picture frame, TIG-welded to the wall tops"},
         {"part": "lid", "t": p["lid_t"], "flat": (Lx + 2 * fw, Wy + 2 * fw),
-         "process": "laser cut, rivet-nut / bolt holes, connector-box opening"},
-        {"part": "HV box (hat, TIG-welded to the lid)", "t": p["cbox_t"],
-         "flat": (cb[0] + 2 * cb[2], cb[1] + 2 * cb[2]), "process": "laser cut, 4 bends, TIG corners; connector cut-outs"},
+         "process": "laser cut, rivet-nut / bolt holes, recessed connector openings"},
         {"part": "mount lugs (x4)", "t": p["lug_t"], "flat": (p["lug_len"], p["lug_y1"] - y["half"] + 10.0),
          "process": "laser cut, TIG-welded to the side walls"},
     ]
+    if cb[2] > 0:
+        parts.insert(3, {"part": "HV box (hat, TIG-welded to the lid)", "t": p["cbox_t"],
+                         "flat": (cb[0] + 2 * cb[2], cb[1] + 2 * cb[2]),
+                         "process": "laser cut, 4 bends, TIG corners; connector cut-outs"})
     for q in parts:
         q["max_mm"] = round(max(q["flat"]), 1)
         q["ok"] = q["max_mm"] <= 800.0 and 0.5 <= q["t"] <= 6.0
@@ -605,13 +610,21 @@ def enclosure_bodies(L: Layout) -> list:
     cx0, cx1 = p["cbox_x"]
     cy = p["cbox_y"]
     lid = rounded_prism(x0 - fw, x1 + fw, h + fw, z["z_lid0"], z["z_lid1"], p["flange_r"])
-    lid = occ.cut(lid, occ.box((cx0 + 2.5, -cy + 2.5, z["z_lid0"] - 1), (cx1 - 2.5, cy - 2.5, z["z_lid1"] + 1)))
-    hat = occ.cut(occ.box((cx0, -cy, z["z_lid1"]), (cx1, cy, p["cbox_top"])),
-                  occ.box((cx0 + 2.5, -cy + 2.5, z["z_lid1"] - 1), (cx1 - 2.5, cy - 2.5, p["cbox_top"] - 2.5)))
-    for b in L.boxes:
-        if b.group == "connector":
-            c = 0.5 * (np.asarray(b.lo) + np.asarray(b.hi))
-            hat = occ.cut(hat, occ.cyl(min(b.size[0], b.size[1]) / 2 - 2, 10.0, (c[0], c[1], p["cbox_top"] - 5),
-                                       (0, 0, 1)))
-    out.append(Body("lid + connector box", occ.fuse(lid, hat), "al5052", "enclosure", (0, 0, 260)))
+    if p.get("cbox_top", z["z_lid1"]) > z["z_lid1"]:
+        lid = occ.cut(lid, occ.box((cx0 + 2.5, -cy + 2.5, z["z_lid0"] - 1), (cx1 - 2.5, cy - 2.5, z["z_lid1"] + 1)))
+        hat = occ.cut(occ.box((cx0, -cy, z["z_lid1"]), (cx1, cy, p["cbox_top"])),
+                      occ.box((cx0 + 2.5, -cy + 2.5, z["z_lid1"] - 1), (cx1 - 2.5, cy - 2.5, p["cbox_top"] - 2.5)))
+        for b in L.boxes:
+            if b.group == "connector":
+                c = 0.5 * (np.asarray(b.lo) + np.asarray(b.hi))
+                hat = occ.cut(hat, occ.cyl(min(b.size[0], b.size[1]) / 2 - 2, 10.0, (c[0], c[1], p["cbox_top"] - 5),
+                                           (0, 0, 1)))
+        out.append(Body("lid + connector box", occ.fuse(lid, hat), "al5052", "enclosure", (0, 0, 260)))
+    else:
+        for b in L.boxes:
+            if b.group == "connector":
+                c = 0.5 * (np.asarray(b.lo) + np.asarray(b.hi))
+                lid = occ.cut(lid, occ.cyl(min(b.size[0], b.size[1]) / 2 - 2, 10.0, (c[0], c[1], z["z_lid0"] - 2),
+                                           (0, 0, 1)))
+        out.append(Body("lid", lid, "al5052", "enclosure", (0, 0, 260)))
     return out

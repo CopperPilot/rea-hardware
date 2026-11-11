@@ -17,8 +17,8 @@
 
 fallback:
   battery_pack:
-    {kg: 25.0, range: [22.0, 28.0], at: [690, 0, 270], box: [380, 230, 125], body: chassis, subsystem: battery pack,
-     basis: estimate, source: "frame_p1.yaml masses.pack (16S14P cells 15.1 kg + enclosure/BMS/busbars/tray)"}
+    {kg: 21.14, range: [19.5, 24.0], at: [676, -3.1, 239], box: [478, 271, 80], body: chassis, subsystem: battery pack,
+     basis: estimate, source: "battery/slab.py lowered flat slab (16S14P cells + enclosure + internal rear switchgear)"}
   gearbox:
     {kg: 5.0, range: [4.0, 6.5], at: [90, 85, 250], box: [260, 60, 140], body: swingarm, subsystem: gearbox,
      basis: estimate, source: "frame_p1.yaml masses.motor_gearbox: 10:1 two-stage gearbox ~4.5 kg"}
@@ -26,22 +26,22 @@ fallback:
 items:
   # ------------------------------------------------------------------ motor (swingarm)
   - {name: "motor, QS138-class rewound PMSM (58 V winding, no internal reduction)", kg: 9.0, range: [7.0, 11.0],
-     at: [300, 175, 260], box: [165, 110, 165], body: swingarm, subsystem: motor, basis: estimate,
+     at: [225, 248, 324.5], box: [165, 110, 165], body: swingarm, subsystem: motor, basis: estimate,
      source: "QS publishes no motor mass; endless-sphere.com QS138 threads quote ~10 kg for the 138 70H
               (https://endless-sphere.com/sphere/threads/qs-138-70h-with-gearbox.110723/latest); frame_p1.yaml uses
-              9.5 kg; the gearbox concept estimates 7.5 kg (6.5-9) without the V3 reduction. Position: frame sa_motor (300, z 245) and rough_scooter rotor_axis (300, 270); moves if the
-              gearbox concept moves the motor (see gearbox results)"}
+              9.5 kg; the gearbox concept estimates 7.5 kg (6.5-9) without the V3 reduction. Position: frame sa_motor
+              moved forward to x = 225 mm, z = 324.5 mm (rev 7)"}
 
   # ------------------------------------------------------------------ swingarm structure (non-gearbox)
   - {name: "swingarm left arm (cast A356): pivot to the gear-case lugs (3 x M8) and motor", kg: 1.5,
-     range: [1.0, 2.2], at: [255, 150, 305], box: [200, 50, 80], body: swingarm, subsystem: swingarm,
+     range: [1.0, 2.2], at: [290, 150, 315], box: [200, 50, 80], body: swingarm, subsystem: swingarm,
      basis: estimate, source: "beam equivalent 50x80x5 A356 pivot-to-motor part ~0.85 kg (frame_p1.yaml) + bosses;
               the gear case (gearbox results) takes the load from the motor to the axle"}
   - {name: "swingarm right arm (cast A356), axle-side boss", kg: 1.1, range: [0.8, 1.6], at: [170, -125, 271],
      box: [380, 30, 50], body: swingarm, subsystem: swingarm, basis: estimate,
      source: "beam equivalent 30x50x4 A356 = 0.62 kg (structure frame_p1.yaml) + bosses; class estimate"}
   - {name: "swingarm pivot cross / hanger link, bushes, pivot bolt M12", kg: 1.2, range: [0.8, 1.8],
-     at: [340, 0, 300], box: [60, 300, 60], body: swingarm, subsystem: swingarm, basis: estimate,
+     at: [355, 0, 325], box: [60, 264, 60], body: swingarm, subsystem: swingarm, basis: estimate,
      source: "beam equivalent cross 60x60x5 A356 = 0.65 kg + 2 rubber-bonded bushes + M12 bolt 0.15 kg"}
   - {name: "rear stub axle / right bearing, spacers, nut", kg: 0.35, range: [0.2, 0.55], at: [0, -70, 242],
      body: swingarm, subsystem: swingarm, basis: estimate, source: "Jupiter-style splined hub; right-side stub"}
@@ -51,35 +51,35 @@ items:
   - {name: "rear hugger / inner mudguard", kg: 0.3, range: [0.2, 0.45], at: [-30, 0, 420], body: swingarm,
      subsystem: body panels, basis: estimate, source: "PP moulding, class estimate"}
 
-  # ------------------------------------------------------------------ controller + charger enclosure (chassis, under the seat)
+  # ------------------------------------------------------------------ controller + charger enclosure (chassis, under the seat, right-offset to balance left drive)
   - {name: "motor controller, Fardriver ND72450 class (180 x 118 x 60 mm)", kg: 2.5, range: [2.1, 3.0],
-     at: [300, 0, 590], box: [180, 118, 60], body: chassis, subsystem: controller + charger, basis: listing,
+     at: [300, -85, 640], box: [180, 118, 60], body: chassis, subsystem: controller + charger, basis: listing,
      source: "listings: 2.1 kg (retailer, 179.9 x 117.9 x 59.9 mm); ~3 kg (manuals.plus/asin/B0F3NJRMRW); size per
-              Fardriver NS-series manual (manuals.plus/ae/1005007827697652)"}
-  - {name: "onboard charger 450 W (sealed module)", kg: 1.6, range: [1.0, 2.5], at: [300, 0, 640],
+              Fardriver NS-series manual (manuals.plus/ae/1005007827697652); mounted on right side (-y) under the seat"}
+  - {name: "onboard charger 450 W (sealed module)", kg: 1.6, range: [1.0, 2.5], at: [300, -85, 690],
      box: [200, 110, 60], body: chassis, subsystem: controller + charger, basis: estimate,
      source: "low bound Mean Well NPB-450 (open, fan-cooled) 1.02 kg (RS 0424836 / bravoelectro NPB-450-48);
-              an IP67 potted 450 W module is heavier"}
+              an IP67 potted 450 W module is heavier; mounted on right side (-y) under the seat"}
   - {name: "controller + charger enclosure (our design, Al), mounts, thermal pads", kg: 1.3, range: [0.9, 2.0],
-     at: [300, 0, 615], box: [240, 170, 120], body: chassis, subsystem: controller + charger, basis: estimate,
-     source: "DESIGN.md: controller and charger in one enclosure we design; 2 mm 5052 sheet + cast lid class"}
-  - {name: "DC-DC 60 V -> 12 V, ~150 W, isolated, potted", kg: 0.45, range: [0.3, 0.7], at: [380, 0, 600],
+     at: [300, -85, 665], box: [240, 170, 120], body: chassis, subsystem: controller + charger, basis: estimate,
+     source: "DESIGN.md: controller and charger in one enclosure we design; 2 mm 5052 sheet + cast lid class, right side (-y)"}
+  - {name: "DC-DC 60 V -> 12 V, ~150 W, isolated, potted", kg: 0.45, range: [0.3, 0.7], at: [380, -90, 650],
      box: [110, 70, 40], body: chassis, subsystem: controller + charger, basis: estimate,
-     source: "EV scooter 48-72 V -> 12 V 10-15 A converters, class estimate"}
+     source: "EV scooter 48-72 V -> 12 V 10-15 A converters, class estimate; right side (-y) under the seat"}
 
   # ------------------------------------------------------------------ harness
   - {name: "LV harness (lighting, switches, VCU, dash, CAN, sensors)", kg: 2.0, range: [1.4, 3.0],
-     at: [650, 0, 520], box: [1200, 200, 500], body: chassis, subsystem: harness, basis: estimate,
-     source: "110-125 cc scooter LV harness class; no published mass"}
+     at: [650, -40, 520], box: [1200, 200, 500], body: chassis, subsystem: harness, basis: estimate,
+     source: "110-125 cc scooter LV harness class; routed along right rail (-y); no published mass"}
   - {name: "HV cables: pack -> controller 2 x 25 mm2 ~1.2 m, phases 3 x 16 mm2 ~0.8 m, lugs, sleeves",
-     kg: 1.1, range: [0.8, 1.6], at: [480, 20, 420], box: [500, 150, 350], body: chassis, subsystem: harness,
-     basis: estimate, source: "Cu 0.22 kg/m at 25 mm2, 0.14 kg/m at 16 mm2 + insulation ~40 %"}
-  - {name: "AC charge inlet IP67 + cable to charger", kg: 0.4, range: [0.25, 0.6], at: [950, 0, 600],
-     body: chassis, subsystem: harness, basis: estimate, source: "IEC 60320-style IP67 inlet + 1 m 3 x 1.0 mm2"}
+     kg: 1.1, range: [0.8, 1.6], at: [420, -45, 450], box: [500, 150, 350], body: chassis, subsystem: harness,
+     basis: estimate, source: "Cu 0.22 kg/m at 25 mm2, 0.14 kg/m at 16 mm2 + insulation ~40 %; pack rear bay to right-side controller"}
+  - {name: "AC charge inlet IP67 + cable to charger", kg: 0.4, range: [0.25, 0.6], at: [950, -75, 640],
+     body: chassis, subsystem: harness, basis: estimate, source: "IEC 60320-style IP67 inlet + 1 m 3 x 1.0 mm2, right side"}
 
   # ------------------------------------------------------------------ electronics + lighting
-  - {name: "VCU board + housing", kg: 0.3, range: [0.2, 0.45], at: [420, 0, 560], body: chassis,
-     subsystem: electronics + lights, basis: estimate, source: "our PCB in a sealed enclosure"}
+  - {name: "VCU board + housing", kg: 0.3, range: [0.2, 0.45], at: [420, -80, 610], body: chassis,
+     subsystem: electronics + lights, basis: estimate, source: "our PCB in a sealed enclosure, right side (-y)"}
   - {name: "7 in dashboard (Bluetooth)", kg: 0.7, range: [0.5, 0.9], at: [1010, 0, 1000], body: steer,
      subsystem: electronics + lights, basis: estimate, source: "7 in TFT + housing, scooter class"}
   - {name: "LED headlamp assembly (on the handlebar cover)", kg: 0.9, range: [0.6, 1.3], at: [1090, 0, 960],

@@ -103,8 +103,11 @@ def _apply_budget(spec: dict) -> None:
                                     f"rear wheel {rw['mass']} kg")
     bat = RUNS / "battery" / "results.json"
     if bat.exists():
-        mp = json.loads(bat.read_text()).get("mass_properties", {})
-        if mp.get("mass_kg"):
+        d = json.loads(bat.read_text())
+        mp = d.get("mass_properties", {})
+        from ..battery import slab as SL
+
+        if mp.get("mass_kg") and d.get("layout", {}).get("z", {}).get("z_lid1") == SL.P["lid_top_z"]:
             spec["masses"]["pack"]["kg"] = float(mp["mass_kg"])
             spec["masses"]["pack"]["at"] = [float(v) for v in mp["com_mm"]]
             src["pack"] = f"battery/results.json {mp['mass_kg']} kg at {mp['com_mm']}"
