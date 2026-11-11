@@ -31,6 +31,7 @@ MATERIALS = {
     "pad":       (2.8, (0.85, 0.45, 0.20), 0.0, 0.8, "silicone gap pad / insulating thermal pad (density estimate)"),
     "gasket":    (0.45, (0.15, 0.15, 0.15), 0.0, 0.9, "closed-cell silicone sponge gasket"),
     "rubber":    (1.20, (0.05, 0.05, 0.05), 0.0, 0.9, "NR / CR mount"),
+    "steel":     (7.85, (0.16, 0.16, 0.17), 0.2, 0.45, "SS400 frame-side mount bracket (frame fab pack)"),
     "pcb":       (None, (0.05, 0.35, 0.15), 0.0, 0.5, "BMS board"),
     "contactor": (None, (0.12, 0.12, 0.13), 0.2, 0.5, "LEV100"),
     "fuse":      (None, (0.85, 0.80, 0.70), 0.3, 0.4, "FWX-150A"),

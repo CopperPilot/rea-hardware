@@ -8,7 +8,7 @@ import pytest
 
 from rea_hardware.vehicle.render.config import RenderConfig, preset
 
-RUN = Path("/media/NG/rea-hardware/runs/mushak-phase1/dynamics")
+RUN = Path("/media/NG/rea-hardware/runs/mushak-phase1b/dynamics")
 
 
 def test_config_yaml_round_trip():
@@ -48,7 +48,7 @@ def test_standin_geometry_and_dummy_pose():
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not (RUN / "d7_speed_breaker_30kmh" / "replay.h5").exists(), reason="no phase-1 replay")
+@pytest.mark.skipif(not (RUN / "d7_speed_breaker_30kmh" / "replay.h5").exists(), reason="no phase-1b replay")
 def test_smoke_render_and_quality_gate(tmp_path):
     from rea_hardware.vehicle.render import render_replay
 
@@ -62,7 +62,7 @@ def test_smoke_render_and_quality_gate(tmp_path):
         assert rep[q]["pass"], rep[q]
 
 
-@pytest.mark.skipif(not Path("/media/NG/rea-hardware/runs/mushak-phase1/parts/front_tyre.json").exists(),
+@pytest.mark.skipif(not Path("/media/NG/rea-hardware/runs/mushak-phase1b/parts/front_tyre.json").exists(),
                     reason="no parts export")
 def test_catalogue_parts_mounted_at_interfaces():
     from rea_hardware.vehicle import model as vm
@@ -96,3 +96,32 @@ def test_pillion_does_not_overlap_rider():
     Jp = p.joints(I, I, waist, hip, g.points["pegs"] + np.array([-0.06, 0.03, 0.05]), knee_hint=(0.55, 1.4, 0.35))
     assert dummy_overlaps(Jr, Jp) == []
     assert Jp["MIDH"][0] < Jr["MIDH"][0] - 0.25  # seated on the rear half of the seat
+
+
+@pytest.mark.skipif(not Path("/media/NG/rea-hardware/runs/mushak-phase1b/structure/export/hardpoints.json").exists(),
+                    reason="no phase-1b structure export")
+def test_rev6_layout_drawn_from_the_exports():
+    """Rev 6: floorboard on the floor-rail tops, the flat pack under it, drive + shock on the left (gear-case) side,
+    the shock near vertical just behind the rear axle."""
+    from rea_hardware.vehicle import model as vm
+    from rea_hardware.vehicle.render import vehicle_geom as VG
+
+    m = vm.load("rough_scooter")
+    g = VG.build(m.raw, m.hardpoints, run_dir=Path("/media/NG/rea-hardware/runs/mushak-phase1b/dynamics/x"))
+    fh = g.sources["frame_hardpoints"]
+    assert "phase1b" in g.sources["frame"]
+    assert abs(g.points["floor_z"] - fh["floor_z_mm"] * 1e-3) < 0.02
+    pack = next(p for p in g.parts if p.role == "pack")
+    b = pack.mesh.bounds
+    assert b[5] - 0.0 < g.points["floor_z"] + 0.10  # only the raised HV box may stand above the floor
+    assert b[4] > 0.16  # 160 mm ground clearance at the reference pose
+    drive = [p for p in g.parts if p.body == "swingarm" and p.role in ("gearbox", "motor")]
+    assert drive and all(np.mean(np.asarray(p.mesh.points)[:, 1]) > 0.0 for p in drive)  # left side
+    top, bot = np.asarray(g.shock["top"]), np.asarray(g.shock["bottom_ref"])
+    side = 1.0 if fh["shock"].get("side", "R") == "L" else -1.0  # the side the frame export says
+    assert top[1] * side > 0 and bot[1] * side > 0 and bot[0] < m.hardpoints["rear_axle"][0]  # eye behind the axle
+    res = [msh for role, msh, tag in g.shock["parts"] if "reservoir" in tag]
+    if res:  # piggyback reservoir outboard of the shock body in the shock's local frame (+y = left after mounting)
+        assert float(np.mean(np.asarray(res[0].points)[:, 1])) * side > 0
+    lean = np.degrees(np.arctan2(top[0] - bot[0], top[2] - bot[2]))
+    assert abs(lean) < 20.0  # near vertical

@@ -60,18 +60,29 @@ def test_occupant_segments_scale_with_stature():
 
 
 def test_static_loads_same_with_and_without_rider_dof(m):
+    # symmetric copy (the phase-1b bodies sit ~30 mm left of the centre plane; the upright state is then not an
+    # equilibrium in roll, and the roll acceleration perturbs the wheel loads this test compares)
+    ov = {"bodies": {b: {"com": [float(m.raw["bodies"][b]["com"][0]), 0.0, float(m.raw["bodies"][b]["com"][2])]}
+                     for b in ("chassis", "steer", "forklow", "swingarm", "rider")}}
+    m = vm.load("rough_scooter", ov)
     out = []
     for dof in (False, True):
         veh = Vehicle(m, rider_dof=dof)
         x = veh.static_equilibrium(0.0)
         o = {}
         xd = veh.deriv(x, Inputs(), o)
-        assert np.abs(xd[NQ:2 * NQ]).max() < 1e-6
+        # in-plane equilibrium (the DOFs static_equilibrium solves). The phase-1b vehicle is not left / right
+        # symmetric (motor + gear case on the left, kerb CoM y ~ +30 mm), so the upright state has a small roll /
+        # lateral acceleration: a real scooter at rest stands on its stand or the rider's feet.
+        inplane = [NQ + IX[k] for k in ("z", "pitch", "fork", "swing", "hunch")]
+        assert np.abs(xd[inplane]).max() < 1e-6
         out.append((o["front_Fz"], o["rear_Fz"], x[IX["fork"]], x[IX["swing"]], x[IX["hunch"]]))
     (f0, r0, k0, s0, _), (f1, r1, k1, s1, h1) = out
-    assert f1 == pytest.approx(f0, rel=2e-3) and r1 == pytest.approx(r0, rel=2e-3)
+    # rev 6 sits nose-up at rest (rear sag > fork sag): the free trunk settles back a little,
+    # moving ~2 N from front to rear
+    assert f1 == pytest.approx(f0, rel=5e-3) and r1 == pytest.approx(r0, rel=5e-3)
     assert k1 == pytest.approx(k0, abs=3e-4) and s1 == pytest.approx(s0, abs=1e-3)
-    assert abs(math.degrees(h1)) < 1.0  # the posture torque holds the trunk at the reference posture
+    assert abs(math.degrees(h1)) < 1.5  # the posture torque holds the trunk near the reference posture
 
 
 def test_upper_body_mode_frequencies(m):
@@ -124,7 +135,8 @@ def test_lean_in_keeps_steady_turn_balance(m):
 def test_tyre_band_and_pillion(m):
     o = band_overrides(m.raw, "soft_low", "dry")["tyres"]["front"]
     # owner's bands (DESIGN.md 11): Ky 11-15.5, Kg 0.9-1.3, relaxation 54-96 mm, rolling resistance 9-14 N/kN
-    assert o["mux"] == pytest.approx(0.64) and o["Ky"] == pytest.approx(11.0) and o["Kg"] == pytest.approx(0.9)
+    # grip band +-10 % (DESIGN.md 11, phase 1 review): dry 0.72-0.88
+    assert o["mux"] == pytest.approx(0.72) and o["Ky"] == pytest.approx(11.0) and o["Kg"] == pytest.approx(0.9)
     assert o["sigma_a"] == pytest.approx(0.096) and o["fr"] == pytest.approx(0.014)
     assert o["kz"] == pytest.approx(0.8 * m.raw["tyres"]["front"]["kz"])
     hi = band_overrides(m.raw, "stiff_high", "dry")["tyres"]["rear"]

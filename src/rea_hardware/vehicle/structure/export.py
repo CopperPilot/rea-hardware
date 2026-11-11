@@ -25,7 +25,23 @@ def hardpoints(veh: FR.Vehicle) -> dict:
     g = veh.spec["geometry"]
     d = veh.derived
     pick = lambda *ks: {k: p[k] for k in ks if k in p}  # noqa: E731
+    sn = FR.shock_names(veh.spec)
+    ex = veh.spec.get("export")
+    if ex:  # frame-specific point groups (rev 6+): named in the frame YAML's `export` block
+        groups = {k: pick(*v) for k, v in ex.items()}
+    else:  # rev 4 / phase 0 names
+        groups = {
+            "footboard_mounts": pick("fu_L", "fu_R", "uf_L", "uf_R", "u3_L", "u3_R"),
+            "seat_boot_mounts": pick("ht_L", "ht_R", "rs_L", "rs_R", "rseat_L", "rseat_R", "rmid_L", "rmid_R"),
+            "pillion_pegs": pick("peg_tip_L", "peg_tip_R"),
+            "tail": pick("tl_L", "tl_R", "tc_L", "tc_R"),
+            "leg_shield_headlamp_mounts": pick("dtm_L", "dtm_R", "ht_gusset"),
+            "nodes": pick(*[k for k in p if any(k.startswith(s) for s in ("fl", "fu", "l2", "u3", "pv", "st_",
+                                                                             "ht_"))]),
+        }
+    top, low = np.array(p[sn["top"]]), np.array(p[sn["lower"]])
     return {
+        "frame": {"name": veh.spec.get("name"), "revision": veh.spec.get("revision")},
         "units": "mm, vehicle axes (x fwd from rear contact patch, y left, z up, ground z = 0)",
         "steering_axis": {"ground_point": d["steer_axis_ground_mm"], "direction_up": np.round(d["axis"], 5).tolist(),
                           "rake_deg": g["rake_deg"], "trail_mm": round(d["trail_mm"], 1),
@@ -34,16 +50,14 @@ def hardpoints(veh: FR.Vehicle) -> dict:
                           "head_tube_od_id_mm": [54.0, 46.0]},
         "swingarm_pivot": {"left": p["pivot_L"], "right": p["pivot_R"], "axis": [0, 1, 0],
                            "bolt": "M12 through both lugs (lug faces at the points, bushes inboard)"},
-        "shock": {"top_eye": p["shock_top_R"], "lower_eye_on_swingarm": p["sa_shock_R"],
-                  "length_mm": round(float(np.linalg.norm(np.array(p["shock_top_R"]) - np.array(p["sa_shock_R"]))), 1)},
-        "footboard_mounts": pick("fu_L", "fu_R", "uf_L", "uf_R", "u3_L", "u3_R"),
+        "shock": {"top_eye": p[sn["top"]], "lower_eye_on_swingarm": p[sn["lower"]],
+                  "side": sn.get("side", "R"), "arm": sn["arm"],
+                  "length_mm": round(float(np.linalg.norm(top - low)), 1),
+                  "lean_from_vertical_deg": round(float(np.degrees(np.arctan2(top[0] - low[0], top[2] - low[2]))), 2)},
+        "floor_z_mm": veh.spec["geometry"].get("floor_z"),
         "pack_mounts": [m for m in veh.spec["masses"]["pack"]["mounts"]],
         "pack_mount_stiffness_N_per_m": veh.spec["masses"]["pack"].get("bush_k"),
-        "seat_boot_mounts": pick("ht_L", "ht_R", "rs_L", "rs_R", "rseat_L", "rseat_R", "rmid_L", "rmid_R"),
-        "pillion_pegs": pick("peg_tip_L", "peg_tip_R"),
-        "tail": pick("tl_L", "tl_R", "tc_L", "tc_R"),
-        "leg_shield_headlamp_mounts": pick("dtm_L", "dtm_R", "ht_gusset"),
-        "nodes": pick(*[k for k in p if any(k.startswith(s) for s in ("fl", "fu", "l2", "u3", "pv", "st_", "ht_"))]),
+        **groups,
     }
 
 

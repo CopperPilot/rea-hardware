@@ -96,7 +96,7 @@ def _sat_damp(v, c, knee, ratio):
 def susp_force(s, sd, prm, topout_k, hard_k):
     """Force along the suspension coordinate (positive = extending, i.e. resisting compression)."""
     trav = prm["travel"]
-    F = prm["preload"] + prm["rate"] * s
+    F = prm["preload"] + prm["rate"] * s + prm.get("rate2", 0.0) * s * max(s, 0.0)  # rate2: progressive spring
     c = prm["c_bump"] if sd > 0 else prm["c_rebound"]
     F += _sat_damp(sd, c, prm["v_knee"], prm["knee_ratio"])
     if s < 0:
@@ -177,7 +177,8 @@ class Vehicle:
         hp = self.m.hardpoints
         self.shock = ShockGeometry(hp["pivot"], np.asarray(sh["top_eye"], float), np.asarray(sh["lower_eye"], float),
                                    hp["rear_axle"])
-        self.shock_prm = {"travel": sh["stroke"], "rate": sh["rate"], "preload": sh["preload"],
+        self.shock_prm = {"travel": sh["stroke"], "rate": sh["rate"], "rate2": sh.get("rate2", 0.0),
+                          "preload": sh["preload"],
                           "c_bump": sh["c_bump"], "c_rebound": sh["c_rebound"], "v_knee": sh["v_knee"],
                           "knee_ratio": sh["knee_ratio"], "bumpstop_gap": sh["bumpstop_gap"],
                           "bumpstop_k": sh["bumpstop_k"]}

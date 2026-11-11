@@ -1,0 +1,262 @@
+# mushak-e-scooter phase-1b frame, REV 6 "EL layout" (DESIGN.md section 11, reference parity, 10 Nov).
+# Replaces the rev-4 truss (frame_p1.yaml, kept as the "before" column) and the rev-5 proposal.
+# IS 3074 / JIS G 3445 STKM 13A ERW tube, MIG-welded in a jig, e-coat + powder coat.
+#
+# Units: mm, kg, N. Axes: x forward from the rear contact patch, y left, z up (same conventions as frame_p1.yaml:
+# `mirror: true` points are given for the left side; `between: [a, b], t` puts a point on the straight a -> b; `clr`
+# bends a member at its interior vertices; nothing may attach at a bend vertex).
+#
+# Arrangement (owner's EL chassis render, chassis_internal.png, walk-around 01/02/05/08/09/12/13/18/19/20):
+#   - ONE large down tube (CHS 76.3 x 2.8) on the centre plane, head tube -> the floor loop's front cross;
+#   - two LOW floor rails (CHS 76.3 x 2.8, y +-192, centre z 262) bent into one U loop round the front (CLR 155);
+#     the flat battery slab hangs between them with its lid at floor level (rail top z 300.15 = floorboard seat);
+#   - a seat-frame HOOP (inverted U) rising from the rails at x 640 to the seat front, braced to the pivot nodes;
+#   - a rear RISER each side at the reference 55 deg: from the rails at x 442 up to the seat rail at x 181 (high over
+#     the motor at full bump); the shock MOUNT BOX node (rt, x 100) on the right seat rail carries the shock-top clevis
+#     and the tail cross;
+#   - seat rails hoop -> riser top -> mount box -> short tail (ends x -110, reference ~-100);
+#   - swingarm pivot LOW at the rear end of the floor rails (x 340, z 300), as in the render (bolt ~340 mm ahead of
+#     the rear axle at rail level), clear of the motor envelope;
+#   - rear shock single (catalogue Öhlins HO 227, 60360-08 spring), near-vertical, on the RIGHT side (owner, 10 Nov
+#     night: real photos; gear case + motor stay on the LEFT): lower eye
+#     12 mm behind the axle on the right arm end, top eye under the right mount box; the top leans 15 deg forward so the
+#     mean motion ratio is 0.991 (<= 0.995: 99.1 mm of the 99.5 mm stroke for 100 mm of travel). A truly vertical
+#     shock behind the axle has MR = lever ratio ~1.03-1.05. Deviation in DESIGN.md section 12.
+#   - the gear case and motor follow the rear-wheel drum plane (geometry.drum_plane_y, from the parts catalogue).
+#
+# Design history inside rev 6 (each step a full run_phase1 evaluation, kerb 129 -> 136.5 kg budget):
+#   a. first EL layout, CHS 38.1 rails at y +-175, hoop on the rails, riser from the rails: SF 0.73 (rails carry the
+#      whole backbone moment between the down tube and the rear), torsion 0.43 kNm/deg.
+#   b. rails 60.5 x 2.8, down tube 76.3, front tie braces (down tube -> rail fronts): statics >= 1.65, torsion 1.54.
+#   c. riser moved onto the pivot node (shock load closes on the pivot), hoop-to-pivot brace (triangulates the seat
+#      rail tension at 2-up rear bottoming): road peak 1.06 -> 1.63, abuse 0.47 -> 0.90, fatigue 20k -> 168k km.
+#   d. Öhlins HO 227 progressive spring + Grom drum plane, budget masses: front pothole abuse governs (12 kN at the
+#      fork): rails 76.3 x 2.3 at y +-192, front braces as 20 mm round tie bars (bending-soft, axial-stiff: tube
+#      braces failed at their feet, SF 0.80-0.86), rear members 42.7 x 2.8: abuse 1.03, all statics >= 1.82.
+#   e. riser feet inboard onto the pivot cross (motor clearance at full bump: 0 -> 30 mm), tail loop CLR 45.
+#   f. kerb 137.9 kg budget: abuse 0.98 -> rails 76.3 x 2.8.
+#   g. owner (10 Nov night): shock on the RIGHT, 60360-08 spring; parity review: front tie bars dropped (no reference
+#      counterpart; torsion 2.33 -> 1.48 kNm/deg, head lateral 463 N/mm vs rev 4 448), riser to the reference
+#      442 -> 181 line, tail shortened to x -110: all S11 cases pass, abuse 1.20, worst weld 171,000 km.
+#   Result: see /media/NG/rea-hardware/runs/mushak-phase1b/structure/summary.txt. Frame 25.7 kg as built (rev 4 19.0).
+
+name: mushak-frame-p1-rev6-EL
+revision: 6
+kerb_kg: 129.0              # replaced by the mass budget (run_phase1 loads mass_budget_p1.yaml kerb when present)
+
+geometry:
+  wheelbase: 1352
+  rake_deg: 26.0
+  fork_offset: 35
+  front_tyre_radius: 259
+  rear_tyre_radius: 242
+  fork_crown_s: 730
+  head_tube_s: [775, 935]
+  down_tube_s: 810           # the down tube meets the head tube 35 mm above its bottom (rear face)
+  gusset_s: 900              # upper head-tube gusset end
+  handlebar_s: 1180
+  fork_slider_s: 480
+  fork_leg_half_track: 80
+  hub_bearing_half_span: 50
+  shock: {top: shock_top_R, lower: sa_shock_R, arm: swingarm_right, side: R}
+  # rear-wheel drum mid-plane (catalogue rear_wheel / rear_drive_hub): Grom 12" + our drive hub = y 76.5; the
+  # gear-case points below are written for the old Jupiter-hub plane y 18.5 and follow the drum by the difference
+  # (open owner choice between three wheel options; sensitivity in the phase-1b report)
+  drum_plane_y: catalogue     # = rear_drive_hub drum (76.5 for the Grom wheel); a number overrides it
+  drum_plane_ref: 18.5
+  drum_follow: [sa_axle_L, sa_jog, sa_motor]
+  floor_z: 300.15            # floorboard seat = floor-rail top (rail centre 262 + OD/2)
+
+sections:
+  head_tube:   {shape: circ_tube, od: 54.0, t: 4.0, material: STKM13A,
+                why: "bearing cups pressed in (46 mm bore); 4 mm wall for the cup seats and facing"}
+  down_tube:   {shape: circ_tube, od: 76.3, t: 2.8, material: STKM13A,
+                why: "single large down tube (EL layout): carries the whole front moment in bending; 76.3 x 2.8 is a
+                      JIS G 3444 / 3445 standard size (Mory catalogue lists 76.3 x 2.3-3.5; = IS 1161 65 NB 76.1
+                      OD), ordered in IS 3074 CEW / STKM 13A grade"}
+  floor_loop:  {shape: circ_tube, od: 76.3, t: 2.8, material: STKM13A,
+                why: "low floor rails + front cross, one U-bent tube: pack bay sides, floorboard, feet, pivot"}
+  hoop:        {shape: circ_tube, od: 42.7, t: 2.3, material: STKM13A,
+                why: "seat-frame hoop legs (rails -> seat front)"}
+  hoop_brace:  {shape: circ_tube, od: 31.8, t: 2.0, material: STKM13A,
+                why: "hoop top -> pivot node: triangulates seat rail, riser and hoop (seat-rail tension from the shock top)"}
+  hoop_cross:  {shape: circ_tube, od: 31.8, t: 2.0, material: STKM13A,
+                why: "hoop top cross (seat hinge, boot front)"}
+  riser:       {shape: circ_tube, od: 42.7, t: 2.8, material: STKM13A,
+                why: "rear riser rails -> tail mount box: shock top and seat / boot / pillion loads to the floor"}
+  seat_rail:   {shape: circ_tube, od: 42.7, t: 2.8, material: STKM13A,
+                why: "seat rails hoop -> mount box -> tail: seat, boot, pillion"}
+  tail_cross:  {shape: circ_tube, od: 42.7, t: 2.8, material: STKM13A,
+                why: "ties the mount boxes: the right-hand shock load is shared by both risers"}
+  pivot_cross: {shape: circ_tube, od: 48.6, t: 3.2, material: STKM13A,
+                why: "closes the floor loop at the pivot nodes; pivot moment and lateral loads shared L / R"}
+  tail:        {shape: circ_tube, od: 22.2, t: 1.6, material: STKM13A,
+                why: "tail loop (tail-lamp / grab-rail mount)"}
+  pivot_lug:   {shape: rect_solid, b: 80.0, h: 10.0, material: SS400,
+                why: "pivot lug plate under the rail end, bolt through its thickness (local z = global y)"}
+  shock_lug:   {shape: rect_solid, b: 60.0, h: 10.0, material: SS400,
+                why: "mount-box clevis plate: shock top eye under the right mount-box node, on the shock axis"}
+  peg_stub:    {shape: circ_tube, od: 27.2, t: 3.2, material: STKM13A,
+                why: "pillion footpeg outrigger: 2 x 75 kg step-on"}
+  # running gear (bought; simplified equivalents for load paths and modes)
+  steerer:     {shape: circ_solid, d: 33.0, material: S45C_QT}
+  bar_stem:    {shape: circ_tube, od: 31.8, t: 3.0, material: STKM13C}
+  fork_crown:  {shape: rect_tube, b: 45.0, h: 35.0, t: 5.0, material: STKM13A}
+  stanchion:   {shape: circ_tube, od: 33.0, t: 3.5, material: S45C_QT}
+  slider:      {shape: circ_tube, od: 45.0, t: 5.0, material: A356T6}
+  front_axle:  {shape: circ_solid, d: 17.0, material: S45C_QT}
+  swingarm_left:  {shape: rect_tube, b: 50.0, h: 80.0, t: 5.0, material: A356T6}
+  gear_case:   {shape: rect_tube, b: 80.0, h: 160.0, t: 6.0, material: A356T6,
+                why: "beam equivalent of the 6061 gear case (case + cover, 6 mm walls, ~93 x 250 section): the
+                      case is the left arm from the motor to the axle and carries the shock lower eye"}
+  swingarm_right: {shape: rect_tube, b: 50.0, h: 80.0, t: 5.0, material: A356T6,
+                   why: "cast right arm: carries the shock lower eye behind the axle (shock on the right)"}
+  swingarm_cross: {shape: rect_tube, b: 60.0, h: 60.0, t: 5.0, material: A356T6}
+  rear_axle:   {shape: circ_solid, d: 22.0, material: S45C_QT}
+
+points:
+  # ---- floor loop (left side; mirrored)
+  dtb:     {xyz: [1000, 0, 262]}                                # down-tube base on the loop's front cross
+  fc:      {xyz: [1000, 192, 262], mirror: true}                 # loop front corner (bend VIP, CLR 155)
+  pmf:     {xyz: [840, 192, 262], mirror: true}                 # pack front mounts + front brace feet
+  ff:      {xyz: [740, 192, 262], mirror: true}                 # floorboard / feet load point
+  hl:      {xyz: [640, 192, 262], mirror: true}                 # hoop leg foot, rear floorboard / heel load point
+  pmr:     {xyz: [520, 192, 262], mirror: true}                 # pack rear mounts
+  rj:      {xyz: [442, 192, 262], mirror: true}                 # riser foot + peg-stub node (reference riser foot x ~442)
+  pv:      {xyz: [340, 192, 262], mirror: true}                 # rail end = pivot node (riser, hoop brace foot)
+  pivot:   {xyz: [340, 150, 300], mirror: true}                 # swingarm pivot axis (M12 bolt)
+  pvi:     {xyz: [340, 150, 262], mirror: true}                 # riser foot + pivot lug on the pivot cross (inboard of the rail so the riser clears the motor at full bump)
+  dtk:     {between: [ht_dt, dtb], t: 0.55}                      # lower leg-shield mount on the down tube
+  dtm:     {between: [ht_dt, dtb], t: 0.45}                      # leg-shield / headlamp mounts on the down tube
+  # ---- hoop, seat rails, riser, tail
+  hp:      {xyz: [600, 150, 640], mirror: true}                 # hoop top corner = seat-rail front end
+  te:      {xyz: [-110, 95, 703], mirror: true}                 # seat-rail tail end (reference tail ends x ~-100)
+  rs:      {between: [hp, te], t: 0.2817, mirror: true}         # seat / boot load point (x 400)
+  rt:      {between: [hp, te], t: 0.7042, mirror: true}         # mount box node (x 100): shock-top clevis, tail cross
+  rtop:    {between: [hp, te], t: 0.5901, mirror: true}         # riser top (x 181, reference 55 deg riser)
+  rseat:   {between: [hp, te], t: 0.9014, mirror: true}         # pillion seat load point (x -40)
+  tc:      {xyz: [-150, 50, 703], mirror: true}
+  peg_tip: {xyz: [400, 262, 320], mirror: true}
+  # ---- rear shock (left, gear-case side)
+  shock_top_R: {xyz: [76.9, -115, 593.8]}                       # top eye: lower eye + 343.5 mm (HO 227) at 15 deg forward
+  # ---- running gear
+  sa_axle:   {xyz: [0, 100, 242], mirror: true}
+  sa_jog:    {xyz: [250, 105, 300]}                             # cast left arm turns inboard ahead of the motor
+  sa_motor:  {xyz: [143, 100, 324.5]}                           # gearbox input / motor axis (165 mm at 30 deg)
+  sa_shock_R: {xyz: [-12.0, -115, 262]}                         # shock lower eye on the right arm end, 12 mm behind the axle
+
+members:
+  # ---- frame (welded; frame shop)
+  - {name: head_tube, section: head_tube, path: [ht_bot, ht_dt, ht_gusset, ht_top], frame: true, ref: [0, 1, 0]}
+  - {name: down_tube, section: down_tube, path: [ht_dt, dtm, dtk, dtb], frame: true}
+  - {name: floor_loop, section: floor_loop, frame: true,
+     path: [pv_L, rj_L, pmr_L, hl_L, ff_L, pmf_L, fc_L, dtb, fc_R, pmf_R, ff_R, hl_R, pmr_R, rj_R, pv_R],
+     clr: [null, null, null, null, null, 155, null, 155, null, null, null, null, null]}
+  - {name: pivot_cross, section: pivot_cross, path: [pv_L, pvi_L, pvi_R, pv_R], frame: true}
+  - {name: hoop_leg, section: hoop, path: [hl, hp], side: both, frame: true}
+  - {name: hoop_cross, section: hoop_cross, path: [hp_L, hp_R], frame: true}
+  - {name: hoop_brace, section: hoop_brace, path: [hp, pv], side: both, frame: true}
+  - {name: riser, section: riser, path: [rj, rtop], side: both, frame: true}
+  - {name: seat_rail, section: seat_rail, path: [hp, rs, rtop, rt, rseat, te], side: both, frame: true}
+  - {name: tail_cross, section: tail_cross, path: [rt_L, rt_R], frame: true}
+  - {name: tail_loop, section: tail, path: [te_L, tc_L, tc_R, te_R], frame: true, clr: [45, 45]}
+  - {name: pivot_lug, section: pivot_lug, path: [pvi, pivot], side: both, frame: true, ref: [0, 1, 0]}
+  - {name: shock_lug, section: shock_lug, path: [rt_R, shock_top_R], frame: true, ref: [0, 1, 0]}
+  - {name: peg_stub, section: peg_stub, path: [rj, peg_tip], side: both, frame: true}
+  # ---- running gear
+  - {name: steerer, section: steerer, path: [crown_c, st_bot, st_top], group: fork}
+  - {name: bar_stem, section: bar_stem, path: [st_top, bar], group: fork}
+  - {name: fork_crown, section: fork_crown, path: [crown_L, crown_c, crown_R], group: fork, ref: [0, 0, 1]}
+  - {name: stanchion, section: stanchion, path: [crown, fs_up], side: both, group: fork}
+  - {name: slider, section: slider, path: [fs_lo, fax], side: both, group: fork}
+  - {name: front_axle, section: front_axle, path: [fax_L, fbr_L, fwc, fbr_R, fax_R], group: fork}
+  - {name: swingarm_left, section: swingarm_left, path: [sa_piv_L, sa_jog, sa_motor], group: swingarm, ref: [0, 0, 1]}
+  - {name: gear_case, section: gear_case, path: [sa_motor, sa_axle_L], group: swingarm, ref: [0, 1, 0]}
+  - {name: swingarm_right, section: swingarm_right, path: [sa_piv_R, sa_axle_R], group: swingarm, ref: [0, 0, 1]}
+  - {name: swingarm_cross, section: swingarm_cross, path: [sa_piv_L, sa_piv_R], group: swingarm, ref: [0, 0, 1]}
+  - {name: rear_axle, section: rear_axle, path: [sa_axle_L, rbr_L, rwc, rbr_R, sa_axle_R], group: swingarm}
+
+gussets:
+  - {node: ht_dt, between: [head_tube, down_tube], leg: [80, 110], t: 3.0, both_sides_of: down_tube}
+  - {node: dtb, between: [down_tube, floor_loop], leg: [100, 100], t: 4.0}
+  - {node: pv, mirror: true, between: [floor_loop, pivot_cross, hoop_brace], leg: [60, 60], t: 3.0}
+  - {node: pvi, mirror: true, between: [pivot_cross, pivot_lug], leg: [70, 70], t: 4.0}
+  - {node: hl, mirror: true, between: [floor_loop, hoop_leg], leg: [90, 90], t: 3.0}
+  - {node: rj, mirror: true, between: [floor_loop, riser, peg_stub], leg: [70, 70], t: 3.0}
+  - {node: hp, mirror: true, between: [hoop_leg, hoop_cross, seat_rail, hoop_brace], leg: [60, 60], t: 3.0}
+  - {node: rt, mirror: true, between: [seat_rail, tail_cross, shock_lug], leg: [70, 70], t: 3.0}
+  - {node: rtop, mirror: true, between: [riser, seat_rail], leg: [70, 70], t: 3.0}
+
+masses:
+  pack:        {kg: 22.0, at: [690, 0, 254], box: [440, 290, 92],
+                mounts: [[840, 192, 262], [840, -192, 262], [520, 192, 262], [520, -192, 262]],
+                bush_k: [3.0e+5, 3.0e+5, 3.0e+5],
+                why: "16S14P P45B flat slab between the floor rails (battery/slab.py); kg / CoM replaced by the
+                      battery results when present (run_phase1.load)"}
+  motor_gearbox: {kg: 16.9, at: [85, 127, 298], box: [290, 170, 250], node: sa_motor, follow_drum: true,
+                  why: "gearbox 9.39 kg (gearbox results, CoM [38, 77, 276]) + motor envelope 7.5 kg ESTIMATE at
+                        [143, 190, 324.5]"}
+  rear_wheel:  {kg: 7.24, node: rhub, inertia: [0.105, 0.200, 0.105], why: "mass budget rwheel"}
+  front_wheel: {kg: 7.39, node: fhub, inertia: [0.122, 0.229, 0.122], why: "mass budget fwheel"}
+  fork_extra:  {kg: 2.5, spread: [fs_up_L, fs_up_R]}
+  bars:        {kg: 7.0, node: bar}
+  front_body:  {kg: 6.0, spread: [dtm, ht_dt], why: "headlamp, leg shield, front panels"}
+  floor_body:  {kg: 7.0, spread: [ff_L, ff_R, pmf_L, pmf_R, hl_L, hl_R], why: "floorboard, side skirts, under-guard"}
+  seat_boot:   {kg: 9.0, spread: [hp_L, hp_R, rs_L, rs_R, rseat_L, rseat_R], why: "seat, 31 L boot, rear body"}
+  controller:  {kg: 5.4, spread: [rs_L, rs_R], why: "controller + 450 W charger + DC-DC under the seat (budget)"}
+  balance:     {kg: auto, spread_frame: true, why: "harness, lights, stands, fasteners: rest of the kerb mass"}
+
+occupants:
+  rider:   {kg: 75.0, at: [480, 0, 1020], contacts: [hp_L, hp_R, rs_L, rs_R, ff_L, ff_R, pmf_L, pmf_R],
+            k: [3.0e4, 3.0e4, 5.0e4]}
+  pillion: {kg: 75.0, at: [170, 0, 1040], contacts: [rt_L, rt_R, rseat_L, rseat_R, peg_tip_L, peg_tip_R],
+            k: [3.0e4, 3.0e4, 5.0e4]}
+
+fatigue:
+  unsprung_front_kg: 10.0
+  unsprung_rear_kg: 21.0     # rear wheel 7.24 + swingarm/gearbox/motor 24.4 kg reduced to the axle about the pivot
+                             # (I_pivot / L^2 ~ 14 kg at L = 340 mm): mass budget, ESTIMATE until re-run
+
+suspension:  # replaced by vehicle_p1.yaml + the rev-6 shock (run_phase1.load); kept so the frame builds on its own
+  front_rate_axis: 14000
+  rear_wheel_rate: 16000
+  front_travel: 90
+  rear_travel: 100
+  damping_ratio: 0.30
+  tyre_rate_front: 110000
+  tyre_rate_rear: 125000
+  steer_lock_rate: 2.0e5
+
+# frame-shop and export descriptions (structure/fab.py jig, structure/export.py hardpoints)
+fab:
+  jig_fixtures:
+    - {name: head-tube cones, type: "2 x 60 deg cones on a rake-adjustable post, clamp the head-tube faces",
+       locates: head_tube, points: [ht_bot, ht_top], tol_mm: 0.3}
+    - {name: pivot pin, type: "ground pin dia 12 h7 through both pivot lug bores", locates: "pivot_lug_L/R",
+       points: [pivot_L, pivot_R], tol_mm: 0.2}
+    - {name: shock-top pin, type: "pin dia 10 h7 through the mount-box clevis", locates: shock_lug,
+       points: [shock_top_R], tol_mm: 0.3}
+    - {name: floor V-blocks, type: "V-blocks + toggle clamps under the floor loop", locates: floor_loop,
+       points: [pmf_L, pmf_R, pmr_L, pmr_R, rj_L, rj_R], tol_mm: 0.5}
+    - {name: down-tube base block, type: "saddle block under the loop front cross at the down-tube base",
+       locates: "floor_loop front cross", points: [dtb], tol_mm: 0.5}
+    - {name: mount-box / hoop blocks, type: "V-blocks at the riser tops and hoop corners",
+       locates: "riser, seat rails", points: [rt_L, rt_R, hp_L, hp_R], tol_mm: 0.5}
+  sequence:
+    - "1. Bend the floor loop (two 90 deg bends, CLR 80) and check it flat on the table; place it in the floor V-blocks;
+       head tube on the cones (datum D); pivot pin (datum C)."
+    - "2. Fit the down tube (fish-mouth on both ends), pivot cross, risers, hoop legs and hoop cross - tack only."
+    - "3. Fit seat rails, tail cross, tail loop, pivot lugs, mount-box clevis, peg stubs - tack only. Check datum C to
+       D, the shock-top pin to C, and the head-tube axis in the centre plane within 0.5 mm."
+    - "4. Weld out alternating left / right, short runs, node by node: head tube / down tube, down-tube base, pivot
+       nodes, riser feet, mount boxes, then the hoop and seat rails."
+    - "5. Fit and weld the crotch gussets (both faces) and lugs; grind gusset toes; release, re-check datums; cold-set
+       if out; e-coat, powder coat, face the head tube and ream the pivot / shock bores after coating."
+export:
+  footboard_mounts: [ff_L, ff_R, pmf_L, pmf_R, hl_L, hl_R]
+  seat_boot_mounts: [hp_L, hp_R, rs_L, rs_R, rt_L, rt_R, rseat_L, rseat_R]
+  pillion_pegs: [peg_tip_L, peg_tip_R]
+  tail: [te_L, te_R, tc_L, tc_R]
+  leg_shield_headlamp_mounts: [dtm, ht_dt, ht_gusset]
+  nodes: [dtb, fc_L, fc_R, pmf_L, pmf_R, hl_L, hl_R, pmr_L, pmr_R, rj_L, rj_R, pv_L, pv_R, hp_L, hp_R, rt_L, rt_R,
+          te_L, te_R, ht_dt]

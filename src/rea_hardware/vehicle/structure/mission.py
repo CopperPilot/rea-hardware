@@ -110,16 +110,20 @@ class AxleParams:
     tyre_defl_max: float  # rim strike (m)
     rim_k: float
     R: float  # tyre radius (m)
+    k2: float = 0.0  # progressive spring: + k2 x^2 (N/m^2) on top of k x
 
     def static(self):
         """Static suspension compression from top-out (m) and spring force at that position."""
         W = self.ms * G
         if W <= self.preload:
             return 0.0
+        if self.k2 > 0:  # progressive: preload + k x + k2 x^2 = W
+            return (-self.k + np.sqrt(self.k * self.k + 4 * self.k2 * (W - self.preload))) / (2 * self.k2)
         return (W - self.preload) / self.k
 
 
-def axle_params(veh: FR.Vehicle, axle: str, kt: float, preload_extra: float = 0.0) -> AxleParams:
+def axle_params(veh: FR.Vehicle, axle: str, kt: float, preload_extra: float = 0.0,
+                rate_extra: float = 0.0) -> AxleParams:
     spec = veh.spec
     mp = FR.mass_properties(veh)
     sp = spec["suspension"]
@@ -146,17 +150,18 @@ def axle_params(veh: FR.Vehicle, axle: str, kt: float, preload_extra: float = 0.
         bk1, bk2 = q["bumpstop_k"]
         R = spec["geometry"]["rear_tyre_radius"] * 1e-3
     ty = spec["tyres"][axle]
-    return AxleParams(ms=W / G - mu, mu=mu, k=k, preload=pre + preload_extra, c_bump=cb, c_reb=cr,
+    k2 = float(q.get("rate2", 0.0)) if axle == "rear" else 0.0
+    return AxleParams(ms=W / G - mu, mu=mu, k=k + rate_extra, preload=pre + preload_extra, c_bump=cb, c_reb=cr,
                       v_knee=q["v_knee"], knee_ratio=q["knee_ratio"], travel=travel, bs_gap=gap,
                       bs_k1=bk1, bs_k2=bk2, topout_k=sp["quarter_car"]["topout_k"],
                       hard_k=sp["quarter_car"]["hardstop_k"], kt=kt, ct=ty.get("ct", 150.0),
-                      tyre_defl_max=ty["rim_strike_mm"] * 1e-3, rim_k=ty["rim_k"], R=R)
+                      tyre_defl_max=ty["rim_strike_mm"] * 1e-3, rim_k=ty["rim_k"], R=R, k2=k2)
 
 
 def _susp_force(p: AxleParams, x: float, v: float) -> float:
     """Force on the sprung mass (up +) at compression x from top-out (m) and compression rate v (m/s)."""
     if x >= 0:
-        F = p.preload + p.k * x
+        F = p.preload + p.k * x + p.k2 * x * x
     else:  # extended past top-out: top-out stop
         F = p.topout_k * x
     room = p.travel - p.bs_gap
@@ -261,7 +266,8 @@ def axle_set(veh: FR.Vehicle, config: str, scale_front: float = 1.0, scale_rear:
     kt = tyre_rates(veh.spec, config)
     extra = float(veh.spec["suspension"]["quarter_car"]["rear"].get("preload_2up_extra", 0.0)) if config == "2up" else 0.0
     pf = axle_params(veh, "front", kt["front"] * scale_front)
-    pr = axle_params(veh, "rear", kt["rear"] * scale_rear, preload_extra=extra)
+    rx = float(veh.spec["suspension"]["quarter_car"]["rear"].get("rate_2up_extra", 0.0)) if config == "2up" else 0.0
+    pr = axle_params(veh, "rear", kt["rear"] * scale_rear, preload_extra=extra, rate_extra=rx)
     return pf, pr
 
 

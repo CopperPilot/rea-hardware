@@ -25,7 +25,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-RUNS = Path(os.environ.get("REA_VEHICLE_RUNS", "/media/NG/rea-hardware/runs/mushak-phase1"))
+from ..paths import RUNS as _RUNS_LATEST, RUNS_P1, first_existing
+
+# Phase 1b (rev-6 EL frame) by default; a subsystem not re-run in 1b (gearbox) falls back to phase 1.
+RUNS = Path(os.environ.get("REA_VEHICLE_RUNS", str(_RUNS_LATEST)))
 STRUCTURE_DIR = Path(__file__).resolve().parent.parent / "structure"
 MM = 1e-3
 
@@ -41,9 +44,9 @@ class Sources:
 
     def __post_init__(self):
         self.runs = Path(self.runs)
-        self.structure = Path(self.structure or self.runs / "structure")
-        self.battery = Path(self.battery or self.runs / "battery")
-        self.gearbox = Path(self.gearbox or self.runs / "gearbox")
+        self.structure = Path(self.structure or first_existing(self.runs / "structure", RUNS_P1 / "structure"))
+        self.battery = Path(self.battery or first_existing(self.runs / "battery", RUNS_P1 / "battery"))
+        self.gearbox = Path(self.gearbox or first_existing(self.runs / "gearbox", RUNS_P1 / "gearbox"))
 
     @property
     def export(self) -> Path:

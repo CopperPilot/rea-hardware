@@ -163,12 +163,18 @@ def run(out: Path = DEFAULT_OUT, params="rough_scooter", speeds=SPEEDS_KMH, work
     return res
 
 
-def _worst(cases, mode, **sel):
+HANDS_OFF_FROM_KMH = 30.0  # DESIGN.md s11 (phase 1 review): hands-off stability from 30 km/h up; below 30 km/h the
+#                            rider model must hold a straight line and a slalom (events.low_speed)
+
+
+def _worst(cases, mode, min_kmh=0.0, **sel):
     best = None
     for c in cases:
         if any(c[k] != v for k, v in sel.items()):
             continue
         for r in c["rows"]:
+            if r["speed_kmh"] < min_kmh:
+                continue
             m = r[mode]
             if m is None:
                 continue
@@ -186,7 +192,16 @@ def summarize(cases):
                 if w:
                     s[f"{'2up' if p else 'solo'}_{frame}_{mode}"] = {
                         "min_zeta": w[0], "worst_corner": w[1], "at_kmh": w[2], "f_Hz": w[3]}
-    s["pass_D10_worst_corner"] = all(v["min_zeta"] > 0 for k, v in s.items() if "compliant" in k)
+                w = _worst(cases, mode, HANDS_OFF_FROM_KMH, pillion=p, frame=frame, rider="passive")
+                if w:
+                    s[f"{'2up' if p else 'solo'}_{frame}_{mode}_from30"] = {
+                        "min_zeta": w[0], "worst_corner": w[1], "at_kmh": w[2], "f_Hz": w[3]}
+    s["hands_off_from_kmh"] = HANDS_OFF_FROM_KMH
+    s["pass_D10_worst_corner"] = all(v["min_zeta"] > 0 for k, v in s.items()
+                                     if isinstance(v, dict) and "compliant" in k and k.endswith("_from30"))
+    s["pass_D10_worst_corner_all_speeds_10_80"] = all(v["min_zeta"] > 0 for k, v in s.items()
+                                                      if isinstance(v, dict) and "compliant" in k
+                                                      and not k.endswith("_from30"))
     # lowest speed from which weave, wobble and every lateral mode stay positively damped at every corner
     for p in (False, True):
         for frame in ("rigid", "compliant"):
@@ -248,8 +263,10 @@ def table_md(res) -> str:
         if isinstance(v, dict):
             L.append(f"- {k}: min zeta {v['min_zeta']:.3f} at {v['at_kmh']} km/h, {v['f_Hz']:.2f} Hz, corner "
                      f"{v['worst_corner']}")
-    L.append(f"- D10 (compliant frame, worst corner, 10-80 km/h): "
-             f"{'PASS' if res['summary']['pass_D10_worst_corner'] else 'FAIL'}")
+    L.append(f"- D10 hands-off (compliant frame, worst corner, {HANDS_OFF_FROM_KMH:.0f}-80 km/h, DESIGN.md s11): "
+             f"{'PASS' if res['summary']['pass_D10_worst_corner'] else 'FAIL'}; all of 10-80 km/h: "
+             f"{'positive' if res['summary'].get('pass_D10_worst_corner_all_speeds_10_80') else 'not all positive'}"
+             " (below 30 km/h the rider-model straight line + slalom decide: events.low_speed)")
     return "\n".join(L) + "\n"
 
 

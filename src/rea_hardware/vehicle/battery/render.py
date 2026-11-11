@@ -79,15 +79,36 @@ def explode_vector(b: CAD.Body) -> np.ndarray:
     return np.zeros(3)
 
 
-def frame_ghost(mm=True):
-    """Phase-1 frame mesh (structure export, metres) cropped to the floor bay, in mm."""
+def frame_ghost(mm=True, upright=False):
+    """Frame mesh cropped to the floor bay, in mm: the rev-6 export (phase 1b) for the slab, else the rev-4 export.
+    If the rev-6 export is absent the mesh is built from frame_p1_rev6.yaml (structure.export.frame_meshes)."""
     pv = _pv()
-    p = Path("/media/NG/rea-hardware/runs/mushak-phase1/structure/export/frame.stl")
-    if not p.exists():
+    from ..paths import RUNS, RUNS_P1
+
+    p = (RUNS if upright else RUNS_P1) / "structure" / "export" / "frame.stl"
+    if p.exists():
+        m = pv.read(str(p))
+        m.points = m.points * (1000.0 if mm else 1.0)
+    elif upright:
+        from ..structure import export as EX
+        from ..structure import fab as FB
+        from ..structure import frame as FR
+        from ..structure import run_phase1 as R1
+        from .slab import FRAME_YAML
+
+        veh = FR.build_vehicle(R1.load(FRAME_YAML), occupants=(), running_gear=False)
+        parts = []
+        for _, V, F, _ in EX.frame_meshes(veh, FB.gusset_plates(veh)):
+            parts.append(pv.PolyData(np.asarray(V) * (1000.0 if mm else 1.0), np.c_[np.full(len(F), 3), F].ravel()))
+        m = pv.merge(parts)
+    else:
         return None
-    m = pv.read(str(p))
-    m.points = m.points * (1000.0 if mm else 1.0)
-    return m.clip_box((300, 1150, -260, 260, 120, 760), invert=False)
+    return m.clip_box((250, 1150, -280, 280, 120, 760), invert=False)
+
+
+def explode_vector_upright(b) -> np.ndarray:
+    """Slab bodies carry their own explode offsets (battery/slab.py)."""
+    return np.asarray(b.explode, float)
 
 
 def _camera(pl, focus, az, el, dist):
@@ -101,15 +122,16 @@ def _camera(pl, focus, az, el, dist):
 def exploded_video(L: LY.Layout, bodies: list, out_mp4: Path, stills_dir: Path, summary: str,
                    seconds: float = 16.0) -> list:
     pv = _pv()
+    upright = L.info.get("orientation") == "upright"
     meshes = []
     for b in bodies:
         m = _poly(b.shape, 0.5 if b.group != "cells" else 0.8)
         if m is None:
             continue
         col = _hex(CAD.MATERIALS[b.material][1])
-        meshes.append((b, m, col, explode_vector(b)))
-    ghost = frame_ghost()
-    focus0 = np.array([690.0, 0.0, 290.0])
+        meshes.append((b, m, col, explode_vector_upright(b) if upright else explode_vector(b)))
+    ghost = frame_ghost(upright=upright)
+    focus0 = np.array([650.0, 0.0, 270.0])
     pl = pv.Plotter(off_screen=True, window_size=(W, H), lighting="three lights")
     pl.set_background(BG)
     pl.enable_anti_aliasing("ssaa")
@@ -125,10 +147,20 @@ def exploded_video(L: LY.Layout, bodies: list, out_mp4: Path, stills_dir: Path, 
         a = pl.add_mesh(m, color=col, smooth_shading=b.group in ("cells", "cable", "mount"), opacity=op,
                         specular=0.4 if CAD.MATERIALS[b.material][2] > 0.5 else 0.1, specular_power=20)
         actors.append((a, vec, b))
-    pl.add_text("mushak-e-scooter traction pack: 16S14P Molicel P45B (224 cells), exploded view in the phase-1 floor bay",
-                position="upper_left", font_size=14, color="#202020")
+    title = ("mushak-e-scooter traction pack: 16S14P Molicel P45B (224 cells), flat slab between the rev-6 floor rails"
+             if upright else
+             "mushak-e-scooter traction pack: 16S14P Molicel P45B (224 cells), exploded view in the phase-1 floor bay")
+    pl.add_text(title, position="upper_left", font_size=14, color="#202020")
     pl.add_text(summary, position="lower_left", font_size=10, color="#303030")
-    legend = [("cells (3 slabs = FS segments A/B/C)", CAD.MATERIALS["cell"][1]),
+    legend = [("cells (one upright layer)", CAD.MATERIALS["cell"][1]),
+              ("FR polymer holders, FR-4 barrier", CAD.MATERIALS["pc_fr"][1]),
+              ("Ni-plated Cu group plates", CAD.MATERIALS["copper_ni"][1]),
+              ("gap / insulating pads", CAD.MATERIALS["pad"][1]),
+              ("5052 welded tub, lid, HV box", CAD.MATERIALS["al5052"][1]),
+              ("1 main contactor", CAD.MATERIALS["contactor"][1]), ("BMS (BQ76952)", CAD.MATERIALS["pcb"][1]),
+              ("HV connectors, leads", CAD.MATERIALS["connector"][1]), ("rubber mounts", (0.25, 0.25, 0.25)),
+              ("frame tubes (ghost)", (0.23, 0.23, 0.24))] if upright else [
+              ("cells (3 slabs = FS segments A/B/C)", CAD.MATERIALS["cell"][1]),
               ("FR polymer holders", CAD.MATERIALS["pc_fr"][1]), ("Ni-plated Cu group plates", CAD.MATERIALS["copper_ni"][1]),
               ("FR-4 segment walls", CAD.MATERIALS["fr4"][1]), ("gap / insulating pads", CAD.MATERIALS["pad"][1]),
               ("5052 enclosure + HV bay", CAD.MATERIALS["al5052"][1]), ("AIRs", CAD.MATERIALS["contactor"][1]),
@@ -166,6 +198,15 @@ def exploded_video(L: LY.Layout, bodies: list, out_mp4: Path, stills_dir: Path, 
             pth = stills_dir / f"pack_exploded_{shots[k]}.png"
             pl.screenshot(str(pth))
             stills.append(str(pth))
+    if upright:  # extra stills (not in the film): assembled, from the side and from the front-left, low
+        for a, _, _ in actors:
+            a.position = (0.0, 0.0, 0.0)
+        for tag, az, el, d in (("assembled_side", -90.0, 4.0, 1500.0), ("assembled_low_3q", -140.0, 12.0, 1300.0)):
+            _camera(pl, focus0, az, el, d)
+            pl.render()
+            pth = stills_dir / f"pack_exploded_{tag}.png"
+            pl.screenshot(str(pth))
+            stills.append(str(pth))
     pl.close()
     return stills
 
@@ -174,6 +215,8 @@ def thermal_video(L: LY.Layout, runs: list, out_mp4: Path, stills_dir: Path, cli
                   seconds: float = 18.0) -> list:
     """runs: list of dict(title, t (s), T_cells (n_t, 224), soc, i, limit_note). Four panels (2 x 2); in each the
     three slabs are stacked (A top, C bottom) and seen from their -y end so every cell is visible."""
+    if L.info.get("orientation") == "upright":
+        return _thermal_video_upright(L, runs, out_mp4, stills_dir, clim, seconds)
     pv = _pv()
     r = L.info["z"]["r"]
     # stacked layout: slab k moved to y = 0, z offset
@@ -215,6 +258,69 @@ def thermal_video(L: LY.Layout, runs: list, out_mp4: Path, stills_dir: Path, cli
         pl.camera.focal_point = focus
         pl.camera.position = focus + np.array([-80.0, -1050.0, 160.0])
         pl.camera.up = (0, 0, 1)
+    n = int(seconds * FPS)
+    stills = []
+    for k in range(n):
+        f = min(1.0, k / (n - 1) / 0.92)
+        for j, run in enumerate(runs[:4]):
+            t = run["t"]
+            idx = min(int(round(f * (len(t) - 1))), len(t) - 1)
+            T = run["T_cells"][idx]
+            meshes[j]["T"] = T[cell_id]
+            hh, mm_ = divmod(t[idx] / 60.0, 60)
+            texts[j].SetInput(f"t = {int(hh)} h {mm_:04.1f} min\nSoC {100 * run['soc'][idx]:.0f} %   "
+                              f"I = {run['i'][idx]:+.0f} A\nhottest {T.max():.1f} degC\nmean {T.mean():.1f}  "
+                              f"coolest {T.min():.1f}\nambient {run['t_amb']:.0f} degC\n\n{run['limit_note']}")
+        pl.write_frame()
+        if k in (int(0.5 * n), n - 1):
+            pth = stills_dir / f"pack_thermal_{'mid' if k < n - 1 else 'end'}.png"
+            pl.screenshot(str(pth))
+            stills.append(str(pth))
+    pl.close()
+    return stills
+
+
+def _thermal_video_upright(L, runs, out_mp4, stills_dir, clim, seconds):
+    """Four panels (2 x 2), each the single upright layer seen from above (front to the right, left side up)."""
+    pv = _pv()
+    r = L.info["z"]["r"]
+    cyls, ids = [], []
+    for i, (x, y, z) in enumerate(L.cells):
+        c = pv.Cylinder(center=(x, y, z), direction=(0, 0, 1), radius=r - 0.6, height=40.0, resolution=20)
+        cyls.append(c)
+        ids.append(np.full(c.n_points, i))
+    merged = pv.merge(cyls, merge_points=False)
+    cell_id = np.concatenate(ids)
+    xs = L.info["x"]
+    focus = np.array([0.5 * (xs["cell_x0"] + xs["cell_x1"]), 0.0, L.cells[0, 2]])
+    pl = pv.Plotter(off_screen=True, window_size=(W, H), shape=(2, 2), border=False)
+    pl.open_movie(str(out_mp4), framerate=FPS, quality=8)
+    meshes, texts = [], []
+    for j, run in enumerate(runs[:4]):
+        pl.subplot(j // 2, j % 2)
+        pl.set_background(BG)
+        m = merged.copy()
+        m["T"] = np.full(m.n_points, run["T_cells"][0][0])
+        sargs = dict(title="cell T [degC]" + " " * j, color="#202020", fmt="%.0f", n_labels=6, vertical=True,
+                     position_x=0.88, position_y=0.10, height=0.70, width=0.04, title_font_size=12,
+                     label_font_size=11)
+        pl.add_mesh(m, scalars="T", cmap="inferno", clim=clim, scalar_bar_args=sargs, show_scalar_bar=True,
+                    smooth_shading=True)
+        for g in (1, 8, 16):
+            c = L.cells[L.group == g].mean(0)
+            pl.add_point_labels([[c[0], c[1], c[2] + 30]], [f"G{g}"], font_size=10, text_color="#e8f4ff",
+                                shape_opacity=0.0, show_points=False, always_visible=True)
+        pl.add_point_labels([[xs["cell_x1"] + 25, 0.0, L.cells[0, 2]]], ["front ->"], font_size=11,
+                            text_color="#555555", shape_opacity=0.0, show_points=False, always_visible=True)
+        pl.add_point_labels([[xs["cell_x0"] - 10, 150.0, L.cells[0, 2]]], ["HV box / BMS (rear)"], font_size=10,
+                            text_color="#555555", shape_opacity=0.0, show_points=False, always_visible=True)
+        pl.add_text(run["title"], position="upper_left", font_size=12, color="#202020")
+        texts.append(pl.add_text("", position=(12, 150), font_size=9, color="#202020"))
+        meshes.append(m)
+        pl.camera.focal_point = focus - np.array([45.0, 0.0, 0.0])  # cells between the text block and the bar
+        pl.camera.position = focus + np.array([-45.0, 0.0, 900.0])
+        pl.camera.up = (0, 1, 0)
+        pl.camera.zoom(0.98)
     n = int(seconds * FPS)
     stills = []
     for k in range(n):

@@ -3,7 +3,8 @@ per dynamics body, compared with the S 161-class kerb target (~129 kg, S2 pass m
 dynamics model assumes (data/rough_scooter.yaml, read only).
 
 Sources, best first:
-  frame          structure beam model of frame_p1.yaml (tube elements + lug plates) + crotch gussets
+  frame          structure beam model of the phase-1b frame (run_phase1.P1_YAML = frame_p1_rev6.yaml: tube
+                 elements + lug plates) + crotch gussets
                  (structure.fab.gusset_plates) + weld metal at the gussets, scaled to the as-built fab mass in
                  runs/mushak-phase1/structure/results.json (18.96 kg);
   bought parts   data/parts/mass_properties.yaml (CAD of the catalogue parts) placed by their catalogue interfaces
@@ -30,7 +31,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 VEH = HERE.parent
-RUNS = Path("/media/NG/rea-hardware/runs/mushak-phase1")
+from ..paths import RUNS, RUNS_P1
 DEFAULT_OUT = RUNS / "mass"
 PROPOSAL_YAML = VEH / "data" / "mass_budget_p1.yaml"
 TARGET_KG = 129.0  # DESIGN.md section 3: kerb weight about 129 kg (S 161-class reference)
@@ -128,9 +129,9 @@ def frame_items(as_built_kg: float | None = None) -> list[Item]:
         gus.append(Item("g", "frame", "chassis", p["mass_kg"], 0, 0, P.mean(0)))
         gus.append(Item("w", "frame", "chassis", weld_kg * p["weld_mm"] / wl, 0, 0, P.mean(0)))
     mg, cg, Jg = combine(gus)
-    src = (f"structure beam model of frame_p1.yaml rev {spec.get('revision')}: tubes + lugs scaled x{scale:.3f} "
+    src = (f"structure beam model of {R1.P1_YAML.name} rev {spec.get('revision')}: tubes + lugs scaled x{scale:.3f} "
            f"so tubes + gussets ({plate_kg:.2f} kg) + weld ({weld_kg:.2f} kg) = as-built {as_built_kg:.2f} kg "
-           "(runs/mushak-phase1/structure/results.json fab_mass)")
+           f"({res} fab_mass)")
     return [Item("frame tubes + lug plates (STKM 13A / SS400)", "frame", "chassis", mt, mt * 0.98, mt * 1.03, ct,
                  Jt, "cad", src),
             Item("gusset plates + weld metal", "frame", "chassis", mg, mg * 0.9, mg * 1.25, cg, Jg, "cad", src)]
@@ -215,7 +216,10 @@ def catalogue_items() -> list[Item]:
 
 # ------------------------------------------------------------------------------------------------ subsystems
 def _subsystem_result(name: str) -> dict | None:
+    # phase 1b result first; the gearbox concept did not change with the frame (phase 1)
     p = RUNS / name / "results.json"
+    if not p.exists():
+        p = RUNS_P1 / name / "results.json"
     if not p.exists():
         return None
     try:
@@ -234,7 +238,10 @@ def subsystem_items(fallback: dict) -> tuple[list[Item], dict]:
             J = np.asarray(mp.get("inertia_kgm2", np.zeros((3, 3))), float)
             out.append(Item(f"{sub} ({folder}/results.json)", sub, body, float(mp["mass_kg"]), float(lo), float(hi),
                             np.asarray(mp["com_mm"], float), J, "cad",
-                            f"runs/mushak-phase1/{folder}/results.json mass_properties"))
+                            f"{folder}/results.json mass_properties" + (
+                                f"; moved y {drum_dy():+.1f} mm with the drum plane" if body == "swingarm" else "")))
+            if body == "swingarm":
+                out[-1].com = out[-1].com + [0.0, drum_dy(), 0.0]
             used[key] = {"source": f"{folder}/results.json", "mass_kg": mp["mass_kg"],
                          "items": mp.get("items", []), "extra": {k: mp[k] for k in mp if k.endswith("_mm")
                                                                 and k != "com_mm"}}
@@ -257,15 +264,24 @@ def estimate_items(doc: dict) -> list[Item]:
     return [_from_yaml(d) for d in doc["items"]]
 
 
+def drum_dy() -> float:
+    """Gear-case / motor y shift for the chosen rear-wheel drum plane (structure.frame.drum_shift of the frame)."""
+    from ..structure import frame as FR
+    from ..structure import run_phase1 as R1
+
+    return FR.drum_shift(FR.load_spec(R1.P1_YAML))
+
+
 def motor_position_override(items: list[Item], gearbox_mp: dict | None) -> None:
     """If the gearbox result proposes a motor axis, move the motor estimate there (keeps its y / box)."""
     if not gearbox_mp or "motor_axis_mm" not in gearbox_mp:
         return
-    ax = np.asarray(gearbox_mp["motor_axis_mm"], float)
+    ax = np.asarray(gearbox_mp["motor_axis_mm"], float) + [0.0, drum_dy(), 0.0]
     for it in items:
         if it.subsystem == "motor":
             it.com = np.asarray(ax, float).copy()
-            it.source += f"; moved to the gearbox concept's motor axis x={ax[0]:.0f}, z={ax[2]:.0f} mm"
+            it.source += (f"; moved to the gearbox concept's motor axis x={ax[0]:.0f}, y={ax[1]:.0f}, z={ax[2]:.0f} "
+                          f"mm (gear case follows the drum plane, y {drum_dy():+.1f})")
 
 
 # ------------------------------------------------------------------------------------------------ budget
@@ -417,7 +433,8 @@ def run(out: Path = DEFAULT_OUT, video: bool = True, log=print) -> dict:
     rk_m, rk_c = rough_kerb_com(rough)
     over = bud["kerb_kg"] - TARGET_KG
     res = {
-        "title": "mushak-e-scooter phase-1 mass budget (kerb, no rider)",
+        "title": "mushak-e-scooter phase-1b mass budget (kerb, no rider), rev-6 EL frame",
+        "frame_revision": 6,
         "units": "kg, mm (vehicle axes: x fwd from the rear contact patch, y left, z up, ground z = 0), kg m^2",
         "target_kg": TARGET_KG, "s2_max_kg": S2_MAX_KG, "over_target_kg": round(over, 2),
         "subsystem_sources": used,
@@ -428,16 +445,12 @@ def run(out: Path = DEFAULT_OUT, video: bool = True, log=print) -> dict:
         "levers": [{"subsystem": s, "lever": t, "saving_kg": list(r), "consequence": c} for s, t, r, c in LEVERS],
         "items": [i.row() for i in items],
         "notes": [
-            "Frame coordinates are the structure's (frame_p1.yaml); the dynamics model has its swingarm pivot at "
-            f"{rough['swingarm_pivot_mm']} mm (from {rough['frame_file']}) vs the budget frame's [400, +-110, 250] mm; "
-            "the swingarm CoM is in vehicle coordinates, not relative to either pivot.",
-            "OLD TRUSS FRAME: the frame mass / CoM / inertia (frame_p1.yaml rev 4 truss, 18.96 kg as built), the "
-            "battery-pack position and shape (laid out in the rev-4 truss floor bay) and the estimate positions that "
-            "follow it all assume the retired rev-4 truss. The owner's reference-parity decision (DESIGN.md 11, 10 "
-            "Nov) rebuilds the frame to the EL layout (one down tube, two low floor rails, flat pack slab with its top "
-            "at floor level, seat hoop, tail subframe) and moves the rear shock to a near-vertical unit behind the "
-            "axle: re-run this budget when that frame and pack exist. Gearbox, motor position, wheels and bought parts "
-            "do not depend on the frame.",
+            "Frame coordinates are the structure's (frame_p1_rev6.yaml, rev 6 EL layout); the dynamics pivot is "
+            f"{rough['swingarm_pivot_mm']} mm (from {rough['frame_file']}); the swingarm CoM is in vehicle coordinates.",
+            "Rev 6 inputs: frame from the phase-1b structure run (fab mass as built), the flat-slab pack from the "
+            "phase-1b battery run, the gearbox concept from phase 1 moved in y with the rear-wheel drum plane "
+            f"({drum_dy():+.1f} mm for the catalogue rear_drive_hub), bought parts from the catalogue CAD (Ohlins "
+            "HO 227 shock, Grom rear wheel + drive hub, PCX front wheel).",
             "Frame / dynamics reference heights: both put the axles at the tyre radius (the reference is the "
             "topped-out / unloaded pose); a kerb-sag CoM is ~10-20 mm lower.",
             "Ranges: 'range_kg' is the arithmetic min/max sum (every item at its bound); 'sigma_kg' is the 1-sigma "
@@ -523,15 +536,14 @@ def proposal(res: dict) -> str:
                      "rear": {"mass": round(b["rwheel"]["mass"], 2), "Iyy": b["rwheel"]["Iyy_axle"],
                               "Ixx": b["rwheel"]["Ixx"]}}}
     head = (
-        "# PROPOSAL from the phase-1 mass budget (python -m rea_hardware.vehicle.mass). GENERATED, do not hand-edit.\n"
-        "# Not read by the dynamics yet: rough_scooter.yaml is owned by the dynamics work. To use it:\n"
-        "#   model.load('rough_scooter', overrides=yaml.safe_load(open(this))['dynamics_overrides'])\n"
+        "# Phase-1b mass budget (python -m rea_hardware.vehicle.mass). GENERATED, do not hand-edit.\n"
+        "# Read by the dynamics: rough_scooter.yaml names this file in `mass_budget`, and model.load applies\n"
+        "# `dynamics_overrides` (bodies + wheels) before any caller overrides.\n"
         "# Units as rough_scooter.yaml: m, kg, kg m^2 about each body's CoM in chassis axes (x fwd, y left, z up;\n"
         "# origin on the ground under the rear axle). The chassis body here EXCLUDES the rider (rough_scooter keeps\n"
-        "# the rider as its own body). Swingarm CoM is in vehicle coordinates: the dynamics pivot (430, 300) mm and\n"
-        "# the frame pivot (400, 250) mm still disagree - reconcile before using it.\n"
+        "# the rider as its own body). Swingarm CoM is in vehicle coordinates (pivot from the frame YAML).\n"
         f"# Kerb {res['budget']['kerb_kg']} kg (range {res['budget']['range_kg']}), CoM {res['budget']['com_mm']} mm.\n")
-    doc = {"source": "runs/mushak-phase1/mass/mass_budget.json", "kerb_kg": res["budget"]["kerb_kg"],
+    doc = {"source": str(DEFAULT_OUT / "mass_budget.json"), "frame_revision": res.get("frame_revision"), "kerb_kg": res["budget"]["kerb_kg"],
            "kerb_range_kg": res["budget"]["range_kg"], "kerb_com_m": m(res["budget"]["com_mm"]),
            "subsystem_sources": {k: v["source"] for k, v in res["subsystem_sources"].items()},
            "dynamics_overrides": ov}

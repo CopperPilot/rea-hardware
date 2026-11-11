@@ -50,11 +50,14 @@ def frame_points(ref: str | Path) -> tuple[dict, dict, dict]:
 
 def frame_geometry(ref: str | Path) -> dict:
     """The hardpoints the dynamics needs, in metres, vehicle axes (x fwd from the rear contact, y left, z up)."""
+    from ..structure import frame as FR
+
     pts, info, spec = frame_points(ref)
     a = np.asarray(info["axis"], float)  # up the steering axis
     ground = np.asarray(info["steer_axis_ground_mm"], float) * MM
     piv_l, piv_r = pts["pivot_L"], pts["pivot_R"]
-    top, low = pts["shock_top_R"], pts["sa_shock_R"]
+    sn = FR.shock_names(spec)
+    top, low = pts[sn["top"]], pts[sn["lower"]]
     rear_axle = pts["rwc"]
     return {
         "source": str(resolve_frame_path(ref)),

@@ -291,7 +291,7 @@ def find_frame_export(hint_dirs=()):
         if hits:
             return Path(sorted(hits, key=lambda p: rank[os.path.splitext(p)[1]])[0])
     pats = []
-    for d in list(hint_dirs) + [REPO_VEHICLE / "structure", Path("/media/NG/rea-hardware/runs/mushak-phase1/structure")]:
+    for d in list(hint_dirs) + [REPO_VEHICLE / "structure", Path("/media/NG/rea-hardware/runs/mushak-phase1b/structure")]:
         d = Path(d)
         for ext in ("glb", "stl", "vtp", "ply", "obj"):
             pats += glob.glob(str(d / "**" / f"*frame*.{ext}"), recursive=True)
@@ -319,7 +319,10 @@ def load_mesh(path, scale=None):
 PARTS_EXPORT = Path(os.environ.get("REA_PARTS_EXPORT", "/media/NG/rea-hardware/runs/mushak-phase1b/parts"))
 # bodies that ride the fork lowers (the rest of the fork rides the steered upper assembly); hidden internals
 FORK_LOWER = ("slider", "dust_seal", "axle", "spacer")
-HIDDEN = ("oil", "spring_left", "spring_right", "piston_fluid", "internals", "damper_oil")
+HIDDEN = ("oil", "spring_left", "spring_right", "piston_fluid", "internals", "damper_oil",
+          # switch-cluster cable stubs: the catalogue models hang them 240 mm straight down from the bar, through the
+          # rider's knees; on the vehicle the harness runs inside the bar cover (harness routing is phase 4)
+          "harness_tail")
 
 
 def _rot_y(deg):
@@ -410,6 +413,12 @@ def catalogue_parts(hp, rake_deg, export=PARTS_EXPORT):
                 # rigid with whichever eye it sits nearer (this unit is mounted body-down); the spring stretches
                 zc = 0.5 * (mesh.bounds[4] + mesh.bounds[5])
                 role = "spring" if name == "spring" else ("top" if zc > 0.5 * pts["shock_length"] else "bottom")
+                # the catalogue model has its piggyback reservoir on local +x; the renderer maps local y to the
+                # vehicle's lateral axis, so turn the unit about its axis to put the reservoir OUTBOARD on whichever
+                # side the frame mounts the shock (catalogue: ~35 mm side clearance needed)
+                low = hp.get("shock_lower")
+                if low is not None:
+                    mesh = mesh.rotate_z(90.0 if float(low[1]) >= 0 else -90.0, point=(0, 0, 0), inplace=False)
                 shock.append((role, mesh, tag))
                 continue
             R, t, body = mounts[key]
@@ -520,14 +529,19 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
             P(Part("standin:mirror_stem", polyline_tube(stem, 0.005), "steel_e_coat", "steer", role="mirror"))
             mc = gp + [0.05, -0.02 * s, 0.38]
             P(Part("standin:mirror", rounded_box(mc, (0.03, 0.13, 0.08), 0.5), "plastic_black", "steer", role="mirror"))
+    # bar centre: the catalogue handlebar's grips when present (handlebar-mounted headlamp and dash, as on the
+    # reference), else the stand-in bar
+    bc = 0.5 * (cat_pts["grip_L"] + cat_pts["grip_R"]) if "grip_L" in cat_pts else hb
     if want("headlamp"):
-        hl = top - 0.02 * es + 0.13 * eo
+        hl = bc + 0.11 * eo + np.array([0.0, 0.0, -0.075])
+        P(Part("standin:headlamp bracket", tube(bc + np.array([0.0, 0.0, -0.02]), hl - 0.03 * eo, 0.012, 16),
+               "aluminium_black", "steer", group="trim", role="headlamp"))
         P(Part("standin:headlamp housing", rounded_box(hl, (0.12, 0.22, 0.13), 0.45), "plastic_black", "steer",
                group="trim", role="headlamp"))
         P(Part("standin:headlamp lens", rounded_box(hl + 0.055 * eo, (0.03, 0.19, 0.10), 0.35), "lens_clear", "steer",
                group="trim", role="headlamp"))
     if want("dash"):
-        dc = top + 0.06 * es - 0.02 * eo
+        dc = bc + 0.02 * eo + np.array([0.0, 0.0, 0.06])
         P(Part("standin:7in dash", rounded_box(dc, (0.06, 0.20, 0.13), 0.4), "plastic_black", "steer", group="trim",
                role="dash"))
 
@@ -538,7 +552,10 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
         stem = Path(str(model["geometry"].get("frame", ""))).stem
         if stem.startswith("frame_p1_"):
             hints.append(Path(run_dir).parent / f"structure_{stem[len('frame_p1_'):]}")
-        hints.append(Path(run_dir).parent / "structure")
+        hints += [Path(run_dir).parent / "structure", Path(run_dir).parent.parent / "structure"]
+    from ..paths import RUNS as _RUNS
+
+    hints.append(_RUNS / "structure")  # the current phase (rev 6) before any older export
     fpath = find_frame_export(hints) if src != "rough" else None
     if fpath is not None:
         fm = load_mesh(fpath)
@@ -564,32 +581,67 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
            source=g.sources["frame"]))
 
     # ---------------- swingarm (unit swing: motor + gearbox case on the left, arm on the right)
+    fpts = _frame_points_m(model)  # frame YAML points (metres) for the rev-6 swingarm / gear case, if available
+    drive = _drive_meshes(model) if fpts is not None else None
     ys = 0.115
-    if want("motor"):
-        P(Part("standin:motor QS138-class", pv.Cylinder(center=rot + [0, 0.17, 0], direction=(0, 1, 0), radius=0.069,
-                                                        height=0.12, resolution=48), "motor", "swingarm", role="motor"))
-        P(Part("standin:motor end cap", pv.Cylinder(center=rot + [0, 0.235, 0], direction=(0, 1, 0), radius=0.055,
-                                                     height=0.012, resolution=40), "aluminium_machined", "swingarm",
-               role="motor"))
-        fins = [pv.Cylinder(center=rot + [0, 0.13 + 0.012 * k, 0], direction=(0, 1, 0), radius=0.073, height=0.004,
-                            resolution=48) for k in range(7)]
-        P(Part("standin:motor fins", merge(fins), "aluminium_cast", "swingarm", role="motor"))
-    if want("gearbox"):
-        gb = [rot + [0.0, ys + 0.045, 0.0], 0.5 * (rot + ra) + [0, ys + 0.045, 0.01], ra + [0.0, ys + 0.045, 0.0]]
-        P(Part("standin:gearbox case 10:1", polyline_tube(gb, 0.062, 28), "aluminium_cast", "swingarm",
-               role="gearbox"))
-        P(Part("standin:gearbox cover", polyline_tube([p + [0, 0.03, 0] for p in gb], 0.05, 28), "aluminium_machined",
-               "swingarm", role="gearbox"))
+    if drive and (want("motor") or want("gearbox")):
+        for nm, mesh, mat in drive["parts"]:
+            P(Part(nm, mesh, mat, "swingarm", role="gearbox" if "gearbox" in nm else "motor", source=drive["source"]))
+        g.sources["drive"] = drive["source"]
+    else:
+        if want("motor"):
+            P(Part("standin:motor QS138-class", pv.Cylinder(center=rot + [0, 0.17, 0], direction=(0, 1, 0),
+                                                            radius=0.069, height=0.12, resolution=48), "motor",
+                   "swingarm", role="motor"))
+            P(Part("standin:motor end cap", pv.Cylinder(center=rot + [0, 0.235, 0], direction=(0, 1, 0), radius=0.055,
+                                                         height=0.012, resolution=40), "aluminium_machined", "swingarm",
+                   role="motor"))
+            fins = [pv.Cylinder(center=rot + [0, 0.13 + 0.012 * k, 0], direction=(0, 1, 0), radius=0.073,
+                                height=0.004, resolution=48) for k in range(7)]
+            P(Part("standin:motor fins", merge(fins), "aluminium_cast", "swingarm", role="motor"))
+        if want("gearbox"):
+            gb = [rot + [0.0, ys + 0.045, 0.0], 0.5 * (rot + ra) + [0, ys + 0.045, 0.01], ra + [0.0, ys + 0.045, 0.0]]
+            P(Part("standin:gearbox case 10:1", polyline_tube(gb, 0.062, 28), "aluminium_cast", "swingarm",
+                   role="gearbox"))
+            P(Part("standin:gearbox cover", polyline_tube([p + [0, 0.03, 0] for p in gb], 0.05, 28),
+                   "aluminium_machined", "swingarm", role="gearbox"))
     if want("swingarm"):
-        P(Part("standin:swingarm R", polyline_tube([piv + [0, -0.11, -0.02], 0.5 * (piv + ra) + [0, -ys, 0.0],
-                                                   ra + [0.0, -ys, 0.0]], 0.022), "aluminium_cast", "swingarm",
-               role="swingarm"))
-        P(Part("standin:swingarm pivot", tube(piv + [0, -0.14, 0], piv + [0, 0.14, 0], 0.028, 24), "aluminium_cast",
-               "swingarm", role="swingarm"))
-        P(Part("standin:hanger link", polyline_tube([piv + [0, 0.13, 0], rot + [0.0, 0.12, 0.03]], 0.03),
-               "aluminium_cast", "swingarm", role="swingarm"))
-        P(Part("standin:rear axle", tube(ra + [0, -0.13, 0], ra + [0, 0.13, 0], 0.011, 12), "steel_bright", "swingarm",
-               role="swingarm"))
+        if fpts is not None and "sa_jog" in fpts:
+            # rev 6: cast left arm pivot -> jog -> gear-case lugs at the motor axis; right arm pivot -> axle
+            pl, pr = fpts["pivot_L"], fpts["pivot_R"]
+            P(Part("standin:swingarm L (cast arm to the gear case)",
+                   polyline_tube([pl + [0, -0.02, 0], fpts["sa_jog"], fpts["sa_motor"] + [0.03, 0, -0.03]], 0.024),
+                   "aluminium_cast", "swingarm", role="swingarm"))
+            P(Part("standin:swingarm R", polyline_tube([pr + [0, 0.02, 0], 0.5 * (pr + fpts["sa_axle_R"]),
+                                                       fpts["sa_axle_R"]], 0.020), "aluminium_cast", "swingarm",
+                   role="swingarm"))
+            P(Part("standin:swingarm pivot cross", tube(pl + [0, -0.03, 0], pr + [0, 0.03, 0], 0.030, 24),
+                   "aluminium_cast", "swingarm", role="swingarm"))
+            for q in (pl, pr):
+                P(Part("standin:pivot bush", tube(q + [0, -0.02, 0], q + [0, 0.02, 0], 0.024, 24), "rubber",
+                       "swingarm", role="swingarm"))
+            # shock lower-eye lug on whichever side the frame puts the shock (geometry.shock; hardpoints.json
+            # shock.side): from that side's axle support up to the eye
+            el = hp.get("shock_lower")
+            if el is not None:
+                side = "L" if el[1] > 0 else "R"
+                ax_s = fpts[f"sa_axle_{side}"]
+                P(Part("standin:shock lower-eye lug", polyline_tube([ax_s + [0, 0.015 if side == "L" else -0.015, 0.02],
+                                                                    el + [0, 0.0, -0.005]], 0.012), "aluminium_cast",
+                       "swingarm", role="swingarm"))
+                g.points["shock_side"] = side
+            P(Part("standin:rear axle", tube(fpts["sa_axle_R"] + [0, -0.03, 0], fpts["sa_axle_L"] + [0, 0.02, 0], 0.011,
+                                             12), "steel_bright", "swingarm", role="swingarm"))
+        else:
+            P(Part("standin:swingarm R", polyline_tube([piv + [0, -0.11, -0.02], 0.5 * (piv + ra) + [0, -ys, 0.0],
+                                                       ra + [0.0, -ys, 0.0]], 0.022), "aluminium_cast", "swingarm",
+                   role="swingarm"))
+            P(Part("standin:swingarm pivot", tube(piv + [0, -0.14, 0], piv + [0, 0.14, 0], 0.028, 24),
+                   "aluminium_cast", "swingarm", role="swingarm"))
+            P(Part("standin:hanger link", polyline_tube([piv + [0, 0.13, 0], rot + [0.0, 0.12, 0.03]], 0.03),
+                   "aluminium_cast", "swingarm", role="swingarm"))
+            P(Part("standin:rear axle", tube(ra + [0, -0.13, 0], ra + [0, 0.13, 0], 0.011, 12), "steel_bright",
+                   "swingarm", role="swingarm"))
         P(Part("standin:rear hugger", _fender(ra, wr["radius"], 0.11, a0=60, a1=150), "plastic_black", "swingarm",
                group="trim", role="fender"))
     # ---------------- rear shock (coil-over, drawn per frame between its eyes: see render.shock_matrices)
@@ -622,16 +674,34 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
         g.points["grip_L"], g.points["grip_R"] = cat_pts["grip_L"], cat_pts["grip_R"]
     if "pillion_sit" in cat_pts:
         g.points["pillion_hip"] = cat_pts["pillion_sit"] + np.array([0.0, 0.0, 0.075])
-    g.points["floor_z"] = 0.420  # floorboard top: on the phase-1 frame upper rails (footboard mounts z 350 + rail)
-    P(Part("standin:floorboard", rounded_box([0.80, 0, 0.405], (0.52, 0.40, 0.024), 0.2), "plastic_black", "chassis",
-           group="trim", role="floor"))
-    P(Part("standin:floor mat", box([0.58, -0.15, 0.416], [0.96, 0.15, 0.420]), "rubber_grip", "chassis",
-           group="trim", role="floor"))
-    P(Part("standin:battery pack 16S14P", rounded_box([0.65, 0, 0.292], (0.40, 0.34, 0.11), 0.25), "battery_pack",
-           "chassis", group="trim", role="pack"))
+    fz = (fh or {}).get("floor_z_mm")
+    if fz:  # rev 6: floorboard on the floor-rail tops, flat pack slab hanging between the rails
+        fz = float(fz) * 1e-3
+        fb_t = 0.006
+        g.points["floor_z"] = fz + fb_t + 0.004  # mat top
+        fx0, fx1 = 0.48, 0.97
+        P(Part("standin:floorboard", rounded_box([0.5 * (fx0 + fx1), 0, fz + fb_t / 2], (fx1 - fx0, 0.44, fb_t), 0.2),
+               "plastic_black", "chassis", group="trim", role="floor"))
+        P(Part("standin:floor mat", box([0.56, -0.16, fz + fb_t], [0.94, 0.16, fz + fb_t + 0.004]), "rubber_grip",
+               "chassis", group="trim", role="floor"))
+    else:
+        g.points["floor_z"] = 0.420  # floorboard top: on the phase-1 frame upper rails (footboard mounts z 350 + rail)
+        P(Part("standin:floorboard", rounded_box([0.80, 0, 0.405], (0.52, 0.40, 0.024), 0.2), "plastic_black",
+               "chassis", group="trim", role="floor"))
+        P(Part("standin:floor mat", box([0.58, -0.15, 0.416], [0.96, 0.15, 0.420]), "rubber_grip", "chassis",
+               group="trim", role="floor"))
+    pack = _pack_mesh() if fz else None
+    if pack is not None:
+        P(Part("battery pack 16S14P (flat slab, battery export)", pack[0], "battery_pack", "chassis", group="trim",
+               role="pack", source=pack[1]))
+        g.sources["pack"] = pack[1]
+    else:
+        P(Part("standin:battery pack 16S14P", rounded_box([0.65, 0, 0.292], (0.40, 0.34, 0.11), 0.25),
+               "battery_pack", "chassis", group="trim", role="pack"))
     if want("seat"):
         P(Part("standin:seat", _seat(seat_hp, seat_top), "seat_vinyl", "chassis", group="trim", role="seat"))
-    P(Part("standin:controller + charger", rounded_box([0.17, 0, 0.55], (0.22, 0.16, 0.10), 0.3), "aluminium_black",
+    ctrl_c = [0.30, 0, 0.575] if fz else [0.17, 0, 0.55]  # rev 6: under the seat between the hoop and risers
+    P(Part("standin:controller + charger", rounded_box(ctrl_c, (0.22, 0.16, 0.10), 0.3), "aluminium_black",
            "chassis", group="trim", role="controller"))
     P(Part("standin:tail lamp", rounded_box([-0.27, 0, 0.70], (0.05, 0.16, 0.06), 0.4), "lens_red", "chassis",
            group="trim", role="taillamp"))
@@ -652,7 +722,7 @@ def build(model: dict, hp: dict, look=None, run_dir=None, pillion=None) -> Vehic
     g.points["seat_top"] = seat_top
 
     # ---------------- body panels (stand-ins until the body CAD exists)
-    pan = _panels(A, es, seat_top)
+    pan = _panels(A, es, seat_top, floor_z=fz or None)
     for name, mesh in pan.items():
         P(Part(f"panel:{name}", mesh, "abs_gloss", "chassis", group="panel", role="panel"))
 
@@ -701,18 +771,20 @@ def _seat(hp, top):
     return merge([m1, m2])
 
 
-def _panels(A, es, seat_top):
-    """Stand-in body panels: leg shield / front apron, floor side covers, rear body.  Clean shell shapes."""
+def _panels(A, es, seat_top, floor_z=None):
+    """Stand-in body panels: leg shield / front apron, floor side covers, rear body.  Clean shell shapes.
+    ``floor_z`` (m, rev 6: the floor-rail top) sets the bottom of the leg shield and the floor skirts."""
     pv = _pv()
     out = {}
     # front apron: a curved shell around the head tube
     prof = []
-    for z in np.linspace(0.38, 0.92, 12):
+    z0 = 0.38 if floor_z is None else floor_z + 0.01
+    for z in np.linspace(z0, 0.92, 12):
         prof.append(z)
     pts, faces = [], []
     nu = 24
     for i, z in enumerate(prof):
-        s = (z - 0.38) / 0.54
+        s = (z - z0) / (0.92 - z0)
         x_c = 1.08 + 0.10 * s
         half = 0.23 - 0.07 * s
         for j, u in enumerate(np.linspace(-1, 1, nu)):
@@ -726,8 +798,13 @@ def _panels(A, es, seat_top):
     out["leg shield"] = pv.PolyData(np.array(pts), np.array(faces).ravel()).compute_normals()
     # floor side covers
     for s in (1, -1):
-        out[f"floor side {'L' if s > 0 else 'R'}"] = _ribbon_v([[0.58, 0.205 * s, 0.37], [1.04, 0.205 * s, 0.37]],
-                                                             0.17, s)
+        if floor_z is None:
+            out[f"floor side {'L' if s > 0 else 'R'}"] = _ribbon_v([[0.58, 0.205 * s, 0.37], [1.04, 0.205 * s, 0.37]],
+                                                                 0.17, s)
+        else:  # skirt outboard of the floor rails (outer face |y| 0.230), from the floor down past the rail bottom
+            zt = floor_z + 0.012
+            out[f"floor side {'L' if s > 0 else 'R'}"] = _ribbon_v([[0.46, 0.238 * s, zt], [1.03, 0.238 * s, zt]],
+                                                                 0.095, s)
     # rear body: side panels under the seat
     for s in (1, -1):
         pts = [[0.58, 0.16 * s, seat_top - 0.09], [0.30, 0.17 * s, seat_top - 0.07], [0.02, 0.16 * s, seat_top - 0.05],
@@ -749,3 +826,61 @@ def _ribbon_v(pts, h, s, taper=False):
 def describe(g: VehicleGeometry) -> str:
     return json.dumps({"frame": g.sources.get("frame"), "catalogue_parts": g.sources.get("catalogue_parts", 0),
                        "parts_notes": g.sources.get("parts", {}).get("notes", [])[:5]})
+
+
+# ------------------------------------------------------------------------------------------- rev-6 sources
+def _frame_points_m(model: dict):
+    """Frame YAML points (metres, vehicle axes, drum-plane shift applied) of the frame named in the model's
+    ``geometry.frame``; None when the model names no frame or the frame has no rev-6 gear-case points."""
+    ref = (model.get("geometry") or {}).get("frame")
+    if not ref:
+        return None
+    try:
+        from ..model.hardpoints import frame_points
+
+        pts, _, _ = frame_points(ref)
+    except Exception:  # noqa: BLE001
+        return None
+    return pts if "sa_motor" in pts else None
+
+
+def _drive_meshes(model: dict):
+    """Gear case (gearbox export, phase 1) + motor envelope on the left, moved in y with the frame's drum plane
+    (structure.frame.drum_shift).  Returns {"parts": [(name, mesh, material)], "source"} or None."""
+    from ..paths import RUNS, RUNS_P1
+
+    d = next((q for q in (RUNS / "gearbox", RUNS_P1 / "gearbox") if (q / "assembly_vehicle.stl").exists()), None)
+    if d is None:
+        return None
+    try:
+        import yaml
+
+        from ..model.hardpoints import resolve_frame_path
+        from ..structure import frame as FR
+
+        dy = FR.drum_shift(yaml.safe_load(resolve_frame_path(model["geometry"]["frame"]).read_text()))
+    except Exception:  # noqa: BLE001
+        dy = 0.0
+    out = []
+    for fn, nm, mat in (("assembly_vehicle.stl", "gearbox case + cover (gearbox export)", "aluminium_cast"),
+                        ("motor_envelope_vehicle.stl", "motor QS138-class envelope (gearbox export)", "motor")):
+        if (d / fn).exists():
+            m = load_mesh(d / fn)
+            out.append((nm, m.translate((0.0, dy * 1e-3, 0.0), inplace=False), mat))
+    return {"parts": out, "source": f"{d} (y {dy:+.1f} mm with the drum plane)", "dy_mm": dy} if out else None
+
+
+def _pack_mesh():
+    """The flat-slab pack enclosure (battery export, vehicle axes) or a box from its results envelope."""
+    from ..paths import RUNS
+
+    d = RUNS / "battery"
+    stl = d / "assembly_vehicle.stl"
+    if stl.exists():
+        return load_mesh(stl), str(stl)
+    res = d / "results.json"
+    if res.exists():
+        env = json.loads(res.read_text()).get("envelope") or {}
+        if env.get("lo") and env.get("hi"):
+            return box(np.asarray(env["lo"]) * 1e-3, np.asarray(env["hi"]) * 1e-3), f"{res} envelope"
+    return None

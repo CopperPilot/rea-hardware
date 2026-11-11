@@ -15,7 +15,7 @@ from rea_hardware.vehicle.events.stability import classify
 from rea_hardware.vehicle.model.hardpoints import ShockGeometry, frame_points
 from rea_hardware.vehicle.structure import frame as FR
 
-EXPORT = Path("/media/NG/rea-hardware/runs/mushak-phase1/structure_rev5_proposal/export")  # frame in geometry.frame
+EXPORT = Path("/media/NG/rea-hardware/runs/mushak-phase1b/structure/export")  # frame in geometry.frame (rev 6)
 
 
 @pytest.fixture(scope="module")
@@ -30,8 +30,9 @@ def test_geometry_comes_from_the_frame(m):
     hp = m.hardpoints
     piv = 0.5 * (pts_mm["pivot_L"] + pts_mm["pivot_R"]) * 1e-3
     assert np.allclose(hp["pivot"], piv, atol=1e-9)  # the dynamics pivot IS the frame pivot (no offset)
-    assert np.allclose(hp["shock_top"], pts_mm["shock_top_R"] * 1e-3)
-    assert np.allclose(hp["shock_lower"], pts_mm["sa_shock_R"] * 1e-3)
+    sn = FR.shock_names(spec)  # rev 6: left-hand shock (geometry.shock)
+    assert np.allclose(hp["shock_top"], pts_mm[sn["top"]] * 1e-3)
+    assert np.allclose(hp["shock_lower"], pts_mm[sn["lower"]] * 1e-3)
     g = m.raw["geometry"]
     assert g["wheelbase"] == pytest.approx(spec["geometry"]["wheelbase"] * 1e-3)
     assert g["rake_deg"] == pytest.approx(spec["geometry"]["rake_deg"])
@@ -60,12 +61,13 @@ def test_shock_kinematics_derivatives():
 
 
 def test_rear_motion_ratio_fits_the_catalogue_shock(m):
-    """Mean motion ratio ~0.42 so 100 mm of wheel travel fits the 42 mm catalogue stroke, rising slightly."""
+    """Rev 6 near-vertical shock: mean motion ratio ~0.99 (<= 0.995) so 100 mm of wheel travel fits the Öhlins
+    HO 227 99.5 mm stroke, slightly rising."""
     sh = m.raw["suspension"]["rear"]["shock"]
     sg = ShockGeometry(m.hardpoints["pivot"], sh["top_eye"], sh["lower_eye"], m.hardpoints["rear_axle"])
     s = sg.summary(m.raw["suspension"]["rear"]["travel"])
-    assert 0.40 <= s["mean_motion_ratio"] <= 0.44
-    assert 1.0 <= s["progression"] <= 1.25  # rising rate, not falling
+    assert 0.97 <= s["mean_motion_ratio"] <= 0.995
+    assert 1.0 <= s["progression"] <= 1.10  # rising rate, not falling
     assert s["stroke_for_travel_mm"] <= sh["stroke"] * 1e3 + 0.5
     assert s["eye_to_eye_ref_mm"] == pytest.approx(sh["eye_to_eye"] * 1e3, abs=1.0)  # topped out at the reference
 

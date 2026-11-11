@@ -47,6 +47,12 @@ class ThermalParams:
     g_cell_air: float = 0.003       # cell lateral surface -> interior air (h ~2 W/m2K, enclosed)
     g_cell_end_end: float = 0.007   # cell ends across a segment wall (2 air gaps + FR-4)
     g_tab: float = 0.0093           # cell -> busbar plate through one Ni201 fuse-tab neck (k 70 W/mK)
+    # upright single-layer slab (battery/slab.py), ESTIMATES with ranges:
+    g_cell_floor_up: float = 0.35   # cell bottom (can end, ~360 mm2) -> floor: tab + 0.5 mm plate (not under the
+                                    #   whole end) + 0.8 mm insulating gap pad (k ~3) + contact (0.2-0.7)
+    g_cell_lid_up: float = 0.006    # cell top -> lid across the 1.8 mm air gap + 0.5 mm FR sheet
+    g_cell_wall_up: float = 0.03    # outer-ring cell -> wall through the holder border + lane air (0.015-0.06)
+    g_plate_floor_up: float = 1500.0  # W/m2K bottom plate -> floor through the 0.8 mm pad (k ~1.5-3, contact)
     g_floor_wall: float = 2.5       # 5052 corner conduction (floor <-> side wall), per side
     g_floor_end: float = 1.6
     g_wall_lid: float = 0.5         # through the gasket + bolts, per side wall
@@ -120,7 +126,7 @@ class Model:
         # where the interconnect heat goes: tabs -> cells / plates; plates -> plate nodes; cables -> interior;
         # fuse, AIRs, shunt, MSDs, connectors -> HV bay
         self.r_hv = sum(q["ohm"] for q in r["items"] if any(s in q["item"] for s in
-                                                             ("fuse", "AIR", "shunt", "HV conn", "maintenance")))
+                                                             ("fuse", "AIR", "contactor", "shunt", "HV conn", "maintenance")))
         self.r_cable = sum(q["ohm"] for q in r["items"] if q["item"].startswith(("cables", "crimp")))
 
     # -------------------------------------------------------------------------------------------- network
@@ -137,6 +143,11 @@ class Model:
 
         X = L.cells
         pit = L.p["pitch"]
+        if L.info.get("orientation") == "upright":
+            self._static_G_upright(G, link)
+            self.G0 = G
+            self.G0s = sp.csc_matrix(G)
+            return
         for s in LY.SLAB_ORDER:
             ii = np.where(L.slab == s)[0]
             P = X[ii][:, [0, 2]]
@@ -189,6 +200,56 @@ class Model:
         link(self.idx["hv_bay"], b, tp.g_hv_tub)
         self.G0 = G
         self.G0s = sp.csc_matrix(G)
+
+    def _static_G_upright(self, G, link):
+        """One layer of upright cells (battery/slab.py): neighbours in x-y; every cell stands on the floor (gap pad
+        under its bottom plate) and faces the lid across the top gap; the outer ring of cells sees the side / end
+        walls through the holder border."""
+        L, tp = self.L, self.tp
+        X = L.cells[:, :2]
+        pit = L.p["pitch"]
+        for a_ in range(self.nc):
+            d = np.linalg.norm(X - X[a_], axis=1)
+            for b_ in np.where((d > 1) & (d < 1.1 * pit))[0]:
+                if b_ > a_:
+                    link(a_, b_, tp.g_cell_cell)
+        fl, wp, wm, lid, air, f, b = (self.idx[k] for k in ("floor", "wall+y", "wall-y", "lid", "interior", "front",
+                                                             "rear"))
+        ymax, ymin = X[:, 1].max(), X[:, 1].min()
+        xmax, xmin = X[:, 0].max(), X[:, 0].min()
+        for i in range(self.nc):
+            link(i, fl, tp.g_cell_floor_up)
+            link(i, lid, tp.g_cell_lid_up)
+            link(i, air, tp.g_cell_air)
+            if X[i, 1] > ymax - 0.6 * pit:
+                link(i, wp, tp.g_cell_wall_up)
+            if X[i, 1] < ymin + 0.6 * pit:
+                link(i, wm, tp.g_cell_wall_up)
+            if X[i, 0] > xmax - 0.5 * pit:
+                link(i, f, tp.g_cell_wall_up)
+            if X[i, 0] < xmin + 0.5 * pit:
+                link(i, b, tp.g_cell_wall_up)
+        for j, pl in enumerate(L.plates):
+            pj = self.nc + j
+            for i in pl["cells"]:
+                link(i, pj, tp.g_tab)
+            a = len(pl["cells"]) * (pit * 1e-3) ** 2
+            link(pj, air, 2.0 * a)
+            if pl.get("face_sign", 1) < 0:  # bottom plates lie on the floor gap pad
+                link(pj, fl, tp.g_plate_floor_up * a)
+        link(fl, wp, tp.g_floor_wall)
+        link(fl, wm, tp.g_floor_wall)
+        link(fl, f, tp.g_floor_end)
+        link(fl, b, tp.g_floor_end)
+        for w in (wp, wm):
+            link(w, lid, tp.g_wall_lid)
+            link(w, f, 0.8)
+            link(w, b, 0.8)
+        for w in (f, b):
+            link(w, lid, tp.g_end_lid)
+        for k in ("floor", "wall+y", "wall-y", "front", "rear", "lid"):
+            link(air, self.idx[k], tp.g_air_panel_h * self.area[k])
+        link(self.idx["hv_bay"], lid, tp.g_hv_tub)
 
     def g_ambient(self, v: float, t_surf: float = 40.0) -> np.ndarray:
         """Conductance to ambient per node (W/K) at vehicle speed v [m/s]."""

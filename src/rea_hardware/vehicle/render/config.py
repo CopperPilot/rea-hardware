@@ -268,7 +268,7 @@ def preset(event: str, **over) -> RenderConfig:
     cfg = RenderConfig(telemetry=Telemetry(plots=default_plots(event)))
     if event == "D1":
         cfg.shots = [Shot("front34", t1=1.2, distance=4.6, height=1.3, azimuth_deg=-25, fov_deg=36),
-                     Shot("side", t0=1.2, t1=4.5, distance=6.0, height=1.0, fov_deg=36),
+                     Shot("side", t0=1.2, t1=4.5, distance=6.0, height=1.0, fov_deg=36, azimuth_deg=180),
                      Shot("chase", t0=4.5, distance=5.5, height=1.7, azimuth_deg=-35, fov_deg=40)]
     elif event == "D3":
         cfg.shots = [Shot("chase", t1=6.0, distance=5.2, height=2.0, azimuth_deg=-30, fov_deg=42),
@@ -279,6 +279,7 @@ def preset(event: str, **over) -> RenderConfig:
     elif event == "D10":
         cfg.shots = [Shot("front34", distance=3.6, height=1.5, azimuth_deg=-30, fov_deg=36)]
     else:
+        # right side: the rev-6 rear shock is on the right (owner, 10 Nov), the gear case on the left
         cfg.shots = [Shot("side", distance=7.2, height=1.0, fov_deg=30, azimuth_deg=-6)]
     for k, v in over.items():
         setattr(cfg, k, v)

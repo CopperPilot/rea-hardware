@@ -12,7 +12,12 @@ from rea_hardware.vehicle.dynamics.multibody import IX, NQ, Inputs, Vehicle
 
 @pytest.fixture(scope="module")
 def static():
-    m = vm.load("rough_scooter")
+    # hand calculations below are for a left / right symmetric vehicle: the phase-1b bodies (motor + gear case on the
+    # left, kerb CoM y ~ +30 mm) are moved onto the centre plane for this check only (the events keep the offset)
+    m0 = vm.load("rough_scooter")
+    ov = {"bodies": {b: {"com": [float(m0.raw["bodies"][b]["com"][0]), 0.0, float(m0.raw["bodies"][b]["com"][2])]}
+                     for b in ("chassis", "steer", "forklow", "swingarm", "rider")}}
+    m = vm.load("rough_scooter", ov)
     veh = Vehicle(m)
     x = veh.static_equilibrium(0.0)
     out = {}
@@ -58,7 +63,7 @@ def test_sag_matches_spring_calc(static):
               - m.mass[i["swingarm"]] * g * (piv[0] - r[i["swingarm"], 0]))
     sh = sus["rear"]["shock"]
     s, _, ds = veh.shock_state(x[IX["swing"]])
-    M_shock = (sh["preload"] + sh["rate"] * s) * ds
+    M_shock = (sh["preload"] + sh["rate"] * s + sh.get("rate2", 0.0) * s * s) * ds  # progressive spring
     got_f = x[IX["fork"]]
     got_r = veh.rear_wheel_travel(x[IX["swing"]])
     print(f"fork sag {1000 * got_f:.1f} mm (hand {1000 * sag_f:.1f}), rear {1000 * got_r:.1f} mm, pivot moment "
@@ -67,6 +72,8 @@ def test_sag_matches_spring_calc(static):
     assert M_shock == pytest.approx(M_hand, rel=0.01)
     # and the sag is a sensible fraction of travel (rider sag target ~20-35 %)
     assert 0.15 < got_f / sus["front"]["travel"] < 0.40
+    # rear: Öhlins HO 227 with the 60360-08 spring at the ASSUMED 3 mm solo preload sags ~31 % (the 60360-05
+    # baseline sagged ~45 %, hence the spring change)
     assert 0.15 < got_r / sus["rear"]["travel"] < 0.40
 
 

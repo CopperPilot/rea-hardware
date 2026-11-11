@@ -161,6 +161,10 @@ class Renderer:
             pots = rp.scene.get("potholes", [])
             self.scene = SC.road_scene(float(x.min()), float(x.max()), surface, hump=hump, potholes=pots,
                                        start_finish=sf, studio=studio)
+            if kind == "slalom" and rp.scene.get("cones"):  # D10 low-speed slalom cones on the centre line
+                cs = [SC.cone((c[0], c[1])) for c in rp.scene["cones"]]
+                self.scene.props.append(SC.Prop("slalom cones", SC._merge([m for m, _ in cs]), "cone_orange"))
+                self.scene.props.append(SC.Prop("slalom cone bands", SC._merge([b for _, b in cs]), "paint_white"))
         for p in self.scene.props:
             add_pbr(pl, p.mesh, p.material, color=p.color, texture=p.texture, roughness=p.roughness,
                     opacity=p.opacity, lighting=p.lighting)
@@ -391,7 +395,9 @@ class Renderer:
         joints_out = {}
         for d, acts in st["dummies"]:
             if d.role == "rider":
-                J = d.joints(Mc, Mr, grips, hip, RIDER_ANKLE)
+                ank = RIDER_ANKLE.copy()  # feet flat on the floorboard: ankle 75 mm above the mat
+                ank[2] = float(self.geom.points.get("floor_z", 0.420)) + 0.075
+                J = d.joints(Mc, Mr, grips, hip, ank)
             else:
                 # rear half of the seat (catalogue h_point_pillion), feet on the frame's pillion pegs (ball of the
                 # foot on the peg, ankle behind / above it), knees splayed outside the rider's hips, hands on the
@@ -777,7 +783,7 @@ def default_title(rp: Replay):
     who = "2-up (rider + pillion)" if v.get("pillion") else "solo rider"
     mu = v.get("mu")
     corner = v.get("corner", "nominal").replace("_", "/")
-    sub = f"mushak-e-scooter phase 1  |  {who}  |  {v.get('surface', 'dry')} mu {mu:.2f}  |  tyre band: {corner}" \
+    sub = f"mushak-e-scooter phase 1b (rev-6 EL frame)  |  {who}  |  {v.get('surface', 'dry')} mu {mu:.2f}  |  tyre band: {corner}" \
         if mu else "mushak-e-scooter phase 1"
     return title, sub
 

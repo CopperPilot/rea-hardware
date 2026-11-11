@@ -70,8 +70,8 @@ class MFTyre:
 #   sigma_a  lateral relaxation length: 54-96 mm (owner's band).
 #   fr       rolling resistance: 9-14 N/kN (owner's band).
 #   Kx       longitudinal slip stiffness: +-20 % [ASSUMED: no band given; moves with the carcass].
-#   mu       grip level about the surface value: +-20 % [ASSUMED: kept from the phase-1 renderer work; the owner
-#            gave surface values only, so this is an open question].
+#   mu       grip level about the surface value: +-10 % (owner, phase 1 review 10 Nov, DESIGN.md s11: dry
+#            0.72-0.88); safety-critical events pass at the worst corner.
 SURFACE_MU = {"dry": 0.80, "wet": 0.45, "painted": 0.40, "gravel": 0.35}  # owner, 10 Nov (painted = wet markings)
 BANDS = {
     "kz": ("rel", 0.20),
@@ -80,7 +80,7 @@ BANDS = {
     "Kg": ("abs", 0.9, 1.3),
     "sigma_a": ("abs", 0.054, 0.096),
     "fr": ("abs", 0.009, 0.014),
-    "mu": ("rel", 0.20),
+    "mu": ("rel", 0.10),
 }
 BAND = 0.20  # relative half-width of the "rel" parameters (callers may pass band= to widen it)
 # Named corners: +1 = top of the band, -1 = bottom, 0 = nominal.  "soft" = soft, lagging carcass: low stiffnesses,

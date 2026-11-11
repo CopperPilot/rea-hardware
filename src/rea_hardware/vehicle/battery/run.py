@@ -14,14 +14,17 @@ from pathlib import Path
 
 import numpy as np
 
+from ..paths import RUNS, RUNS_P1
 from . import cad as CAD
 from . import components as K
 from . import layout as LY
 from . import profiles as PR
 from . import resistance as RS
+from . import slab as SL
 from . import thermal as TH
 
-DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase1/battery")
+DEFAULT_OUT = RUNS / "battery"
+REV4_RESULTS = RUNS_P1 / "battery" / "results.json"
 T_AMB = 40.0
 
 LIMITS = {  # Molicel P45B datasheet 11.1 / 11.2 and DESIGN.md D5
@@ -101,7 +104,8 @@ def mass_block(mp: dict) -> dict:
 
 # ------------------------------------------------------------------------------------------------ thermal runs
 def thermal_runs(L: LY.Layout, quick: bool = False, log=print) -> dict:
-    model = TH.Model(L)
+    upright = L.info.get("orientation") == "upright"
+    model = TH.Model(L, TH.ThermalParams(air_coil_w=K.AIR["coil_w"])) if upright else TH.Model(L)  # 1 contactor coil
     out = {}
     dt = 2.0 if quick else 1.0
     # 1. IDC continuous at 40 degC from full to the SoC floor
@@ -136,6 +140,7 @@ def thermal_runs(L: LY.Layout, quick: bool = False, log=print) -> dict:
     log(f"  charge: {r['stop']} after {r['t'][-1] / 3600:.2f} h, peak {r['T_cells'].max():.1f} C")
     # sensitivity: worst-corner conductances and no under-floor airflow on the two hardest discharge cases
     worst = dataclasses.replace(model.tp, g_cell_floor=0.15, g_cell_wall_end=0.08, g_cell_cell=0.015,
+                                g_cell_floor_up=0.15, g_cell_wall_up=0.015, g_plate_floor_up=500.0,
                                 floor_speed_ratio=0.0, side_speed_ratio=0.0)
     mw = TH.Model(L, worst)
     sens = {}
@@ -149,7 +154,7 @@ def thermal_runs(L: LY.Layout, quick: bool = False, log=print) -> dict:
                        stop_soc=0.10)
         sens[tag] = TH.summarise(r, mw, LIMITS["discharge"])
     # AIR coils with a PWM economiser (hold at ~25 % of the 2 x 5.5 W pick-up power, ESTIMATE): IDC case
-    me = TH.Model(L, dataclasses.replace(model.tp, air_coil_w=0.25 * 2 * K.AIR["coil_w"]))
+    me = TH.Model(L, dataclasses.replace(model.tp, air_coil_w=0.25 * model.tp.air_coil_w))
     prof = PR.tile(p_idc, 3600 * (1.5 if quick else 9.0))
     r = me.run(prof["t"], prof["p_bat"], prof["v"], T_AMB, T_AMB, 1.0, dt=dt, record_dt=30.0, stop_soc=0.03)
     sens["idc_air_economiser"] = TH.summarise(r, me, LIMITS["discharge"])
@@ -331,12 +336,218 @@ def ip67_markdown(L) -> str:
 """
 
 
+def hv_items(L) -> dict:
+    """Scooter-grade HV safety (DESIGN.md 11, phase 1 review): one contactor, main fuse, precharge, BMS. FS EV
+    segmentation, the second contactor and the maintenance plugs are dropped; precharge, discharge, insulation and
+    the shutdown chain stay as scooter-level checks (S9)."""
+    pc = LY.precharge()
+    dc = LY.discharge()
+    return {
+        "main contactor": f"1 x {K.AIR['name']} on PACK+, in the raised HV box; 100 A cont / 200 A 3 min; coil "
+                          f"{K.AIR['coil_w']} W at 12 V (PWM economiser on the BMS driver recommended)",
+        "precharge": f"{K.PRECHARGE_RELAY['name']} + {K.PRECHARGE_RESISTOR['ohm']:.0f} Ohm across the contactor; with "
+                     f"the ASSUMED 2 mF controller DC link: tau {pc['tau_s'] * 1e3:.0f} ms, 95 % in {pc['t95_s']:.2f} s "
+                     f"(1-4 mF: {pc['range']}), {pc['energy_resistor_J']:.1f} J and {pc['peak_power_W']:.0f} W peak",
+        "discharge (S9)": f"{K.DISCHARGE_RESISTOR['name']} in the controller enclosure: < 60 V in "
+                          f"{dc['t_below_60V_s']:.2f} s (4 mF: {dc['t_below_60V_4mF_s']:.2f} s), limit 5 s",
+        "main fuse": f"{K.FUSE['name']} on PACK+ in the HV box; 50 kA DC interrupting vs the ~2.5-4.5 kA prospective "
+                     f"fault (layout.prospective_fault_current)",
+        "BMS": f"{K.BMS['name']}: cell voltages / temperatures, contactor + precharge drivers, coulomb counting on the "
+               f"shunt; opens the contactor on any fault, kill switch, side stand or VCU request (shutdown chain)",
+        "insulation (S9)": f"{K.IMD['name']} or the BMS's insulation measurement, in the controller enclosure; "
+                           f">= 500 Ohm/V x 67.2 V = 33.6 kOhm pack to chassis",
+        "dropped (owner, 10 Nov)": "FS EV segments + FR-4 segment walls, second AIR, two maintenance plugs (MSDs), "
+                                   "TSAL tower; the pack is one 16S block",
+        "HV connector (IP67)": K.HV_CONNECTOR["name"] + "; " + K.HV_CONNECTOR["open"],
+    }
+
+
+def slab_markdown(L, clr, ground, topo, sheet, mass, hv) -> str:
+    z, y, x = L.info["z"], L.info["y"], L.info["x"]
+    p = L.p
+    env = L.info["envelope"]
+    out = ["# Pack layout and clearances: flat slab in the rev-6 EL floor (phase 1b)", "",
+           f"- **Cells:** {topo['n_cells']} x Molicel P45B, {topo['config']}, upright (axis z) in ONE hex layer of "
+           f"{p['rows']} rows x {p['n_across']} cells across the vehicle (pitch {p['pitch']} mm; {topo['spares']} "
+           f"spare positions at the rear of the last row).",
+           "- **Series path:** groups of 14 follow the rows front -> rear in a serpentine; odd groups + up, even + "
+           "down. Top plates join G(2k-1)+/G(2k)-, bottom plates G(2k)+/G(2k+1)-. PACK- (G1-, front, bottom) returns "
+           "along a 20 x 1.25 mm copper strip in the -y side lane; PACK+ (G16+, rear, bottom) goes straight up into "
+           "the HV box.",
+           f"- **Envelope (vehicle mm):** tub x {x['x0']:.1f}..{x['x1']:.1f}, |y| <= {y['half']:.2f} (flange "
+           f"{y['half'] + p['flange_w']:.2f}, R {p['flange_r']:.0f} plan corners), z {L.info['floor_z']:.2f}..{z['z_top_main']:.2f};"
+           f" lid top z {z['z_lid1']:.1f} (floor level: rail top 300.25); raised HV box x {p['cbox_x'][0]}.."
+           f"{p['cbox_x'][1]} |y| <= {p['cbox_y']} to z {p['cbox_top']} (connectors to z {env['hi_mm'][2]:.0f}). "
+           f"Overall {env['hi_mm'][0] - env['lo_mm'][0]:.0f} x {env['hi_mm'][1] - env['lo_mm'][1]:.0f} x "
+           f"{z['z_lid1'] - L.info['floor_z']:.1f} mm slab (+ HV box).",
+           f"- **Mass:** {mass['mass_kg']:.2f} kg (range {mass['mass_range_kg'][0]}-{mass['mass_range_kg'][1]}), CoM "
+           f"{mass['com_mm']} mm.", "",
+           f"## Clearances to the frame ({clr['frame']}: every tube, gusset and the swingarm, plus the swingarm "
+           f"cross's swept radius; sampled at 1 mm)", "",
+           f"Required {clr['static_mm']:.1f} mm static + {clr['mount_travel_mm']:.2f} mm mount travel (1 g sag + 3 g "
+           f"bump on 4 x {p['mount_k'] / 1e3:.0f} kN/m) = **{clr['required_mm']:.2f} mm**; minimum found "
+           f"**{clr['min_clearance_mm']:.2f} mm** -> {'PASS' if clr['all_ok'] else 'FAIL'}. Pack half-width "
+           f"{clr['pack_half_width_mm']} mm vs the rails' inner face {clr['rail_inner_face_y_mm']} mm: "
+           f"{'between the rails' if clr['between_rails'] else 'NOT between the rails'}.", "",
+           "| item | clearance mm | nearest frame part | point (mm) |", "|---|---|---|---|"]
+    for r in sorted(clr["rows"], key=lambda r: r["clearance_mm"]):
+        out.append(f"| {r['item']} | {r['clearance_mm']:.2f} | {r['nearest']} | {r['at']} |")
+    out += ["", "## Ground clearance and crush margin", "",
+            f"Static frame drop from the topped-out reference ({ground['sag_assumptions']}).", "",
+            "| state | front drop mm | rear drop mm | pack bottom z mm | margin to the 160 mm S1 line |",
+            "|---|---|---|---|---|"]
+    for k, v in ground["rows"].items():
+        out.append(f"| {k} | {v.get('front_drop_mm', 0)} | {v.get('rear_drop_mm', 0)} | {v['pack_bottom_z_mm']} | "
+                   f"{v.get('margin_to_160_mm', v['pack_bottom_z_mm'] - 160):.1f} |")
+    out += ["", ground["note"], f"Other low points at the reference: {ground['other_low_points_reference_mm']}.",
+            "", "## Mounts and retention (S4)", "",
+            f"Four 5052 lugs TIG-welded to the tub side walls sit on bonded rubber pads dia {p['mount_rubber_d']} x "
+            f"{p['mount_rubber_h']} mm (Gent {LY.mount_stiffness_estimate() / 1e3:.0f} kN/m, target 300 kN/m) on SS400 "
+            f"L-brackets dropped from the floor-rail undersides at x {p['mount_x'][0]:.0f} and {p['mount_x'][1]:.0f} mm "
+            f"(pads at {L.info['mount_pads_mm']}); M8 8.8 through-bolts with steel sleeves and rebound washers. "
+            f"Static sag {9.81 * mass['mass_kg'] / 4 / p['mount_k'] * 1e3:.2f} mm. At the S4 60 deg tilt the lateral "
+            f"load is {math.sin(math.radians(60)) * mass['mass_kg'] * 9.81:.0f} N (~{math.sin(math.radians(60)) * mass['mass_kg'] * 9.81 / 4:.0f} N "
+            "per bolt, against an M8 8.8 shear capacity of ~15 kN): the rebound washers retain the pack. The frame "
+            "FEM's pack-mount nodes are at x 860 / 520: the front pads sit 10 mm aft of the 860 node.",
+            "", "## Sheet-metal parts (JLCCNC sheet metal: max 800 mm, 0.5-6 mm; https://jlccnc.com/sheet-metal-fabrication)",
+            "", "| part | t mm | flat pattern mm | max mm | process | ok |", "|---|---|---|---|---|---|"]
+    for q in sheet:
+        out.append(f"| {q['part']} | {q['t']} | {q['flat'][0]} x {q['flat'][1]} | {q['max_mm']} | {q['process']} | "
+                   f"{'yes' if q['ok'] else 'NO'} |")
+    out += ["", "## HV safety (scooter-grade, DESIGN.md 11)", ""] + [f"- {k}: {v}" for k, v in hv.items()]
+    return "\n".join(out) + "\n"
+
+
+def ip67_slab(L, ground) -> str:
+    p = L.p
+    return f"""# IP67 enclosure notes (flat slab pack, phase 1b)
+
+**Construction (5052-H32).**
+- **Tub:** one {p['floor_t']} mm blank cut and bent up on four sides at JLCCNC (flat pattern inside 800 mm); the four
+  corner seams are TIG-welded by a local shop (JLCCNC bends but does not weld), then leak-tested.
+- **Flange:** a {p['flange_t']} mm picture-frame flange, {p['flange_w']} mm wide with R {p['flange_r']:.0f} plan corners,
+  TIG-welded round the wall tops (continuous seam inside and out).
+- **Lid:** {p['lid_t']} mm, on a closed-cell silicone sponge gasket (2.5 mm free, ~40 % compression), M5 A2 bolts into
+  closed-end rivet nuts in the flange at <= 60 mm pitch with compression limiters. The lid top is at z
+  {L.info['z']['z_lid1']:.0f} mm, flush with the floor-rail tops: the floorboard lies on the rails over it.
+- **HV box:** a {p['cbox_t']} mm hat TIG-welded to the lid over a cut-out at the rear (under the seat front); its top
+  carries the HV receptacles, the LV connector and the vent, all pointing up.
+- **Mount lugs:** 4 mm 5052, TIG-welded to the side walls; no fastener passes through the tub.
+
+**Penetrations.** Only the HV box top: 2 x {K.HV_CONNECTOR['name']} (IP67 mated; cap for the unmated pack), one DT
+12-pin LV connector, one {K.VENT['name']}. No glands, no maintenance plugs.
+
+**Water path.** The tub floor is the lowest point of the chassis between the wheels (pack bottom z
+{ground['rows']['kerb_rider']['pack_bottom_z_mm']} mm at kerb + rider): road spray hits a welded floor and walls with
+no penetrations; the connectors are on top of the HV box inside the body under the seat (S13).
+
+**Insulation.** FR sheet over the top plates; insulating gap pad (>= 4 kV class) under the bottom plates; the PACK- strip
+is Kapton + PET sleeved in its side lane; FR-4 barrier between the cells and the BMS strip; creepage >= 4 mm between
+nets (check against IEC 60664-1 at 67 V when the plates are drawn).
+
+**Verification.** IEC 60529 IP67 (1 m, 30 min) after a thermal-shock soak; production pressure-decay test through the
+vent port; insulation >= 500 Ohm/V at 500 V DC after immersion (S9).
+"""
+
+
 def resistance_json(b) -> dict:
     return b
 
 
 # ------------------------------------------------------------------------------------------------ main
-def run(out: Path = DEFAULT_OUT, video: bool = True, quick: bool = False, log=print) -> dict:
+def run(out: Path = DEFAULT_OUT, video: bool = True, quick: bool = False, log=print, layout: str = "slab") -> dict:
+    """layout 'slab': phase-1b flat slab in the rev-6 EL floor (default); 'truss': the retired rev-4 floor-bay pack."""
+    if layout == "truss":
+        return run_truss(out, video, quick, log)
+    t0 = time.time()
+    out.mkdir(parents=True, exist_ok=True)
+    stills = out / "stills"
+    stills.mkdir(exist_ok=True)
+    L = SL.build()
+    topo = SL.topology(L)
+    sheet = SL.sheet_parts(L)
+    log(f"layout: {topo['n_cells']} cells, {topo['config']}, {topo['layout']}")
+    bodies = SL.build_bodies(L, detail=not quick)
+    mp = CAD.mass_properties(bodies)
+    mass = mass_block(mp)
+    mass["envelope"] = L.info["envelope"]
+    mass["mounts_mm"] = L.info["mounts_mm"]
+    mass["mount_pads_mm"] = L.info["mount_pads_mm"]
+    mass["note"] = ("complete pack incl. the raised HV box, lugs and rubber pads; frame-side brackets and the IMD "
+                    "(controller enclosure) are NOT included")
+    clr = SL.clearance_report(L, mass["mass_kg"])
+    ground = SL.ground_report(L)
+    log(f"mass {mass['mass_kg']:.2f} kg, CoM {mass['com_mm']}; min clearance {clr['min_clearance_mm']} mm "
+        f"(need {clr['required_mm']}); kerb+rider pack bottom {ground['rows']['kerb_rider']['pack_bottom_z_mm']} mm")
+    exports = CAD.export(bodies, out)
+    log("thermal runs ...")
+    runs = thermal_runs(L, quick, log)
+    i_idc_rms = float(np.sqrt(np.mean(runs["_profiles"]["idc"]["i"] ** 2)))
+    rb = RS.budget(L, i_peak=100.0, i_idc_rms=i_idc_rms)
+    (out / "resistance_budget.md").write_text(RS.markdown(rb))
+    (out / "resistance_budget.json").write_text(json.dumps(_jsonable(rb), indent=1))
+    th = summarise_runs(runs)
+    hv = hv_items(L)
+    (out / "layout_report.md").write_text(slab_markdown(L, clr, ground, topo, sheet, mass, hv))
+    (out / "ip67_enclosure.md").write_text(ip67_slab(L, ground))
+    before = None
+    if REV4_RESULTS.exists():
+        b = json.loads(REV4_RESULTS.read_text())
+        before = {"source": str(REV4_RESULTS), "mass_kg": b["mass_properties"]["mass_kg"],
+                  "com_mm": b["mass_properties"]["com_mm"],
+                  "thermal_peak_c": {k: b["thermal"][k]["cell_peak_c"] for k in ("idc", "launch_2up", "launch_1up",
+                                                                                 "climb", "charge")},
+                  "interconnect_mohm": b["resistance"]["interconnect_mohm"]}
+    res = {
+        "deliverable": "mushak-e-scooter 16S14P Molicel P45B pack, phase 1b: flat slab between the rev-6 floor rails, "
+                       "scooter-grade HV; layout, clearances, ground clearance, busbars, HV safety, thermal",
+        "layout": {"topology": topo, "envelope": {k: v for k, v in L.info.items()}, "params": L.p,
+                   "spares": L.spares, "plates": [{k: (v.tolist() if isinstance(v, np.ndarray) else v)
+                                                    for k, v in q.items()} for q in L.plates],
+                   "cables": [{"name": c["name"], "net": c["net"], "length_mm": round(c["length_mm"], 1),
+                               "area_mm2": c["area_mm2"]} for c in L.cables],
+                   "boxes": [{"name": b.name, "group": b.group, "lo": b.lo, "hi": b.hi, "material": b.material,
+                              "note": b.note} for b in L.boxes]},
+        "clearances": clr, "ground": ground, "sheet_parts": sheet, "hv_safety": hv,
+        "components": {k: v for k, v in K.all_parts().items() if k != "MSD"},
+        "mass_properties": mass,
+        "resistance": {k: rb[k] for k in ("interconnect_mohm", "interconnect_range_mohm", "assumed_in_powertrain_mohm",
+                                          "cells_dcir_mohm", "pack_total_dc_mohm", "loss_at_peak_w",
+                                          "loss_at_idc_rms_w", "prospective_fault_current_a")},
+        "thermal": th,
+        "thermal_params": dataclasses.asdict(runs["_model"].tp),
+        "before_rev4_pack": before,
+        "exports": {**exports, "results": str(out / "results.json"), "layout_report": str(out / "layout_report.md"),
+                    "ip67_notes": str(out / "ip67_enclosure.md"),
+                    "resistance_budget": [str(out / "resistance_budget.md"), str(out / "resistance_budget.json")]},
+    }
+    return _finish(out, res, runs, L, bodies, video, t0, log)
+
+
+def _finish(out, res, runs, L, bodies, video, t0, log):
+    import h5py
+
+    with h5py.File(out / "thermal_runs.h5", "w") as f:
+        for tag in ("idc", "launch_2up", "launch_1up", "climb", "charge"):
+            r = runs[tag][0]
+            g = f.create_group(tag)
+            g.attrs["desc"] = runs[tag][1]
+            for k in ("t", "T_cells", "T_panels", "soc", "i", "q_cells", "v"):
+                g.create_dataset(k, data=r[k], compression="gzip")
+        f.attrs["panels"] = json.dumps(runs["_model"].panels)
+    res["exports"]["thermal_h5"] = str(out / "thermal_runs.h5")
+    res["exports"]["videos"] = [str(out / "pack_exploded.mp4"), str(out / "pack_thermal_map.mp4")]
+    res["runtime_s"] = round(time.time() - t0, 1)
+    (out / "results.json").write_text(json.dumps(_jsonable(res), indent=1, default=str))
+    if video:
+        res["exports"]["stills"] = videos(out, L, bodies, log)
+        (out / "results.json").write_text(json.dumps(_jsonable(res), indent=1, default=str))
+    log(f"done in {round(time.time() - t0, 1)} s -> {out}")
+    return res
+
+
+def run_truss(out: Path = RUNS_P1 / "battery", video: bool = True, quick: bool = False, log=print) -> dict:
+    """The rev-4 floor-bay pack (three FS segments, two AIRs, MSDs): kept for the before column."""
     t0 = time.time()
     out.mkdir(parents=True, exist_ok=True)
     stills = out / "stills"
@@ -383,26 +594,7 @@ def run(out: Path = DEFAULT_OUT, video: bool = True, quick: bool = False, log=pr
                     "ip67_notes": str(out / "ip67_enclosure.md"),
                     "resistance_budget": [str(out / "resistance_budget.md"), str(out / "resistance_budget.json")]},
     }
-    # thermal time series (for the video and later plotting)
-    import h5py
-
-    with h5py.File(out / "thermal_runs.h5", "w") as f:
-        for tag in ("idc", "launch_2up", "launch_1up", "climb", "charge"):
-            r = runs[tag][0]
-            g = f.create_group(tag)
-            g.attrs["desc"] = runs[tag][1]
-            for k in ("t", "T_cells", "T_panels", "soc", "i", "q_cells", "v"):
-                g.create_dataset(k, data=r[k], compression="gzip")
-        f.attrs["panels"] = json.dumps(runs["_model"].panels)
-    res["exports"]["thermal_h5"] = str(out / "thermal_runs.h5")
-    res["exports"]["videos"] = [str(out / "pack_exploded.mp4"), str(out / "pack_thermal_map.mp4")]
-    res["runtime_s"] = round(time.time() - t0, 1)
-    (out / "results.json").write_text(json.dumps(_jsonable(res), indent=1, default=str))
-    if video:
-        res["exports"]["stills"] = videos(out, L, bodies, log)
-        (out / "results.json").write_text(json.dumps(_jsonable(res), indent=1, default=str))
-    log(f"done in {round(time.time() - t0, 1)} s -> {out}")
-    return res
+    return _finish(out, res, runs, L, bodies, video, t0, log)
 
 
 def videos(out: Path = DEFAULT_OUT, L: LY.Layout | None = None, bodies: list | None = None, log=print) -> list:
@@ -411,16 +603,26 @@ def videos(out: Path = DEFAULT_OUT, L: LY.Layout | None = None, bodies: list | N
 
     from . import render as RD
 
-    L = L or LY.build()
-    bodies = bodies or CAD.build_bodies(L)
     res = json.loads((out / "results.json").read_text())
+    slab = "hv_safety" in res
+    if L is None:
+        L = SL.build() if slab else LY.build()
+    bodies = bodies or (SL.build_bodies(L) if slab else CAD.build_bodies(L))
     mass, clr, th = res["mass_properties"], res["clearances"], res["thermal"]
     stills = out / "stills"
     stills.mkdir(exist_ok=True)
     log("videos ...")
-    summ = (f"{mass['mass_kg']:.1f} kg, CoM {mass['com_mm']} mm | 3 slabs = FS segments 6S/5S/5S (5.7 / 4.8 / "
-            f"4.8 MJ) | min frame clearance {clr['min_clearance_mm']:.1f} mm (need {clr['required_mm']:.1f}) | "
-            f"crush margin {clr['crush_margin_mm']:.0f} mm | HV bay: 2 AIRs, FWX-150A, precharge, BMS, 2 MSDs")
+    if slab:
+        g = res["ground"]["rows"]
+        summ = (f"{mass['mass_kg']:.1f} kg, CoM {[round(c) for c in mass['com_mm']]} mm | one flat slab, 21 x 11 upright "
+                f"cells, lid at floor level z {L.info['z']['z_lid1']:.0f} | min frame clearance "
+                f"{clr['min_clearance_mm']:.1f} mm (need {clr['required_mm']:.1f}) | pack bottom z "
+                f"{g['kerb_rider']['pack_bottom_z_mm']:.0f} kerb+rider, {g['two_up']['pack_bottom_z_mm']:.0f} 2-up "
+                f"(S1 160) | HV box: 1 contactor, FWX-150A, precharge, shunt; BMS")
+    else:
+        summ = (f"{mass['mass_kg']:.1f} kg, CoM {mass['com_mm']} mm | 3 slabs = FS segments 6S/5S/5S (5.7 / 4.8 / "
+                f"4.8 MJ) | min frame clearance {clr['min_clearance_mm']:.1f} mm (need {clr['required_mm']:.1f}) | "
+                f"crush margin {clr['crush_margin_mm']:.0f} mm | HV bay: 2 AIRs, FWX-150A, precharge, BMS, 2 MSDs")
     st1 = RD.exploded_video(L, bodies, out / "pack_exploded.mp4", stills, summ)
     rr = []
     with h5py.File(out / "thermal_runs.h5", "r") as f:

@@ -108,6 +108,6 @@ def test_fab_definition(spec):
     assert any(e["cut"] == "fish-mouth" for r in tubes for e in r["ends"])
     assert fab["plates"] and all(p["area_mm2"] > 0 for p in fab["plates"])
     assert all(c["stock_bars_6m"] >= 1 for c in fab["cut_list"])
-    assert 12.0 < fab["mass"]["total_kg"] < 24.0
+    assert 12.0 < fab["mass"]["total_kg"] < 30.0  # rev 6 EL layout ~27 kg as built (rev 4 truss ~19)
     md = FB.markdown(fab, "t")
     assert "Bend tables" in md and "Weld map" in md and "Jig" in md

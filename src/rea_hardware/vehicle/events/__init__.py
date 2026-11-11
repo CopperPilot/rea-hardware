@@ -41,7 +41,10 @@ def two_up_overrides(raw: dict) -> dict:
     sh = raw.get("suspension", {}).get("rear", {}).get("shock")
     if not sh or not sh.get("preload_2up_extra"):
         return {}
-    return {"suspension": {"rear": {"shock": {"preload": sh["preload"] + sh["preload_2up_extra"]}}}}
+    out = {"preload": sh["preload"] + sh["preload_2up_extra"]}
+    if sh.get("rate_2up_extra"):  # progressive spring: more preload also raises the tangent rate at s = 0
+        out["rate"] = sh["rate"] + sh["rate_2up_extra"]
+    return {"suspension": {"rear": {"shock": out}}}
 
 
 def _deg(x):

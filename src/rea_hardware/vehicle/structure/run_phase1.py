@@ -29,15 +29,29 @@ from . import validation as VAL
 from . import vibration as VB
 from .run_phase0 import _arrows, _jsonable, _wrap
 
+from ..paths import RUNS
+
 HERE = Path(__file__).resolve().parent
-P1_YAML = HERE / "frame_p1.yaml"
+P1_YAML = HERE / "frame_p1_rev6.yaml"  # phase 1b: rev 6 "EL layout" (DESIGN.md 11, reference parity)
+P1_REV4_YAML = HERE / "frame_p1.yaml"  # rev 4 truss (retired): the "before" column
 P0_YAML = HERE / "rough_frame.yaml"
 VEHICLE_YAML = HERE / "vehicle_p1.yaml"
-DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase1/structure")
+DEFAULT_OUT = RUNS / "structure"
 GAMMA = 1.5
 GAMMA_ABUSE = 1.0
 TARGET_KM = 100_000
 MOTOR_BAND_HZ = (73.0, 128.0)
+
+
+def shock_summary(spec: dict) -> dict:
+    """Motion ratio of the frame's shock eyes over the rear travel (model/hardpoints.py ShockGeometry)."""
+    from ..model.hardpoints import ShockGeometry
+
+    pts, _ = FR._resolve_points(spec)
+    sn = FR.shock_names(spec)
+    piv = 0.5 * (pts["pivot_L"] + pts["pivot_R"]) * 1e-3
+    sg = ShockGeometry(piv, pts[sn["top"]] * 1e-3, pts[sn["lower"]] * 1e-3, pts["rwc"] * 1e-3)
+    return sg.summary(spec["suspension"]["rear_travel"] * 1e-3)
 
 
 def load(frame_yaml: Path) -> dict:
@@ -48,7 +62,53 @@ def load(frame_yaml: Path) -> dict:
         from ..model import _deep_update
 
         _deep_update(spec, over)
+    if (spec["geometry"].get("shock") or {}).get("side"):  # rev 6+: the parametric shock sets the rear quarter car
+        from ..model import shock as SH
+
+        s = shock_summary(spec)
+        mr = s["mean_motion_ratio"]
+        q = SH.quarter_car_rear(mr)
+        spec["suspension"]["quarter_car"]["rear"].update(q)
+        spec["suspension"]["rear_wheel_rate"] = q["rate"]
+        sh = SH.rear_shock()
+        spec["shock"] = {"motion_ratio": s, "params": {k: v for k, v in sh.items()},
+                         "stroke_ok": bool(s["stroke_for_travel_mm"] <= sh["stroke_mm"])}
+        _apply_budget(spec)
     return spec
+
+
+def _apply_budget(spec: dict) -> None:
+    """Rev 6+: kerb mass, pack mass / CoM and the rear unsprung mass from the phase-1b mass budget and battery run
+    (data/mass_budget_p1.yaml, RUNS/battery/results.json) when they exist for this frame revision."""
+    import json
+
+    src = {}
+    mb = HERE.parent / "data" / "mass_budget_p1.yaml"
+    if mb.exists():
+        doc = yaml.safe_load(mb.read_text())
+        if doc.get("frame_revision") == spec.get("revision"):
+            spec["kerb_kg"] = float(doc["kerb_kg"])
+            sw = doc["dynamics_overrides"]["bodies"]["swingarm"]
+            rw = doc["dynamics_overrides"]["wheels"]["rear"]
+            pts, _ = FR._resolve_points(spec)
+            piv = 0.5 * (pts["pivot_L"] + pts["pivot_R"]) * 1e-3
+            ax = pts["rwc"] * 1e-3
+            c = np.asarray(sw["com"], float)
+            d2 = (c[0] - piv[0]) ** 2 + (c[2] - piv[2]) ** 2
+            L2 = (ax[0] - piv[0]) ** 2 + (ax[2] - piv[2]) ** 2
+            eff = (float(sw["inertia"][1][1]) + sw["mass"] * d2) / L2
+            spec.setdefault("fatigue", {})["unsprung_rear_kg"] = round(eff + rw["mass"], 2)
+            src["kerb"] = f"mass_budget_p1.yaml kerb {doc['kerb_kg']} kg"
+            src["unsprung_rear"] = (f"swingarm {sw['mass']} kg reduced to the axle about the pivot ({eff:.1f} kg) + "
+                                    f"rear wheel {rw['mass']} kg")
+    bat = RUNS / "battery" / "results.json"
+    if bat.exists():
+        mp = json.loads(bat.read_text()).get("mass_properties", {})
+        if mp.get("mass_kg"):
+            spec["masses"]["pack"]["kg"] = float(mp["mass_kg"])
+            spec["masses"]["pack"]["at"] = [float(v) for v in mp["com_mm"]]
+            src["pack"] = f"battery/results.json {mp['mass_kg']} kg at {mp['com_mm']}"
+    spec["mass_sources"] = src
 
 
 def frame_mass(veh) -> float:
@@ -132,7 +192,7 @@ def analyse(spec: dict, label: str, log=print, forced=True):
         log(f"[{label}] motor-order forced response ...")
         f_k = [r["f_Hz"] for r in rows_k if 70 <= r["f_Hz"] <= 131]
         freqs = np.unique(np.r_[np.arange(70.0, 131.0, 1.0), f_k])
-        probes = {"seat_front": kerb.nid["ht_L" if "ht_L" in kerb.nid else "hoop_top_L"],
+        probes = {"seat_front": kerb.nid[next(k for k in ("ht_L", "hp_L", "hoop_top_L") if k in kerb.nid)],
                   "bar": kerb.nid["bar"]}
         fr_ = {}
         for tag, grade, zeta in (("G6.3_zeta2", 6.3, 0.02), ("G16_zeta1", 16.0, 0.01)):
@@ -147,10 +207,14 @@ def analyse(spec: dict, label: str, log=print, forced=True):
     ab = res["cases"].get("road_abuse_bottomed")
     res["S11"] = {"static_and_peaks_pass": ok_static,
                   "abuse_bottomed_SF": ab["min_SF_frame"] if ab else None,
-                  "abuse_note": "proposed (not agreed) criterion SF >= 1.0 on yield at a bottomed-suspension spike; "
-                                "the spike is set by the dynamics hard-stop model (5e6 N/m), owner to decide",
+                  "abuse_pass": bool(ab is not None and ab["min_SF_frame"] >= GAMMA_ABUSE),
+                  "abuse_note": "no-permanent-bend target (owner, phase 1 review, 10 Nov): SF >= 1.0 on yield at the "
+                                "worst bottomed-suspension instant of the D8 pothole runs over the tyre band; the spike "
+                                "is set by the dynamics hard-stop model (5e6 N/m at the wheel)",
                   "fatigue_pass": res["fatigue"]["min_life_worst_km"] >= TARGET_KM,
                   "first_frame_mode_Hz": rows_b[0]["f_Hz"]}
+    if "shock" in spec:
+        res["shock"] = spec["shock"]
     ctx = {"veh2": veh2, "veh1": veh1, "kerb": kerb, "bare": bare, "cases": cases, "peak_cases": peak_cases,
            "phib": phib, "rows_b": rows_b, "life": lr}
     return res, ctx
@@ -195,7 +259,7 @@ def summary(res, before=None) -> str:
                                            for k, v in res["stiffness"].items() if isinstance(v, float)))
     if before:
         L.append("")
-        L.append("Before (phase-0 rev 3 on the same inputs):")
+        L.append(f"Before ({before['frame']} rev {before['revision']} on the same inputs):")
         L.append(f"  frame beams {before['model']['frame_beam_mass_kg']:.2f} kg; min static SF "
                  f"{min(c['min_SF_frame'] for n, c in before['cases'].items() if not n.startswith('road')):.2f}; "
                  f"road peak SF {before['cases'].get('road_peak', {}).get('min_SF_frame', float('nan')):.2f}; "
@@ -206,7 +270,13 @@ def summary(res, before=None) -> str:
     L.append("")
     L.append(f"S11: statics + D7/D8 peaks (SF >= 1.5) {'PASS' if s['static_and_peaks_pass'] else 'FAIL'}, fatigue "
              f"{'PASS' if s['fatigue_pass'] else 'FAIL'}; bottomed-suspension abuse SF "
-             f"{s['abuse_bottomed_SF'] or float('nan'):.2f} (proposed criterion 1.0, open question)")
+             f"{s['abuse_bottomed_SF'] or float('nan'):.2f} (no-bend target >= 1.0: "
+             f"{'PASS' if s.get('abuse_pass') else 'FAIL'})")
+    if "shock" in res:
+        mr = res["shock"]["motion_ratio"]
+        L.append(f"Rear shock: mean MR {mr['mean_motion_ratio']:.3f} ({mr['mr_start']:.3f} -> {mr['mr_end']:.3f}), "
+                 f"{mr['stroke_for_travel_mm']:.1f} mm of stroke for 100 mm of wheel travel vs "
+                 f"{res['shock']['params']['stroke_mm']:.0f} mm stroke ({res['shock']['params']['basis']})")
     return "\n".join(L)
 
 
@@ -219,7 +289,7 @@ def run(out: Path, video=True, frame_yaml: Path | None = None, before=True, log=
     res["calculix"] = CCX.portal_crosscheck(out / "ccx_portal")
     bres = None
     if before:
-        bres, _ = analyse(load(P0_YAML), "before", log, forced=False)
+        bres, _ = analyse(load(P1_REV4_YAML), "before", log, forced=False)
         res["before"] = {k: bres[k] for k in ("frame", "revision", "model", "S11")} | {
             "cases": {n: {"min_SF_frame": c["min_SF_frame"], "critical_frame": c["critical_frame"]}
                       for n, c in bres["cases"].items()},

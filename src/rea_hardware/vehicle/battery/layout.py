@@ -462,15 +462,16 @@ def _mounts(L: Layout):
 
 # ------------------------------------------------------------------------------------------------ frame obstacles
 @cache
-def frame_obstacles(step: float = 1.0) -> tuple:
+def frame_obstacles(step: float = 1.0, frame_yaml: str | None = None) -> tuple:
     """Sampled frame geometry: (points (N, 3) mm, radius (N,) mm, names list). Tubes of every frame member and the
-    swingarm (the arm sits on the pivot axis), and every gusset plate (points over the plate, radius t/2)."""
+    swingarm (the arm sits on the pivot axis), and every gusset plate (points over the plate, radius t/2).
+    ``frame_yaml``: frame definition (default: the rev-4 truss frame_p1.yaml this layout was drawn in)."""
     from ..structure import fab
     from ..structure import frame as FR
     from ..structure import run_phase1 as R
     from ..structure.render import member_chains
 
-    spec = R.load(R.Path(R.__file__).parent / "frame_p1.yaml")
+    spec = R.load(R.Path(frame_yaml) if frame_yaml else R.Path(R.__file__).parent / "frame_p1.yaml")
     veh = FR.build_vehicle(spec, occupants=())
     m = veh.model
     pts, rad, names = [], [], []

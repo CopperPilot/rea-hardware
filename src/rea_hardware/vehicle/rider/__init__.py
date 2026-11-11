@@ -136,7 +136,13 @@ class RollSteer:
     max_steer: float = math.radians(35)
     cos_comp: bool = True
     g: float = 9.81
+    # neuromuscular lag of the rider's steer command (first order). Phase 1b: without it the roll loop (gain
+    # L / v^2, large at 10 km/h) feeds the 15 Hz wobble mode of the rev-6 compliant frame back through the bars and
+    # the model rider holds a +-40 N m limit cycle no human arm could produce. 0.05 s (~3 Hz) is ASSUMED, at the
+    # fast end of the 0.1-0.2 s neuromuscular lags of human-operator models (McRuer & Krendel 1974).
+    tau_cmd: float = 0.05
     _int: float = 0.0
+    _dref: float | None = None
 
     def torque(self, phi, phid, phi_ref, phid_ref, kappa, delta, deltad, v, dt):
         vv = max(v, 1.5)
@@ -150,6 +156,11 @@ class RollSteer:
         if self.cos_comp:  # steer authority over roll falls with cos(lean)
             dfb /= max(math.cos(phi), 0.5)
         dref = float(np.clip(dff + dfb - self.ki * (L / vv**2) * self._int, -self.max_steer, self.max_steer))
+        if self.tau_cmd > 0:
+            if self._dref is None:
+                self._dref = dref
+            self._dref += min(dt / self.tau_cmd, 1.0) * (dref - self._dref)
+            dref = self._dref
         return self.k_steer * (dref - delta) - self.c_steer * deltad, dref
 
 
@@ -241,6 +252,14 @@ class Rider:
         h_up = float(m.hardpoints["seat"][2]) + 0.33
         self._w_lean = m_up * h_up / (m_tot * (self.h_cg + 0.03)) if m_up > 0 else 0.0
         self._lean_cmd = 0.0
+        # lateral CoM offset (phase 1b: the motor + gear case sit on the left, kerb CoM y ~ +30 mm): a rider holds
+        # the line by riding with the small static lean that puts the CoM over the contact line; without this trim
+        # the model rider (no integral on roll) drifts sideways ~1 m in 5 s on a straight
+        y_c = float((m.mass * m.com_ref[:, 1]).sum() / m.mass.sum())
+        self._phi_trim = self.TRIM_SIGN * math.atan2(y_c, self.h_cg + 0.03) if self.com_trim else 0.0
+
+    com_trim = True
+    TRIM_SIGN = 1.0
 
     def __call__(self, t, x, dt):
         q, u = x[:NQ], x[NQ:2 * NQ]
@@ -259,6 +278,7 @@ class Rider:
         # round-crown tyres: the contact moves sideways by rho sin(phi), so the bike leans further
         phi_ref = -(phi0 + math.asin(self.rho * math.sin(phi0) / (self.h_cg - self.rho)))
         phi_ref /= 1.0 + self.lean_in * self._w_lean
+        phi_ref += self._phi_trim * min(1.0, t / 1.5)  # eased in: runs start from the upright equilibrium
         a = min(dt / max(self.lean_tau, dt), 1.0)
         self._lean_cmd += a * (self.lean_in * phi_ref - self._lean_cmd)
         # steer feed-forward follows the lean the bike is asked to hold, not the raw path curvature (steering

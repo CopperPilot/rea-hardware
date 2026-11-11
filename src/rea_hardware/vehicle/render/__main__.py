@@ -70,22 +70,30 @@ def jobs(run_dir=DEFAULT_OUT):
     c.t_range = (0.0, 9.0)
     c.shots = [Shot("chase", t1=4.5, distance=5.6, height=2.1, azimuth_deg=-30, fov_deg=44),
                Shot("top", t0=4.5, height=8.0, fov_deg=48)]
-    c.slowmo = [SlowMo(1.6, 3.2, 0.33, "worst corner loses the front")]
-    c.ghosts = [Ghost(str(run_dir / "d3_skidpad_soft_low_dry" / "replay.h5"), "soft/low corner (mu 0.64)", "#d64541",
-                      0.30),
-                Ghost(str(run_dir / "d3_skidpad_stiff_high_dry" / "replay.h5"), "stiff/high corner (mu 0.96)",
+    c.slowmo = [SlowMo(1.6, 3.2, 0.33, "tyre-band corners at the turn-in")]
+    ms, mh = _metrics(run_dir, "d3_skidpad_soft_low_dry"), _metrics(run_dir, "d3_skidpad_stiff_high_dry")
+
+    def _corner(m, mu0):  # labels from the run's own variant (the band is +-10 % on grip since DESIGN.md s11)
+        v = m.get("variant") or {}
+        t = v.get("tyre") or {}
+        return (float(v.get("mu", mu0)), t.get("Ky", "-"), t.get("Kg", "-"),
+                1000 * t["sigma_a"] if "sigma_a" in t else float("nan"))
+
+    lo, hi = _corner(ms, 0.72), _corner(mh, 0.88)
+    c.ghosts = [Ghost(str(run_dir / "d3_skidpad_soft_low_dry" / "replay.h5"), f"soft/low corner (mu {lo[0]:.2f})",
+                      "#d64541", 0.30),
+                Ghost(str(run_dir / "d3_skidpad_stiff_high_dry" / "replay.h5"), f"stiff/high corner (mu {hi[0]:.2f})",
                       "#2f80ed", 0.30)]
     c.telemetry.plots = [p for p in c.telemetry.plots if p.title != "Speed"] + [
         Plot("Friction use", [_c("front", "front_mu_use*100", "%", "#c0392b"),
                               _c("rear", "rear_mu_use*100", "%", "#1f5fa8")], hlines=[(100.0, "grip limit")])]
-    ms = _metrics(run_dir, "d3_skidpad_soft_low_dry")
     fell = ms.get("lean_max_deg", 0) > 45 or ms.get("status") == "fell"
     c.explain = [{"t0": 1.6, "t1": 3.4, "text": (
-        "At 0.65 g the soft/low corner (mu 0.64) cannot hold the turn: front friction use passes 100 % and the "
+        f"At 0.65 g the soft/low corner (mu {lo[0]:.2f}) cannot hold the turn: front friction use passes 100 % and the "
         "scooter falls (red ghost). " if fell else
-        "All three tyre-band corners hold the 0.65 g turn (soft/low: mu 0.64). ") +
-        "Corners: soft/low = mu 0.64, Ky 11, Kg 0.9 /rad, relaxation 96 mm; stiff/high = mu 0.96, Ky 15.5, Kg 1.3, "
-        "54 mm. Shaded bands in the plots span the corners."}]
+        f"All three tyre-band corners hold the 0.65 g turn (soft/low: mu {lo[0]:.2f}). ") +
+        f"Corners: soft/low = mu {lo[0]:.2f}, Ky {lo[1]}, Kg {lo[2]} /rad, relaxation {lo[3]:.0f} mm; stiff/high = "
+        f"mu {hi[0]:.2f}, Ky {hi[1]}, Kg {hi[2]}, {hi[3]:.0f} mm. Shaded bands in the plots span the corners."}]
     c.stills = (2.2, 2.75, 5.0)
     J["d3_uncertainty_ghosts"] = ("d3_skidpad", c)
     # Adams-style explanation: D7 40 km/h 2-up with force vectors, CoM, section view and captions
@@ -93,13 +101,15 @@ def jobs(run_dir=DEFAULT_OUT):
     c = _d7(run_dir, n, 40)
     m = _metrics(run_dir, n)
     c.title = "2-up at 40 km/h over the hump: rear suspension and loads"
-    c.subtitle = "D7 IRC:99 hump, 2-up, dry mu 0.80  |  section view, tyre forces, whole-vehicle CoM, gravity"
-    c.vehicle.section = True
-    c.vehicle.body_panels = "section"
+    c.subtitle = "D7 IRC:99 hump, 2-up, dry mu 0.80  |  right side, glass panels, tyre forces, whole-vehicle CoM, gravity"
+    # rev 6: the shock is on the right, so the view is the right side with see-through panels (a mid-plane
+    # section would cut either the shock or the pack away)
+    c.vehicle.section = False
+    c.vehicle.body_panels = "glass"
     c.overlays.com_marker = True
     c.overlays.gravity_vector = True
     c.overlays.slip_angle = False
-    c.shots = [Shot("side", distance=6.2, height=0.95, fov_deg=30, azimuth_deg=-4)]
+    c.shots = [Shot("side", distance=6.2, height=0.95, fov_deg=30, azimuth_deg=-4)]  # right: the rear shock
     t0, t1 = c.slowmo[0].t0, c.slowmo[0].t1
     span = t1 - t0
     if m:
@@ -151,6 +161,29 @@ def jobs(run_dir=DEFAULT_OUT):
     if (run_dir / n / "replay.h5").exists():
         c = _d7(run_dir, n, 30)
         c.slowmo[0].label = "through the pothole, 2-up"
+        J[n] = (n, c)
+    # D10 below the hands-off range: rider-model slalom (events.low_speed)
+    for s in (15, 25):
+        n = f"d10_slalom_{s}kmh"
+        if not (run_dir / n / "replay.h5").exists():
+            continue
+        from .replay import Replay
+
+        rp = Replay(run_dir / n / "replay.h5")
+        m = _metrics(run_dir, n)
+        c = preset("D3")
+        c.title = f"D10 low-speed slalom, {s} km/h (rider model)"
+        c.subtitle = "below 30 km/h the rider must hold the line with normal steer effort (DESIGN.md s11)"
+        T = float(rp.t[-1])
+        c.t_range = (0.0, T)
+        c.shots = [Shot("chase", t1=0.55 * T, distance=5.6, height=2.1, azimuth_deg=-25, fov_deg=44),
+                   Shot("top", t0=0.55 * T, height=9.0, fov_deg=50)]
+        c.stills = (0.3 * T, 0.5 * T, 0.75 * T)
+        if m:
+            c.explain = [{"t0": 0.0, "t1": T, "text": (
+                f"Peak steer torque {m.get('steer_torque_peak_Nm', 0):.1f} N m (rms "
+                f"{m.get('steer_torque_rms_Nm', 0):.1f}), path deviation {m.get('path_deviation_max_m', 0):.2f} m, "
+                f"lean {m.get('roll_max_deg', 0):.0f} deg: {'PASS' if m.get('pass') else 'FAIL'}.")}]
         J[n] = (n, c)
     return J
 

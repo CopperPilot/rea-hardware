@@ -158,8 +158,8 @@ def stub_facts(**over):
         "ground_clearance": {"rider": 0.165, "rider_at": "pack"},
         "travel": {"front": 0.090, "rear": 0.100, "rear_from_stroke": 0.100},
         "pivot": [0.40, 0, 0.25], "head_tube": [[1.10, 0, 0.70], [1.03, 0, 0.84]], "floor_z": 0.33,
-        "shock_frame": {"top": [-0.03, 0.115, 0.64], "lower": [-0.04, 0.115, 0.30], "source": "stub"},
-        "shock_dynamics": {"top": [-0.03, 0.115, 0.64], "lower": [-0.04, 0.115, 0.30], "source": "stub"},
+        "shock_frame": {"top": [-0.03, -0.115, 0.64], "lower": [-0.04, -0.115, 0.30], "source": "stub"},
+        "shock_dynamics": {"top": [-0.03, -0.115, 0.64], "lower": [-0.04, -0.115, 0.30], "source": "stub"},
         "gear_case": {"side_y": 1.0, "source": "stub"},
         "motor": {"centre": [0.30, 0.15, 0.30], "source": "stub", "body": "swingarm"},
         "pack": {"bbox": [[0.47, -0.11, 0.20], [0.93, 0.11, 0.33]], "top_face_z": 0.33, "bottom_z": 0.20,
@@ -198,7 +198,7 @@ def test_stub_laid_down_shock_and_truss_fail():
     cs = _by_id(K.run_checks(f))
     assert cs["rear_shock_angle_dynamics"].status == "FAIL" and cs["rear_shock_angle_dynamics"].value > 60
     assert cs["rear_shock_lower_eye_dynamics"].status == "FAIL"
-    assert cs["rear_shock_side_dynamics"].status == "FAIL"  # right side, gear case on the left
+    assert cs["rear_shock_side_dynamics"].status == "PASS"  # right side, gear case left (owner, 10 Nov night)
     assert cs["shock_eyes_agree"].status == "FAIL"
     assert cs["rear_shock_angle_frame"].status == "PASS"
     assert cs["el_down_tube"].status == "FAIL" and cs["el_down_tube"].value == 2
@@ -346,3 +346,10 @@ def test_finalize_writes_reports(tmp_path):
     md = (tmp_path / "parity.md").read_text()
     assert "Seat height" in md and "Simulation scorecard" in md and "sheets/a.png" in md
     assert json.loads((tmp_path / "parity.json").read_text())["verdict"]["measured_failures"] == ["seat_height"]
+
+
+def test_shock_on_the_gear_case_side_fails():
+    """Owner, 10 Nov night: the shock is on the right, opposite the gear case on the left."""
+    f = stub_facts(shock_dynamics={"top": [-0.03, 0.115, 0.64], "lower": [-0.04, 0.115, 0.30], "source": "stub"})
+    cs = _by_id(K.run_checks(f))
+    assert cs["rear_shock_side_dynamics"].status == "FAIL" and cs["rear_shock_side_dynamics"].value == "left"

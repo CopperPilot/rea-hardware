@@ -60,12 +60,22 @@ def plate_links(L: LY.Layout) -> list:
     section = band height x plate thickness (upper bound: real current spreads over the whole band)."""
     out = []
     t = L.p["plate_t"] * 1e-3
+    upright = L.info.get("orientation") == "upright"
     for pl in L.plates:
         if len(pl["groups"]) != 2:
             continue
         a, b = pl["groups"]
         ca = L.cells[(L.group == a)].mean(0)
         cb = L.cells[(L.group == b)].mean(0)
+        if upright:  # plate in the x-y plane: length centroid to centroid, width across that direction
+            d = (cb - ca)[:2]
+            ln = float(np.linalg.norm(d)) or 1.0
+            nrm = np.array([-d[1], d[0]]) / ln
+            q = L.cells[np.isin(L.group, pl["groups"])][:, :2] @ nrm
+            w = (q.max() - q.min() + 2 * L.info["z"]["r"]) * 1e-3
+            out.append({"net": pl["net"], "slab": pl["slab"], "length_mm": round(ln, 1),
+                        "section_mm2": round(w * t * 1e6, 1), "ohm": RHO_CU * ln * 1e-3 / (w * t)})
+            continue
         zz = L.cells[np.isin(L.group, pl["groups"]), 2]
         h = (zz.max() - zz.min() + 2 * L.info["z"]["r"]) * 1e-3
         r = RHO_CU * abs(ca[0] - cb[0]) * 1e-3 / (h * t)
@@ -106,6 +116,10 @@ def budget(L: LY.Layout, i_peak: float = 100.0, i_idc_rms: float | None = None,
         {"item": "HV connectors (2 x SurLok Plus 8 mm)", "ohm": 2 * 0.3e-3, "lo": 2 * 0.1e-3,
          "hi": 2 * K.HV_CONNECTOR["r_contact_ohm"], "basis": "datasheet max 0.5 mOhm each; nominal estimate 0.3"},
     ]
+    if L.info.get("hv") == "scooter":  # DESIGN.md 11: one contactor, main fuse, precharge, BMS; no MSDs
+        items = [q for q in items if not q["item"].startswith(("maintenance", "AIRs"))]
+        items.insert(5, {"item": "main contactor (1 x LEV100)", "ohm": 0.35e-3, "lo": K.AIR["r_contact_ohm"][0],
+                         "hi": K.AIR["r_contact_ohm"][1], "basis": "estimate (not published)"})
     r_ic = sum(q["ohm"] for q in items)
     r_ic_lo = sum(q["lo"] for q in items)
     r_ic_hi = sum(q["hi"] for q in items)

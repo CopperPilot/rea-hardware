@@ -13,7 +13,9 @@ from ..dynamics.codegen import ALL_BODIES
 from ..dynamics.multibody import IB, IX, NQ, Vehicle, rk4_step
 from ..dynamics.occupant import Occupant
 
-DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase1/dynamics")
+from ..paths import RUNS
+
+DEFAULT_OUT = RUNS / "dynamics"  # phase 1b (rev-6 EL frame); phase 1 runs stay in mushak-phase1/dynamics
 
 
 def helmet_point(veh: Vehicle) -> np.ndarray:

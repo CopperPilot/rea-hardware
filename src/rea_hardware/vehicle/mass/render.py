@@ -19,7 +19,7 @@ W3, H = 1200, 1080
 WB = 720
 FPS = 30
 BG = "#f4f1ea"
-RUNS = Path("/media/NG/rea-hardware/runs/mushak-phase1")
+from ..paths import RUNS
 
 PALETTE = ["#2c5d8a", "#9b2d20", "#6a7f3a", "#c27c0e", "#5b4a8a", "#2a8a86", "#a0526d", "#7a6a55", "#3f6fb5",
            "#b5562f", "#4f8a3f", "#8a7a2a", "#6d6d6d", "#9a4fa0", "#2f7f5f", "#b08a3a", "#5d7d9a", "#8a3f3f"]

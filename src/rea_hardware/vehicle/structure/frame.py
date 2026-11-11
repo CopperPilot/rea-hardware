@@ -65,6 +65,14 @@ class Vehicle:
         return np.r_[6 * r + np.array([0, 1, 2, 3]), 6 * f + np.array([1, 2])]
 
 
+def shock_names(spec: dict) -> dict:
+    """Point / member names of the rear shock: ``geometry.shock`` {top, lower, arm} in the frame YAML, else the
+    phase-0 / rev-4 right-hand names (shock_top_R on the frame, sa_shock_R on swingarm_right)."""
+    d = {"top": "shock_top_R", "lower": "sa_shock_R", "arm": "swingarm_right"}
+    d.update((spec.get("geometry", {}) or {}).get("shock") or {})
+    return d
+
+
 def load_spec(path: Path | str | None = None) -> dict:
     return yaml.safe_load(Path(path or DEFAULT_YAML).read_text())
 
@@ -130,7 +138,36 @@ def _resolve_points(spec) -> tuple[dict[str, np.ndarray], dict]:
                 pts[f"{name}_R"] = xyz * np.array([1, -1, 1])
             else:
                 pts[name] = xyz
+    dy = drum_shift(spec)
+    for name in (spec["geometry"].get("drum_follow") or []):
+        pts[name] = pts[name] + np.array([0.0, dy, 0.0])
     return pts, info
+
+
+def drum_shift(spec) -> float:
+    """y shift (mm) of the gear case / drive side for the chosen rear-wheel drum plane: ``geometry.drum_plane_y``
+    (the wheel's drum mid-plane) minus ``geometry.drum_plane_ref`` (the plane the gear-case points are written for).
+    Points in ``geometry.drum_follow`` and masses with ``follow_drum: true`` move by it."""
+    g = spec.get("geometry", {})
+    if "drum_plane_y" not in g:
+        return 0.0
+    y = drum_plane(spec)
+    return y - float(g.get("drum_plane_ref", y))
+
+
+def drum_plane(spec) -> float:
+    """Drum mid-plane y (mm): a number, or ``catalogue`` = the catalogue's rear_drive_hub (else rear_wheel) drum."""
+    v = spec.get("geometry", {}).get("drum_plane_y")
+    if v != "catalogue":
+        return float(v)
+    from ..parts import catalogue as C
+
+    cat = C.catalogue()
+    for key in ("rear_drive_hub", "rear_wheel"):
+        d = (cat.get(key) or {}).get("interfaces", {}).get("drum")
+        if d:
+            return float(d["at"][1])
+    raise KeyError("no drum interface in the parts catalogue (rear_drive_hub / rear_wheel)")
 
 
 def build_vehicle(spec: dict | None = None, occupants=("rider", "pillion"), running_gear: bool = True,
@@ -262,6 +299,8 @@ def build_vehicle(spec: dict | None = None, occupants=("rider", "pillion"), runn
             continue
         kg = float(mv["kg"])
         veh.mass_items[key] = kg
+        if mv.get("follow_drum") and "at" in mv:
+            mv = dict(mv, at=list(np.asarray(mv["at"], float) + [0.0, drum_shift(spec), 0.0]))
         if "mounts" in mv:  # rigid body on bushings
             cg = unique_node(f"{key}_cg", mv["at"], "mass")
             m.add_point_mass(cg, kg, box_inertia(kg, mv["box"]))
@@ -325,13 +364,14 @@ def build_vehicle(spec: dict | None = None, occupants=("rider", "pillion"), runn
                          R=R_fork, name=f"fork_spring_{s}")
             m.add_spring(nid[f"pivot_{s}"], nid[f"sa_piv_{s}"], [K_STIFF, K_STIFF, K_STIFF, KR_STIFF, 0.0,
                                                                   KR_STIFF], name=f"pivot_{s}")
-        # shock lower eye: rigid lug off the right arm
-        arm_nd = _nearest_member_node(m, veh.member_elems["swingarm_right"], pts_mm["sa_shock_R"] * MM)
-        eye = nid["sa_shock_R"] if "sa_shock_R" in nid else None
+        # shock lower eye: rigid lug off its swingarm arm (geometry.shock names the eyes and the arm)
+        sn = shock_names(spec)
+        arm_nd = _nearest_member_node(m, veh.member_elems[sn["arm"]], pts_mm[sn["lower"]] * MM)
+        eye = nid[sn["lower"]] if sn["lower"] in nid else None
         if eye is None or eye == arm_nd:
-            eye = unique_node("shock_eye", pts_mm["sa_shock_R"], "swingarm")
+            eye = unique_node("shock_eye", pts_mm[sn["lower"]], "swingarm")
             m.add_rigid(arm_nd, eye)
-        top = nid["shock_top_R"]
+        top = nid[sn["top"]]
         mr = _motion_ratio(m.nodes[eye], m.nodes[top], m.nodes[nid["sa_piv_R"]], m.nodes[nid["rwc"]])
         k_shock = k_rear_wheel / mr**2
         m.add_spring(top, eye, [k_shock, 0, 0, 0, 0, 0], name="shock", axial_only=True)

@@ -220,10 +220,11 @@ def _shock_checks(facts, tag, sh, members) -> list[Check]:
     gc = facts.get("gear_case")
     if gc:
         side = float(np.sign(top[1]))
-        out.append(_c(f"rear_shock_side_{tag}", "Rear shock layout", f"Shock on the gear-case side ({tag})",
-                      side == gc["side_y"], "left" if side > 0 else "right", "left" if gc["side_y"] > 0 else "right",
-                      "same side", "-", f"{PARITY} (one shock on the gear-case side); {IMAGES} wa09 left side, side "
-                      "render", "exact", f"gear case from {gc['source']}", views))
+        # Owner, 10 Nov night (DESIGN.md s11, from real photos): one shock on the RIGHT, gear case + motor on the LEFT.
+        out.append(_c(f"rear_shock_side_{tag}", "Rear shock layout", f"Shock opposite the gear case ({tag})",
+                      side == -gc["side_y"], "left" if side > 0 else "right", "right" if gc["side_y"] > 0 else "left",
+                      "opposite side", "-", "DESIGN.md s11 owner decision 10 Nov night (shock right, gear case left; "
+                      "real photos)", "exact", f"gear case from {gc['source']}", views))
     return out
 
 

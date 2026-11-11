@@ -188,8 +188,8 @@ def test_rear_shock_stroke_fits_reference_layout():
 
 
 def test_rear_shock_stroke_covers_wheel_travel():
-    """The dynamics' shock eyes (rough_scooter, frame rev-5 proposal, MR ~0.42) fit 100 mm of wheel travel into the
-    catalogue stroke."""
+    """The dynamics' shock eyes (rough_scooter, frame rev 6, near-vertical shock at MR ~0.99) fit 100 mm of wheel
+    travel into the catalogue stroke (Öhlins HO 227, 99.5 mm)."""
     from rea_hardware.vehicle import model as vm
     from rea_hardware.vehicle.model.hardpoints import ShockGeometry
 

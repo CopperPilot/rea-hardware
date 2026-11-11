@@ -22,7 +22,9 @@ from . import scorecard as SC
 from .camera import calibrate as fit_camera
 from .camera import view_init
 
-OUT = Path("/media/NG/rea-hardware/runs/mushak-phase1/parity")
+from ..paths import RUNS as _RUNS
+
+OUT = _RUNS / "parity"
 
 
 def _jsonable(o):

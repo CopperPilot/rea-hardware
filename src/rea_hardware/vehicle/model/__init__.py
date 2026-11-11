@@ -76,8 +76,25 @@ def _apply_frame(raw: dict) -> dict | None:
     return {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in fg.items()}
 
 
+def _apply_shock(raw: dict) -> None:
+    """``suspension.rear.shock: {from: model.shock}`` -> the parametric shock (model/shock.py: catalogue rear_shock or
+    its estimate). Keys written explicitly next to ``from`` win; the eyes still come from the frame."""
+    sh = raw.get("suspension", {}).get("rear", {}).get("shock")
+    if not sh or sh.get("from") != "model.shock":
+        return
+    from .shock import dynamics_shock
+
+    base = dynamics_shock()
+    explicit = {k: v for k, v in sh.items() if k != "from"}
+    sh.clear()
+    sh.update(base)
+    sh.update(explicit)
+    sh["from"] = "model.shock"
+
+
 def build(raw: dict) -> VehicleModel:
     raw = copy.deepcopy(raw)
+    _apply_shock(raw)
     frame = _apply_frame(raw)
     geo = raw["geometry"]
     wf, wr = raw["wheels"]["front"], raw["wheels"]["rear"]
@@ -124,6 +141,14 @@ def build(raw: dict) -> VehicleModel:
         "cc_x": cc[0], "cc_y": cc[1], "cc_z": cc[2],
     }
     fc = raw.get("frame_compliance") or {}
+    sf = fc.get("stiffness_from")
+    if sf and Path(sf).exists() and not fc.get("hinges"):  # the structure export of the frame (kept in sync)
+        import json
+
+        exp = json.loads(Path(sf).read_text())
+        fc["stiffness"] = {k: float(exp[k]) for k in (fc.get("stiffness") or exp) if k in exp
+                           and isinstance(exp[k], (int, float))}
+        fc["stiffness_source"] = str(sf)
     if fc.get("stiffness") and frame and not fc.get("hinges"):
         from ..dynamics.compliance import fit, predict
 
@@ -170,6 +195,15 @@ def load(path_or_name: str | Path = "rough_scooter", overrides: dict | None = No
     if not path.exists():
         path = DATA_DIR / f"{path_or_name}.yaml"
     raw = yaml.safe_load(path.read_text())
+    mb = raw.get("mass_budget")
+    if mb:  # mass budget (mass/budget.py, generated): bodies + wheels, applied before caller overrides
+        mp = Path(mb)
+        if not mp.is_absolute():
+            mp = (path.parent / mp) if (path.parent / mp).exists() else DATA_DIR / mp
+        doc = yaml.safe_load(mp.read_text())
+        _deep_update(raw, copy.deepcopy(doc["dynamics_overrides"]))
+        raw["mass_budget_info"] = {"file": str(mp), "kerb_kg": doc.get("kerb_kg"),
+                                   "frame_revision": doc.get("frame_revision"), "kerb_com_m": doc.get("kerb_com_m")}
     if overrides:
         _deep_update(raw, overrides)
     return build(raw)

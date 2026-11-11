@@ -257,6 +257,16 @@ def build(veh: FR.Vehicle, life_welds: dict | None = None) -> dict:
                         "mass_kg": round(b * h * 1e6 * (L + 25) * RHO, 3)})
             members.append(row)
             continue
+        if sec.kind == "circ_solid":  # round bar brace: square-cut, saddle-ground ends welded on
+            d = sec.dims[0] * 1e3
+            L = sum(np.linalg.norm(m.nodes[m.elements[e].j] - m.nodes[m.elements[e].i]) for e in eids) * 1e3
+            row.update({"kind": "bar", "section": f"bar {d:.0f}", "grade": GRADE_PLATE.replace("plate", "bar"),
+                        "length_mm": round(L, 1),
+                        "make": f"bright round bar dia {d:.0f} x {L:.0f} (node to node), ends saddle-ground to the "
+                                "tube OD, fillet-welded all round",
+                        "mass_kg": round(math.pi * d * d / 4 * L * RHO, 3)})
+            members.append(row)
+            continue
         od, t = sec.dims[0] * 1e3, sec.dims[1] * 1e3
         rows_b, last_straight, developed = bend_table(meta["vertices"], meta.get("bends", []))
         ends = []
@@ -318,6 +328,11 @@ def build(veh: FR.Vehicle, life_welds: dict | None = None) -> dict:
                 throat = max(2.0, _round_up(1.1 * bsec.dims[1] * 1e3))
                 if br.kind == "gusset":
                     typ += " + crotch gusset plates (see plates)"
+            elif bsec.kind == "circ_solid":
+                d = bsec.dims[0]
+                length = math.pi * d * 1e3
+                typ = "fillet all round: round-bar brace end saddle-ground onto the tube"
+                throat = max(4.0, _round_up(0.35 * d * 1e3))
             else:
                 b, h = bsec.dims
                 length = 2 * (b + h) * 1e3
@@ -346,7 +361,7 @@ def build(veh: FR.Vehicle, life_welds: dict | None = None) -> dict:
                         "bars": [[{"id": i, "mm": round(L, 1)} for i, L in b] for b in bars]})
     jig = jig_definition(veh)
     tube_mass = sum(r["mass_kg"] for r in members if r["kind"] == "tube")
-    plate_mass = sum(r["mass_kg"] for r in members if r["kind"] == "plate") + sum(p["mass_kg"] for p in plates)
+    plate_mass = sum(r["mass_kg"] for r in members if r["kind"] in ("plate", "bar")) + sum(p["mass_kg"] for p in plates)
     weld_mass = sum(w["length_mm"] * 0.5 * w["throat_mm"] ** 2 * 2 * RHO for w in welds)  # ~ 2 x a^2 / 2 per mm
     return {"members": members, "welds": welds, "plates": plates, "cut_list": cutlist, "jig": jig,
             "mass": {"tubes_kg": round(tube_mass, 2), "plates_kg": round(plate_mass, 2),
@@ -362,6 +377,25 @@ def jig_definition(veh: FR.Vehicle) -> dict:
     p = {k: (v * 1e3).round(1).tolist() for k, v in veh.points.items()}
     g = veh.spec["geometry"]
     ax = veh.derived["axis"]
+    fs = veh.spec.get("fab") or {}
+    datums = {
+        "A": "jig table top = ground plane z = 0 (frame built upright, vehicle axes)",
+        "B": "jig centre rail = vehicle centre plane y = 0",
+        "C": f"swingarm-pivot axis: through {p['pivot_L']} and {p['pivot_R']} (pin through both pivot lugs)",
+        "D": f"steering axis: rake {g['rake_deg']} deg, through ground point {veh.derived['steer_axis_ground_mm']}"
+             f" direction {np.round(ax, 4).tolist()}; head tube from s = {g['head_tube_s'][0]} to "
+             f"{g['head_tube_s'][1]} mm along it",
+    }
+    if fs.get("jig_fixtures"):  # frame-specific fixtures (rev 6+): named points in the frame YAML's `fab` block
+        fix = [{"name": f["name"], "type": f["type"], "locates": f["locates"],
+                "at_mm": [p[k] for k in f["points"]], "tol_mm": f["tol_mm"]} for f in fs["jig_fixtures"]]
+        pm = veh.spec["masses"]["pack"].get("mounts", [])
+        if pm:
+            fix.append({"name": "pack-mount pins", "type": f"{len(pm)} x M8 locating pins in the pack-bracket weld nuts",
+                        "locates": "pack brackets on the floor rails", "at_mm": pm, "tol_mm": 0.5})
+        return {"datums": datums, "fixtures": fix, "sequence": list(fs.get("sequence", [])),
+                "inspection": "100 % visual (ISO 5817 level C), MT on the head-tube, down-tube base, pivot and "
+                              "mount-box nodes; head-tube bore, pivot-bore and shock-pin alignment after welding"}
     return {
         "datums": {
             "A": "jig table top = ground plane z = 0 (frame built upright, vehicle axes)",
@@ -459,7 +493,7 @@ def markdown(fab: dict, title: str, summary_lines: list[str] | None = None) -> s
         L.append(f"| {p['id']} | {p['t_mm']:.0f} | {p['brace']} / {p['chord']} | {p['area_mm2']:.0f} | "
                  f"{p['mass_kg']:.3f} | {p['weld_mm']:.0f} | {p['weld_throat_mm']:.1f} |")
     for r in fab["members"]:
-        if r["kind"] == "plate":
+        if r["kind"] in ("plate", "bar"):
             L.append(f"| {r['id']} | {r['section'].split()[1]} | lug: {r['make']} | | {r['mass_kg']:.3f} | | full pen. |")
     L += ["", "## Weld map", "",
           "FAT: IIW 2016 class used in the fatigue check (hot-spot for tube-to-tube, nominal at the gusset toe or lug "
