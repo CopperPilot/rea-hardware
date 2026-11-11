@@ -30,17 +30,22 @@ Fabricated and assembled at JLCPCB; every part must have a live-verified in-stoc
   - Kelvin sense header `J5` (`43045-10A`, LCSC `C22383215`, with unused gap pins for HV creepage) brings in `SRP`/`SRN`
     from the external `0.25 mOhm` shunt, `PACK+` (pre-contactor), and `HV_LINK+` (post-contactor vehicle bus).
   - Secondary current sense amplifier `INA240A1PWR` (`TSSOP-8`, LCSC `C93965`) on the shunt Kelvin pair.
-  - High-voltage resistive dividers (`4 x 249 kOhm 1206` in series per string, switched by optical SSR `KAQY212A`,
-    LCSC `C194713`) measure `V_pack` and `V_link` so precharge completion (`V_link >= 0.90 V_pack` within `150..500 ms`
-    and `dV_link/dt >= 20 V/s`) and contactor weld detection (`V_link > 0.50 V_pack` after turn-off) are verified.
+  - High-voltage resistive dividers (`4 x 249 kOhm 1206` in series per string, switched to `PACK-` by optical SSR
+    `KAQY212A`, LCSC `C194713`) measure `V_pack` and `V_link` so precharge completion (`R_PRE = 47 Ohm 50 W` charging
+    `C_dc = 2.0 mF` nominal / `1.5–2.2 mF` typical, `tau = 94 ms` nominal: `V_link >= 0.90 V_pack` in `216 ms` nominal
+    / `162–238 ms` typical within the **`150–500 ms`** window, and `V_link >= 0.95 V_pack` in `282 ms` nominal /
+    `211–310 ms` typical within **`140–600 ms`**, with `dV_link/dt >= 20 V/s` at `50 ms`) and contactor weld detection
+    (`V_link > 0.50 V_pack` after turn-off) are verified.
 - **Thermistors (8 external pack NTCs + 2 on-board NTCs):**
   - `J3` (`B10B-XH-A(LF)(SN)`, LCSC `C144400`) connects 8 external `10 kOhm 1%` pack NTCs (`T1`..`T6` across the 21x11
     cell slab rows, `T7` on main contactor/fuse busbar, `T8` on shunt/HV_TS- lug).
   - `T2`, `T4` (mid-pack hotspot), and `T6` wire directly to `BQ76952PFBR` `TS1`..`TS3` for autonomous hardware cutoff,
     and all 8 channels scan through an 8:1 mux (`CD4051BM96`, LCSC `C21379`) into the ADC.
 - **Isolated MCU, CAN_PT & Hardware Shutdown / Contactor Control (LV Domain):**
-  - Reinforced 5 kVrms digital isolator `ISO7741DWR` (`SOIC-16-300mil`, LCSC `C571196`) + `B0505S-1W` isolated DC-DC
-    (`SIP-4`, LCSC `C234073`) bridge the `BQ76952PFBR` (`I2C`/`SPI` + `~ALERT`/`DFETOFF`) to the LV domain.
+  - Reinforced `5 kVrms` (`5,000 Vrms` UL 1577) digital isolator `ISO7741DWR` (`SOIC-16-300mil`, LCSC `C571196`) +
+    reinforced `5 kVrms` isolated DC-DC `ADUM6000ARIZ` (`SOIC-16-300mil`, LCSC `C662492`, `5 V -> 5 V 400 mW`; or
+    `6 kVdc / 4.2 kVrms` reinforced `H0505S-1WR2` `SIP-4`, LCSC `C7598645` / `C5369568`, `5 V -> 5 V 1 W`) bridge the
+    `BQ76952PFBR` (`I2C`/`SPI` + `~ALERT`/`DFETOFF`) to the LV domain across the `>= 3.0 mm` isolation barrier.
   - LV MCU: `STM32G473RCT6` (`LQFP-64`, LCSC `C529361`), powered from `+12V_IGN` via `TPS54302DDCR` (`5 V 3 A` buck,
     LCSC `C311983`) and `AMS1117-3.3` (`LCSC C6186`), with `SMBJ24A` (`LCSC C87268`) input transient clamp.
   - `CAN_PT` (`500 kbps`): `SIT1042AQT` (`LCSC C5382541`) or `SN65HVD230DR` (`LCSC C12084`) transceiver + `PESD2CAN`
