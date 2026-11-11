@@ -2639,3 +2639,19 @@ def test_brand_clean_ignores_part_sourcing_fields_and_agent_scratch(tmp_path):
     res = GateResult("brand.clean", "scope", "t")
     brand_clean(ctx, res)
     assert res.metrics["hits"] == 1
+
+
+def test_workspace_commit_skips_kicad_history_repos(tmp_path):
+    """KiCad 10's hardware/.history is a git repo with no commit: `git add -A` aborted and no commit landed."""
+    import subprocess
+
+    from rea_hardware.pipeline import _git_commit
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "hardware" / ".history").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path / "hardware" / ".history")], check=True)
+    (tmp_path / "hardware" / ".history" / "x").write_text("x")
+    (tmp_path / "hardware" / "board.kicad_pcb").write_text("(kicad_pcb)")
+    _git_commit(tmp_path, "test")
+    files = subprocess.run(["git", "ls-files"], cwd=tmp_path, capture_output=True, text=True).stdout.split()
+    assert files == ["hardware/board.kicad_pcb"]

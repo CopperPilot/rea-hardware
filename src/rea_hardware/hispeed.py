@@ -48,6 +48,18 @@ def _net_names(root) -> dict[str, str]:
     return names
 
 
+def board_nets(root) -> set[str]:
+    """Every net name on the board. KiCad 10 boards (version 2026xxxx) have no numbered net table: a net is only
+    ``(net "name")`` on the pads and tracks that carry it. Reading the table alone left the RK3588 board's high-speed
+    gate with only the nets that already had track, so every unrouted group read "no net matches" (11 Nov)."""
+    out = set(_net_names(root).values())
+    for n in sx.walk(root, "net"):
+        if len(n) == 2 and isinstance(n[1], str) and not str(n[1]).lstrip("-").isdigit():
+            out.add(str(n[1]))
+    out.discard("")
+    return out
+
+
 def _seg_net(node, names: dict[str, str]) -> str:
     n = sx.child(node, "net")
     if n is None or len(n) < 2:

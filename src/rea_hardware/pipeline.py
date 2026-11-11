@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v140"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v141"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -120,6 +120,8 @@ class BuildConfig:
     review: bool = True  # CopperPilot validate design review per board after its gates pass
     review_rounds: int = 3  # P1s are fixed too (owner, 2 Nov): one more round than the P0-only loop had
     owner_feedback: str = ""  # resumed build: owner changes routed like judge items (scope, then boards + enclosure)
+    autoroute: bool = True  # v141: FreeRouting runs before an electrical fix turn when a board has many open connections
+    autoroute_runs: int = 2  # per board per build: a second pass after the agent moved parts; never a loop
 
 
 class Recorder:
@@ -301,8 +303,30 @@ def _install_refs(rec, ws: Path) -> list[dict]:
     return out
 
 
+def _exclude_nested_repos(ws: Path) -> None:
+    """Keep KiCad 10's local history (``<project>/.history/``, a git repository of its own) and any other nested
+    repository out of the workspace commit: one made ``git add -A`` abort ("does not have a commit checked out"), and
+    the flip phone's workspace went two days (9-11 Nov) without a commit."""
+    info = ws / ".git" / "info"
+    if not info.is_dir():
+        return
+    want = {".history/"}
+    for g in ws.glob("**/.git"):
+        rel = g.parent.relative_to(ws)
+        if str(rel) != "." and len(rel.parts) <= 6:
+            want.add(f"/{rel.as_posix()}/")
+    ex = info / "exclude"
+    have = set(ex.read_text().splitlines()) if ex.exists() else set()
+    new = sorted(want - have)
+    if new:
+        with ex.open("a") as f:
+            f.write("".join(x + "\n" for x in new))
+
+
 def _git_commit(ws: Path, msg: str) -> None:
     """Commit the workspace; a failure is printed to the run log (laptop i7 had no commits at all for a day)."""
+    with contextlib.suppress(OSError, ValueError):
+        _exclude_nested_repos(ws)
     for attempt in range(2):
         add = subprocess.run(["git", "add", "-A"], cwd=ws, capture_output=True, text=True)
         com = subprocess.run(["git", "-c", "user.name=rea-hardware", "-c",
@@ -440,7 +464,17 @@ class Pipeline:
             if r.error and "usage" in (r.error or "").lower():
                 self.rec.event(stage, "usage_limit", error=r.error)
                 break
+            routed_note = ""
+            if stage.startswith("electrical") and getattr(getattr(self, "cfg", None), "autoroute", False):
+                routed_note = await self._autoroute(stage, board, report)
+                if routed_note:
+                    report = await self.gates(stages, only, board)
+                    self.rec.gate_round(stage, report)
+                    if report["verdict"] == "PASS":
+                        break
             fix = _render("fix", **self.kw(report=_short_report(report), gate_args=gate_args))
+            if routed_note:
+                fix = routed_note + "\n\n" + fix
             if r.error and "usage" not in r.error.lower():
                 # The hosted turn died (often context pressure on long sessions). Continue in a fresh session
                 # with the original brief; the work so far is on disk.
@@ -492,6 +526,51 @@ class Pipeline:
                 unchanged = 0
         self.rec.stage(stage)["verdict"] = report["verdict"]
         return report
+
+    async def _autoroute(self, stage: str, board: str | None, report: dict) -> str:
+        """v141: route a board with FreeRouting before its agent's fix turn, when the DRC shows many unconnected
+        items. RK3588 i1 (11 Nov): 499 unconnected items and 138 unrouted DDR nets after 10 hours of agent turns that
+        wrote Python routers and changed nothing on the board. Returns the note for the fix prompt ("" if not run)."""
+        from . import kicad, route
+
+        drc = next((x for x in report.get("results", []) if x.get("id") == "kicad.drc"), None)
+        n = 0
+        for f in (drc or {}).get("findings", []):
+            m = re.match(r"(\d+) unconnected items", str(f.get("message", "")))
+            n = max(n, int(m.group(1))) if m else n
+        bid = board or "main"
+        done = self.__dict__.setdefault("_autoroute_done", {}).setdefault(bid, [])
+        if n < route.AUTOROUTE_MIN_UNCONNECTED or len(done) >= self.cfg.autoroute_runs or n in done:
+            return ""
+        spec = load_spec(self.ws)
+        projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        proj = projects.get(bid)
+        if proj is None or not proj.pcb.exists():
+            return ""
+        done.append(n)
+        groups = [g for g in spec.electrical.high_speed if g.board == bid]
+        self.rec.event(stage, "autoroute_start", board=bid, unconnected=n, groups=len(groups))
+        try:
+            out = await asyncio.to_thread(route.autoroute_board, proj.pro, proj.pcb, groups)
+        except Exception as exc:  # noqa: BLE001 - the router is a helper; the agent turn goes ahead without it
+            self.rec.event(stage, "autoroute_error", board=bid, error=f"{type(exc).__name__}: {exc}"[:300])
+            return ""
+        self.rec.event(stage, "autoroute", board=bid, kept=out.get("kept"), before=out.get("before"),
+                       after=out.get("after"), router=out.get("router"), seconds=out.get("seconds"),
+                       error=out.get("error"), classes=len((out.get("classes") or {}).get("classes", [])),
+                       notes=out.get("notes", [])[:6])
+        if not out.get("kept"):
+            return ""
+        _git_commit(self.ws, f"rea: {bid} autorouted (FreeRouting, {out['before']['unconnected']} -> "
+                             f"{out['after']['unconnected']} unconnected)")
+        notes = "".join(f"\n- {x}" for x in out.get("notes", []))
+        return ("The pipeline routed this board with FreeRouting before this turn: unconnected items "
+                f"{out['before']['unconnected']} -> {out['after']['unconnected']}, DRC errors {out['before']['errors']}"
+                f" -> {out['after']['errors']}. It sized one net class per high-speed group (HS_* in the .kicad_pro) "
+                "from the stackup and the BGA pitch. Keep these tracks. Your job now: length-tune the groups "
+                "(serpentines), fix the DRC errors and route the leftovers listed below by hand. Do not write a "
+                "router and do not rip the routing up; `rea-hw route` is there for a re-route after moving parts."
+                + (f"\nWhat the net classes could not meet:{notes}" if notes else ""))
 
     # --------------------------------------------------------------------------- stages
     async def scope(self) -> None:

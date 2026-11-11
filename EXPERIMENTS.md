@@ -3609,3 +3609,49 @@ layout yet. Before launching it:
   - backoff 30 s to 10 min, nine steps, about 56 min in total, still bounded by the turn deadline.
 - **Tests:** a turn dropped twice and then finished is continued twice and returns the real end. 262 non-vehicle
   tests pass.
+
+## v141: router step with sized net classes; KiCad 10 net names; FreeRouting's hidden 6-minute cap; nested repos (11 Nov)
+
+Owner decision (11 Nov): FreeRouting becomes a pipeline step for dense boards. Built and measured on the RK3588 board.
+
+- **High-speed gate on KiCad 10 boards.** KiCad 10 board files have no numbered net table. `board.high_speed`
+  listed only nets that already had track, so every unrouted group read "no net matches", as if the nets were
+  misnamed. `hispeed.board_nets` reads the nets from the pads too; such a group now says "11 nets have no routed
+  track".
+- **Net classes (`netclasses.py`).** One `HS_*` class per declared high-speed group:
+  - track width from the stackup impedance, using the same `z0`/`zdiff` the gate checks;
+  - width clamped to what escapes the BGAs the group's nets touch;
+  - pair width and gap scanned for the differential target;
+  - a via that fits between four balls.
+
+  When a target cannot be met at an escapable width, the plan says so.
+  - RK3588: the 85, 90 and 100 ohm pairs all fit.
+  - DDR at 40 ohm needs 0.23 mm, but 0.15 mm escapes the LPDDR4X (about 51 ohm). That is an owner question:
+    stackup or neck-down.
+- **Router step.** `route.autoroute_board` plus `Pipeline._autoroute`.
+  - **When it runs:** before an electrical fix turn on a board with 10 or more unconnected items, at most twice per
+    board, never twice at the same count.
+  - **How it runs:** on a copy, with the classes applied and existing tracks kept. If old copper blocks the router
+    and the board is mostly unrouted (100 or more open), it tries again from bare pads.
+  - **What it keeps:** the result only if unconnected items plus DRC errors drop.
+  - **Afterwards:** the fix prompt tells the agent to keep the tracks, length-tune, finish the leftovers and never
+    write a router. FreeRouting runs in a 16 GB scope.
+- **FreeRouting's hidden cap.** `~/.config/freerouting/freerouting.json` held `job_timeout: 00:06:00`, so every
+  `rea-hw route` on this machine stopped after 6 minutes. `route()` now always passes `--router.job_timeout`,
+  `--router.autorouter.max_passes` and `--router.fanout.max_passes=1`.
+- **Workspace commits.** KiCad 10's `hardware/.history/` is a git repository of its own and made `git add -A`
+  abort. The flip phone's workspace had no commit from 9 Nov 11:59 to 11 Nov. `_git_commit` now excludes nested
+  repositories.
+- **Measured on RK3588** (29,477 segments, 8 unconnected; the agents had routed it):
+  - With the board's tracks kept, FreeRouting met 2,040 fixed clearance violations from old fan-out vias, escaped 0
+    BGA pins and changed nothing. The step discarded the result.
+  - From bare pads, within 50 min: the fan-out escaped 1,691 pins and the first routing pass ran 43 min, leaving
+    644 of 1,752 connections open.
+
+  So on a dense BGA board, FreeRouting from bare pads is far behind the agents. The step stays for early boards and
+  the guard keeps it harmless. RK3588's open work is DDR quality:
+  - lengths spread 14-16 mm against 1.5 mm allowed;
+  - DQS P/N skew up to 60 ps;
+  - 0.092 mm tracks, about 64 ohm against 40;
+  - no reference plane under many DDR runs.
+- **Tests:** 274 non-vehicle tests pass, 12 of them new (`tests/test_autoroute.py`, plus the nested-repo commit test).
