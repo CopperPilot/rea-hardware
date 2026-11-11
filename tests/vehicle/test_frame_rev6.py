@@ -158,7 +158,17 @@ def test_rev7_motor_forward_and_lateral_com_balanced(spec, pts):
     bud = B.budget(items)
     assert bud["bodies"]["swingarm"]["com_mm"][1] > 100.0  # left-side swingarm CoM offset kept
     assert bud["bodies"]["chassis"]["com_mm"][1] < -5.0  # right-side pack/electronics counter-balance
-    assert 0.0 < bud["com_mm"][1] < 23.0  # net kerb lateral CoM reduced from +26.8 mm to ~+21.4 mm
+    assert 0.0 < bud["com_mm"][1] < 23.0  # net kerb lateral CoM reduced from +26.8 mm to ~+21.1 mm
+
+
+def test_rev7_road_peak_abuse_and_weld_life(spec):
+    from rea_hardware.vehicle.structure import life as LF
+
+    lr = LF.run_life(spec, log=lambda *a: None)
+    _, best = LF.peak_envelope(lr)
+    assert lr["welds"][0]["life_worst_km"] >= 100_000.0
+    assert best["peak"][0]["min_SF"] >= 1.5
+    assert best["abuse"][0]["min_SF"] >= 1.0
 
 
 def test_drum_plane_follows_catalogue(spec, pts):

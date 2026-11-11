@@ -81,11 +81,11 @@ sections:
                       OD), ordered in IS 3074 CEW / STKM 13A grade"}
   floor_loop:  {shape: circ_tube, od: 76.3, t: 2.8, material: STKM13A,
                 why: "low floor rails + front cross, one U-bent tube: pack bay sides, floorboard, feet, pivot"}
-  hoop:        {shape: circ_tube, od: 48.6, t: 3.5, material: STKM13A,
+  hoop:        {shape: circ_tube, od: 48.6, t: 3.2, material: STKM13C,
                 why: "upright seat-frame hoop legs (rails -> seat front; unbraced open hoop per reference wa18/wa19)"}
   hoop_cross:  {shape: circ_tube, od: 31.8, t: 2.0, material: STKM13A,
                 why: "hoop top cross (seat hinge, boot front)"}
-  riser:       {shape: circ_tube, od: 48.6, t: 3.2, material: STKM13A,
+  riser:       {shape: circ_tube, od: 48.6, t: 3.2, material: STKM13C,
                 why: "rear riser rails -> seat subframe: triangulates the open seat-frame hoop and carries shock / seat loads"}
   seat_rail:   {shape: circ_tube, od: 48.6, t: 3.2, material: STKM13A,
                 why: "seat rails hoop -> mount box -> tail: seat, boot, pillion"}
@@ -135,7 +135,7 @@ points:
   hp:      {xyz: [455, 135, 650], mirror: true}                 # upright hoop top corner = seat-rail front end
   te:      {xyz: [-110, 95, 745], mirror: true}                 # seat-rail tail end (sweeping up to z 745 mm)
   rs:      {between: [hp, te], t: 0.0973, mirror: true}         # seat / boot load point (x 400, z 659)
-  rtop:    {between: [hp, te], t: 0.3800, mirror: true}         # riser top (x 240, z 686)
+  rtop:    {between: [hp, te], t: 0.2800, mirror: true}         # riser top (x 297, z 677)
   rt:      {between: [hp, te], t: 0.7506, mirror: true}         # raised mount-box node (x 30.9, z 721.3): shock-top clevis, tail cross
   rseat:   {between: [hp, te], t: 0.8761, mirror: true}         # pillion seat load point (x -40, z 733)
   tc:      {xyz: [-150, 50, 752], mirror: true}                 # upward-sweeping tail loop end

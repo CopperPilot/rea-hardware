@@ -447,9 +447,13 @@ def run(out: Path = DEFAULT_OUT, video: bool = True, log=print) -> dict:
     rider = with_rider(items, rough["rider"])
     rk_m, rk_c = rough_kerb_com(rough)
     over = bud["kerb_kg"] - TARGET_KG
+    from ..structure import frame as FR
+    from ..structure import run_phase1 as R1
+
+    frev = FR.load_spec(R1.P1_YAML).get("revision", 7)
     res = {
-        "title": "mushak-e-scooter phase-1b mass budget (kerb, no rider), rev-6 EL frame",
-        "frame_revision": 6,
+        "title": f"mushak-e-scooter phase-1b mass budget (kerb, no rider), rev-{frev} EL frame",
+        "frame_revision": frev,
         "units": "kg, mm (vehicle axes: x fwd from the rear contact patch, y left, z up, ground z = 0), kg m^2",
         "target_kg": TARGET_KG, "s2_max_kg": S2_MAX_KG, "over_target_kg": round(over, 2),
         "subsystem_sources": used,
