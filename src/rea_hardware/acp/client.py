@@ -7,6 +7,8 @@ import base64
 import json
 import mimetypes
 import os
+import shutil
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +32,22 @@ from .agents import AgentSpec, resolve_agent
 STDIO_LIMIT = 64 * 1024 * 1024
 CANCEL_WAIT_S = 20  # a cancel that does not return in this time is abandoned; the caller opens a fresh session
 DEFAULT_TURN_S = 90 * 60  # no turn runs unbounded (an uncapped turn ran 100 min on laptop i9)
+# Each agent runs in its own systemd scope with a memory cap. On 10 Nov an rk3588 agent's home-made Steiner router
+# grew to 44 GB; the kernel OOM killer then took the whole build plus unrelated desktop sessions. Inside the scope
+# only the largest process, the runaway command, is killed (checked on systemd 249) and the agent sees it fail. REA_AGENT_MEMORY_MAX="" disables it.
+AGENT_MEMORY_MAX = os.environ.get("REA_AGENT_MEMORY_MAX", "16G")
+
+
+def memory_capped(command: list[str] | tuple[str, ...], limit: str | None = None) -> list[str]:
+    """Wrap an agent command in a memory-capped user scope (Linux with systemd-run only)."""
+    limit = AGENT_MEMORY_MAX if limit is None else limit
+    run = shutil.which("systemd-run")
+    if not limit or not run or not sys.platform.startswith("linux"):
+        return list(command)
+    return [run, "--user", "--scope", "--quiet", "--collect", "-p", f"MemoryMax={limit}", "-p", "MemorySwapMax=0", "--",
+            *command]
+
+
 # Sessions start concurrently: copper-pilot fixed its recent-projects state race (copper-pilot-cli PR #32), so
 # the handshake lock and settle delay rea used to serialise starts are gone.
 
@@ -233,7 +251,7 @@ class AgentSession:
         env = {**os.environ, **self.spec.env}
         # Never leave stderr on an unread pipe: a chatty agent would block once the pipe fills.
         self._stderr = open(self.log_path.with_suffix(".stderr.log"), "ab")
-        self._cm = spawn_agent_process(self.recorder, *self.spec.command, cwd=str(self.workspace), env=env,
+        self._cm = spawn_agent_process(self.recorder, *memory_capped(self.spec.command), cwd=str(self.workspace), env=env,
                                        transport_kwargs={"limit": STDIO_LIMIT, "stderr": self._stderr.fileno()})
         self._conn, self._proc = await self._cm.__aenter__()
         init = await self._conn.initialize(

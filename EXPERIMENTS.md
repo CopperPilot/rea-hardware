@@ -3510,6 +3510,22 @@ layout yet. Before launching it:
   PCB". With no DDR groups in the spec it stays not applicable.
 - Tests: `tests/test_ddr.py` 16 pass.
 
+## v137: each agent runs in a 16 GB memory-capped scope (11 Nov)
+
+- **RCA (rk3588-devboard i1 layout, 10 Nov 22:55).**
+  - The build unit was killed by the kernel OOM killer. The process was a python child of the CopperPilot agent at
+    44 GB RSS, not a gate.
+  - The agent (gemini-4-argon) was writing its own Steiner/Voronoi router in `python -c` scripts
+    ("Routed: 658/767") and ran the last one in the background. Both the electrical and fix prompts forbid this
+    (v135); it ignored them.
+  - The global OOM also killed processes in unrelated desktop sessions.
+  - The board had been stuck at 30 errors (drc, high_speed, ddr) for 4 turns of 45 min.
+- **Fix.** The agent command is wrapped in
+  `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0` (`REA_AGENT_MEMORY_MAX`, "" disables). On
+  systemd 249 a child over the cap is killed alone (rc -9), and the agent and pipeline keep running. Build units
+  are launched with `-p MemoryMax=40G` as well.
+- Tests: the wrapper's command shape and its fallbacks.
+
 ## v136: board.ddr reads roles from names first; a mouth never faces into its own board (10 Nov)
 
 - **`board.ddr` crashed on the RK3588** (`TypeError: '<' not supported between 'NoneType' and 'int'`).

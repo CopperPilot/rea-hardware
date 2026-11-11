@@ -2496,3 +2496,15 @@ def test_mouth_never_faces_into_its_own_board(monkeypatch):
     assert mouth.tolist() == [0, 0, -1]  # without the board direction: the open bottom wins
     mouth, _ = mech.mouth_direction(None, into_board=np.array([0.0, 0, -1]))
     assert mouth.tolist() == [0, -1, 0]  # rays travelling +Y entered: the mouth faces -Y, out of the board edge
+
+
+def test_agent_command_runs_in_memory_capped_scope(monkeypatch):
+    from rea_hardware.acp import client
+    monkeypatch.setattr(client.shutil, "which", lambda name: "/usr/bin/systemd-run")
+    monkeypatch.setattr(client.sys, "platform", "linux")
+    cmd = client.memory_capped(["copper-pilot", "acp"], "16G")
+    assert cmd[:5] == ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect"]
+    assert "MemoryMax=16G" in cmd and cmd[-3:] == ["--", "copper-pilot", "acp"]
+    assert client.memory_capped(["copper-pilot", "acp"], "") == ["copper-pilot", "acp"]
+    monkeypatch.setattr(client.shutil, "which", lambda name: None)
+    assert client.memory_capped(["a"], "16G") == ["a"]
