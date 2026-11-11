@@ -32,6 +32,21 @@ from .agents import AgentSpec, resolve_agent
 STDIO_LIMIT = 64 * 1024 * 1024
 CANCEL_WAIT_S = 20  # a cancel that does not return in this time is abandoned; the caller opens a fresh session
 DEFAULT_TURN_S = 90 * 60  # no turn runs unbounded (an uncapped turn ran 100 min on laptop i9)
+CLOSE_WAIT_S = 20  # closing a session never takes longer; the agent process is killed after it
+HANDSHAKE_S = 300  # spawn + initialize + new_session + configure; a server that never answers is retried
+
+
+async def _bounded(coro, timeout_s: float, what: str):
+    """Await ``coro`` for at most ``timeout_s``. Unlike ``asyncio.wait_for`` this never waits for the cancelled
+    task to finish, so a coroutine that ignores its cancellation cannot hang the caller."""
+    task = asyncio.ensure_future(coro)
+    done, _ = await asyncio.wait({task}, timeout=timeout_s)
+    if not done:
+        task.cancel()
+        raise asyncio.TimeoutError(f"{what} did not finish in {timeout_s:.0f} s")
+    return task.result()
+
+
 # Each agent runs in its own systemd scope with a memory cap. On 10 Nov an rk3588 agent's home-made Steiner router
 # grew to 44 GB; the kernel OOM killer then took the whole build plus unrelated desktop sessions. Inside the scope
 # only the largest process, the runaway command, is killed (checked on systemd 249) and the agent sees it fail. REA_AGENT_MEMORY_MAX="" disables it.
@@ -237,7 +252,7 @@ class AgentSession:
         last: Exception | None = None
         for attempt in range(3):
             try:
-                await self._start()
+                await _bounded(self._start(), HANDSHAKE_S, "handshake")
                 return self
             except Exception as exc:  # noqa: BLE001 - retried; the last error is raised
                 last = exc
@@ -430,14 +445,29 @@ class AgentSession:
                 self.recorder._log("cancel_unanswered", {"after_s": CANCEL_WAIT_S})
 
     async def __aexit__(self, *exc) -> None:
-        # Idempotent: the pipeline closes a replaced session early (v102) and its exit stack closes it again at the end.
+        """Close the connection, then make sure the agent process is gone.
+
+        Idempotent: the pipeline closes a replaced session early (v102) and its exit stack closes it again at the end.
+        VR glasses i1 (11 Nov): acp's close waits for its handler tasks and one never finished, so
+        ``wait_for(close, 20)`` never returned (it waits for the cancelled close too). Two boards hung for 3.5 h and
+        about 30 replaced agent processes stayed alive. The close now runs as its own task that is never awaited
+        past CLOSE_WAIT_S, and a process still alive after it is killed."""
         cm, self._cm = self._cm, None
         if cm is not None:
+            task = asyncio.ensure_future(cm.__aexit__(*exc))
+            done, _ = await asyncio.wait({task}, timeout=CLOSE_WAIT_S)
+            if done:
+                if not task.cancelled():
+                    task.exception()  # retrieved, so a failed close is not reported as unhandled
+            else:
+                task.cancel()  # not awaited: a close that ignores its cancel must not hang the build
+                self.recorder._log("close_unanswered", {"after_s": CLOSE_WAIT_S})
+        proc = getattr(self, "_proc", None)
+        if proc is not None and proc.returncode is None:
             try:
-                await asyncio.wait_for(cm.__aexit__(*exc), timeout=20)
-            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
-                if getattr(self, "_proc", None) and self._proc.returncode is None:
-                    self._proc.kill()
+                proc.kill()
+            except ProcessLookupError:
+                pass
         if getattr(self, "_stderr", None):
             self._stderr.close()
             self._stderr = None

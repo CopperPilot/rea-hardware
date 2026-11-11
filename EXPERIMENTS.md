@@ -3510,6 +3510,22 @@ layout yet. Before launching it:
   PCB". With no DDR groups in the spec it stays not applicable.
 - Tests: `tests/test_ddr.py` 16 pass.
 
+## v138: closing a session never hangs, and the agent process is always killed (11 Nov)
+
+- **RCA (VR glasses i1, v135 run).**
+  - The glasses main board and left arm went silent at 04:19 and 04:34, just after their gates; no new session
+    started for 3.5 h.
+  - The old agent process (3951158, 4014877) was still alive and idle. acp's `close()` waits for its handler tasks
+    (`_tasks.shutdown()`), and one never finished. `asyncio.wait_for(close, 20)` then never returned, because on
+    Python 3.11 it also waits for the cancelled close. So the kill after it was never reached.
+  - The same path leaked about 30 replaced `copper-pilot acp` processes across the VR and flip-phone runs (oldest
+    34 h).
+- **Fix.**
+  - `AgentSession.__aexit__` runs the close as its own task, waits at most 20 s without awaiting the cancel, and
+    then kills the agent process if it is still alive. It logs `close_unanswered` when the close did not finish.
+  - The handshake (spawn, initialize, new_session, configure) is bounded at 300 s the same way and retried.
+- Tests: a close and a handshake that swallow their cancel both return on time, and the process is killed.
+
 ## v137: each agent runs in a 16 GB memory-capped scope (11 Nov)
 
 - **RCA (rk3588-devboard i1 layout, 10 Nov 22:55).**

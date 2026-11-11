@@ -2508,3 +2508,63 @@ def test_agent_command_runs_in_memory_capped_scope(monkeypatch):
     assert client.memory_capped(["copper-pilot", "acp"], "") == ["copper-pilot", "acp"]
     monkeypatch.setattr(client.shutil, "which", lambda name: None)
     assert client.memory_capped(["a"], "16G") == ["a"]
+
+
+def test_session_close_never_hangs_and_kills_the_agent(monkeypatch, tmp_path):
+    """VR glasses i1 (11 Nov): acp's close never returned, two boards hung and replaced agents stayed alive."""
+    import asyncio
+    import time as _time
+    from rea_hardware.acp import client
+
+    monkeypatch.setattr(client, "CLOSE_WAIT_S", 0.2)
+
+    class StubbornClose:
+        async def __aexit__(self, *exc):
+            try:  # swallows its first cancel, like a task-group join; wait_for would sit out the whole sleep
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                await asyncio.sleep(3)
+
+    class Proc:
+        returncode = None
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
+    class Rec:
+        logged: list = []
+
+        def _log(self, kind, data):
+            self.logged.append(kind)
+
+    sess = client.AgentSession.__new__(client.AgentSession)
+    sess._cm, sess._proc, sess._stderr, sess.recorder = StubbornClose(), Proc(), None, Rec()
+
+    async def go():
+        t0 = _time.monotonic()
+        await sess.__aexit__(None, None, None)
+        return _time.monotonic() - t0
+
+    took = asyncio.run(asyncio.wait_for(go(), 5))
+    assert took < 1.5 and sess._proc.killed and "close_unanswered" in Rec.logged
+    asyncio.run(sess.__aexit__(None, None, None))  # idempotent
+
+
+def test_bounded_raises_on_a_coroutine_that_ignores_cancel():
+    import asyncio
+    from rea_hardware.acp import client
+
+    async def stubborn():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await asyncio.sleep(3)
+
+    async def go():
+        try:
+            await client._bounded(stubborn(), 0.1, "handshake")
+        except asyncio.TimeoutError as exc:
+            return str(exc)
+
+    assert "handshake" in asyncio.run(asyncio.wait_for(go(), 5))
