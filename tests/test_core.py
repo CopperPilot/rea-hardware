@@ -1827,6 +1827,51 @@ def test_turn_deadline_spans_transient_retries():
     assert r.error == "timeout" and time.monotonic() - t0 < 1.5
 
 
+def test_turn_dropped_by_the_service_is_continued_not_taken_as_done():
+    """copper-pilot ends a turn normally after 9 dropped sockets and asks for "continue"; 53 turns were taken as done."""
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    sent = []
+
+    class Conn:
+        def __init__(self, rec):
+            self.rec = rec
+
+        async def prompt(self, prompt, **_):
+            sent.append(prompt[0])
+            if len(sent) < 3:
+                self.rec.message_parts.append(
+                    "Working...\n\nThe turn stopped before it finished (Chat socket closed before a final response "
+                    "(close code 1011 sent: keepalive ping timeout). [all 9 attempts failed the same way]). Its "
+                    "progress is saved on this device; send \u201ccontinue\u201d to pick it up.")
+                return N(stop_reason="max_turn_requests")
+            self.rec.message_parts.append("All gates pass.")
+            return N(stop_reason="end_turn")
+
+        async def cancel(self, **_):
+            return None
+
+    s = object.__new__(cl.AgentSession)
+    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(s.recorder), "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    old = cl.TRANSIENT_BACKOFF_S
+    cl.TRANSIENT_BACKOFF_S = (0.01,) * 3
+    try:
+        r = asyncio.run(s.prompt("fix the board", timeout_s=30))
+    finally:
+        cl.TRANSIENT_BACKOFF_S = old
+    assert len(sent) == 3 and r.stop_reason == "end_turn" and r.text.endswith("All gates pass.")
+    assert cl.stopped_by_outage("The turn stopped before it finished (HTTP 503).")
+    assert not cl.stopped_by_outage("The turn stopped before it finished because the board is done.")
+    assert not cl.stopped_by_outage("All gates pass; connection refused errors in the old log are fixed.")
+
+
 def test_pd_charging_needs_an_autonomous_sink_controller():
     """Laptop i11 and i12 ended on the same P0: an FUSB302 needs the CPU, so a flat battery could not negotiate PD."""
     from rea_hardware.gates.electrical import _PD_AUTONOMOUS, _PD_HOST_DRIVEN

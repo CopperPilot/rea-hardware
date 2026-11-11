@@ -219,8 +219,22 @@ TRANSIENT = ("503", "502", "504", "websocket", "connection refused", "connection
              # 2026-11-02 ~09:10 UTC: a DNS outage failed every agent turn at once with "[Errno -2] Name or service
              # not known" (0 tool calls); not being listed, each one spent a fix attempt or a review batch.
              "name or service not known", "temporary failure in name resolution", "errno -2", "errno -3",
-             "network is unreachable", "no route to host", "cannot connect to host")
-TRANSIENT_BACKOFF_S = (30, 60, 120, 240, 480)
+             "network is unreachable", "no route to host", "cannot connect to host",
+             # 2026-11-11: the CopperPilot Test server dropped sockets for hours (keepalive ping timeout, HTTP 503).
+             "close code 1011", "keepalive ping timeout", "internal server error", "bad gateway")
+# Total wait about 56 minutes: a server blip clears in seconds, a deploy or overload in tens of minutes. The turn's own
+# deadline still bounds the whole thing.
+TRANSIENT_BACKOFF_S = (30, 60, 120, 240, 480, 600, 600, 600, 600)
+# copper-pilot retries a dropped socket 9 times itself; when those run out it ends the turn *normally* (stop reason
+# max_turn_requests, no error) with this text, asking the user to send "continue". 53 turns across 28 agent logs
+# ended this way before v140 and were taken as finished, each spending a fix round on half-done work.
+STOPPED_EARLY = "the turn stopped before it finished"
+
+
+def stopped_by_outage(text: str) -> bool:
+    """The agent's own message says the service dropped the turn (not that the task is done or failed)."""
+    tail = (text or "")[-1500:].lower()
+    return STOPPED_EARLY in tail and any(k in tail for k in TRANSIENT)
 # The agent process or its pipe is gone (not a failed task): restart the process and resend.
 DEAD_AGENT_ERRORS = (ConnectionError, BrokenPipeError, EOFError, asyncio.IncompleteReadError)
 
@@ -360,10 +374,21 @@ class AgentSession:
             if left is not None and left <= 0:
                 result.error, result.stop_reason = "timeout", "timeout"
                 break
+            mark = len(self.recorder.message_parts)
             task = asyncio.create_task(self._conn.prompt(session_id=self.session_id, prompt=blocks))
             try:
                 resp = await self._watch(task, left)
                 result.stop_reason = str(resp.stop_reason)
+                if (stopped_by_outage("".join(self.recorder.message_parts[mark:]))
+                        and attempts <= len(TRANSIENT_BACKOFF_S)):
+                    # The turn "finished" only because the service kept dropping it: wait, then ask the same
+                    # session to continue (its progress is kept there and on disk) instead of reporting done.
+                    wait = TRANSIENT_BACKOFF_S[attempts - 1]
+                    self.recorder._log("outage_continue", {"attempt": attempts, "wait_s": wait,
+                                                           "stop_reason": result.stop_reason})
+                    await asyncio.sleep(wait)
+                    blocks = [text_block("continue")]
+                    continue
                 break
             except RequestError as exc:
                 msg = json.dumps(getattr(exc, "data", None) or str(exc))

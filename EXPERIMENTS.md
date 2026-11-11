@@ -3592,3 +3592,20 @@ layout yet. Before launching it:
   supplier) from KiCad files before matching. Silkscreen, values, names, case and docs are still checked.
 - **Result.** The flip-phone workspace goes from 16 errors to PASS (0 hits); a planted silkscreen mark still fails
   (test `test_brand_clean_ignores_part_sourcing_fields_and_agent_scratch`). 261 non-vehicle tests pass.
+
+## v140: a turn the service dropped is continued, not taken as done (11 Nov)
+
+- **RCA:** copper-pilot retries a dropped chat socket 9 times itself. When those all fail, it ends the turn
+  *normally* with stop reason `max_turn_requests`, no error, and the text "The turn stopped before it finished
+  (... close code 1011 sent: keepalive ping timeout ...). send "continue"". rea-hw saw a finished turn, ran the gates
+  on half-done work and spent a fix round. 53 turns across 28 agent logs ended this way (flip phone, RK3588, VR
+  glasses, desktop). Close code 1011 and "keepalive ping timeout" were also missing from `TRANSIENT`, and the five
+  backoffs (15.5 min in total) were shorter than the CopperPilot Test server's outages on 11 Nov (503s and 1011s
+  for hours).
+- **Fix:** `acp/client.py`:
+  - when a turn's own message says it stopped on a transient cause (`stopped_by_outage`), wait and send
+    "continue" to the same session (event `outage_continue`);
+  - add 1011, keepalive ping timeout, internal server error and bad gateway to `TRANSIENT`;
+  - backoff 30 s to 10 min, nine steps, about 56 min in total, still bounded by the turn deadline.
+- **Tests:** a turn dropped twice and then finished is continued twice and returns the real end. 262 non-vehicle
+  tests pass.
