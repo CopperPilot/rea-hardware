@@ -25,8 +25,10 @@ parts.
   - Software + window comparator check (`E4`): out-of-range (`< 0.35 V` or `> 4.65 V`) or `|APPS1_norm - APPS2_norm| > 10 %`
     for `> 100 ms` zeroes torque command and drops `INV_EN`.
   - Dual output to Fardriver ND72450: primary torque command over `CAN_PT` plus a buffered `0.8–4.2 V` analog throttle
-    output driven by `STM32G473` DAC1 through a hardware analog switch (`SN74LVC1G08DBVR` / FET clamp) that forces
-    `0.0 V` whenever the hardware BSPD or shutdown loop trips.
+    output (`THROTTLE_DAC_OUT` on `J1`) driven by `STM32G473` `DAC1_OUT1` through a rail-to-rail operational amplifier
+    buffer (`LMV358IDR`, `SOIC-8`, LCSC `C63813`) and a hardware analog cut switch (`SN74LVC1G3157DBVR` `SOT-23-6` LCSC
+    `C10426` / `SN74LVC1G66DBVR` LCSC `C133643` + `AO3400A` LCSC `C20917` pull-down) controlled by the hardware BSPD
+    latch (`SN74LVC1G08DBVR` `C7666`) that forces `0.0 V` whenever the hardware BSPD or shutdown loop trips.
 - **Hardware BSPD (Brake-Over-Throttle Plausibility, Gate `E5`):**
   - Analog window/threshold comparator (`LM393DR`, LCSC `C67470`) + RC delay (`250 ms`) + Schmitt latch
     (`SN74LVC1G08DBVR` `C7666` / `SN74LVC1G14DBVR` `C7835`): if (`BRAKE_F` OR `BRAKE_R` active) AND (`APPS1 > 25 %`

@@ -20,8 +20,7 @@ LCSC parts.
      constant-current driver (`300 mA`, `~3 W`), with automatic PWM dimming when low beam or turn indicators activate.
   4. **Integrated Left & Right Front Turn Indicators (Outboard Wing Zones `y = -75..-55 mm` and `y = +55..+75 mm`):**
      4x amber `XL-2835UYC-02` (`SMD2835`, LCSC `C2843872`, `590 nm`) per side driven by dedicated `AL8860WT-7`
-     (`LCSC C125330`) constant-current drivers from `+12V_TURN_FL` and `+12V_TURN_FR`, plus two 2-pin JST-PH headers
-     (`B2B-PH-SM4-TB(LF)(SN)`, LCSC `C160352`) to feed optional lower-apron repeater strips.
+     (`LCSC C125330`) constant-current drivers from `+12V_TURN_FL` and `+12V_TURN_FR`.
 - **Protection & Thermal Foldback:**
   - Reverse-polarity Schottky diodes (`SS54` `C22452`) and `SMBJ24A` (`LCSC C87268`) transient suppressors on all
     12 V supply rails (`J1`, `43045-10A`, LCSC `C22383215`).
