@@ -1,0 +1,5 @@
+name: mushak-dash
+description: 7-inch dashboard display carrier PCB for the mushak-e-scooter (ESP32-S3-WROOM-1-N16R8 for BLE 5.0 phone sync and UI + STM32G473RCT6 for instant-on CAN_BODY decoding and statutory tell-tale LEDs, 40/50-pin FPC TFT interface with TPS61165 LED backlight boost, VEML7700 ambient light sensor, USB-C service port) on a 165 x 100 mm 4-layer board in an IP65 handlebar cowl, JLCPCB fab and assembly.
+images_dir: ~/Projects/rea-hardware-inputs/e-scooter
+brand_denylist: [ather, "ather 450", rizta, konarc, ola]
+video_style: cinema

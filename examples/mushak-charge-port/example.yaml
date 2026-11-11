@@ -1,0 +1,5 @@
+name: mushak-charge-port
+description: Charge port interlock, flap lock driver, temperature monitor, and RGB status ring PCB for the mushak-e-scooter (STM32G431CBT6 CAN_BODY node, hardware plug-present drive-inhibit interlock, DRV8870/H-bridge flap lock actuator driver, inlet NTC monitor, and 2835 RGB status ring) on a 65 x 50 mm 2-layer board behind the IP67 charge inlet, JLCPCB fab and assembly.
+images_dir: ~/Projects/rea-hardware-inputs/e-scooter
+brand_denylist: [ather, "ather 450", rizta, konarc, ola]
+video_style: cinema

@@ -1,0 +1,5 @@
+name: mushak-headlight
+description: Headlamp, DRL, and front turn-indicator LED driver & carrier PCB for the mushak-e-scooter (AL8861Y-13 / AL8860WT-7 constant-current buck drivers, high-power 3030 cool-white low/high beam emitters, perimeter 2835 DRL light-guide ring, integrated left/right amber turn indicators, and NTC thermal foldback) on a 160 x 70 mm 2-layer heavy-copper board in the handlebar headlamp pod, JLCPCB fab and assembly.
+images_dir: ~/Projects/rea-hardware-inputs/e-scooter
+brand_denylist: [ather, "ather 450", rizta, konarc, ola]
+video_style: cinema

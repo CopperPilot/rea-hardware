@@ -1,0 +1,5 @@
+name: mushak-bms
+description: 16S14P Molicel P45B battery management system PCB (TI BQ76952PFBR 16S AFE, 125 mA/ch passive cell balancing, STM32G473RCT6 MCU, 5 kVrms ISO7741DWR galvanic isolation, contactor/precharge/active-discharge drivers, Bender IR155-3204 IMD hook + on-board HV isolation bridge, 8 pack NTCs, isolated CAN_PT) on a 160 x 65 mm 4-layer board for the mushak-e-scooter floor-slab pack, JLCPCB fab and assembly.
+images_dir: ~/Projects/rea-hardware-inputs/e-scooter
+brand_denylist: [ather, "ather 450", rizta, konarc, ola]
+video_style: cinema

@@ -1,0 +1,368 @@
+# mushak-e-scooter Phase 2: Vehicle PCB Architecture, Harness & BMS Specification
+
+Status: Phase 2 PCB planning and first-board (`mushak-bms`) specification, 11 Nov 2026.
+Baseline vehicle: `mushak-e-scooter` (16S14P Molicel INR-21700-P45B pack, 57.6 V nominal / 67.2 V max / 40.0 V cutoff, 3.63 kWh; 4.7 kW peak QS138-class PMSM with 10:1 two-stage gearbox; bought Fardriver ND72450-class inverter, 450 W sealed onboard charger, and 60 V -> 12 V 150 W isolated DC-DC converter).
+All custom PCBs are fabricated and assembled at **JLCPCB** using live-verified LCSC in-stock parts. Frame geometry (`src/rea_hardware/vehicle/structure/frame_p1_rev6.yaml`) is read-only in this task and runs in parallel with the frame rev-7 parity update.
+
+---
+
+## 1. System Block Diagram & Electrical Architecture
+
+### 1.1 High-Voltage (HV) Tractive Domain & Low-Voltage (LV) Control Domain
+
+The electrical system is partitioned into two galvanically isolated domains separated by a reinforced **>= 2.5 kVrms** isolation barrier (creepage >= 3.0 mm on PCB, >= 500 Ohm/V isolation resistance target):
+
+1. **HV Tractive Domain (`PACK+` / `PACK-`, 40.0-67.2 Vdc):**
+   - **16S14P Cell Stack (`battery/slab.py`):** 224 upright Molicel P45B cells in a single hex slab between the floor rails; Ni201 per-cell fuse tabs (0.2 mm thick, 2.0 x 3.0 mm neck, adiabatic melt $I^2t \approx 3350\text{--}6030\text{ A}^2\text{s}$).
+   - **Main Fuse (`F1`):** Eaton Bussmann `FWX-150A` (150 A, 250 Vdc, 50 kA DC interrupting, clearing $I^2t = 6950\text{ A}^2\text{s}$) bolted in series with `PACK+` inside the rear HV switchgear box.
+   - **Current Shunt (`R_SHUNT`):** `0.25 mOhm` 4-terminal metal-strip shunt (`Vishay WSBS8518` / `Isabellenhuette BVR` class) on the `PACK-` busbar return in the HV box, Kelvin-routed to the BMS.
+   - **Main Contactor (`K_MAIN`):** Single TE KILOVAC `LEV100A4ANG` (900 Vdc, 100 A continuous, 12 V 5.5 W coil) on `PACK+` (scooter-grade HV safety per `DESIGN.md` section 11, 10 Nov decision).
+   - **Precharge Path (`K_PRE` + `R_PRE`):** Sealed 100 Vdc / 10 A NO precharge relay (`K_PRE`) in series with a `47 Ohm 50 W` aluminium-housed wirewound resistor (`Arcol HS50` class) bypassing `K_MAIN` to charge the Fardriver DC-link capacitance ($C_{\text{dc}} \approx 1.5\text{--}2.2\text{ mF}$) before `K_MAIN` closes.
+   - **Active Discharge Path (`K_DIS` + `R_DIS`):** Normally-closed relay (`K_DIS`) in series with a `220 Ohm 25 W` wirewound bleed resistor across the vehicle-side `HV_LINK+` / `HV_LINK-` bus.
+   - **Traction Inverter & Chargers:** Fardriver `ND72450`-class controller (100 A bus limit, 35 A regen limit) and 450 W sealed onboard charger (plus optional 450 W offboard charger path) connected via `Amphenol SurLok Plus 8 mm` 200 A IP67 receptacles (`HV_TS+`, `HV_TS-`) on top of the pack HV box.
+
+2. **LV Chassis Domain (`+12V_AUX` / `+12V_IGN` / `+12V_SW`, 9-16 Vdc):**
+   - Supplied by the bought **60 V -> 12 V 150 W (12.5 A) isolated DC-DC converter** in the under-seat controller enclosure, backed by a hold-up bulk capacitor / 12 V LiFePO4 or AGM buffer rail so contactor sequencing, hazard lamps, and BMS logging operate during precharge and after HV shutdown.
+   - Distributed and protected by `mushak-vcu` using automotive smart high-side switches (`TI TPS1H100` / `ST VN7050ASTR`) with per-channel current sense and short-circuit foldback—no expendable blade fuses required for lighting or horn branches.
+
+### 1.2 System Topology Diagram
+
+```
+====================================================================================================
+                               HIGH-VOLTAGE TRACTIVE DOMAIN (40.0 - 67.2 Vdc)
+====================================================================================================
+
+  +---------------------------+        +--------------+        +--------------------+
+  | 16S14P Molicel P45B Stack |        | Main Fuse F1 |        |  K_PRE + R_PRE     |
+  | 224 cells, Ni201 tabs     |        | FWX-150A     |   +--->|  100V NO + 47R 50W |--+
+  | 17 cell taps (C0..C16)    |--PACK+->| 150A 250Vdc  |--+    +--------------------+  |
+  | 8 pack NTCs (T1..T8)      |        +--------------+  |                             +--> HV_TS+
+  +-------------+-------------+                          +---->|  K_MAIN            |--+   (SurLok)
+                |                                              |  LEV100A4ANG (12V) |        |
+                +--PACK---> [ R_SHUNT 0.25 mOhm 4-wire ] ----->+--------------------+-------> HV_TS-
+                    |                      |                                                 |
+       (17 taps, 8 NTCs)          (Kelvin SRP/SRN)             [ K_DIS (NC) + R_DIS 220R ]   |
+                    v                      v                   (Vehicle-side bus bleed)      |
+  +--------------------------------------------------------+                 |               |
+  | 1. mushak-bms (Inside Pack HV Box, Vertical on FR-4)   |<--- HV_LINK+ ---+---------------+
+  |  - HV Side: TI BQ76952PFBR (16S AFE, Passive Balance,  |                 |
+  |    Hardware SCD/OCD/COV/CUV, Internal/Ext NTCs)        |                 +--> Fardriver ND72450
+  |  =====[ 5 kVrms Reinforced Isolation: ISO7741DWR ]=====|                 +--> 450W Onboard OBC
+  |  - LV Side: STM32G473RCT6 + CAN_PT + Contactor/Prechg  |                 +--> 60V->12V 150W DCDC
+  |    Drivers + IMD Hook (Bender IR155-3204) + TSAL       |                 +--> IMD HV Sense Taps
+  +---------------------------+----------------------------+
+                              |
+             Deutsch DT 12-pin| (12V, GND, CAN_PT, SHUTDOWN_LOOP, HVIL, IMD_OK)
+                              v
+====================================================================================================
+                               LOW-VOLTAGE CONTROL DOMAIN (12 Vdc, Isolated)
+====================================================================================================
+
+                  CAN_PT (500 kbps: BMS, VCU, Fardriver Inverter, OBC)
+    <==================================================================================>
+          |                                      |                              |
+          |                                      v                              v
+          |                   +------------------------------------+   +----------------+
+          |                   | 2. mushak-vcu (Under Seat Front)   |   | 8. mushak-     |
+          |                   |  - STM32G473RCT6 (Dual FDCAN)      |   |    charge-port |
+          |                   |  - Dual APPS1/APPS2 Conditioning   |<->|  - Plug Sense  |
+          |                   |  - Hardware BSPD (Brake+APPS Comp) |   |    (HW Inhibit)|
+          |                   |  - Shutdown/HVIL Loop Supervisor   |   |  - Flap Lock   |
+          |                   |  - Smart High-Side Load Switches   |   |  - RGB Status  |
+          |                   |    (VN7050ASTR / TPS1H100)         |   |  - Inlet NTC   |
+          |                   +----+------------+-------------+----+   +----------------+
+          |                        |            |             |
+          |       CAN_BODY         |            |             +---> Rear Harness (H6):
+          |      (500 kbps)        |            |                   +--------------------+
+          v                        v            |                   | 7. mushak-taillight|
+  +----------------------------+   |            |                   |  - Tail/Stop Red   |
+  | 3. mushak-dash (Handlebar) |<--+            |                   |  - Turn L/R Amber  |
+  |  - 7" 1024x600 TFT Carrier |                |                   |  - Plate Lamp White|
+  |  - ESP32-S3-WROOM-1-N16R8  |                |                   +--------------------+
+  |    (BLE 5.0 Phone + UI)    |                +---> Front Steer Harness (H3/H4/H5):
+  |  - STM32G473RCT6 (CAN +    |                      +----------------------------------+
+  |    Hardware Tell-Tales)    |                      | 4. mushak-switch-left            |
+  |  - TPS61165 Backlight Boost|                      |    (Dip, Horn, Turn L/R, Pass)   |
+  |  - VEML7700 ALS + USB-C    |                      +----------------------------------+
+  +----------------------------+                      | 5. mushak-switch-right           |
+                                                      |    (Kill/Run, Start/Ready, Park) |
+                                                      +----------------------------------+
+                                                      | 6. mushak-headlight              |
+                                                      |    (Low/High Beam, DRL, Fr Turn) |
+                                                      +----------------------------------+
+```
+
+### 1.3 Hardware Shutdown & Interlock Chain (`SHUTDOWN_LOOP`)
+
+Following Formula Student EV safety principles adapted to a road scooter (`DESIGN.md` section 11), the 12 V supply to the `main_contactor` (`K_MAIN`) and `precharge_relay` (`K_PRE`) high-side coil drivers passes through a physical series interlock loop before reaching the BMS low-side coil switches:
+
+```
++12V_IGN (Mechanical Key ON)
+   |
+   +--> [ Right Switch Cluster: Kill / Run Switch (NC in RUN) ]
+   |
+   +--> [ Charge Port Board: Plug-Not-Inserted Interlock (NC when unplugged; bypassed only in CHARGE mode for OBC) ]
+   |
+   +--> [ Pack HVConnector / Enclosure Lid HVIL Sub-Loop ]
+   |
+   +--> [ IMD OK Solid-State Contact (Bender IR155-3204 or On-Board Isolation Bridge) ]
+   |
+   +--> [ VCU Hardware Watchdog & Latching Fault Gate ]
+   |
+   +--> [ BMS Hardware Protection Gate: BQ76952 ~ALERT/CFETOFF/DFETOFF + Hardware OT Comparator ]
+   |
+   +--> Contactor & Precharge Coil High-Side Supply (`+12V_COIL_SAFE`)
+```
+
+Any open switch or hardware fault immediately removes `+12V_COIL_SAFE`, dropping `K_MAIN` and `K_PRE` within **< 20 ms** independent of MCU firmware execution, and releasing the normally-closed active discharge relay `K_DIS`.
+
+---
+
+## 2. Board Inventory, Mounting Locations (Rev-6 Frame) & Rev-7 Movement Flags
+
+All coordinates are in the vehicle reference frame (`src/rea_hardware/vehicle/structure/frame_p1_rev6.yaml` and `src/rea_hardware/vehicle/render/vehicle_geom.py`): origin on the ground under the rear axle (`[0, 0, 0]`), `+x` forward, `+y` left, `+z` up, units in millimetres.
+
+| # | Example Dir | Board Name | Rigid Body | Rev-6 Centre `[x, y, z]` mm | PCB Outline & Layers | Enclosure / IP & Vibration | Rev-7 Frame Migration Risk & Mitigation |
+|---|---|---|---|---|---|---|---|
+| 1 | `examples/mushak-bms` | Battery Management System (`mushak-bms`) | `chassis` (inside pack) | `[450.0, 0.0, 258.2]` (`x: 443.9..455.9`, `y: -80..+80`, `z: 224.4..292.0`) | `160 x 65 mm`, 4-layer 1.6 mm FR-4, 2 oz outer / 1 oz inner | Inside IP67 TIG-welded 5052 pack (`slab.py`); ISO 16750-3 sprung chassis profile (`3.5 g rms`), `-20..+85 C` | **MEDIUM-HIGH (Floor / Pack):** Rev 7 narrows the visual floor profile and tucks the pack into the floor rails. `160 x 65 mm` fits both the rev-6 vertical FR-4 barrier slot (`160 x 67.6 mm`) and horizontal mounting inside the `190 x 98 mm` HV box if rev 7 lowers the tub wall. |
+| 2 | `examples/mushak-vcu` | Vehicle Control Unit (`mushak-vcu`) | `chassis` (under seat front) | `[420.0, 0.0, 560.0]` (ahead of controller box `[300, 0, 615]`, behind hoop `[600, +-150, 640]`) | `120 x 90 mm`, 4-layer 1.6 mm FR-4, 1 oz | Sealed IP67 die-cast / CNC aluminium housing with Gore breather; ISO 16750-3 chassis (`3.5 g rms`), `-20..+85 C` | **HIGH (Seat / Tail / Boot):** Rev 7 adjusts the rear shock top mount (`rt` `x=100` -> `x~-50..+77`) and 31 L boot clearance (`boot_space.png`). Mount VCU on the forward hoop cross (`hp_L`/`hp_R` at `x=600, z=640`) with a 150 mm harness service loop. |
+| 3 | `examples/mushak-dash` | 7-Inch Dashboard Carrier (`mushak-dash`) | `steer` (handlebar cowl) | `[877.2, 0.0, 1155.5]` (tilted with 26 deg rake above bar centre `[859.3, 0, 1086.8]`) | `165 x 100 mm`, 4-layer 1.6 mm FR-4, 1 oz | IP65 front-bonded 7" TFT housing (`200 x 130 x 60 mm`), rear Gore vent; ISO 16750-3 handlebar (`5.0 g rms`), `-20..+85 C` | **MEDIUM (Steering Head):** Rev 7 may shift `ht_bot`/`ht_top` (`z=696.6..840.4`) to match `wa03` and measured fork stem length. Relative position on the handlebar stays fixed; allow `+40 mm` slack in the head-tube flex loop. |
+| 4 | `examples/mushak-switch-left` | Left Handlebar Switch Cluster (`mushak-switch-left`) | `steer` (left bar) | `[859.3, +213.0, 1086.8]` (inside `60 x 44 x 45 mm` ABS clamshell on 22.2 mm bar) | `52 x 36 mm` (with `R12 mm` bar-clearance notch), 2-layer 1.6 mm FR-4 | IP54 two-piece clamshell (`catalogue.yaml` `switch_left`) + urethane conformal coating + IP67 sealed tact switches; `5.0 g rms` | **LOW:** Clamps directly to the 22.2 mm handlebar tube (`y = +213 mm`). Only the main steer-to-chassis harness length is affected by rev-7 headstock height changes. |
+| 5 | `examples/mushak-switch-right` | Right Handlebar Switch Cluster (`mushak-switch-right`) | `steer` (right bar) | `[859.3, -213.0, 1086.8]` (inside `60 x 44 x 45 mm` ABS clamshell on 22.2 mm bar) | `52 x 36 mm` (with `R12 mm` bar-clearance notch), 2-layer 1.6 mm FR-4 | IP54 two-piece clamshell (`catalogue.yaml` `switch_right`) + conformal coating + IP67 sealed tact switches; `5.0 g rms` | **LOW:** Clamps directly to the 22.2 mm handlebar tube (`y = -213 mm`). Same steer harness slack allowance as `mushak-switch-left`. |
+| 6 | `examples/mushak-headlight` | Headlamp, DRL & Front Indicator Board (`mushak-headlight`) | `steer` (front handlebar cowl) | `[958.1, 0.0, 1060.0]` (inside `120 x 220 x 130 mm` housing, lens `[983, 0, 1084]`) | `160 x 70 mm`, 2-layer 1.6 mm FR-4 with heavy thermal via arrays (2 oz Cu) | IP65 sealed polycarbonate lens + rear heatsink housing (`headlight.png`, `finished_3q.png`); `5.0 g rms`, `-20..+85 C` | **MEDIUM (Steering Head / Apron):** Moves with `steer` assembly if headstock height changes in rev 7; mounting bosses use 4 x M4 slots with `+-10 mm` pitch tolerance. |
+| 7 | `examples/mushak-taillight` | Tail, Brake, Rear Indicator & Plate Lamp (`mushak-taillight`) | `chassis` (tail cowl) | `[-270.0, 0.0, 700.0]` (mounted off rev-6 `tail_loop` `tc = [-150, +-50, 703]`) | `140 x 45 mm`, 2-layer 1.6 mm FR-4, 1 oz | IP65 ultrasonic-welded red/clear PMMA tail lens (`160 x 60 x 50 mm`, `taillight.png`); `4.5 g rms` (rear overhang), `-20..+85 C` | **HIGH (Tail Subframe):** Rev 7 is tuning `te` (`x=-110`) and `tc` (`x=-150`) for reference tail overhang and shock mount box position. Rear harness `H6` includes a 150 mm service loop behind `rt` (`x=100`). |
+| 8 | `examples/mushak-charge-port` | Charge Port & Inlet Interlock Board (`mushak-charge-port`) | `chassis` (inner leg shield) | `[950.0, 0.0, 600.0]` (near down-tube node `dtm = [1046.4, 0, 518.3]`, below key `[980, 0, 800]`) | `65 x 50 mm`, 2-layer 1.6 mm FR-4, 1 oz | IP67 mated / IP55 flap-closed rear potting pocket behind charge inlet; `3.5 g rms`, `-20..+85 C` | **MEDIUM (Down Tube / Leg Shield):** Down-tube bend `dtk`/`dtm` may shift `+-40 mm` in x/z in rev 7 as headstock and floor-loop radii are finalised; connects via a 300 mm branch to the main spine harness. |
+
+---
+
+## 3. Per-Board Requirements, Connectors & Vehicle Harness Map
+
+### 3.1 Harness Architecture & Connector Standard
+
+- **Inside dry / semi-enclosed PCB housings (switch clamshells, dash bezel, lamp housings, BMS internal cell taps):**
+  - **Power & multi-wire board connectors:** **Molex Micro-Fit 3.0** (`43045` series SMD/TH right-angle headers, 3.0 mm pitch, 5 A/pin, positive latch, polarized) — live in stock at JLCPCB (`43045-10A` `C22383215`, `43045-12A` `C22383216`, `43045-14A` `C22383217`, `43045-16A` `C22383218`).
+  - **BMS cell-tap & thermistor headers:** **JST-XH 2.50 mm** (`B9B-XH-A(LF)(SN)` `C157966` for C0-C8, `B10B-XH-A(LF)(SN)` `C144400` for C8-C16, `B10B-XH-A(LF)(SN)` `C144400` for 8 pack NTCs) and **JST-PH 2.0 mm** SMD (`B2B-PH-SM4-TB` `C160352`, `B4B-PH-SM4-TB` `C160354`, `B6B-PH-SM4-TB` `C471518`).
+- **External frame-routed bulkheads:** Bulkhead pigtails transition from the PCB Molex Micro-Fit 3.0 header through an O-ring gland or potting dam to **Deutsch DT** (IP67/IP68, as already modeled in `battery/slab.py` for `LV_connector`: 12-pin Deutsch DT `DT04-12P` at `[509, 62, 362] mm`).
+
+### 3.2 Harness Runs (`H1` – `H10`)
+
+| Run ID | From -> To | Waypoints (Rev-6 Frame Coordinates, mm) | Length (m) | Signals & Wire Gauges | PCB Connector (Board Side) |
+|---|---|---|---|---|---|
+| `H1_HV_TRAC` | Pack `HV_TS+` / `HV_TS-` (`[509, +-25, 362]`) -> Fardriver ND72450 (`[300, 0, 590]`) | `[509, +-25, 392]` -> `[440, +-40, 480]` -> `[300, +-30, 590]` | `0.45 m` x 2 | `HV_LINK+`, `HV_LINK-` (`25 mm2` class-5 orange HV cable, double-insulated) | Amphenol SurLok Plus 8 mm -> M8 ring lugs |
+| `H2_PACK_LV` | `mushak-bms` (`[450, 0, 258]`) -> Pack `LV_connector` (`[509, 62, 362]`) -> `mushak-vcu` (`[420, 0, 560]`) | `[450, 40, 280]` -> `[509, 62, 392]` -> `[460, 50, 490]` -> `[420, 30, 560]` | `0.40 m` | `+12V_IGN` (`0.75 mm2`), `GND_LV` (`0.75 mm2`), `CAN_PT_H/L` (`2x 0.35 mm2` twisted), `SHUTDOWN_IN`, `SHUTDOWN_OUT`, `HVIL_IN`, `HVIL_OUT`, `IMD_OK`, `CHARGE_EN` | BMS `J4` (`43045-12A` `C22383216`) <-> VCU `J1` (`43045-16A` `C22383218`) |
+| `H3_POWERTRAIN` | `mushak-vcu` (`[420, 0, 560]`) -> Fardriver Inverter, 450 W OBC & 150 W DC-DC (`[300..380, 0, 590..640]`) | `[420, -20, 560]` -> `[380, 0, 600]` -> `[300, 0, 615]` | `0.35 m` | `+12V_DCDC_IN` (`1.5 mm2`), `GND_LV` (`1.5 mm2`), `CAN_PT_H/L` (`0.35 mm2` TW), `INV_EN`, `THROTTLE_OUT_DAC` (`0.8-4.2 V` backup), `OBC_EN`, `IMD_OK`, `IMD_PWM` | VCU `J1` (`43045-16A` `C22383218`) |
+| `H4_SPINE_FWD` | `mushak-vcu` (`[420, 0, 560]`) -> Headstock Junction (`ht_dt` `[1084, 0, 728]`) -> `mushak-dash` (`[877, 0, 1155]`) | `[420, 0, 560]` -> `hl_L` `[640, 192, 262]` -> `fc_L` `[1000, 192, 262]` -> `dtm` `[1046, 0, 518]` -> `ht_top` `[1030, 0, 840]` -> `bc` `[859, 0, 1087]` | `1.55 m` | `+12V_IGN` (`0.75 mm2`), `+12V_BATT` (`0.5 mm2`), `GND_LV` (`1.0 mm2`), `CAN_BODY_H/L` (`0.35 mm2` TW), `APPS1`, `APPS2`, `5V_APPS`, `GND_APPS`, `BRAKE_F`, `BRAKE_R`, `KEY_SENSE`, `SHUTDOWN_SW` | VCU `J2` (`43045-14A` `C22383217`) -> Dash `J1` (`43045-10A` `C22383215`) |
+| `H5_BAR_LEFT` | Handlebar Cowl Junction (`[859, 0, 1087]`) -> `mushak-switch-left` (`[859, +213, 1087]`) | Inside 22.2 mm bar cover `[859, 0..213, 1087]` | `0.32 m` | `GND_SW`, `SW_HIGH_BEAM`, `SW_PASS`, `SW_HORN`, `SW_TURN_L`, `SW_TURN_R`, `+5V_DIAG` (`7x 0.35 mm2`) | Switch-L `J1` (`B8B-PH-SM4-TB` `C495548` or `43045-10A` `C22383215`) |
+| `H6_BAR_RIGHT` | Handlebar Cowl Junction (`[859, 0, 1087]`) -> `mushak-switch-right` (`[859, -213, 1087]`) + Hall Twist-Grip | Inside 22.2 mm bar cover `[859, 0..-213, 1087]` | `0.32 m` | `SHUTDOWN_IN`, `SHUTDOWN_OUT` (Kill/Run), `SW_START_READY`, `SW_PARK_REV`, `GND_SW`, `+5V_DIAG` (`6x 0.35 mm2`) | Switch-R `J1` (`B6B-PH-SM4-TB` `C471518` or `43045-10A` `C22383215`) |
+| `H7_HEADLIGHT` | `mushak-vcu` (`[420, 0, 560]`) via Front Spine -> `mushak-headlight` (`[958, 0, 1060]`) | Along `H4_SPINE_FWD` to `[958, 0, 1060]` | `1.50 m` | `+12V_DRL`, `+12V_LOW_BEAM`, `+12V_HIGH_BEAM`, `+12V_TURN_FL`, `+12V_TURN_FR`, `GND_PWR` (`6x 0.75 mm2`) + `HEADLIGHT_FAULT` | VCU `J3` (`43045-12A` `C22383216`) -> Headlight `J1` (`43045-10A` `C22383215`) |
+| `H8_TAILLIGHT` | `mushak-vcu` (`[420, 0, 560]`) -> `mushak-taillight` (`[-270, 0, 700]`) | `[420, 0, 560]` -> `rtop_L` `[181, 118, 677]` -> `rt_L` `[100, 111, 684]` -> `te_L` `[-110, 95, 703]` -> `[-270, 0, 700]` (+150 mm rev-7 loop) | `0.95 m` | `+12V_TAIL_PLATE`, `+12V_STOP`, `+12V_TURN_RL`, `+12V_TURN_RR`, `GND_PWR` (`5x 0.50 mm2`) | VCU `J3` (`43045-12A` `C22383216`) -> Taillight `J1` (`B6B-PH-SM4-TB` `C471518`) |
+| `H9_CHARGE_PORT` | `mushak-vcu` (`[420, 0, 560]`) -> `mushak-charge-port` (`[950, 0, 600]`) | `[420, 0, 560]` -> `hl_R` `[640, -192, 262]` -> `fc_R` `[1000, -192, 262]` -> `[950, 0, 600]` | `1.10 m` | `+12V_AUX`, `GND_LV`, `CAN_BODY_H/L`, `CHG_PLUG_INTERLOCK_NC`, `FLAP_LOCK_SOL+`, `FLAP_LOCK_SOL-`, `OBC_PILOT` (`8x 0.50 mm2`) | VCU `J2` -> Charge Port `J1` (`43045-10A` `C22383215`) |
+| `H10_CHASSIS_SENS` | `mushak-vcu` (`[420, 0, 560]`) -> Side-Stand Switch (`[600, 150, 215]`), Horn (`[1046, 0, 518]`), Seat Lock (`[40, 0, 680]`) | Branching from floor rail `hl_L` and seat rail `rs_L` | `0.65 m` | `SIDE_STAND_HALL` (3-wire), `HORN+`/`HORN-` (`1.0 mm2`), `SEAT_SOL+`/`SEAT_SOL-` (`0.75 mm2`) | VCU `J3` (`43045-12A` `C22383216`) |
+
+---
+
+## 4. Scrutineering & Simulation/Test Gates (Adapted from Formula Student EV)
+
+Per `DESIGN.md` sections 6, 8, 11, and 12, every vehicle PCB must pass both the deterministic `rea-hw` hardware gates (`sch.erc`, `board.drc`, `board.routed`, `board.placement`, `sourcing.bom`, `mech.enclosure`, `brand.clean`) and the scooter-adapted Formula Student EV electrical scrutineering gates (`E1`–`E8`):
+
+| Gate ID | Scrutineering / Physics Check | FS-Rules 2024/2026 Basis | Scooter Pass Mark (Mushak 57.6 V Nominal / 67.2 V Max) | Owning Board(s) | Verification Method |
+|---|---|---|---|---|---|
+| **E1** | **Galvanic Isolation & Insulation Monitoring (IMD)** | EV 4.3, EV 6.3 (`>= 500 Ohm/V`) | Isolation resistance between `PACK+`/`PACK-` and LV chassis `GND_LV` **>= 100 kOhm** warning, **<= 35 kOhm** (`520 Ohm/V` at 67.2 V) hard trip opening `K_MAIN` in `< 200 ms`. PCB isolation barrier >= 3.0 mm creepage / clearance across `ISO7741DWR` (`C571196`) and `B0505S-1W` (`C234073`). | `mushak-bms`, `mushak-vcu` | KiCad net-class clearance DRC (`>= 3.0 mm` HV-to-LV); SPICE/analytical injection of `30 kOhm` fault resistor on `PACK+` and `PACK-` to `GND_LV`. |
+| **E2** | **Hardware Shutdown Loop & HVIL Continuity** | EV 6.1, EV 5.6 | Series hardware shutdown chain (Key -> Kill Switch -> Charge Unplugged Interlock -> Pack HVIL -> IMD OK -> VCU Watchdog -> BMS Hardware Fault Gate) directly supplies `+12V_COIL_SAFE`. Any open circuit drops `K_MAIN` and `K_PRE` in **<= 20 ms** with zero MCU involvement. | `mushak-bms`, `mushak-vcu`, `mushak-switch-right`, `mushak-charge-port` | Schematic connectivity check + transient coil turn-off simulation (`L_coil = 25 mH`, `R_coil = 26 Ohm` with `SMBJ24A` clamp -> current decay `< 5 ms`). |
+| **E3** | **Precharge & Active Discharge Timing** | EV 5.7 | **Precharge:** `R_PRE = 47 Ohm 50 W` charges `C_dc = 1.5..2.2 mF` ($\tau = 70.5\text{--}103.4\text{ ms}$) to `>= 90 %` of `V_pack` (`>= 51.8 V` at 57.6 V) in **165–240 ms** (`<= 500 ms` timeout; peak energy $\frac{1}{2} C V^2 = 5.0\text{ J}$). `K_MAIN` closes only if `V_link >= 0.90 V_pack` and `dV/dt > 20 V/s`. **Discharge:** `R_DIS = 220 Ohm 25 W` bleeds `C_dc` to `< 5 Vdc` in **<= 1.5 s** ($\tau = 0.48\text{ s}$, `< 5.0 s` limit). | `mushak-bms` | Analytical & PySpice RC transient verification (`precharge_t90 = 2.303 * R_PRE * C_dc`, `discharge_t5V = R_DIS * C_dc * ln(67.2/5.0)`). |
+| **E4** | **Dual-Channel APPS (Throttle) Plausibility** | T 11.8 (APPS) | Two independent Hall throttle channels (`APPS1`: `0.5–4.5 V`, `APPS2`: `0.5–2.25 V` or inverted `4.5–0.5 V`). Out-of-range (`< 0.35 V` or `> 4.65 V` wire break / short) or `|APPS1_norm - APPS2_norm| > 10 %` for **> 100 ms** commands `0 Nm` torque and opens Fardriver `INV_EN`. | `mushak-vcu` | Window comparator / ADC transfer equations + fault injection test vector. |
+| **E5** | **Hardware BSPD (Brake-Over-Throttle Plausibility)** | EV 4.7 / T 11.9 | Dual check (analog comparator `LM393DR` `C67470` on `mushak-vcu` + MCU timer): if mechanical brake switch (`BRAKE_F` or `BRAKE_R`) is asserted AND `APPS1 > 25 %` (or tractive power `> 300 W` / `I_pack > 5 A`) for **> 300 ms**, hardware latch pulls `INV_EN` low until `APPS1 < 5 %`. | `mushak-vcu` | RC delay + Schmitt latch calculation (`t_trip = 250 ms +- 10 %`) + ERC/netlist verification. |
+| **E6** | **Charge Interlock & Cold-Charge Inhibit** | EV 5.8 / AIS-156 | Inserting the charge plug opens `CHG_PLUG_INTERLOCK_NC` on `mushak-charge-port`, inhibiting VCU `READY` state and traction enable in hardware. BMS blocks charging (`OBC_EN = 0`) if any cell `< 0 C` or `> 50 C`, or any cell `> 4.22 V`. | `mushak-charge-port`, `mushak-bms`, `mushak-vcu` | Interlock truth-table check + `pack.py` cold-charge derate alignment. |
+| **E7** | **Thermal Endurance (D5 at 45 C Ambient)** | `DESIGN.md` D5, AIS-156 | At `45 C` ambient, cell surface `<= 55 C` during D5 endurance (`<= 60 C` hardware trip); BMS passive balancing (`125 mA`/ch) throttles if PCB NTC `> 75 C`; LED drivers (`AL8860`/`AL8861`) derate above `80 C` MCPCB temp; all PCB hot spots `<= 85 C`. | `mushak-bms`, `mushak-headlight`, `mushak-taillight` | Copper pour / thermal via dissipation calculation & `battery/thermal.py` alignment. |
+| **E8** | **CAN Bus Integrity & Watchdog Timeout** | EV 5.4 / ISO 11898-2 | `CAN_PT` and `CAN_BODY` run at `500 kbps` with `120 Ohm` split termination (`2 x 60.4 Ohm` + `4.7 nF` to GND) at the physical bus ends (`mushak-bms` and `Fardriver`/`mushak-vcu`; `mushak-vcu` and `mushak-dash`), `PESD2CAN` ESD protection, CRC-8 + 4-bit rolling counter on `0x100`/`0x101`/`0x110`. Missing `BMS_Status` or `VCU_Command` for **> 100 ms** triggers safe torque zero / contactor drop within **200 ms**. | `mushak-bms`, `mushak-vcu`, `mushak-dash`, `mushak-charge-port` | Differential impedance (`120 Ohm`) + bus termination & timeout state-machine check. |
+
+---
+
+## 5. First Board Selection & Detailed Specification: `mushak-bms`
+
+### 5.1 Why `mushak-bms` is Built First
+
+1. **Fixed Mechanical Envelope Already in CAD:** `src/rea_hardware/vehicle/battery/slab.py` (`Box("bms_board", ...)`) already reserves an exact `160 x 67.6 x 12 mm` volume on the FR-4 barrier between the 224-cell stack and the rear HV switchgear box (`x = 443.9..455.9 mm`, `y = -80..+80 mm`, `z = 224.35..292.0 mm`), and `resistance.py` / `thermal.py` depend on its shunt, fuse, and thermistor topology.
+2. **Defines the HV/LV Safety Boundary & CAN Contract:** Every other powertrain and body board depends on the BMS LV connector pinout (`LV_connector` Deutsch DT 12-pin in `slab.py`), the `SHUTDOWN_LOOP` electrical levels, and the `CAN_PT` message definitions.
+3. **Zero Ambiguity on Cell Count:** The 16S14P Molicel P45B configuration (`57.6 V` nominal, `67.2 V` max) is an approved decision in `DESIGN.md` section 12 (`approved 10 Nov`), and a single 16-series industrial/automotive AFE covers the entire stack without multi-chip daisy-chain complexity.
+
+---
+
+### 5.2 AFE Choice & Live JLCPCB/LCSC Stock Survey
+
+| Candidate AFE | Series Cells | Package | LCSC Code | Live Stock | Unit Price | Assessment |
+|---|---|---|---|---|---|---|
+| **TI `BQ76952PFBR` (Selected)** | **3S to 16S (Single IC)** | `TQFP-48 (7x7 mm)` | **`C2862742`** | **12,960** | **$2.93** | **Best fit.** Matches `components.py` (`K.BMS`), handles all 16 series groups in one chip, integrated 16-bit delta-sigma voltage ADC + 24-bit coulomb counter ADC, autonomous hardware SCD/OCD1/OCD2/COV/CUV/OT/UT state machine, SPI/I2C with CRC, internal + external cell balancing support, 85 V abs max pins. |
+| TI `BQ7694203PFBR` (2x Stacked) | 3S to 10S per IC | `TQFP-48 (7x7 mm)` | `C3681813` | 6 | $5.84 | Low stock (6 pcs); requires high-side I2C level-shifting isolator between upper (6S) and lower (10S) AFEs—unnecessary when `BQ76952PFBR` natively covers 16S with 12,960 pcs in stock. |
+| TI `BQ7693001DBT` + `BQ76920` | 6S to 10S + 5S | `TSSOP-30` | `C2861237` | 8 | $9.49 | Legacy family, low stock (8 pcs), higher cost, lower ADC resolution. |
+
+**Decision:** Use one **TI `BQ76952PFBR` (`C2862742`, 12,960 in stock)** for all 16 series groups (`G1`–`G16`).
+
+---
+
+### 5.3 Complete BOM of Key Components (`mushak-bms`, All Verified In-Stock at LCSC)
+
+| RefDes | Function | MPN | Manufacturer | Package | LCSC Code | Live Stock |
+|---|---|---|---|---|---|---|
+| `U1` | 16S Battery Monitor & Hardware Protector AFE | `BQ76952PFBR` | Texas Instruments | `TQFP-48 (7x7)` | `C2862742` | 12,960 |
+| `U2` | BMS Host MCU (170 MHz Cortex-M4F, 3x FDCAN, 12-bit ADC) | `STM32G473RCT6` | STMicroelectronics | `LQFP-64 (10x10)` | `C529361` | 3,205 |
+| `U3` | Reinforced 5 kVrms Quad Digital Isolator (I2C/SPI + ALERT) | `ISO7741DWR` | Texas Instruments | `SOIC-16-300mil` | `C571196` | 12,374 |
+| `U4` | Isolated 5 V -> 5 V 1 W DC-DC (Isolated Supply for HV Side / HV Sense) | `B0505S-1W` | Mornsun | `SIP-4 (11.6x6)` | `C234073` | 926 |
+| `U5` | Automotive Fault-Protected CAN FD Transceiver (`CAN_PT`) | `SIT1042AQT` (or `SN65HVD230DR`) | SIT / TI | `SOP-8` / `SOIC-8` | `C5382541` (`C12084`) | 4,664 (195,100) |
+| `U6` | Redundant High-Side/Low-Side Shunt & Bus Amplifier | `INA240A1PWR` | Texas Instruments | `TSSOP-8` | `C93965` | 9,715 |
+| `U7` | 8-Channel Analog Multiplexer for Pack NTCs (`T1`–`T8`) | `CD4051BM96` | Texas Instruments | `SOIC-16-150mil` | `C21379` | 14,727 |
+| `U8` | LV Buck Converter (`+12V_IGN` -> `+5V_LV`, 3 A) | `TPS54302DDCR` | Texas Instruments | `TSOT-23-6` | `C311983` | 69,593 |
+| `U9` | LV 3.3 V LDO (`+5V_LV` -> `+3V3_MCU`, 500 mA) | `AMS1117-3.3` | AMS | `SOT-223` | `C6186` | 1,499,508 |
+| `U10` | Dual Comparator for Hardware OT / Precharge / IMD Interlock | `LM393DR` | Texas Instruments | `SOIC-8` | `C67470` | 97,647 |
+| `U11`, `U12` | Single Schmitt-Trigger AND Gate (Hardware Shutdown Interlock) | `SN74LVC1G08DBVR` | Texas Instruments | `SOT-23-5` | `C7666` | 82,895 |
+| `U13`, `U14` | Optical Solid-State Relay (`HV_LINK+` / `PACK+` Divider & Fault Output) | `KAQY212A` (or `TLP241A`) | Cosmo / Toshiba | `SMD-4P` | `C194713` (`C2152214`) | 10,708 (3,846) |
+| `Q1`–`Q16` | External Passive Cell-Balancing N-MOSFETs (16 channels) | `AO3400A` | Alpha & Omega | `SOT-23` | `C20917` | 930,104 |
+| `Q17`–`Q20` | Contactor (`K_MAIN`), Precharge (`K_PRE`), Discharge (`K_DIS`) & TSAL Drivers | `DMN6040SSD-13` | Diodes Inc. | `SO-8` | `C154876` | 4,449 |
+| `D1` | Pack HV Transient Suppressor (`PACK+` to `PACK-` after fuse) | `SMBJ70A` | Littelfuse / Diodes | `DO-214AA (SMB)` | `C152089` | 6,462 |
+| `D2`, `D3` | 12 V Rail & Contactor Coil Clamp TVS | `SMBJ24A` | Littelfuse / Diodes | `DO-214AA (SMB)` | `C87268` | 16,635 |
+| `D4` | CAN Bus ESD Protection (`CAN_PT_H` / `CAN_PT_L`) | `PESD2CAN` | Nexperia | `SOT-23` | `C284078` | 74,885 |
+| `D5`–`D8` | Contactor Freewheeling & Reverse-Polarity Diodes | `SS34` | MDD | `SMA (DO-214AC)` | `C8678` | 2,818,560 |
+| `RT1`, `RT2` | On-Board Balance Bank & AFE Zone NTCs (`10 kOhm 1% B=3435`) | `NCP18XH103F03RB` | Murata | `0603` | `C13564` | 298,952 |
+| `J1` | Lower Cell Sense Tap Header (`C0`..`C8`, 9 pins) | `B9B-XH-A(LF)(SN)` | JST | `TH 2.50 mm` | `C157966` | 7,829 |
+| `J2` | Upper Cell Sense Tap Header (`C8`..`C16`, 10 pins, `C8` bridged) | `B10B-XH-A(LF)(SN)` | JST | `TH 2.50 mm` | `C144400` | 8,390 |
+| `J3` | Pack NTC Thermistor Array Header (`T1`..`T8` + `GND`, 10 pins) | `B10B-XH-A(LF)(SN)` | JST | `TH 2.50 mm` | `C144400` | 8,390 |
+| `J4` | LV Vehicle & Contactor Control Header (to Deutsch DT 12-pin) | `43045-12A` | Molex | `TH/SMD 3.0 mm` | `C22383216` | 1,009 |
+| `J5` | HV Sense & Shunt Kelvin Header (`PACK+`, `HV_LINK+`, `SRP`, `SRN`, `PACK-`) | `43045-10A` (polarized with gap pins for creepage) | Molex | `TH/SMD 3.0 mm` | `C22383215` | 1,112 |
+| `J6` | IMD & TSAL Header (`IMD_PWR`, `IMD_GND`, `IMD_OK`, `IMD_PWM`, `TSAL_R`, `TSAL_G`) | `B6B-PH-SM4-TB(LF)(SN)` | JST | `SMD 2.0 mm` | `C471518` | 7,039 |
+
+---
+
+### 5.4 Cell-Tap Input Filtering & External Passive Balancing Design
+
+1. **16S Sense Tap Routing (`C0` to `C16`):**
+   - `C0` connects to the cell-side Kelvin terminal of `G1-` (`PACK-`), and `C1`..`C16` connect to the nickel-plated copper busbar plates `G1+`..`G16+` (`slab.py`).
+   - Split across two differently-keyed headers (`J1` 9-pin for `C0`–`C8`, `J2` 10-pin for `C8`–`C16`) so a 9-pin plug cannot be accidentally plugged into the upper-voltage 10-pin header during assembly.
+   - Each tap passes through a dedicated `100 Ohm 0603` input filter resistor (`R_IN0`..`R_IN16`) and a `220 nF 50 V X7R 0603` differential capacitor (`C_IN1`..`C_IN16`) to the adjacent lower tap, forming a `7.2 kHz` anti-aliasing filter ahead of `VC0`..`VC16` on `BQ76952PFBR`.
+
+2. **External Passive Balancing (`125 mA` per Channel):**
+   - To keep `BQ76952PFBR` die heating negligible during 45 °C charging, each cell channel drives an external `AO3400A` SOT-23 N-MOSFET (`Q1`–`Q16`, $V_{\text{DS}} = 30\text{ V}$, $R_{\text{DS(on)}} < 26\text{ m}\Omega$) whose gate is pulled between `VC(n)` and `VC(n-1)` when `BQ76952` activates its internal balancing pull-down through `100 Ohm` gate/sense resistors, protected by a `5.6 V` gate Zener + `10 kOhm` gate-source bleed resistor.
+   - Each MOSFET switches a `33 Ohm 2512 1 W` bleed resistor across cell `n`:
+     $$I_{\text{bal}} = \frac{4.15\text{ V}}{33\text{ }\Omega} = 125.8\text{ mA}, \quad P_{\text{bal,ch}} = \frac{(4.15\text{ V})^2}{33\text{ }\Omega} = 0.522\text{ W}$$
+   - At `450 W` charging (`I_chg <= 8.0 A`, CV tail `1.6 A`), `125.8 mA` removes `0.126 Ah/h` per group (`~0.2 % SoC/h` on the `63 Ah` 14P group), easily correcting cell self-discharge spread during the CV top-balance window (`V_cell >= 4.00 V` and `dV > 10 mV`).
+   - **Thermal Derating:** At most 8 non-adjacent channels (odd or even groups) balance simultaneously (`P_total <= 4.18 W` spread across a `140 x 25 mm` 2 oz copper zone with thermal vias). On-board thermistor `RT1` (`NCP18XH103F03RB` `C13564`) sits at the centre of the balance bank; duty cycle scales down linearly from `70 C` to `0 %` at `80 C`.
+
+---
+
+### 5.5 Current Sense, Contactor / Precharge Control & Insulation Hook
+
+1. **Dual-Path Current Sensing (`R_SHUNT = 0.25 mOhm`):**
+   - Primary coulomb counter and hardware short-circuit/overcurrent protection: `R_SHUNT` (`0.25 mOhm` 4-terminal shunt in the HV box) feeds `SRP`/`SRN` on `BQ76952PFBR` through a differential RC filter (`2 x 100 Ohm` + `100 nF` differential + `2 x 10 nF` common-mode).
+   - At `100 A` max controller bus current, $V_{\text{shunt}} = 25.0\text{ mV}$ ($P_{\text{shunt}} = 2.5\text{ W}$); at `600 A` bolted short-circuit threshold, $V_{\text{shunt}} = 150\text{ mV}$ (matching `BQ76952` hardware SCD threshold `150 mV`, tripping in `< 100 us`).
+   - Secondary check: `INA240A1PWR` (`C93965`, `G = 20 V/V`, `V_out = 0.50 V` at `100 A` relative to `V_ref = 1.65 V`) provides a fast analog current signal for the MCU (`STM32G473` 12-bit ADC) to cross-check the `BQ76952` coulomb counter and detect shunt sense faults.
+
+2. **Precharge, Main Contactor & Active Discharge Sequencing:**
+   - **Pre-Check (`STATE_IDLE` -> `STATE_PRECHARGE`):** Verify `SHUTDOWN_LOOP` healthy (`+12V_COIL_SAFE` present), `IMD_OK == HIGH`, `CHG_PLUG_INTERLOCK` valid, all 16 cell voltages within `[2.80 V, 4.20 V]`, all 8 pack NTCs within `[-20 C, +55 C]` (`[0 C, +45 C]` for charge), and `V_link < 5.0 V` (proves `K_MAIN` is not welded closed prior to start!).
+   - **Step 1 (Open Discharge, Close Precharge):** Energize `K_DIS` coil (opens the NC `220 Ohm` bleed path) and energize `K_PRE` coil (closes the `47 Ohm 50 W` precharge path).
+   - **Step 2 (Monitor Precharge Ramp):** Measure both `V_pack` (`BQ76952` `PACK`/`TOP` pin + HV divider) and `V_link` (vehicle side of `K_MAIN`, read via HV divider `4 x 249 kOhm 1206` + `KAQY212A` optical disconnect switch `U13` so zero parasitic current flows when sleeping). Require:
+     - Initial slope `dV_link/dt >= 20 V/s` within the first `50 ms` (detects shorted DC link or open `R_PRE`);
+     - `V_link >= 0.90 * V_pack` (and `|V_pack - V_link| <= 4.0 V`) reached within **`150 ms <= t_pre <= 500 ms`**.
+   - **Step 3 (Close Main Contactor, Open Precharge):** Energize `K_MAIN` (`LEV100A4ANG`), wait `30 ms` overlap for mechanical contact bounce to settle, verify coil current via low-side sense resistor, then de-energize `K_PRE`. Broadcast `BMS_State = HV_ACTIVE` on `CAN_PT`.
+   - **Step 4 (Shutdown / Fault -> Active Discharge):** De-energize `K_MAIN` and `K_PRE` immediately; de-energize `K_DIS` coil so the NC contacts connect `R_DIS = 220 Ohm 25 W` across `HV_LINK+`/`HV_LINK-`, discharging the inverter bus below `60 Vdc` in `< 50 ms` and below `5 Vdc` in `< 1.5 s`. If `V_link` stays `> 0.50 * V_pack` for `> 100 ms` after `K_MAIN` coil current drops to `0 A`, latch a **Contactor Weld Fault** in non-volatile flash and assert the red TSAL fault flash.
+
+3. **Insulation Monitoring Hook (`J6`) & Optional On-Board Isolation Check:**
+   - `J6` (`B6B-PH-SM4-TB` `C471518`) provides `+12V_IGN`, `GND_LV`, `IMD_OK` (open-collector hardware status into `U10`/`U11` shutdown AND gate + `STM32G473` GPIO), and `IMD_PWM` (10–50 Hz Bender `IR155-3204` insulation resistance telemetry into `STM32G473` `TIM2_CH1` input capture).
+   - In addition, `mushak-bms` populates an on-board switched HV-to-LV isolation test bridge (`2 x 1.0 MOhm` strings of `4 x 249 kOhm 1206` HV resistors switched by `KAQY212A` `C194713` solid-state relays between `PACK+`, `PACK-`, and `GND_LV`) so the BMS can measure `R_iso+` and `R_iso-` directly during pre-check even when an external Bender IMD is not fitted.
+
+---
+
+### 5.6 Thermal Sense Count & Placement (8 Pack NTCs + 2 On-Board NTCs)
+
+Per `src/rea_hardware/vehicle/battery/run.py` (`NON_CAD_ITEMS`: *"sense harness (17 leads), 8 NTC thermistors"*), `mushak-bms` monitors **10 thermistors total**:
+- **8 External Pack NTCs (`T1`–`T8` on `J3`, `10 kOhm 1% B=3950/3435` epoxy-bead NTCs):**
+  - `T1` (`G1`/`G2`, Front-Left cell row 1, near `PACK-` return strip start)
+  - `T2` (`G4`/`G5`, Front-Centre cell row 5, core of front thermal zone)
+  - `T3` (`G7`/`G8`, Mid-Left cell row 9, core of middle thermal zone)
+  - `T4` (`G9`/`G10`, Mid-Right cell row 11, core of middle thermal zone — peak cell hotspot region in `battery/thermal.py`)
+  - `T5` (`G12`/`G13`, Rear-Left cell row 15)
+  - `T6` (`G15`/`G16`, Rear-Right cell row 19, near `PACK+` lead and FR-4 barrier)
+  - `T7` (`K_MAIN` / `F1` busbar joint inside the raised HV switchgear box)
+  - `T8` (`R_SHUNT` / `HV_TS-` terminal lug inside the raised HV switchgear box)
+  - **Dual-Path Safety Readout:** `T2`, `T4`, and `T6` (front, middle hotspot, and rear cell zones) connect directly to `TS1`, `TS2`, and `TS3` on `BQ76952PFBR` so hardware OT/UT protection trips autonomously even if the MCU is halted; all 8 channels (`T1`–`T8`) are also scanned every `50 ms` by the `CD4051BM96` (`C21379`) 8:1 mux into the isolated ADC / MCU.
+- **2 On-Board SMD NTCs (`RT1`, `RT2`, `NCP18XH103F03RB` `C13564`):**
+  - `RT1`: Center of the 16-channel passive balancing resistor array (`R_BAL1`–`R_BAL16`).
+  - `RT2`: Adjacent to `BQ76952PFBR` (`U1`) and contactor driver MOSFETs (`Q17`–`Q20`).
+
+---
+
+### 5.7 CAN Protocol (`CAN_PT` & `CAN_BODY`, 500 kbps, 11-Bit IDs)
+
+All safety-critical frames (`0x100`, `0x101`, `0x110`, `0x200`) carry a **4-bit rolling alive counter** (`Byte 6 [3:0]`) and a **SAE J1850 CRC-8** (`Byte 7`, polynomial `0x1D`) over Bytes 0–6.
+
+| CAN ID | Bus | Sender -> Receiver | Period | Frame Name | Payload Layout (Little-Endian) |
+|---|---|---|---|---|---|
+| `0x100` | `CAN_PT` | `BMS -> VCU, Dash` | `10 ms` | `BMS_Status` | `B0`: `State` (`0=Init, 1=Idle, 2=Precharge, 3=HV_Active, 4=Charge, 5=Fault_Latched`); `B1`: `Flags` (`b0=K_MAIN_Closed, b1=K_PRE_Closed, b2=K_DIS_Open, b3=Balancing_Active, b4=HVIL_OK, b5=IMD_OK, b6=Chg_Plug, b7=Weld_Fault`); `B2-3`: `V_pack` (`u16, 0.01 V/lsb`); `B4-5`: `I_pack` (`s16, 0.05 A/lsb`, discharge > 0); `B6`: `SoC` (`u4/u8: [7:4]=AliveCnt, B6_full or split`); `B7`: `CRC8` |
+| `0x101` | `CAN_PT` | `BMS -> VCU, Inv, OBC` | `20 ms` | `BMS_Current_Limits` | `B0-1`: `I_dis_max_A` (`u16, 0.1 A/lsb`, from `pack.py` `current_limits()`); `B2-3`: `I_chg_max_A` (`u16, 0.1 A/lsb`); `B4`: `SoC_pct` (`u8, 0.5 %/lsb`); `B5`: `SoH_pct` (`u8, 0.5 %/lsb`); `B6`: `[3:0]=AliveCnt, [7:4]=DerateReason`; `B7`: `CRC8` |
+| `0x102` | `CAN_PT` | `BMS -> VCU, Dash` | `50 ms` | `BMS_Cell_Summary` | `B0-1`: `V_cell_min_mV` (`u16, 1 mV/lsb`); `B2-3`: `V_cell_max_mV` (`u16, 1 mV/lsb`); `B4`: `Min_Cell_Idx` (`1..16`); `B5`: `Max_Cell_Idx` (`1..16`); `B6-7`: `V_link_V` (`u16, 0.01 V/lsb`) |
+| `0x103`–`0x106` | `CAN_PT` | `BMS -> VCU, Dash` | `200 ms` | `BMS_Cell_V_1..4` | 4 frames x 4 cells per frame: `B0-1`: `V_cell_(4k+1)` (`u16, 1 mV/lsb`) .. `B6-7`: `V_cell_(4k+4)` (`u16, 1 mV/lsb`) for `G1`..`G16` |
+| `0x107` | `CAN_PT` | `BMS -> VCU, Dash` | `200 ms` | `BMS_Temperatures` | `B0..B7`: `T1..T8` (`s8, 1 degC/lsb`, `-40..+125 C`) |
+| `0x108` | `CAN_PT` | `BMS -> VCU, Dash` | `100 ms` | `BMS_Faults_Balancing` | `B0-1`: `Fault_Bitmask` (`b0=SCD, b1=OCD1, b2=OCD2, b3=COV, b4=CUV, b5=OTD, b6=OTC, b7=UTD, b8=UTC, b9=OpenWire, b10=PrechgFault, b11=WeldFault, b12=HVIL, b13=IMD, b14=CANTimeout, b15=AFEFault`); `B2-3`: `Balance_Bitmask_G1_G16` (`u16`); `B4-5`: `R_iso_kOhm` (`u16, 1 kOhm/lsb`); `B6`: `T_pcb_max_C` (`s8`); `B7`: `CRC8` |
+| `0x110` | `CAN_PT` | `VCU -> BMS` | `10 ms` | `VCU_BMS_Command` | `B0`: `Req_State` (`0=Open_HV, 1=Close_HV_Drive, 2=Close_HV_Charge, 3=Clear_Faults`); `B1`: `Vehicle_Flags` (`b0=Key_On, b1=Kill_Run, b2=SideStand_Up, b3=Brake_Pressed, b4=Chg_Plug, b5=BSPD_Trip`); `B2-3`: `Vehicle_Speed_kmh` (`u16, 0.01 km/h/lsb`); `B6`: `AliveCnt`; `B7`: `CRC8` |
+| `0x200` | `CAN_BODY` | `VCU -> Dash, ChgPort` | `20 ms` | `VCU_Dash_Telemetry` | `B0`: `Drive_Mode` (`0=Park, 1=Eco, 2=Ride, 3=Sport, 4=ParkAssist_Fwd, 5=ParkAssist_Rev, 6=Charge, 7=Fault`); `B1`: `TellTales` (`b0=TurnL, b1=TurnR, b2=HighBeam, b3=DRL, b4=StopLamp, b5=SideStand, b6=MIL_Fault, b7=TSAL_HV`); `B2-3`: `Speed_kmh` (`0.01 km/h`); `B4-5`: `Power_W` (`s16, 1 W/lsb`); `B6`: `SoC_pct`; `B7`: `CRC8` |
+| `0x201` | `CAN_BODY` | `VCU -> Dash` | `100 ms` | `VCU_Range_Thermals` | `B0-1`: `Est_Range_km` (`u16, 0.1 km/lsb`); `B2`: `T_cell_max_C` (`s8`); `B3`: `T_motor_C` (`s8`); `B4`: `T_inv_C` (`s8`); `B5`: `Odo_km_lsb`; `B6-7`: `V_pack_0p1V` |
+
+---
+
+### 5.8 BMS Fault Thresholds & Reaction Times
+
+| Fault Condition | Detection Path | Threshold | Reaction Time | Action & Recovery |
+|---|---|---|---|---|
+| **Short Circuit in Discharge (SCD)** | `BQ76952PFBR` hardware comparator across `SRP`/`SRN` | `I_pack >= 600 A` (`V_shunt >= 150 mV`) | **<= 100 us** (AFE hardware) + `< 15 ms` contactor open | Hardware `DFETOFF`/`~ALERT` pulls contactor gate low immediately; latched until key cycle + fault clear. |
+| **Overcurrent Discharge Tier 2 (OCD2)** | `BQ76952PFBR` hardware comparator + `INA240` ADC | `I_pack >= 180 A` (`45 mV`) | **<= 10 ms** | Opens `K_MAIN` via hardware gate; latched. |
+| **Overcurrent Discharge Tier 1 (OCD1)** | `BQ76952PFBR` + MCU coulomb counter | `I_pack >= 120 A` (`> 100 A` bus limit + 20 %) | **<= 200 ms** | Broadcasts `I_dis_max = 0 A` at `10 ms`; if current remains `> 110 A` at `200 ms`, opens `K_MAIN`. |
+| **Overcurrent Charge (OCC)** | `BQ76952PFBR` + MCU | `I_chg >= 45 A` (regen) or `>= 12 A` (OBC mode) | **<= 100 ms** | Drops `OBC_EN` and opens `K_MAIN`. |
+| **Cell Overvoltage (COV)** | `BQ76952PFBR` ADC + hardware protector (`G1`–`G16`) | `V_cell >= 4.220 V` (derate starts at `4.18 V`) | **<= 250 ms** | Opens `K_MAIN` and disables `OBC_EN`; recovers when `V_cell_max <= 4.10 V`. |
+| **Cell Undervoltage (CUV)** | `BQ76952PFBR` ADC + hardware protector (`G1`–`G16`) | `V_cell <= 2.500 V` (power derate starts at `2.80 V`) | **<= 500 ms** | Linearly ramps `I_dis_max` to `0 A` between `2.80 V` and `2.55 V`; opens `K_MAIN` at `2.50 V`. |
+| **Cell Overtemperature Discharge (OTD)** | `BQ76952PFBR` (`TS1`–`TS3`) + `LM393` + `CD4051` (`T1`–`T6`) | Derate `50 -> 58 C`; Hard trip **`>= 60.0 C`** (D5 pass mark `<= 55 C`) | **<= 500 ms** | Linear current derate `50–58 C`; opens `K_MAIN` at `60.0 C`. |
+| **Cell Overtemperature Charge (OTC)** | `BQ76952PFBR` + `CD4051` (`T1`–`T6`) | Derate `42 -> 48 C`; Hard trip **`>= 50.0 C`** | **<= 500 ms** | Drops `OBC_EN` and opens `K_MAIN` at `50.0 C`. |
+| **Cell Undertemperature Charge (UTC)** | `BQ76952PFBR` + `CD4051` (`T1`–`T6`) | Hard inhibit **`< 0.0 C`** (`0.3 C` cold limit `0..10 C` per `pack.py`) | **<= 500 ms** | Blocks charging below `0.0 C` to prevent lithium plating on P45B anodes. |
+| **Open Cell Sense Wire (`C0`..`C16`)** | `BQ76952PFBR` open-wire check current pulse | `|dV_openwire| > 500 mV` or adjacent cell `< 1.0 V` / `> 4.5 V` | **<= 1.0 s** | Inhibits balancing immediately, sets `I_dis_max = 0`, opens `K_MAIN`. |
+| **Precharge Timeout / Shorted Bus** | `STM32G473` HV divider (`V_pack` vs `V_link`) | `V_link < 0.90 V_pack` after **`500 ms`**, or `dV_link/dt < 20 V/s` at `50 ms` | **<= 50 ms / 500 ms** | Opens `K_PRE` before `R_PRE` (`47 Ohm 50 W`) overheats; latches `PrechgFault`. |
+| **Hardware Shutdown / HVIL Open** | Hardware `SHUTDOWN_LOOP` (`SN74LVC1G08` + high-side coil supply) | Loop voltage `< 6.0 V` | **<= 15 ms** (hardware) | Directly removes `+12V_COIL_SAFE` from `K_MAIN` and `K_PRE` coils; `K_DIS` closes. |
+| **Insulation Fault (`IMD_OK` Low)** | Bender `IR155-3204` (`IMD_OK`) + on-board HV bridge | `R_iso < 35 kOhm` (`< 500 Ohm/V` at `67.2 V`) | **<= 200 ms** | Hardware AND gate drops `+12V_COIL_SAFE`; latches `IMD` fault in NVM. |
+| **CAN Heartbeat Timeout (`VCU_BMS_Command`)** | `STM32G473` FDCAN watchdog | Missing or invalid CRC on `0x110` for **`> 100 ms`** | **<= 200 ms** | Sets `I_dis_max = 0 A` at `100 ms`; opens `K_MAIN` at `200 ms`. |
+
+---
+
+## 6. Open Questions for the Owner
+
+Each question below is non-blocking for planning and scaffolding the `examples/mushak-*/` boards, with our recommended default already baked into the specs so `rea-hw build` can proceed immediately once confirmed.
+
+### Q1. HV Connector HVIL Loop vs Separate LV HVIL Loop
+- **Context:** `src/rea_hardware/vehicle/battery/components.py` specifies `2 x Amphenol SurLok Plus 8 mm` single-pole receptacles (`HV_TS+`, `HV_TS-`), which are compact and IP67-mated at 200 A but do not have internal HVIL signal pins (`components.py` notes: *"SurLok Plus has no HVIL pin: add an HVIL loop through a separate LV connector or choose a 2-pole connector with HVIL"*).
+- **Options:**
+  - **Option A (Recommended):** Keep the two `Amphenol SurLok Plus 8 mm` receptacles in `slab.py` and route the HVIL interlock loop through a 2-pin micro-loop on the HV cable gland / shroud cover into the 12-pin Deutsch DT `LV_connector` (`HVIL_IN` / `HVIL_OUT` on `mushak-bms`), so removing the HV cable clamp shroud opens the shutdown loop before either SurLok plug can be unlatched.
+  - **Option B:** Replace the two SurLok Plus receptacles with a 2-pole automotive HV header with integrated HVIL (e.g. `TE HVA 280` or `Amphenol HV2`), which changes the HV box top cutout in `battery/slab.py`.
+- **Recommendation:** **Option A**—preserves the exact `slab.py` CAD envelope and 200 A rating while satisfying hardware HVIL break-before-make via the shroud micro-loop.
+
+### Q2. Insulation Monitoring: External Bender IR155-3204 vs On-Board BMS Isolation Bridge
+- **Context:** `components.py` lists a Bender `ISOMETER IR155-3204` (`140 x 60 x 15 mm`, mounted outside the pack in the controller enclosure). For a 57.6 V road scooter, a dedicated FS EV Bender unit costs ~10x the rest of the electronics BOM.
+- **Options:**
+  - **Option A (Recommended — Both Supported on `mushak-bms`):** Populate the 6-pin `J6` Bender `IR155-3204` header (`IMD_OK` + `IMD_PWM`) **and** populate an on-board switched HV resistor bridge (`2 x 1.0 MOhm` via `KAQY212A` optical SSRs) on `mushak-bms` with a jumper/0-Ohm bypass for `IMD_OK`. The board then works with a real Bender IR155-3204 for FS-style scrutineering or standalone using its own on-board isolation check.
+  - **Option B:** Require the external Bender `IR155-3204` only and omit the on-board switched isolation bridge on `mushak-bms`.
+- **Recommendation:** **Option A**—costs < $2 in parts on `mushak-bms` (`2 x KAQY212A` `C194713` + eight `1206` resistors) and makes `mushak-bms` self-contained.
+
+### Q3. Fardriver ND72450 Torque Command Interface (`CAN_PT` vs Validated 0–5 V Analog DAC)
+- **Context:** Retail Fardriver `ND72450` controllers always enable their `0.8–4.2 V` Hall throttle input by default, while CAN torque-control firmware varies by distributor batch.
+- **Options:**
+  - **Option A (Recommended — Dual Output on `mushak-vcu`):** `mushak-vcu` reads the dual-channel Hall twist-grip (`APPS1`/`APPS2`), runs the APPS 10 % plausibility and hardware BSPD comparator checks, and outputs **both** the `CAN_PT` torque command AND a buffered, BSPD-gated `0.8–4.2 V` analog throttle output (`STM32G473` 12-bit DAC + rail-to-rail op-amp gated by the hardware BSPD switch) to the Fardriver.
+  - **Option B:** CAN-only torque command to the Fardriver.
+- **Recommendation:** **Option A**—guarantees out-of-the-box operation with any standard Fardriver `ND72450` unit while keeping full dual-APPS and hardware BSPD safety on `mushak-vcu`.
+
+### Q4. 7-Inch Dashboard Compute Architecture (`ESP32-S3 + STM32G473` vs Linux SoM)
+- **Context:** `DESIGN.md` section 11 specifies *"Dashboard: 7" with a Bluetooth link to the phone; no cellular."*
+- **Options:**
+  - **Option A (Recommended):** Instant-on microcontroller architecture on `mushak-dash`: `ESP32-S3-WROOM-1-N16R8` (`C2913202`, 16 MB Flash, 8 MB octal PSRAM, BLE 5.0 phone link + 16-bit RGB TFT / QSPI display drive) paired with `STM32G473RCT6` (`C529361`) for deterministic `CAN_BODY` decoding, backlight PWM, and hardware-wired tell-tale LEDs (`< 100 ms` boot time, `< 3 W` power draw, 4-layer JLCPCB board).
+  - **Option B:** Linux SoM carrier (Raspberry Pi CM5 or RK3566) + BLE module (higher UI frame rate for 3D maps, but 8–15 s boot time unless kept in suspend, higher cost and thermal dissipation inside a sealed IP65 handlebar cowl).
+- **Recommendation:** **Option A**—gives instant ignition-on tell-tales and speedometer readout, native BLE 5.0 phone notification/turn-by-turn sync, low heat inside the sealed handlebar pod, and 100 % standard JLCPCB SMT assembly.
+
+### Q5. Front & Rear Turn Indicators: Integrated on `mushak-headlight` / `mushak-taillight` vs Separate Stalks
+- **Context:** The reference images (`headlight.png`, `finished_3q.png`, `taillight.png`) integrate the front DRL + turn indicators into the handlebar/apron lamp graphic and the rear turn indicators into the wide horizontal tail-lamp bar, whereas `items.yaml` lists `"indicators x 4, horn, number-plate lamp"` as a mass-budget line item.
+- **Options:**
+  - **Option A (Recommended):** Integrate the front L/R amber LED arrays and constant-current drivers onto `mushak-headlight` (with a 2-pin JST-PH pass-through header on each side in case apron winglet repeater PCBs are added in Phase 3 body styling) and integrate the rear L/R amber turn indicators + white number-plate downlight onto `mushak-taillight`.
+  - **Option B:** Split the 4 turn indicators into separate small satellite PCBs (`mushak-indicator-fl/fr/rl/rr`).
+- **Recommendation:** **Option A**—matches `headlight.png` and `taillight.png`, cuts 4 housings and 4 harness branches from the scooter, and still provides pass-through headers if apron winglets are desired.
