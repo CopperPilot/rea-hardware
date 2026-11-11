@@ -105,7 +105,7 @@ Following Formula Student EV safety principles adapted to a road scooter (`DESIG
    |
    +--> [ Pack 2-Pole HV Connector Built-In HVIL Pins (Amphenol HVSL800022A16I -> mushak-bms J7) ]
    |
-   +--> [ IMD OK Solid-State Contact (Bender IR155-3204 or On-Board Isolation Bridge) ]
+   +--> [ IMD OK Solid-State Contact (Bender IR155-3204 on mushak-bms J6) ]
    |
    +--> [ VCU Hardware Watchdog & Latching Fault Gate ]
    |
@@ -215,7 +215,7 @@ Per `DESIGN.md` sections 6, 8, 11, and 12, every vehicle PCB must pass both the 
 | `U9` | LV 3.3 V LDO (`+5V_LV` -> `+3V3_MCU`, 500 mA) | `AMS1117-3.3` | AMS | `SOT-223` | `C6186` | 1,499,508 |
 | `U10` | Dual Comparator for Hardware OT / Precharge / IMD Interlock | `LM393DR` | Texas Instruments | `SOIC-8` | `C67470` | 97,647 |
 | `U11`, `U12` | Single Schmitt-Trigger AND Gate (Hardware Shutdown Interlock) | `SN74LVC1G08DBVR` | Texas Instruments | `SOT-23-5` | `C7666` | 82,895 |
-| `U13`, `U14` | Optical Solid-State Relay (`HV_LINK+` / `PACK+` Divider & Fault Output) | `KAQY212A` (or `TLP241A`) | Cosmo / Toshiba | `SMD-4P` | `C194713` (`C2152214`) | 10,708 (3,846) |
+| `U13`, `U14` | Optical Solid-State Relay (`HV_LINK+` & `PACK+` Sleep-Disconnect Sense Dividers to `PACK-`) | `KAQY212A` (or `TLP241A`) | Cosmo / Toshiba | `SMD-4P` | `C194713` (`C2152214`) | 10,708 (3,846) |
 | `Q1`–`Q16` | External Passive Cell-Balancing N-MOSFETs (16 channels) | `AO3400A` | Alpha & Omega | `SOT-23` | `C20917` | 930,104 |
 | `Q17`–`Q20` | Contactor (`K_MAIN`), Precharge (`K_PRE`), Discharge (`K_DIS`) & TSAL Drivers | `DMN6040SSD-13` | Diodes Inc. | `SO-8` | `C154876` | 4,449 |
 | `D1` | Pack HV Transient Suppressor (`PACK+` to `PACK-` after fuse) | `SMBJ70A` | Littelfuse / Diodes | `DO-214AA (SMB)` | `C152089` | 6,462 |
@@ -265,9 +265,9 @@ Per `DESIGN.md` sections 6, 8, 11, and 12, every vehicle PCB must pass both the 
    - **Step 3 (Close Main Contactor, Open Precharge):** Energize `K_MAIN` (`LEV100A4ANG`), wait `30 ms` overlap for mechanical contact bounce to settle, verify coil current via low-side sense resistor, then de-energize `K_PRE`. Broadcast `BMS_State = HV_ACTIVE` on `CAN_PT`.
    - **Step 4 (Shutdown / Fault -> Active Discharge):** De-energize `K_MAIN` and `K_PRE` immediately; de-energize `K_DIS` coil so the NC contacts connect `R_DIS = 220 Ohm 25 W` across `HV_LINK+`/`HV_LINK-`, discharging the inverter bus below `60 Vdc` in `< 50 ms` and below `5 Vdc` in `< 1.5 s`. If `V_link` stays `> 0.50 * V_pack` for `> 100 ms` after `K_MAIN` coil current drops to `0 A`, latch a **Contactor Weld Fault** in non-volatile flash and assert the red TSAL fault flash.
 
-3. **Insulation Monitoring Hook (`J6`) & Optional On-Board Isolation Check:**
-   - `J6` (`B6B-PH-SM4-TB` `C471518`) provides `+12V_IGN`, `GND_LV`, `IMD_OK` (open-collector hardware status into `U10`/`U11` shutdown AND gate + `STM32G473` GPIO), and `IMD_PWM` (10–50 Hz Bender `IR155-3204` insulation resistance telemetry into `STM32G473` `TIM2_CH1` input capture).
-   - In addition, `mushak-bms` populates an on-board switched HV-to-LV isolation test bridge (`2 x 1.0 MOhm` strings of `4 x 249 kOhm 1206` HV resistors switched by `KAQY212A` `C194713` solid-state relays between `PACK+`, `PACK-`, and `GND_LV`) so the BMS can measure `R_iso+` and `R_iso-` directly during pre-check even when an external Bender IMD is not fitted.
+3. **Insulation Monitoring Interface (`J6`, External Bender `IR155-3204` Only) **[decided 11 Nov]**:**
+   - Insulation monitoring uses the external **Bender `ISOMETER IR155-3204`** (`K.IMD` in `battery/components.py`) exclusively; no on-board `2 x 1.0 MOhm` HV-to-LV measuring bridge or HV-to-LV optical relays are populated across the BMS isolation barrier.
+   - `J6` (`B6B-PH-SM4-TB(LF)(SN)`, LCSC `C471518`) provides switched `+12V_IGN` and `GND_LV` to the Bender `IR155-3204`, receives `IMD_OK` (open-collector hardware status into `U10`/`U11` hardware `SHUTDOWN_LOOP` AND gate + `STM32G473` GPIO), and receives `IMD_PWM` (`10–50 Hz` Bender `IR155-3204` insulation resistance telemetry into `STM32G473` `TIM2_CH1` input capture to report `R_iso_kOhm` on `CAN_PT` `0x108`).
 
 ---
 
@@ -324,7 +324,7 @@ All safety-critical frames (`0x100`, `0x101`, `0x110`, `0x200`) carry a **4-bit 
 | **Open Cell Sense Wire (`C0`..`C16`)** | `BQ76952PFBR` open-wire check current pulse | `|dV_openwire| > 500 mV` or adjacent cell `< 1.0 V` / `> 4.5 V` | **<= 1.0 s** | Inhibits balancing immediately, sets `I_dis_max = 0`, opens `K_MAIN`. |
 | **Precharge Timeout / Shorted Bus** | `STM32G473` HV divider (`V_pack` vs `V_link`) | `V_link < 0.90 V_pack` after **`500 ms`**, or `dV_link/dt < 20 V/s` at `50 ms` | **<= 50 ms / 500 ms** | Opens `K_PRE` before `R_PRE` (`47 Ohm 50 W`) overheats; latches `PrechgFault`. |
 | **Hardware Shutdown / HVIL Open** | Hardware `SHUTDOWN_LOOP` (`SN74LVC1G08` + high-side coil supply) | Loop voltage `< 6.0 V` | **<= 15 ms** (hardware) | Directly removes `+12V_COIL_SAFE` from `K_MAIN` and `K_PRE` coils; `K_DIS` closes. |
-| **Insulation Fault (`IMD_OK` Low)** | Bender `IR155-3204` (`IMD_OK`) + on-board HV bridge | `R_iso < 35 kOhm` (`< 500 Ohm/V` at `67.2 V`) | **<= 200 ms** | Hardware AND gate drops `+12V_COIL_SAFE`; latches `IMD` fault in NVM. |
+| **Insulation Fault (`IMD_OK` Low)** | Bender `IR155-3204` (`IMD_OK` + `IMD_PWM` on `J6`) | `R_iso < 35 kOhm` (`< 500 Ohm/V` at `67.2 V`) | **<= 200 ms** | Hardware AND gate drops `+12V_COIL_SAFE`; latches `IMD` fault in NVM. |
 | **CAN Heartbeat Timeout (`VCU_BMS_Command`)** | `STM32G473` FDCAN watchdog | Missing or invalid CRC on `0x110` for **`> 100 ms`** | **<= 200 ms** | Sets `I_dis_max = 0 A` at `100 ms`; opens `K_MAIN` at `200 ms`. |
 
 ---
@@ -365,12 +365,9 @@ All five architecture questions from the initial Phase 2 draft were decided by t
      - **Busbar Geometry:** Re-jog the load-side `20 x 1.25 mm` (`25 mm²`) nickel-plated C11000 copper busbar from `K_MAIN` (`main_contactor` at `y = +30..+84 mm`) to `[505.0, +11.5, 342.6] mm` (`Ø6.5 mm` hole for `M6 x 12 mm` Grade 8.8 hex-flange bolt + Belleville washer, torqued to `8–10 N·m`), and the return busbar from the load terminal of `R_SHUNT` (`shunt` at `y = 0..+60 mm`) to `[505.0, -11.5, 342.6] mm`.
      - **Phase Barrier & HVIL Pigtail:** Add a vertical `3.0 mm` FR-4 insulating fin (`y = 0.0 mm`, `x = 485..525 mm`, `z = 330..360 mm`) between the `y = +11.5 mm` and `y = -11.5 mm` M6 lugs inside the HV box, and route the `120 mm` 2-wire `0.5 mm²` internal HVIL jumper from the receptacle's underside HVIL pins to `mushak-bms` `J7`.
 
-### Q2. Insulation Monitoring: External Bender IR155-3204 vs On-Board BMS Isolation Bridge
-- **Context:** `components.py` lists a Bender `ISOMETER IR155-3204` (`140 x 60 x 15 mm`, mounted outside the pack in the controller enclosure). For a 57.6 V road scooter, a dedicated FS EV Bender unit costs ~10x the rest of the electronics BOM.
-- **Options:**
-  - **Option A (Recommended — Both Supported on `mushak-bms`):** Populate the 6-pin `J6` Bender `IR155-3204` header (`IMD_OK` + `IMD_PWM`) **and** populate an on-board switched HV resistor bridge (`2 x 1.0 MOhm` via `KAQY212A` optical SSRs) on `mushak-bms` with a jumper/0-Ohm bypass for `IMD_OK`. The board then works with a real Bender IR155-3204 for FS-style scrutineering or standalone using its own on-board isolation check.
-  - **Option B:** Require the external Bender `IR155-3204` only and omit the on-board switched isolation bridge on `mushak-bms`.
-- **Recommendation:** **Option A**—costs < $2 in parts on `mushak-bms` (`2 x KAQY212A` `C194713` + eight `1206` resistors) and makes `mushak-bms` self-contained.
+### 6.2 Q2 [decided 11 Nov]: Insulation Monitoring — External Bender IR155-3204 Only
+- **Decision:** Use the external **Bender `ISOMETER IR155-3204`** (`K.IMD` in `battery/components.py`) only. The on-board `2 x 1.0 MOhm` HV-to-LV measuring bridge and its HV-to-LV optical relays are removed from `mushak-bms`, keeping the `>= 3.0 mm` PCB isolation barrier free of resistive dividers between HV and `GND_LV`.
+- **Implementation on `mushak-bms`:** Retain the 6-pin `J6` header (`B6B-PH-SM4-TB(LF)(SN)`, LCSC `C471518`), its switched `+12V_IGN` / `GND_LV` supply to the Bender unit, its `IMD_OK` status and `10–50 Hz` `IMD_PWM` input capture channels, and its direct hardware fault gating into the `SHUTDOWN_LOOP` (`U10` `LM393DR` / `U11` `SN74LVC1G08DBVR`).
 
 ### Q3. Fardriver ND72450 Torque Command Interface (`CAN_PT` vs Validated 0–5 V Analog DAC)
 - **Context:** Retail Fardriver `ND72450` controllers always enable their `0.8–4.2 V` Hall throttle input by default, while CAN torque-control firmware varies by distributor batch.
