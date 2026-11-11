@@ -46,7 +46,9 @@ Fabricated and assembled at JLCPCB; every part must have a live-verified in-stoc
   - `CAN_PT` (`500 kbps`): `SIT1042AQT` (`LCSC C5382541`) or `SN65HVD230DR` (`LCSC C12084`) transceiver + `PESD2CAN`
     (`LCSC C284078`) ESD protection + switchable `120 Ohm` split termination (`2 x 60.4 Ohm` + `4.7 nF`).
   - Hardware shutdown gate (`SN74LVC1G08DBVR`, LCSC `C7666` + `LM393DR`, LCSC `C67470`): combines `SHUTDOWN_IN` (from
-    Kill Switch / VCU / HVIL), `IMD_OK` (from Bender `IR155-3204` on `J6` `B6B-PH-SM4-TB` `C471518` or on-board
+    Kill Switch / VCU), the pack 2-pole HV connector built-in HVIL loop on `J7` (`B2B-PH-SM4-TB(LF)(SN)`, LCSC
+    `C160352`, wired to the `Amphenol Excel|Mate S HVSL800022A16I` receptacle's internal HVIL pins and returned to the
+    VCU shutdown chain via `J4`), `IMD_OK` (from Bender `IR155-3204` on `J6` `B6B-PH-SM4-TB` `C471518` or on-board
     `KAQY212A` isolation bridge), and inverted `BQ76952` hardware fault into `+12V_COIL_SAFE`.
   - Low-side/high-side coil drivers (`DMN6040SSD-13`, LCSC `C154876` + `SS34` `C8678` + `SMBJ24A` `C87268` fast decay)
     for `K_MAIN` (`LEV100A4ANG`), `K_PRE` (`47 Ohm 50 W` path), `K_DIS` (`220 Ohm 25 W` NC bleed path), and TSAL

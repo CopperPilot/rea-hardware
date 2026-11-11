@@ -19,7 +19,7 @@ The electrical system is partitioned into two galvanically isolated domains sepa
    - **Main Contactor (`K_MAIN`):** Single TE KILOVAC `LEV100A4ANG` (900 Vdc, 100 A continuous, 12 V 5.5 W coil) on `PACK+` (scooter-grade HV safety per `DESIGN.md` section 11, 10 Nov decision).
    - **Precharge Path (`K_PRE` + `R_PRE`):** Sealed 100 Vdc / 10 A NO precharge relay (`K_PRE`) in series with a `47 Ohm 50 W` aluminium-housed wirewound resistor (`Arcol HS50` class) bypassing `K_MAIN` to charge the Fardriver DC-link capacitance ($C_{\text{dc}} \approx 1.5\text{--}2.2\text{ mF}$) before `K_MAIN` closes.
    - **Active Discharge Path (`K_DIS` + `R_DIS`):** Normally-closed relay (`K_DIS`) in series with a `220 Ohm 25 W` wirewound bleed resistor across the vehicle-side `HV_LINK+` / `HV_LINK-` bus.
-   - **Traction Inverter & Chargers:** Fardriver `ND72450`-class controller (100 A bus limit, 35 A regen limit) and 450 W sealed onboard charger (plus optional 450 W offboard charger path) connected via `Amphenol SurLok Plus 8 mm` 200 A IP67 receptacles (`HV_TS+`, `HV_TS-`) on top of the pack HV box.
+   - **Traction Inverter & Chargers:** Fardriver `ND72450`-class controller (100 A bus limit, 35 A regen limit) and 450 W sealed onboard charger (plus optional 450 W offboard charger path) connected via a single 2-pole **`Amphenol Excel|Mate S HVSL800022A16I`** (`HVSL800 02 2 A` Coding A) IP67/IP6K9K HV panel receptacle (`HV_TS+`, `HV_TS-`, plus built-in 2-pin HVIL interlock contacts; rated `200 A` max at `70 °C` with `50 mm²` cable and `150 A` continuous at `85 °C` / `170 A` at `70 °C` with `25 mm²` cable, `1000 Vdc`, `>= 50` mating cycles) on top of the pack HV box, mated to an `HVSL800062A125` straight or `HVSL800082A125` 90° plug **[decided 11 Nov]**.
 
 2. **LV Chassis Domain (`+12V_AUX` / `+12V_IGN` / `+12V_SW`, 9-16 Vdc):**
    - Supplied by the bought **60 V -> 12 V 150 W (12.5 A) isolated DC-DC converter** in the under-seat controller enclosure, backed by a hold-up bulk capacitor / 12 V LiFePO4 or AGM buffer rail so contactor sequencing, hazard lamps, and BMS logging operate during precharge and after HV shutdown.
@@ -37,8 +37,8 @@ The electrical system is partitioned into two galvanically isolated domains sepa
   | 224 cells, Ni201 tabs     |        | FWX-150A     |   +--->|  100V NO + 47R 50W |--+
   | 17 cell taps (C0..C16)    |--PACK+->| 150A 250Vdc  |--+    +--------------------+  |
   | 8 pack NTCs (T1..T8)      |        +--------------+  |                             +--> HV_TS+
-  +-------------+-------------+                          +---->|  K_MAIN            |--+   (SurLok)
-                |                                              |  LEV100A4ANG (12V) |        |
+  +-------------+-------------+                          +---->|  K_MAIN            |--+   (HVSL800022A16I
+                |                                              |  LEV100A4ANG (12V) |      2-Pole + HVIL)
                 +--PACK---> [ R_SHUNT 0.25 mOhm 4-wire ] ----->+--------------------+-------> HV_TS-
                     |                      |                                                 |
        (17 taps, 8 NTCs)          (Kelvin SRP/SRN)             [ K_DIS (NC) + R_DIS 220R ]   |
@@ -103,7 +103,7 @@ Following Formula Student EV safety principles adapted to a road scooter (`DESIG
    |
    +--> [ Charge Port Board: Plug-Not-Inserted Interlock (NC when unplugged; bypassed only in CHARGE mode for OBC) ]
    |
-   +--> [ Pack HVConnector / Enclosure Lid HVIL Sub-Loop ]
+   +--> [ Pack 2-Pole HV Connector Built-In HVIL Pins (Amphenol HVSL800022A16I -> mushak-bms J7) ]
    |
    +--> [ IMD OK Solid-State Contact (Bender IR155-3204 or On-Board Isolation Bridge) ]
    |
@@ -148,7 +148,7 @@ All coordinates are in the vehicle reference frame (`src/rea_hardware/vehicle/st
 
 | Run ID | From -> To | Waypoints (Rev-6 Frame Coordinates, mm) | Length (m) | Signals & Wire Gauges | PCB Connector (Board Side) |
 |---|---|---|---|---|---|
-| `H1_HV_TRAC` | Pack `HV_TS+` / `HV_TS-` (`[509, +-25, 362]`) -> Fardriver ND72450 (`[300, 0, 590]`) | `[509, +-25, 392]` -> `[440, +-40, 480]` -> `[300, +-30, 590]` | `0.45 m` x 2 | `HV_LINK+`, `HV_LINK-` (`25 mm2` class-5 orange HV cable, double-insulated) | Amphenol SurLok Plus 8 mm -> M8 ring lugs |
+| `H1_HV_TRAC` | Pack 2-Pole HV Receptacle (`[505, +-11.5, 362]`) -> Fardriver ND72450 (`[300, 0, 590]`) | `[505, +-11.5, 398]` -> `[440, +-30, 480]` -> `[300, +-30, 590]` | `0.45 m` x 2 | `HV_LINK+`, `HV_LINK-` (`25 mm2` class-5 orange shielded HV cable) + internal HVIL bridge | Amphenol `HVSL800022A16I` (plug `HVSL800062A125` / `HVSL800082A125`) -> M8 ring lugs |
 | `H2_PACK_LV` | `mushak-bms` (`[450, 0, 258]`) -> Pack `LV_connector` (`[509, 62, 362]`) -> `mushak-vcu` (`[420, 0, 560]`) | `[450, 40, 280]` -> `[509, 62, 392]` -> `[460, 50, 490]` -> `[420, 30, 560]` | `0.40 m` | `+12V_IGN` (`0.75 mm2`), `GND_LV` (`0.75 mm2`), `CAN_PT_H/L` (`2x 0.35 mm2` twisted), `SHUTDOWN_IN`, `SHUTDOWN_OUT`, `HVIL_IN`, `HVIL_OUT`, `IMD_OK`, `CHARGE_EN` | BMS `J4` (`43045-12A` `C22383216`) <-> VCU `J1` (`43045-16A` `C22383218`) |
 | `H3_POWERTRAIN` | `mushak-vcu` (`[420, 0, 560]`) -> Fardriver Inverter, 450 W OBC & 150 W DC-DC (`[300..380, 0, 590..640]`) | `[420, -20, 560]` -> `[380, 0, 600]` -> `[300, 0, 615]` | `0.35 m` | `+12V_DCDC_IN` (`1.5 mm2`), `GND_LV` (`1.5 mm2`), `CAN_PT_H/L` (`0.35 mm2` TW), `INV_EN`, `THROTTLE_OUT_DAC` (`0.8-4.2 V` backup), `OBC_EN`, `IMD_OK`, `IMD_PWM` | VCU `J1` (`43045-16A` `C22383218`) |
 | `H4_SPINE_FWD` | `mushak-vcu` (`[420, 0, 560]`) -> Headstock Junction (`ht_dt` `[1084, 0, 728]`) -> `mushak-dash` (`[877, 0, 1155]`) | `[420, 0, 560]` -> `hl_L` `[640, 192, 262]` -> `fc_L` `[1000, 192, 262]` -> `dtm` `[1046, 0, 518]` -> `ht_top` `[1030, 0, 840]` -> `bc` `[859, 0, 1087]` | `1.55 m` | `+12V_IGN` (`0.75 mm2`), `+12V_BATT` (`0.5 mm2`), `GND_LV` (`1.0 mm2`), `CAN_BODY_H/L` (`0.35 mm2` TW), `APPS1`, `APPS2`, `5V_APPS`, `GND_APPS`, `BRAKE_F`, `BRAKE_R`, `KEY_SENSE`, `SHUTDOWN_SW` | VCU `J2` (`43045-14A` `C22383217`) -> Dash `J1` (`43045-10A` `C22383215`) |
@@ -229,6 +229,7 @@ Per `DESIGN.md` sections 6, 8, 11, and 12, every vehicle PCB must pass both the 
 | `J4` | LV Vehicle & Contactor Control Header (to Deutsch DT 12-pin) | `43045-12A` | Molex | `TH/SMD 3.0 mm` | `C22383216` | 1,009 |
 | `J5` | HV Sense & Shunt Kelvin Header (`PACK+`, `HV_LINK+`, `SRP`, `SRN`, `PACK-`) | `43045-10A` (polarized with gap pins for creepage) | Molex | `TH/SMD 3.0 mm` | `C22383215` | 1,112 |
 | `J6` | IMD & TSAL Header (`IMD_PWR`, `IMD_GND`, `IMD_OK`, `IMD_PWM`, `TSAL_R`, `TSAL_G`) | `B6B-PH-SM4-TB(LF)(SN)` | JST | `SMD 2.0 mm` | `C471518` | 7,039 |
+| `J7` | Internal Pack HV Connector HVIL Loop Header (`HVIL_CONN_OUT`, `HVIL_CONN_IN` to `HVSL800022A16I`) | `B2B-PH-SM4-TB(LF)(SN)` | JST | `SMD 2.0 mm` | `C160352` | 71,671 |
 
 ---
 
@@ -328,16 +329,41 @@ All safety-critical frames (`0x100`, `0x101`, `0x110`, `0x200`) carry a **4-bit 
 
 ---
 
-## 6. Open Questions for the Owner
+## 6. Owner Decisions (11 Nov) & Frame / Pack Rev-7 Handoff
 
-Each question below is non-blocking for planning and scaffolding the `examples/mushak-*/` boards, with our recommended default already baked into the specs so `rea-hw build` can proceed immediately once confirmed.
+All five architecture questions from the initial Phase 2 draft were decided by the owner on 11 Nov 2026. Unchosen alternatives have been removed from the board specifications.
 
-### Q1. HV Connector HVIL Loop vs Separate LV HVIL Loop
-- **Context:** `src/rea_hardware/vehicle/battery/components.py` specifies `2 x Amphenol SurLok Plus 8 mm` single-pole receptacles (`HV_TS+`, `HV_TS-`), which are compact and IP67-mated at 200 A but do not have internal HVIL signal pins (`components.py` notes: *"SurLok Plus has no HVIL pin: add an HVIL loop through a separate LV connector or choose a 2-pole connector with HVIL"*).
-- **Options:**
-  - **Option A (Recommended):** Keep the two `Amphenol SurLok Plus 8 mm` receptacles in `slab.py` and route the HVIL interlock loop through a 2-pin micro-loop on the HV cable gland / shroud cover into the 12-pin Deutsch DT `LV_connector` (`HVIL_IN` / `HVIL_OUT` on `mushak-bms`), so removing the HV cable clamp shroud opens the shutdown loop before either SurLok plug can be unlatched.
-  - **Option B:** Replace the two SurLok Plus receptacles with a 2-pole automotive HV header with integrated HVIL (e.g. `TE HVA 280` or `Amphenol HV2`), which changes the HV box top cutout in `battery/slab.py`.
-- **Recommendation:** **Option A**—preserves the exact `slab.py` CAD envelope and 200 A rating while satisfying hardware HVIL break-before-make via the shroud micro-loop.
+### 6.1 Q1 [decided 11 Nov — Option B]: 2-Pole HV Connector with Integrated HVIL (`Amphenol Excel|Mate S HVSL800022A16I`)
+
+- **Decision:** Replace the two single-pole `Amphenol SurLok Plus 8 mm` receptacles with a single 2-pole HV panel receptacle with built-in HVIL interlock pins, rated `>= 150 A` continuous at `>= 80 Vdc`.
+  *(Note: TE `HVA 280` `4-2103015-1` is a 2-pole HVIL header family for `4–6 mm²` wire rated only `40 A` continuous; the 8 mm contact 2-pole equivalents for `25–50 mm²` traction cables are **Amphenol `Excel|Mate S HVSL800`** and **TE `AMP+ HVP800` `2141227-1` / `2322122-1`**.)*
+- **Selected Part Numbers & Published Sources:**
+  - **Pack Panel Receptacle (Flange Mount, 2-Pole + Integrated HVIL, Coding A):** **`Amphenol Industrial HVSL800022A16I`** (catalog root `HVSL800 02 2 A`; RS Stock No. `243-5018`, Mouser `523-HVSL800022A16I`).
+  - **Mating Harness Plug (2-Pole + HVIL Shunt Bridge, Coding A, `25 mm²` Shielded Cable):** **`Amphenol HVSL800062A125`** (straight plug) or **`Amphenol HVSL800082A125`** (90° right-angle plug).
+  - **Published Customer Drawing, Derating & Application Spec:**
+    1. Amphenol `Excel|Mate S (HVSL800)` Catalog (`https://www.amphenol.co.jp/military/catalog/HVSL800.pdf`, pages 3–6, 10–11): dimensioned 3-view drawings of `HVSL800022A`, `HVSL800062A`, and `HVSL800082A`, 2-pin panel cut-out drawing (p. 10), and `25 mm²` / `50 mm²` current-temperature derating curves (p. 11).
+    2. Amphenol Application Specification `APCD-TD-493 Rev F` (`https://docs.rs-online.com/ab54/A700000011644303.pdf`, 25 pp.): full material list, HVIL contact assembly, `25 mm²` strip/crimp dimensions, and M5/M6 fastener torque specifications (`8–10 N·m`).
+    3. **3D STEP Model:** Published by Amphenol Industrial PCD / RS Components (`243-5018`, part `HVSL800022A16I`) / TraceParts (`HVSL800022A16I`).
+  - **Verified Ratings (from `HVSL800.pdf` pp. 3, 11):**
+    - **Continuous Current Rating:** **`200 A` max at `70 °C` ambient** (`50 mm²` cable); **`170 A` at `70 °C` ambient and `150 A` continuous at `85 °C` ambient with `25 mm²` cable** (exceeding both the `>= 150 A` requirement and the `100 A` Fardriver bus limit).
+    - **Voltage & Insulation Rating:** **`1000 Vdc`** rated working voltage (`>= 80 Vdc` requirement), `3000 Vac` dielectric withstand, `> 100 MOhm` insulation resistance.
+    - **Mechanical Durability:** **`>= 50` mating cycles**, `< 100 N` insertion/extraction force, tool-free unmating with secondary Connector Position Assurance (CPA) latch.
+    - **Sealing, Shielding & Touch Protection:** **`IP67` / `IP6K9K` (mated)**, **`IP2XB` touch-proof** on both plug and receptacle, `360°` EMI shielding, `-40 °C to +125 °C` operating range (USCAR-2, USCAR-37).
+- **HVIL Loop Routing:**
+  - The `SHUTDOWN_LOOP` series chain enters the pack via the 12-pin Deutsch DT `LV_connector` (`J4` on `mushak-bms`), routes out through `mushak-bms` `J7` (`B2B-PH-SM4-TB(LF)(SN)`, LCSC `C160352`, 2-pin internal HVIL header) via a `120 mm` 2-wire `0.5 mm²` internal jumper to the `HVSL800022A16I` receptacle's built-in 2-pin HVIL terminals, is bridged by the mating plug's shorter last-to-make / first-to-break HVIL shunt tab, and returns to `J7` into the `mushak-bms` hardware shutdown gate (`U11` `SN74LVC1G08DBVR` `C7666`) and back to the VCU shutdown chain (`HVIL_OUT`/`HVIL_IN` on `J4` <-> VCU `J1`). Unlatching the HV plug breaks the HVIL loop and drops `K_MAIN` and `K_PRE` (`< 15 ms`) before the 8 mm power contacts separate.
+- **Required Changes in `src/rea_hardware/vehicle/battery/*` (Belongs to Frame Rev-7 Work — Recorded Here, `vehicle/` Code Left Untouched):**
+  1. **Connector Envelope (`src/rea_hardware/vehicle/battery/components.py` `K.HV_CONNECTOR` & `slab.py` `_switchgear`):**
+     - Replace `2 x Amphenol SurLok Plus 8 mm` (`HV_TS+` at `[507.5, +25.0, 362.0] mm`, `HV_TS-` at `[507.5, -25.0, 362.0] mm`, `36 x 36 x 30 mm` each) with **`1 x Amphenol Excel|Mate S HVSL800022A16I`** centred on the raised HV box lid at **`[505.0, 0.0, 362.0] mm`** (long axis along `y`).
+     - Flange outer dimensions (`HVSL800.pdf` p. 4): **`51.4 mm` (along `x`, spanning `x = 479.3..530.7 mm` or `472.3..523.7 mm` if centred at `x = 498.0 mm`) x `72.4 mm` (along `y`, spanning `y = -36.2..+36.2 mm`, clearing `LV_connector` at `y = +51..+73 mm` and `vent` at `y = -77..-63 mm`)**.
+     - Vertical profile: **`35.7 mm` shroud height above lid** (`z = 362.0..397.7 mm`, +5.7 mm vs SurLok's `392.0 mm`) and **`19.4 mm` rear busbar boss below lid** (`z = 342.6..362.0 mm`).
+  2. **HV Box Top Lid Cut-Out Size (`slab.py` / JLCCNC `2.5 mm` 5052-H32 `hv_box` top face at `z = 362.0 mm`, per `HVSL800.pdf` p. 10 *"2 PIN PANEL CUT-OUT"*):**
+     - Remove the two separate SurLok holes at `y = +25.0 mm` and `y = -25.0 mm`.
+     - Cut **one central capsule/obround aperture `57.6 x 36.6 mm`** (`21.0 mm` straight span along `y` between two `R18.3 mm` (`Ø36.6 mm`) semicircles, with `R3.0 mm` corner transition radii).
+     - Drill **`4 x Ø5.2 mm` mounting holes (fitted with blind M5 PEM nuts / closed-end rivet nuts) on a `58.0 mm (y) x 37.0 mm (x)` rectangular bolt pattern** around the aperture (`8–10 N·m` M5 fastener torque; sealed by the receptacle's integrated perimeter silicone flange gasket).
+  3. **Internal HV Box Busbar & Inter-Pole Barrier Changes (`slab.py`, `cad.py`, `resistance.py`):**
+     - **Pole Pitch (`50.0 mm` -> `23.0 mm`) & Stud Thread (`M8` -> `M6`):** The two rear silver-plated copper-alloy busbar posts on `HVSL800022A16I` sit at **`23.0 mm` centre-to-centre pitch (`y = +11.5 mm` for `HV_TS+`, `y = -11.5 mm` for `HV_TS-`)** at `z = 342.6 mm` (`19.4 mm` below the HV box lid underside) and have **`M6` internal threads** (`APCD-TD-493` section 4.6.2).
+     - **Busbar Geometry:** Re-jog the load-side `20 x 1.25 mm` (`25 mm²`) nickel-plated C11000 copper busbar from `K_MAIN` (`main_contactor` at `y = +30..+84 mm`) to `[505.0, +11.5, 342.6] mm` (`Ø6.5 mm` hole for `M6 x 12 mm` Grade 8.8 hex-flange bolt + Belleville washer, torqued to `8–10 N·m`), and the return busbar from the load terminal of `R_SHUNT` (`shunt` at `y = 0..+60 mm`) to `[505.0, -11.5, 342.6] mm`.
+     - **Phase Barrier & HVIL Pigtail:** Add a vertical `3.0 mm` FR-4 insulating fin (`y = 0.0 mm`, `x = 485..525 mm`, `z = 330..360 mm`) between the `y = +11.5 mm` and `y = -11.5 mm` M6 lugs inside the HV box, and route the `120 mm` 2-wire `0.5 mm²` internal HVIL jumper from the receptacle's underside HVIL pins to `mushak-bms` `J7`.
 
 ### Q2. Insulation Monitoring: External Bender IR155-3204 vs On-Board BMS Isolation Bridge
 - **Context:** `components.py` lists a Bender `ISOMETER IR155-3204` (`140 x 60 x 15 mm`, mounted outside the pack in the controller enclosure). For a 57.6 V road scooter, a dedicated FS EV Bender unit costs ~10x the rest of the electronics BOM.
