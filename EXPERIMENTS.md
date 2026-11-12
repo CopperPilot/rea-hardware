@@ -3735,3 +3735,36 @@ Owner decision (11 Nov): FreeRouting becomes a pipeline step for dense boards. B
   - in-place edit fixes the skew;
   - DRC roll-back;
   - the skill installs.
+
+## v145: length tuner v2 after the first CopperPilot trial (12 Nov)
+
+- **Trial 1.** A CopperPilot agent used the skill on a scratch copy of the RK3588 board, with only SKILL.md as
+  guidance. It wrote its own staircase straightening and picked nets by hand. Result, with no regressions:
+  `board.ddr` 96 -> 87 errors and `board.high_speed` 40 -> 33. Its findings:
+  - FreeRouting's 0.07-0.75 mm staircase chains hid almost every straight run.
+  - Tuning one DQS leg when its partner had no room raised the skew from 26 to 64 ps.
+  - Members were tuned to a reference level the pair never reached.
+  - Delay matching in ps can break a mm length group (CKE_D).
+  - SKILL.md overstated the guarantee.
+  - `--nets` before the board path swallowed the path.
+  - It asked for a lane selector, a clearance override, reasons for "no room", and an outlier report.
+
+  It also reported that the console output was cut at 40 nets. That claim is wrong: there was no such cut. Totals are
+  printed now anyway.
+- **v2 (`tune.py`):**
+  - **Straightening** pre-pass: chains outside BGA fields with no via or pad at the joints become one segment where
+    the straight segment is clear.
+  - **Reference pair first:** each lane's pair is tuned first; if one leg falls short, the other is held back so the
+    skew never grows (`held`).
+  - **Members** go to the level the pair actually reached; members already longer are reported as `outlier`.
+  - **Reasons** for partial and no-room nets: `short_runs`, `inside_bga`, or `blocked` with the nearest nets named.
+  - **mm groups:** changes that would make a declared group fail when it passed before are put back.
+  - **CLI:** `--lane`, `--clearance`, `--no-straighten`; `--nets` is now one comma-separated value.
+  - **SKILL.md** rewritten to match.
+- **Measured (dry run on the untouched RK3588 copy, 3 min 40 s):** 536 chains straightened; 12 nets tuned, 15
+  partial, 1 held, 32 outliers (CA nets 2-4x their lane's length). DQS 1/D byte 1 P/N went from 33 to 13 ps. The
+  CKE_D change that would have broken its mm group was put back.
+  - Most of the remaining no-room nets are `short_runs`, from the DRAMs sitting 2.3 mm from the SoC. The owner has
+    decided to move them out about 4 mm (`examples/rk3588-devboard/owner-feedback-i1-ddr-channel.md`).
+- **Tests:** 285 non-vehicle tests pass. New: staircase straightening; a leg with no room holds its partner; outliers
+  are reported.

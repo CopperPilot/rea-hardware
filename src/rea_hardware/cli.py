@@ -386,8 +386,10 @@ def cmd_tune(a) -> int:
     bid = a.board or "main"
     groups = [g for g in spec.electrical.high_speed if g.board == bid]
     pro = pcb.with_suffix(".kicad_pro")
-    rep = tune_board(pcb, pro, groups, dry_run=a.dry_run, nets=a.nets or None,
-                     report_dir=ws / "build" / "rea", verify=not a.no_verify)
+    split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()] or None  # noqa: E731
+    rep = tune_board(pcb, pro, groups, dry_run=a.dry_run, nets=split(a.nets), lanes=split(a.lane),
+                     report_dir=ws / "build" / "rea", verify=not a.no_verify, straighten_first=not a.no_straighten,
+                     clearance=a.clearance)
     out = ws / "build" / "rea" / f"tune-{bid}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(rep, indent=1, default=str))
@@ -657,7 +659,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("pcb")
     s.add_argument("--workspace", help="the rea workspace (default: found above the board)")
     s.add_argument("--board", help="board id from the spec (default main)")
-    s.add_argument("--nets", nargs="*", help="only these nets (names or globs, without the sheet path)")
+    s.add_argument("--nets", help="only these nets: comma-separated names or globs without the sheet path, "
+                   "e.g. 'DDR_CH0_DQ*_A,DDR_CH0_DM*_A'")
+    s.add_argument("--lane", help="only these byte lanes / CK channels / groups: comma-separated parts of their "
+                   "names as the report prints them, e.g. 'DQS 0/A byte 1,USB3'")
+    s.add_argument("--clearance", type=float, help="clearance to other copper in mm (default: the Default net "
+                   "class clearance, at least the board minimum)")
+    s.add_argument("--no-straighten", action="store_true", help="do not straighten staircase chains first")
     s.add_argument("--dry-run", action="store_true", help="report what each net needs and where it fits; no edit")
     s.add_argument("--no-verify", action="store_true", help="skip the DRC check and roll-back (faster, riskier)")
     s.add_argument("--json", action="store_true", help="print the full report as JSON")

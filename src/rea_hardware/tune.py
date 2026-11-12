@@ -2,21 +2,26 @@
 
 The RK3588 board (12 Nov) passed DRC with every DDR net routed, but its byte lanes spread 11-16 mm against 1.5 mm and
 its DQS pairs were up to 60 ps apart; six agent turns of hand-drawn serpentines did not move the 136 findings. This
-module does the mechanical part and leaves the judgement to the agent:
+module does the mechanical part and leaves the judgement to the agent.
 
-1. **Targets** come from the same code the gates use (``gates.ddr``: roles, byte lanes, the DQS/CK references, delay
-   in ps from the stackup; ``hispeed`` for the other declared pairs and length groups), so "tuned" means what the
-   gate means. In each lane the DQS pair is the reference; when a DQ is already longer than it, the whole lane is
-   raised to that DQ instead (a track cannot be shortened by adding copper).
-2. **Placement:** for each net, one-sided serpentine bumps on its own straight segments (longest first), outside
-   BGA fields, inside the board, clear of other nets' copper by the board clearance plus a margin, with bump pitch
-   of at least 4 track widths (3 W between parallel runs). A bump adds exactly 2 x amplitude, so the added length
-   is exact. Nets that do not fit are reported, not forced.
-3. **Verification:** KiCad DRC runs on the result; a net whose serpentine shows up in a new DRC violation is put
-   back as it was, and the targets are measured again. ``tune_board`` returns per-net numbers (JSON).
+v2 (pipeline v145) follows the first CopperPilot trial of the skill (12 Nov), which found that FreeRouting's
+staircase chains hid almost every straight run, that lengthening one DQS leg without its partner made skew worse, and
+that members were tuned to a reference level the pair never reached.
 
-``rea-hw tune <board>.kicad_pcb`` edits the board in place (``--dry-run`` only reports). A copy of the board before
-tuning is kept next to the report.
+1. **Straighten** (default): chains of a net's segments on one layer, joined only to each other (no via or pad at the
+   joints), outside BGA fields, become one straight segment when the straight one is clear of other copper. This
+   shortens the net and leaves runs long enough for serpentines.
+2. **Targets** come from the same code the gates use (``gates.ddr``: roles, byte lanes, DQS/CK references, delay in ps
+   from the stackup; ``hispeed`` for the other declared pairs and length groups).
+3. **Lanes, reference first:** each lane's DQS (or a channel's CK) pair is placed first, both legs to the same level;
+   if one leg cannot reach it, the other is held back so the pair's skew never grows. Members are then brought to the
+   level the pair really reached. Members already longer than that are reported as outliers to shorten or re-route.
+4. **Placement:** one-sided serpentine bumps on the net's own straight runs, outside BGA fields, inside the board,
+   clear of other nets' copper by the board clearance plus a margin; pitch at least 4 track widths. A bump adds exactly
+   twice its height. A net that does not fit gets a reason: ``inside_bga``, ``short_runs`` or ``blocked`` (with the
+   nearest blocking net).
+5. **Checks:** KiCad DRC runs on the result and any net in a new DRC violation is put back; a declared length group in
+   mm that passed before and fails after is put back too. ``tune_board`` returns per-net and per-lane numbers.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ import re
 import shutil
 import tempfile
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -41,131 +46,42 @@ from .gates import ddr
 
 MARGIN = 0.05  # mm of clearance on top of the board rule, so KiCad's DRC agrees with this check
 BGA_KEEPOUT = 0.8  # mm round an area-array footprint's balls where no serpentine goes
-END_GAP = 0.3  # mm left straight at each end of a tuned segment
+END_GAP = 0.3  # mm left straight at each end of a tuned run
 AMPLITUDES = (2.0, 1.6, 1.3, 1.0, 0.8, 0.6, 0.45, 0.3, 0.2)  # mm, tried largest first
 MIN_ADD = 0.05  # mm: below this a net is left alone
 
 
 @dataclass
-class Need:
-    net: str
-    add_mm: float
-    why: str
-    layer: str = ""
+class Edit:
+    """Replace the segments ``uuids`` of ``net`` by the polyline ``points`` (new segments get ``new_uuids``)."""
 
-
-@dataclass
-class Placed:
     net: str
-    uuid: str
+    uuids: list
     layer: str
     width: float
     points: list
-    added_mm: float
+    added_mm: float = 0.0
+    kind: str = "serpentine"  # serpentine | straighten
+    new_uuids: list = field(default_factory=list)
+
+    def __post_init__(self):
+        if not self.new_uuids:
+            self.new_uuids = [str(uuid.uuid4()) for _ in range(max(len(self.points) - 1, 0))]
 
 
 @dataclass
 class NetResult:
     net: str
-    why: str
-    need_mm: float
+    why: str = ""
+    need_mm: float = 0.0
     added_mm: float = 0.0
-    status: str = "pending"  # tuned | partial | no_room | rolled_back | skipped
+    straightened_mm: float = 0.0
+    status: str = "pending"  # tuned | partial | no_room | rolled_back | outlier | held
+    reason: str = ""  # inside_bga | short_runs | blocked
     note: str = ""
 
 
-# ------------------------------------------------------------------------------------------------ targets
-
-
-def _rules_and_nets(b: ddr.BoardDDR, groups):
-    dn, _ = ddr.ddr_nets(b, groups)
-    if not dn or not b.st.gaps:
-        return dn, None
-    _, key = ddr.rules_key(b)
-    return dn, ddr.RULES[key]
-
-
-def plan(pcb: str | Path, groups) -> tuple[list[Need], dict]:
-    """What each net needs added (mm) to meet its matching rule. Second value: summary numbers per lane/pair."""
-    b = ddr.load(pcb)
-    needs: dict[str, Need] = {}
-    summary: dict = {"lanes": {}, "pairs": {}, "groups": {}}
-
-    def want(net: str, add: float, why: str, layer: str = "") -> None:
-        if add > MIN_ADD and (net not in needs or needs[net].add_mm < add):
-            needs[net] = Need(net, round(add, 3), why, layer)
-
-    dn, R = _rules_and_nets(b, groups)
-    ddr_handled: set[str] = set(dn)
-    if dn and R:
-        meas = {n: ddr.measure(b, n) for n in dn}
-        unit_ps = R["unit"] == "ps"
-
-        def val(n):
-            m = meas.get(n)
-            return None if m is None else (m.ps if unit_ps else m.mm)
-
-        def to_mm(n, v):
-            m = meas[n]
-            return v / m.ps_mm if unit_ps and m.ps_mm else v
-
-        def pair(kind):
-            return ddr._pairs_of(dn, meas, kind)
-
-        def raise_group(ref_pair: dict, members: list[str], tol: float, label: str, key) -> None:
-            if "P" not in ref_pair or "N" not in ref_pair:
-                return
-            vp, vn = val(ref_pair["P"]), val(ref_pair["N"])
-            vs = [v for v in (val(n) for n in members) if v is not None and not math.isnan(v)]
-            if vp is None or vn is None or math.isnan(vp) or math.isnan(vn):
-                return
-            # the reference (pair) ends at T; members are brought to T too (centre of the window)
-            target = max(vp, vn, (max(vs) - tol / 2) if vs else 0.0)
-            want(ref_pair["P"], to_mm(ref_pair["P"], target - vp), f"{label} P to {target:.1f}")
-            want(ref_pair["N"], to_mm(ref_pair["N"], target - vn), f"{label} N to {target:.1f}")
-            for n in members:
-                v = val(n)
-                if v is not None and not math.isnan(v) and v < target - tol / 4:
-                    want(n, to_mm(n, target - v), f"{label} member to {target:.1f}")
-            summary["lanes"][label] = {"target": round(target, 2), "unit": R["unit"], "ref_p": round(vp, 2),
-                                       "ref_n": round(vn, 2), "members": len(members),
-                                       "spread_before": round(max(vs) - min(vs), 2) if vs else 0.0}
-
-        dqs = pair("dqs")
-        for lane in sorted({(d.chan, d.byte) for d in dn.values() if d.role in ("dq", "dm")}, key=ddr._lane_key):
-            members = [n for n, d in dn.items() if (d.chan, d.byte) == lane and d.role in ("dq", "dm")]
-            if lane in dqs:
-                raise_group(dqs[lane], members, R["dq_dqs"], f"DQS {ddr._lane(*lane)}", lane)
-        ck = pair("ck")
-        for (chan, _b), pn in sorted(ck.items(), key=lambda kv: ddr._lane_key(kv[0])):
-            members = [n for n, d in dn.items() if d.role in ("ca", "cs", "cke") and d.chan == chan]
-            raise_group(pn, members, R["ca_ck"], f"CK {ddr._lane(chan, None)}", chan)
-
-    # the other declared high-speed groups (USB, HDMI, MIPI, RGMII...): lengths in mm
-    segs = b.segs
-    L = hispeed.lengths(segs)
-    for g in groups:
-        nets = [n for n in hispeed.match(b.nets, g.nets) if n not in ddr_handled and L.get(n, 0) > 0]
-        if not nets:
-            continue
-        if g.kind == "diff_pairs":
-            prs, _ = hispeed.pairs(nets)
-            for p, n in prs:
-                d = L[p] - L[n]
-                if abs(d) > g.tolerance_mm * 0.5:
-                    short = n if d > 0 else p
-                    want(short, abs(d), f"{g.name} P/N skew")
-                    summary["pairs"][f"{hispeed.bare(p)}/{hispeed.bare(n)}"] = round(d, 3)
-        elif g.kind == "length_match" and len(nets) > 1:
-            top = max(L[n] for n in nets)
-            for n in nets:
-                if L[n] < top - g.tolerance_mm / 2:
-                    want(n, top - L[n] - g.tolerance_mm / 4, f"{g.name} length match")
-            summary["groups"][g.name] = round(top - min(L[n] for n in nets), 3)
-    return sorted(needs.values(), key=lambda x: -x.add_mm), summary
-
-
-# ------------------------------------------------------------------------------------------------ geometry
+# ------------------------------------------------------------------------------------------------ board model
 
 
 @dataclass
@@ -179,6 +95,10 @@ class Board:
     clearance: float = 0.1
     copper: list = field(default_factory=list)
 
+    @property
+    def keep(self):
+        return unary_union(self.keepouts) if self.keepouts else None
+
 
 def _seg_dicts(root, names) -> list[dict]:
     out = []
@@ -191,8 +111,7 @@ def _seg_dicts(root, names) -> list[dict]:
     return out
 
 
-def load_board(pcb: Path, clearance: float) -> Board:
-    text = Path(pcb).read_text()
+def board_from_text(text: str, clearance: float) -> Board:
     root = sx.parse(text)
     names = hispeed._net_names(root)
     st = hispeed.load_stack(root)
@@ -238,21 +157,126 @@ def load_board(pcb: Path, clearance: float) -> Board:
     return bd
 
 
-def _obstacles(bd: Board, layer: str, skip_net: str, extra: list) -> tuple[STRtree | None, list]:
-    geoms = []
+def load_board(pcb: Path, clearance: float) -> Board:
+    return board_from_text(Path(pcb).read_text(), clearance)
+
+
+def _obstacles(bd: Board, layer: str, skip_net: str, extra: list) -> tuple[STRtree | None, list, list]:
+    geoms, nets = [], []
+
+    def add(g, n):
+        geoms.append(g)
+        nets.append(n)
+
     for s in bd.segs:
         if s["layer"] == layer and s["net"] != skip_net:
-            geoms.append(LineString([s["a"], s["b"]]).buffer(s["width"] / 2))
+            add(LineString([s["a"], s["b"]]).buffer(s["width"] / 2), s["net"])
     for net, x, y, r in bd.vias:
         if net != skip_net:
-            geoms.append(Point(x, y).buffer(r))
+            add(Point(x, y).buffer(r), net)
     for net, x, y, r, lys in bd.pads:
         if layer in lys and net != skip_net:
-            geoms.append(Point(x, y).buffer(r))
-    for p in extra:
-        if p.layer == layer and p.net != skip_net:
-            geoms.append(LineString(p.points).buffer(p.width / 2))
-    return (STRtree(geoms) if geoms else None), geoms
+            add(Point(x, y).buffer(r), net)
+    for e in extra:
+        if e.layer == layer and e.net != skip_net:
+            add(LineString(e.points).buffer(e.width / 2), e.net)
+    return (STRtree(geoms) if geoms else None), geoms, nets
+
+
+def _clear(tree, geoms, body) -> bool:
+    return tree is None or not any(geoms[i].intersects(body) for i in tree.query(body))
+
+
+# ------------------------------------------------------------------------------------------------ straightening
+
+
+def _chains(bd: Board, net: str) -> list[list[dict]]:
+    """Maximal chains of the net's segments on one layer whose inner joints touch only each other."""
+    segs = [s for s in bd.segs if s["net"] == net]
+    key = lambda p: (round(p[0], 3), round(p[1], 3))  # noqa: E731
+    anchors = {key((x, y)) for n, x, y, _r in bd.vias if n == net}
+    anchors |= {key((x, y)) for n, x, y, _r, _l in bd.pads if n == net}
+    ends: dict[tuple, list] = defaultdict(list)
+    for s in segs:
+        ends[(s["layer"], key(s["a"]))].append(s)
+        ends[(s["layer"], key(s["b"]))].append(s)
+
+    def joint(layer, p) -> bool:
+        return len(ends[(layer, key(p))]) == 2 and key(p) not in anchors
+
+    seen, out = set(), []
+    for s in segs:
+        if s["uuid"] in seen:
+            continue
+        chain = [s]
+        seen.add(s["uuid"])
+        for forward in (True, False):  # grow both ways from s
+            cur = chain[-1] if forward else chain[0]
+            tip = None
+            if len(chain) == 1:
+                tip = s["b"] if forward else s["a"]
+            else:
+                nb = chain[-2] if forward else chain[1]
+                tip = cur["a"] if key(cur["b"]) in (key(nb["a"]), key(nb["b"])) else cur["b"]
+            while joint(cur["layer"], tip):
+                nxt = next((o for o in ends[(cur["layer"], key(tip))] if o is not cur and o["uuid"] not in seen), None)
+                if nxt is None:
+                    break
+                seen.add(nxt["uuid"])
+                if forward:
+                    chain.append(nxt)
+                else:
+                    chain.insert(0, nxt)
+                tip = nxt["b"] if key(nxt["a"]) == key(tip) else nxt["a"]
+                cur = nxt
+        if len(chain) > 1:
+            out.append(chain)
+    return out
+
+
+def _chain_ends(chain: list[dict]) -> tuple:
+    if len(chain) == 1:
+        return chain[0]["a"], chain[0]["b"]
+    first, second = chain[0], chain[1]
+    k = lambda p: (round(p[0], 3), round(p[1], 3))  # noqa: E731
+    start = first["a"] if k(first["b"]) in (k(second["a"]), k(second["b"])) else first["b"]
+    last, prev = chain[-1], chain[-2]
+    end = last["b"] if k(last["a"]) in (k(prev["a"]), k(prev["b"])) else last["a"]
+    return start, end
+
+
+def straighten(bd: Board, net: str, done: list[Edit]) -> list[Edit]:
+    """Chords for the net's staircase chains outside BGA fields where the straight segment is clear."""
+    keep = bd.keep
+    edits = []
+    trees: dict[str, tuple] = {}
+    for chain in _chains(bd, net):
+        layer, w = chain[0]["layer"], chain[0]["width"]
+        sub = [chain]
+        while sub:
+            c = sub.pop()
+            if len(c) < 2:
+                continue
+            a, b = _chain_ends(c)
+            old = sum(math.dist(s["a"], s["b"]) for s in c)
+            chord = LineString([a, b])
+            if chord.length < 1e-6 or old - chord.length < 0.02:
+                continue
+            body = chord.buffer(w / 2 + bd.clearance + MARGIN)
+            if layer not in trees:
+                trees[layer] = _obstacles(bd, layer, net, done + edits)
+            tree, geoms, _ = trees[layer]
+            ok = (keep is None or not keep.intersects(chord.buffer(w / 2))) and _clear(tree, geoms, body)
+            if ok and (bd.outline is None or bd.outline.contains(chord)):
+                edits.append(Edit(net, [s["uuid"] for s in c], layer, w, [a, b], -(old - chord.length), "straighten"))
+                trees.pop(layer, None)
+            elif len(c) >= 4:
+                mid = len(c) // 2
+                sub += [c[:mid], c[mid:]]
+    return edits
+
+
+# ------------------------------------------------------------------------------------------------ serpentines
 
 
 def serpentine(a, b, n: int, amp: float, pitch: float, side: int, gap: float = END_GAP) -> list:
@@ -276,19 +300,17 @@ def serpentine(a, b, n: int, amp: float, pitch: float, side: int, gap: float = E
     return [(round(x, 4), round(y, 4)) for x, y in pts]
 
 
-def place(bd: Board, need: Need, placed: list[Placed]) -> tuple[list[Placed], float]:
-    """Serpentines for one net, on its own segments, longest first. Returns (placements, mm added)."""
-    left = need.add_mm
-    out: list[Placed] = []
-    own = sorted((s for s in bd.segs if s["net"] == need.net), key=lambda s: -math.dist(s["a"], s["b"]))
-    trees: dict[str, tuple] = {}
-    keep = unary_union(bd.keepouts) if bd.keepouts else None
+def _pitch(bd: Board, w: float) -> float:
+    return max(4 * w, w + 2 * (bd.clearance + MARGIN))
+
+
+def _runs(bd: Board, net: str) -> list[tuple]:
+    """(segment, run start, run end) for the net's segments, clipped to the part outside the BGA fields."""
+    keep = bd.keep
     runs = []
-    for s in own:
+    for s in (s for s in bd.segs if s["net"] == net):
         a, b = s["a"], s["b"]
         if keep is not None:
-            # only the part of a segment outside the BGA fields can carry bumps (a segment leaving a BGA often
-            # has its first half inside the ball field)
             free = LineString([a, b]).difference(keep.buffer(s["width"] / 2 + bd.clearance + MARGIN))
             parts = [free] if free.geom_type == "LineString" else list(getattr(free, "geoms", []))
             parts = [g for g in parts if g.geom_type == "LineString" and g.length > 0]
@@ -300,41 +322,43 @@ def place(bd: Board, need: Need, placed: list[Placed]) -> tuple[list[Placed], fl
                 a, b = b, a
         runs.append((s, a, b))
     runs.sort(key=lambda r: -math.dist(r[1], r[2]))
-    for s, ra, rb in runs:
+    return runs
+
+
+def place(bd: Board, net: str, need: float, placed: list[Edit]) -> tuple[list[Edit], float]:
+    """Serpentines adding up to ``need`` mm on ``net``, longest free runs first. Returns (edits, mm added)."""
+    left = need
+    out: list[Edit] = []
+    keep = bd.keep
+    trees: dict[str, tuple] = {}
+    for s, ra, rb in _runs(bd, net):
         if left <= MIN_ADD:
             break
         w = s["width"]
         L = math.dist(ra, rb)
-        pitch = max(4 * w, w + 2 * (bd.clearance + MARGIN))
+        pitch = _pitch(bd, w)
         room = L - 2 * END_GAP
         if room < 2 * pitch:
             continue
         if s["layer"] not in trees:
-            trees[s["layer"]] = _obstacles(bd, s["layer"], need.net, placed + out)
-        tree, geoms = trees[s["layer"]]
+            trees[s["layer"]] = _obstacles(bd, s["layer"], net, placed + out)
+        tree, geoms, _ = trees[s["layer"]]
         best = None
         for amp in AMPLITUDES:
-            n_fit = int((room + pitch) // (2 * pitch))
-            n = min(n_fit, max(1, math.ceil(left / (2 * amp))))
-            if n < 1:
-                continue
-            a_exact = min(amp, left / (2 * n))
-            if a_exact < 2 * w:
-                a_exact = min(amp, 2 * w)
+            n = min(int((room + pitch) // (2 * pitch)), max(1, math.ceil(left / (2 * amp))))
+            a_exact = max(min(amp, left / (2 * n)), min(amp, 2 * w))
             for side in (1, -1):
                 core = serpentine(ra, rb, n, a_exact, pitch, side)
-                pts = ([s["a"]] if ra != s["a"] else []) + core + ([s["b"]] if rb != s["b"] else [])
-                # only the new copper is checked: the straight parts are where the track already was
                 new = LineString(core).difference(LineString([ra, rb]).buffer(w / 4))
                 if new.is_empty:
                     continue
-                body = new.buffer(w / 2 + bd.clearance + MARGIN)
                 if bd.outline is not None and not bd.outline.contains(new):
                     continue
                 if keep is not None and keep.intersects(new.buffer(w / 2)):
                     continue
-                if tree is not None and any(geoms[i].intersects(body) for i in tree.query(body)):
+                if not _clear(tree, geoms, new.buffer(w / 2 + bd.clearance + MARGIN)):
                     continue
+                pts = ([s["a"]] if ra != s["a"] else []) + core + ([s["b"]] if rb != s["b"] else [])
                 best = (pts, 2 * n * a_exact)
                 break
             if best:
@@ -342,11 +366,33 @@ def place(bd: Board, need: Need, placed: list[Placed]) -> tuple[list[Placed], fl
         if best is None:
             continue
         pts, added = best
-        p = Placed(need.net, s["uuid"], s["layer"], w, pts, round(added, 4))
-        out.append(p)
-        trees.pop(s["layer"], None)  # the next segment on this layer must see this serpentine
+        out.append(Edit(net, [s["uuid"]], s["layer"], w, pts, round(added, 4)))
+        trees.pop(s["layer"], None)
         left -= added
-    return out, need.add_mm - max(left, 0.0)
+    return out, need - max(left, 0.0)
+
+
+def why_no_room(bd: Board, net: str) -> tuple[str, str]:
+    """(reason, detail) for a net that took less than it needed."""
+    segs = [s for s in bd.segs if s["net"] == net]
+    total = sum(math.dist(s["a"], s["b"]) for s in segs) or 1e-9
+    keep = bd.keep
+    inside = sum(LineString([s["a"], s["b"]]).intersection(keep).length for s in segs) if keep is not None else 0.0
+    runs = _runs(bd, net)
+    longest = max((math.dist(r[1], r[2]) for r in runs), default=0.0)
+    w = segs[0]["width"] if segs else 0.1
+    need_run = 2 * _pitch(bd, w) + 2 * END_GAP
+    if inside / total > 0.8:
+        return "inside_bga", f"{inside / total:.0%} of its {total:.1f} mm is inside BGA fields"
+    if longest < need_run:
+        return "short_runs", (f"longest straight run outside the BGA fields is {longest:.2f} mm; a serpentine needs "
+                              f"{need_run:.2f} mm (pitch {_pitch(bd, w):.2f} mm)")
+    s, ra, rb = runs[0]
+    tree, geoms, nets = _obstacles(bd, s["layer"], net, [])
+    probe = LineString([ra, rb]).buffer(w / 2 + bd.clearance + MARGIN + 2 * w)
+    near = sorted({hispeed.bare(nets[i]) for i in (tree.query(probe) if tree is not None else []) if geoms[i].intersects(probe)})
+    return "blocked", (f"its longest free run ({longest:.1f} mm on {s['layer']}) has copper close on both sides"
+                       + (f": {', '.join(near[:4])}" if near else ""))
 
 
 # ------------------------------------------------------------------------------------------------ board edits
@@ -372,26 +418,97 @@ def _segment_block(text: str, seg_uuid: str) -> tuple[int, int] | None:
     return None
 
 
-def _segments_sexpr(p: Placed, indent: str) -> str:
+def _segments_sexpr(e: Edit, indent: str) -> str:
     out = []
-    for a, b in zip(p.points, p.points[1:], strict=False):
+    for (a, b), u in zip(zip(e.points, e.points[1:], strict=False), e.new_uuids, strict=False):
         if math.dist(a, b) < 1e-6:
             continue
         out.append(f'(segment\n{indent}\t(start {a[0]:g} {a[1]:g})\n{indent}\t(end {b[0]:g} {b[1]:g})\n'
-                   f'{indent}\t(width {p.width:g})\n{indent}\t(layer "{p.layer}")\n{indent}\t(net "{p.net}")\n'
-                   f'{indent}\t(uuid "{uuid.uuid4()}")\n{indent})')
+                   f'{indent}\t(width {e.width:g})\n{indent}\t(layer "{e.layer}")\n{indent}\t(net "{e.net}")\n'
+                   f'{indent}\t(uuid "{u}")\n{indent})')
     return f"\n{indent}".join(out)
 
 
-def apply(text: str, placed: list[Placed]) -> str:
-    for p in placed:
-        span = _segment_block(text, p.uuid)
-        if span is None:
+def apply(text: str, edits: list[Edit]) -> str:
+    """Apply edits in order (a serpentine on a straightened chord finds the chord's segment by its uuid)."""
+    for e in edits:
+        spans = [s for s in (_segment_block(text, u) for u in e.uuids) if s]
+        if not spans:
             continue
-        line_start = text.rfind("\n", 0, span[0]) + 1
-        indent = text[line_start:span[0]]
-        text = text[:span[0]] + _segments_sexpr(p, indent) + text[span[1]:]
+        first = min(spans)
+        line_start = text.rfind("\n", 0, first[0]) + 1
+        indent = text[line_start:first[0]]
+        new = _segments_sexpr(e, indent)
+        for st, en in sorted(spans, reverse=True):
+            if (st, en) == first:
+                text = text[:st] + new + text[en:]
+            else:
+                # drop the block and the line it sat on
+                ls = text.rfind("\n", 0, st)
+                text = text[:ls] + text[en:]
     return text
+
+
+# ------------------------------------------------------------------------------------------------ targets
+
+
+@dataclass
+class Lane:
+    label: str
+    unit: str
+    tol: float
+    pn_tol: float
+    p: str
+    n: str
+    members: list  # net names
+    kind: str = "dqs"  # dqs | ck
+
+
+def measure_all(pcb: Path, groups) -> dict:
+    """Current values: {"ddr": {net: (value, unit_per_mm)}, "unit": ps|mm, "lanes": [...], "mm": {net: mm}}."""
+    b = ddr.load(pcb)
+    out = {"ddr": {}, "unit": None, "lanes": [], "mm": hispeed.lengths(b.segs), "dn": {}, "nets": b.nets}
+    dn, R = (ddr.ddr_nets(b, groups)[0], None)
+    if dn and b.st.gaps:
+        R = ddr.RULES[ddr.rules_key(b)[1]]
+    out["dn"] = dn
+    if not dn or R is None:
+        return out
+    unit_ps = R["unit"] == "ps"
+    out["unit"] = R["unit"]
+    for n in dn:
+        m = ddr.measure(b, n)
+        if m is not None and not math.isnan(m.ps):
+            out["ddr"][n] = (m.ps if unit_ps else m.mm, (m.ps_mm if unit_ps else 1.0) or 1.0)
+    dqs = ddr._pairs_of(dn, None, "dqs")
+    for lane in sorted({(d.chan, d.byte) for d in dn.values() if d.role in ("dq", "dm")}, key=ddr._lane_key):
+        pn = dqs.get(lane, {})
+        if "P" in pn and "N" in pn:
+            members = sorted(n for n, d in dn.items() if (d.chan, d.byte) == lane and d.role in ("dq", "dm"))
+            out["lanes"].append(Lane(f"DQS {ddr._lane(*lane)}", R["unit"], R["dq_dqs"], R["dqs_pn"], pn["P"], pn["N"],
+                                     members, "dqs"))
+    for (chan, _b), pn in sorted(ddr._pairs_of(dn, None, "ck").items(), key=lambda kv: ddr._lane_key(kv[0])):
+        if "P" in pn and "N" in pn:
+            members = sorted(n for n, d in dn.items() if d.role in ("ca", "cs", "cke") and d.chan == chan)
+            out["lanes"].append(Lane(f"CK {'/'.join(x for x in chan if x) or '-'}", R["unit"], R["ca_ck"], R["ck_pn"], pn["P"], pn["N"],
+                                     members, "ck"))
+    return out
+
+
+def _group_fails(groups, mm: dict, nets: list) -> set[str]:
+    """Names of declared mm length-match groups (and pair groups) that fail on lengths ``mm``."""
+    bad = set()
+    for g in groups:
+        ns = [n for n in hispeed.match(nets, g.nets) if mm.get(n, 0) > 0]
+        if len(ns) < 2:
+            continue
+        if g.kind == "length_match" and max(mm[n] for n in ns) - min(mm[n] for n in ns) > g.tolerance_mm:
+            bad.add(g.name)
+        if g.kind == "diff_pairs":
+            for p, n in hispeed.pairs(ns)[0]:
+                if abs(mm[p] - mm[n]) > g.tolerance_mm:
+                    bad.add(g.name)
+    return bad
 
 
 # ------------------------------------------------------------------------------------------------ the step
@@ -417,82 +534,252 @@ def _bare_eq(a: str, b: str) -> bool:
     return hispeed.bare(a) == hispeed.bare(b)
 
 
-def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, nets: list[str] | None = None,
-               report_dir: str | Path | None = None, verify: bool = True) -> dict:
-    """Tune ``pcb`` (in place unless ``dry_run``). Returns a JSON-able report."""
-    pcb, pro = Path(pcb).resolve(), Path(pro).resolve()
+def _wanted(name: str, pats: list[str] | None) -> bool:
+    if not pats:
+        return True
+    b = hispeed.bare(name)
+    return any(_bare_eq(name, p) or re.fullmatch(p.replace("*", ".*"), b, re.I) for p in pats)
+
+
+def clearance_of(pro: Path, override: float | None = None) -> float:
+    if override:
+        return override
     proj = json.loads(pro.read_text()) if pro.exists() else {}
     from .netclasses import Rules
 
-    clearance = max(Rules.of(proj).min_clearance, 0.09)
+    clr = max(Rules.of(proj).min_clearance, 0.09)
     for c in (proj.get("net_settings", {}) or {}).get("classes", []):
         if c.get("name") == "Default" and c.get("clearance"):
-            clearance = max(clearance, float(c["clearance"]))
-    needs, before = plan(pcb, groups)
-    if nets:
-        needs = [n for n in needs if any(_bare_eq(n.net, x) or re.fullmatch(x.replace("*", ".*"), hispeed.bare(n.net))
-                                         for x in nets)]
-    bd = load_board(pcb, clearance)
-    results = {n.net: NetResult(n.net, n.why, n.add_mm) for n in needs}
-    placed: list[Placed] = []
-    for n in needs:
-        got, added = place(bd, n, placed)
-        placed += got
-        r = results[n.net]
-        r.added_mm = round(added, 3)
-        r.status = "tuned" if added >= n.add_mm - MIN_ADD else ("partial" if got else "no_room")
-        if r.status != "tuned":
-            r.note = ("no straight run long enough outside the BGA fields with room beside it"
-                      if not got else f"{n.add_mm - added:.2f} mm still missing: no more room on this net")
-    report = {"board": str(pcb), "dry_run": dry_run, "clearance_mm": clearance, "before": before,
-              "nets": [], "drc": {}, "after": None}
-    if not dry_run and placed:
-        with tempfile.TemporaryDirectory(prefix="rea-tune-") as td:
-            cp_pcb, cp_pro = Path(td) / pcb.name, Path(td) / pro.name
-            cp_pcb.write_text(bd.text)
+            clr = max(clr, float(c["clearance"]))
+    return clr
+
+
+def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, nets: list[str] | None = None,
+               report_dir: str | Path | None = None, verify: bool = True, lanes: list[str] | None = None,
+               straighten_first: bool = True, clearance: float | None = None) -> dict:
+    """Tune ``pcb`` (in place unless ``dry_run``). Returns a JSON-able report."""
+    pcb, pro = Path(pcb).resolve(), Path(pro).resolve()
+    clr = clearance_of(pro, clearance)
+    text0 = pcb.read_text()
+    report: dict = {"board": str(pcb), "dry_run": dry_run, "clearance_mm": clr, "lanes": {}, "pairs": {},
+                    "groups": {}, "nets": [], "outliers": [], "drc": {}, "straightened": 0}
+    results: dict[str, NetResult] = {}
+
+    def res(n: str) -> NetResult:
+        return results.setdefault(n, NetResult(n))
+
+    with tempfile.TemporaryDirectory(prefix="rea-tune-") as td:
+        work = Path(td) / pcb.name
+        work.write_text(text0)
+        before = measure_all(work, groups)
+        mm0 = dict(before["mm"])
+        fails0 = _group_fails(groups, mm0, before["nets"])
+        report["groups_failing_before"] = sorted(fails0)
+
+        # which nets are in play
+        lane_list = [ln for ln in before["lanes"] if not lanes or any(x.lower() in ln.label.lower() for x in lanes)]
+        lane_nets = {n for ln in lane_list for n in [ln.p, ln.n, *ln.members]}
+        pair_jobs, group_jobs = [], []
+        for g in groups:
+            if lanes and not any(x.lower() in g.name.lower() for x in lanes):
+                continue
+            ns = [n for n in hispeed.match(before["nets"], g.nets) if n not in before["dn"] and mm0.get(n, 0) > 0]
+            if g.kind == "diff_pairs":
+                pair_jobs += [(g, p, n) for p, n in hispeed.pairs(ns)[0]]
+            elif g.kind == "length_match" and len(ns) > 1:
+                group_jobs.append((g, ns))
+        play = lane_nets | {x for _, p, n in pair_jobs for x in (p, n)} | {x for _, ns in group_jobs for x in ns}
+        play = {n for n in play if _wanted(n, nets)}
+
+        # 1. straighten
+        edits: list[Edit] = []
+        bd = board_from_text(text0, clr)
+        if straighten_first:
+            for n in sorted(play):
+                got = straighten(bd, n, edits)
+                if got:
+                    edits += got
+                    res(n).straightened_mm = round(-sum(e.added_mm for e in got), 3)
+            report["straightened"] = sum(1 for e in edits if e.kind == "straighten")
+            if edits:
+                work.write_text(apply(text0, edits))
+        cur = measure_all(work, groups) if edits else before
+        bd = board_from_text(work.read_text(), clr)
+
+        def val(n):
+            return cur["ddr"].get(n, (None, 1.0))
+
+        placed: list[Edit] = []
+
+        def add(n: str, mm: float, why: str) -> float:
+            r = res(n)
+            r.why, r.need_mm = why, round(r.need_mm + mm, 3)
+            got, done = place(bd, n, mm, edits + placed)
+            placed.extend(got)
+            r.added_mm = round(r.added_mm + done, 3)
+            return done
+
+        # 2. lanes: reference pair first, then members to the level the pair reached
+        for ln in lane_list:
+            (vp, kp), (vn, kn) = val(ln.p), val(ln.n)
+            ms = {m: val(m) for m in ln.members if val(m)[0] is not None}
+            if vp is None or vn is None:
+                continue
+            target = max(vp, vn, (max(v for v, _ in ms.values()) - ln.tol / 2) if ms else 0.0)
+            want_p, want_n = target - vp, target - vn
+            got_p = add(ln.p, want_p / kp, f"{ln.label} P to {target:.1f} {ln.unit}") * kp if _wanted(ln.p, nets) and want_p / kp > MIN_ADD else 0.0
+            got_n = add(ln.n, want_n / kn, f"{ln.label} N to {target:.1f} {ln.unit}") * kn if _wanted(ln.n, nets) and want_n / kn > MIN_ADD else 0.0
+            lp, lnv = vp + got_p, vn + got_n
+            if abs(lp - lnv) > max(abs(vp - vn), ln.pn_tol):
+                # one leg could not keep up: hold the other back so the pair's skew never grows
+                hi, hi_k, hi_v0 = (ln.p, kp, vp) if lp > lnv else (ln.n, kn, vn)
+                level = min(lp, lnv) + min(ln.pn_tol, abs(vp - vn)) * 0.5
+                placed[:] = [e for e in placed if e.net != hi]
+                r = res(hi)
+                r.added_mm, r.need_mm = 0.0, 0.0
+                redo = max(level - hi_v0, 0.0) / hi_k
+                got = add(hi, redo, f"{ln.label} held to its partner") * hi_k if redo > MIN_ADD else 0.0
+                r.status = "held"
+                r.note = "held back to its partner's level so the pair's skew does not grow"
+                if hi == ln.p:
+                    lp = vp + got
+                else:
+                    lnv = vn + got
+            mid = (lp + lnv) / 2
+            outl = []
+            for m, (v, k) in ms.items():
+                if v > mid + ln.tol:
+                    outl.append(m)
+                    rr = res(m)
+                    rr.status, rr.why = "outlier", f"{ln.label} member"
+                    rr.note = (f"{v - mid:.1f} {ln.unit} longer than its reference after tuning: shorten or re-route "
+                               "it; adding copper elsewhere cannot fix it")
+                elif v < mid - ln.tol * 0.5 and _wanted(m, nets):
+                    add(m, (mid - v) / k, f"{ln.label} member to {mid:.1f} {ln.unit}")
+            report["outliers"] += [hispeed.bare(o) for o in outl]
+            vals = [v for v, _ in ms.values()]
+            report["lanes"][ln.label] = {"unit": ln.unit, "pn_before": round(abs(vp - vn), 2),
+                                         "pn_after_planned": round(abs(lp - lnv), 2), "target": round(target, 2),
+                                         "ref_reached": round(mid, 2),
+                                         "member_spread_before": round(max(vals) - min(vals), 2) if vals else 0.0,
+                                         "outliers": [hispeed.bare(o) for o in outl]}
+
+        # 3. other pairs and length groups (mm)
+        mm = cur["mm"]
+        for g, p, n in pair_jobs:
+            d = mm[p] - mm[n]
+            if abs(d) > g.tolerance_mm * 0.5:
+                short = n if d > 0 else p
+                if _wanted(short, nets):
+                    add(short, abs(d), f"{g.name} P/N skew")
+                report["pairs"][f"{hispeed.bare(p)}/{hispeed.bare(n)}"] = round(d, 3)
+        for g, ns in group_jobs:
+            top = max(mm[n] for n in ns)
+            for n in ns:
+                if mm[n] < top - g.tolerance_mm / 2 and _wanted(n, nets):
+                    add(n, top - mm[n] - g.tolerance_mm / 4, f"{g.name} length match")
+            report["groups"][g.name] = round(top - min(mm[n] for n in ns), 3)
+
+        # status and reasons
+        for n, r in results.items():
+            if r.status in ("outlier",):
+                continue
+            if r.need_mm <= MIN_ADD:
+                r.status = r.status if r.status == "held" else ("straightened" if r.straightened_mm else "ok")
+                continue
+            if r.status != "held":
+                r.status = "tuned" if r.added_mm >= r.need_mm - MIN_ADD else ("partial" if r.added_mm > 0 else "no_room")
+            if r.status in ("partial", "no_room"):
+                r.reason, r.note = why_no_room(bd, n)
+
+        # 4. a declared mm group that passed before must not fail after
+        def lengths_after(eds):
+            t = apply(text0, eds)
+            p2 = Path(td) / "probe.kicad_pcb"
+            p2.write_text(t)
+            return hispeed.lengths(hispeed.load(p2)[0])
+
+        mm_after = lengths_after(edits + placed)
+        broke = _group_fails(groups, mm_after, before["nets"]) - fails0
+        if broke:
+            broken_nets = {n for g in groups if g.name in broke for n in hispeed.match(before["nets"], g.nets)}
+            for e in placed:
+                if e.net in broken_nets:
+                    r = res(e.net)
+                    r.status, r.added_mm = "rolled_back", 0.0
+                    r.note = f"would break {', '.join(sorted(broke))} (length match in mm), so it was put back"
+            placed = [e for e in placed if e.net not in broken_nets]
+        report["groups_broken_and_undone"] = sorted(broke)
+
+        all_edits = edits + placed
+        if not dry_run and all_edits:
+            cp_pcb, cp_pro = Path(td) / ("v_" + pcb.name), Path(td) / ("v_" + pro.name)
+            cp_pcb.write_text(text0)
             if pro.exists():
                 shutil.copy2(pro, cp_pro)
-            new_text = apply(bd.text, placed)
+            new_text = apply(text0, all_edits)
             if verify:
                 e0, k0 = _drc_nets(cp_pcb, cp_pro, Path(td) / "drc0.json")
                 e1 = e0
-                for _round in range(4):
+                for rnd in range(4):
                     cp_pcb.write_text(new_text)
-                    e1, k1 = _drc_nets(cp_pcb, cp_pro, Path(td) / f"drc{_round + 1}.json")
+                    e1, k1 = _drc_nets(cp_pcb, cp_pro, Path(td) / f"drc{rnd + 1}.json")
                     worse = {net for (t, net), c in k1.items() if c > k0.get((t, net), 0)}
-                    bad = {p.net for p in placed if any(_bare_eq(p.net, w) for w in worse)}
+                    bad = {e.net for e in all_edits if any(_bare_eq(e.net, w) for w in worse)}
                     if not bad:
                         break
                     for net in bad:
-                        results[net].status, results[net].added_mm = "rolled_back", 0.0
-                        results[net].note = "its serpentine showed up in a new DRC violation; put back as it was"
-                    placed = [p for p in placed if p.net not in bad]
-                    new_text = apply(bd.text, placed)
-                report["drc"] = {"errors_before": e0, "errors_after": e1 if placed else e0}
-            if placed:
+                        r = res(net)
+                        r.status, r.added_mm, r.straightened_mm = "rolled_back", 0.0, 0.0
+                        r.note = "its change showed up in a new DRC violation; put back as it was"
+                    all_edits = [e for e in all_edits if e.net not in bad]
+                    new_text = apply(text0, all_edits)
+                report["drc"] = {"errors_before": e0, "errors_after": e1 if all_edits else e0}
+            if all_edits:
                 backup_dir = Path(report_dir) if report_dir else pcb.parent
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(pcb, backup_dir / f"{pcb.stem}.pre-tune.kicad_pcb")
                 pcb.write_text(new_text)
-        _, after = plan(pcb, groups)
-        report["after"] = after
-    report["nets"] = [asdict(r) for r in results.values()]
+            after = measure_all(pcb, groups)
+            report["groups_failing_after"] = sorted(_group_fails(groups, after["mm"], after["nets"]))
+            for ln in after["lanes"]:
+                if ln.label in report["lanes"]:
+                    vp, vn = after["ddr"].get(ln.p, (0, 1))[0], after["ddr"].get(ln.n, (0, 1))[0]
+                    vals = [after["ddr"][m][0] for m in ln.members if m in after["ddr"]]
+                    report["lanes"][ln.label].update(pn_after=round(abs(vp - vn), 2), member_spread_after=round(
+                        max(vals) - min(vals), 2) if vals else 0.0)
+    report["nets"] = [asdict(r) for r in sorted(results.values(), key=lambda r: r.net)]
     report["counts"] = dict(Counter(r.status for r in results.values()))
+    report["reasons"] = dict(Counter(r.reason for r in results.values() if r.reason))
     return report
 
 
-def summary_text(rep: dict) -> str:
+def summary_text(rep: dict, limit: int = 80) -> str:
     c = rep.get("counts", {})
-    lines = [f"length tuning {'(dry run) ' if rep.get('dry_run') else ''}of {Path(rep['board']).name}: "
-             + ", ".join(f"{k} {v}" for k, v in sorted(c.items())) or "nothing to tune"]
+    lines = [f"length tuning {'(dry run) ' if rep.get('dry_run') else ''}of {Path(rep['board']).name} "
+             f"(clearance {rep.get('clearance_mm')} mm): " + (", ".join(f"{k} {v}" for k, v in sorted(c.items()))
+                                                              or "nothing to tune")]
+    if rep.get("straightened"):
+        lines.append(f"straightened {rep['straightened']} staircase chains")
+    if rep.get("reasons"):
+        lines.append("why nets did not fit: " + ", ".join(f"{k} {v}" for k, v in sorted(rep["reasons"].items())))
     if rep.get("drc"):
         lines.append(f"DRC errors {rep['drc'].get('errors_before')} -> {rep['drc'].get('errors_after')}")
-    for name, lane in (rep.get("before", {}).get("lanes") or {}).items():
-        after = ((rep.get("after") or {}).get("lanes") or {}).get(name, {})
-        lines.append(f"{name}: spread {lane['spread_before']} {lane['unit']}"
-                     + (f" -> {after.get('spread_before')}" if after else "") + f", target {lane['target']}")
-    for r in rep.get("nets", []):
-        if r["status"] != "tuned":
-            lines.append(f"  {hispeed.bare(r['net'])}: {r['status']} (needs {r['need_mm']} mm, added "
-                         f"{r['added_mm']} mm) {r['note']}")
+    if rep.get("groups_broken_and_undone"):
+        lines.append(f"put back to keep mm length groups passing: {', '.join(rep['groups_broken_and_undone'])}")
+    for name, ln in (rep.get("lanes") or {}).items():
+        after = "planned" if rep.get("dry_run") else "after"
+        s = (f"{name}: P/N skew {ln['pn_before']} -> {ln.get('pn_after', ln['pn_after_planned'])} {ln['unit']} ({after})"
+             + (f", member spread {ln['member_spread_before']} -> {ln['member_spread_after']} {ln['unit']}"
+                if "member_spread_after" in ln else f", member spread {ln['member_spread_before']} {ln['unit']}"))
+        if ln.get("outliers"):
+            s += f"; outliers (too long, shorten or re-route): {', '.join(ln['outliers'])}"
+        lines.append(s)
+    rest = [r for r in rep.get("nets", []) if r["status"] in ("partial", "no_room", "rolled_back", "held")]
+    for r in rest[:limit]:
+        lines.append(f"  {hispeed.bare(r['net'])}: {r['status']} (needs {r['need_mm']} mm, added {r['added_mm']} mm)"
+                     f"{' [' + r['reason'] + ']' if r['reason'] else ''} {r['note']}")
+    if len(rest) > limit:
+        lines.append(f"  ... and {len(rest) - limit} more in the JSON report")
+    lines.append(f"{len(rep.get('nets', []))} nets considered")
     return "\n".join(lines)
