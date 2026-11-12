@@ -3768,3 +3768,45 @@ Owner decision (11 Nov): FreeRouting becomes a pipeline step for dense boards. B
     decided to move them out about 4 mm (`examples/rk3588-devboard/owner-feedback-i1-ddr-channel.md`).
 - **Tests:** 285 non-vehicle tests pass. New: staircase straightening; a leg with no room holds its partner; outliers
   are reported.
+
+## v146: length tuner fixes from the second CopperPilot trial (12 Nov)
+
+- **Trial 2** (v145, fresh RK3588 copy):
+  - **Original placement:** `board.high_speed` 40 -> 33, `board.ddr` 96 -> 95, DRC 0 -> 0. The DRC roll-back undid 3
+    straightenings that came too close to a square pad.
+  - **Channel 0 DRAM moved 4 mm out and re-routed cleanly** through the 6.3 mm channel: 47 of 50 nets tuned, every
+    lane under 16 ps of member spread, and channel 0's `board.ddr` timing errors 35 -> 2. Both remaining errors came
+    from tuner bugs.
+  - **Bugs and gaps it found, all fixed here:**
+    - A broken mm group undid the serpentines but not the straightening (CKE_D was left failing).
+    - A minimum bump height of 2 W overshot tiny corrections, and `place` reported the need rather than what was
+      added (DQS 0/B byte 0 went from 0.49 to 2.1 ps).
+    - Straightening halved whole chains before dropping the parts inside BGA fields.
+    - The hold-back missed both legs stopping at a common ceiling, and deliberately left 0.5 ps of skew.
+    - DQS-vs-CK (40 ps) was not enforced.
+    - Pads were modelled as circles.
+    - `--lane` did not accept spec group names; `--nets` still reported every lane; SKILL.md had the wrong report
+      file names.
+    - "Outlier" told nets that are already near their straight line to re-route.
+- **Fixes (`tune.py`):**
+  - **Rollback:** a mm-group break undoes straightening too.
+  - **Accounting:** no minimum bump height (bumps below W/2 are skipped), and `place` returns what it added.
+  - **Straightening:** chains are split at segments touching BGA fields first, then smaller pieces are tried, which
+    never share a segment.
+  - **Hold-back:** applies when the pair ends beyond tolerance and grew, and holds the higher leg to exactly its
+    partner.
+  - **CK first:** CK lanes run before DQS lanes, and each DQS target stays within 80% of the DQS-vs-CK window of its
+    channel's CK.
+  - **Targets:** extreme detours (over 1.6x their straight line and well above the lane) do not set a lane's target.
+  - **Outlier notes** give the detour ratio and tell apart "re-route this net" from "give the reference pair room".
+  - **Partial nets** report `runs_full` with how much their runs took.
+  - **Pads** are real rotated rectangles.
+  - **Selection:** `--lane` accepts spec group names; `--nets` limits the lanes reported.
+  - **Dry runs** print the planned member spread.
+- **Measured (dry run on the untouched RK3588 copy):** 598 chains straightened (v145: 536); 13 tuned and 20 partial
+  (v145: 12 and 15); DQS 1/D byte 1 P/N 33 -> 2.9 ps (v145: 13). The CKE_D change was fully undone.
+- **Placement constraint for the real board** (from trial 2): moving U3 4 mm up hits the GPIO header J8 (1.7 mm of
+  courtyard clearance), and moving U2 4 mm left clips the eMMC U9. The SoC (about 2.5 mm down-right) or the eMMC
+  (about 3 mm down) has to move as well.
+- **Tests:** 287 non-vehicle tests pass. New: tiny corrections never overshoot; straightening that breaks a group is
+  undone.

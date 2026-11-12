@@ -36,6 +36,8 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from shapely.affinity import rotate as shp_rotate
+from shapely.affinity import translate as shp_translate
 from shapely.geometry import LineString, MultiPoint, Point, box
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
@@ -89,7 +91,7 @@ class Board:
     text: str
     segs: list = field(default_factory=list)  # dicts: uuid, net, layer, width, a, b
     vias: list = field(default_factory=list)  # (net, x, y, r)
-    pads: list = field(default_factory=list)  # (net, x, y, r, layers)
+    pads: list = field(default_factory=list)  # (net, x, y, shapely polygon, layers)
     keepouts: list = field(default_factory=list)  # shapely polygons (BGA fields)
     outline: object = None
     clearance: float = 0.1
@@ -147,8 +149,16 @@ def board_from_text(text: str, clearance: float) -> Board:
             lys = {str(q) for q in (ly[1:] if ly is not None else [])}
             if "*.Cu" in lys:
                 lys = set(bd.copper)
-            r = max(sx.num(size, 1, 0.3), sx.num(size, 2, 0.3)) / 2
-            bd.pads.append((hispeed._seg_net(pad, names), xy[0], xy[1], r, lys))
+            w_, h_ = sx.num(size, 1, 0.3), sx.num(size, 2, 0.3)
+            shape = str(pad[3]) if len(pad) > 3 else "circle"
+            if shape in ("rect", "roundrect", "trapezoid", "custom"):
+                # KiCad stores the pad's absolute angle in (at x y angle); y points down, angles turn clockwise
+                ang = sx.num(pat, 3, rot)
+                geom = shp_rotate(box(-w_ / 2, -h_ / 2, w_ / 2, h_ / 2), -ang, origin=(0, 0))
+                geom = shp_translate(geom, xy[0], xy[1])
+            else:
+                geom = Point(xy).buffer(max(w_, h_) / 2)
+            bd.pads.append((hispeed._seg_net(pad, names), xy[0], xy[1], geom, lys))
             pts.append(xy)
         if len(pts) >= 36:
             xs_, ys_ = Counter(round(p[0], 2) for p in pts), Counter(round(p[1], 2) for p in pts)
@@ -174,9 +184,9 @@ def _obstacles(bd: Board, layer: str, skip_net: str, extra: list) -> tuple[STRtr
     for net, x, y, r in bd.vias:
         if net != skip_net:
             add(Point(x, y).buffer(r), net)
-    for net, x, y, r, lys in bd.pads:
+    for net, _x, _y, geom, lys in bd.pads:
         if layer in lys and net != skip_net:
-            add(Point(x, y).buffer(r), net)
+            add(geom, net)
     for e in extra:
         if e.layer == layer and e.net != skip_net:
             add(LineString(e.points).buffer(e.width / 2), e.net)
@@ -252,7 +262,19 @@ def straighten(bd: Board, net: str, done: list[Edit]) -> list[Edit]:
     trees: dict[str, tuple] = {}
     for chain in _chains(bd, net):
         layer, w = chain[0]["layer"], chain[0]["width"]
-        sub = [chain]
+        # drop the segments that touch a BGA field first, so a chain crossing the channel between two packages
+        # straightens across the whole channel instead of being cut in half (trial 2, 12 Nov)
+        sub, piece = [], []
+        for seg in chain:
+            inside = keep is not None and keep.intersects(LineString([seg["a"], seg["b"]]).buffer(w / 2))
+            if inside:
+                if piece:
+                    sub.append(piece)
+                piece = []
+            else:
+                piece.append(seg)
+        if piece:
+            sub.append(piece)
         while sub:
             c = sub.pop()
             if len(c) < 2:
@@ -270,9 +292,9 @@ def straighten(bd: Board, net: str, done: list[Edit]) -> list[Edit]:
             if ok and (bd.outline is None or bd.outline.contains(chord)):
                 edits.append(Edit(net, [s["uuid"] for s in c], layer, w, [a, b], -(old - chord.length), "straighten"))
                 trees.pop(layer, None)
-            elif len(c) >= 4:
+            elif len(c) >= 3:
                 mid = len(c) // 2
-                sub += [c[:mid], c[mid:]]
+                sub += [c[:mid + 1], c[mid + 1:]] if len(c) > 3 else [c[:2]]  # pieces never share a segment
     return edits
 
 
@@ -346,7 +368,9 @@ def place(bd: Board, net: str, need: float, placed: list[Edit]) -> tuple[list[Ed
         best = None
         for amp in AMPLITUDES:
             n = min(int((room + pitch) // (2 * pitch)), max(1, math.ceil(left / (2 * amp))))
-            a_exact = max(min(amp, left / (2 * n)), min(amp, 2 * w))
+            a_exact = min(amp, left / (2 * n))
+            if a_exact < w / 2:  # below half a track width a bump is not worth placing (and DRC-noisy)
+                continue
             for side in (1, -1):
                 core = serpentine(ra, rb, n, a_exact, pitch, side)
                 new = LineString(core).difference(LineString([ra, rb]).buffer(w / 4))
@@ -369,7 +393,7 @@ def place(bd: Board, net: str, need: float, placed: list[Edit]) -> tuple[list[Ed
         out.append(Edit(net, [s["uuid"]], s["layer"], w, pts, round(added, 4)))
         trees.pop(s["layer"], None)
         left -= added
-    return out, need - max(left, 0.0)
+    return out, sum(e.added_mm for e in out)
 
 
 def why_no_room(bd: Board, net: str) -> tuple[str, str]:
@@ -462,6 +486,8 @@ class Lane:
     n: str
     members: list  # net names
     kind: str = "dqs"  # dqs | ck
+    chan: str = ""  # channel key shared by a channel's CK lane and its DQS lanes
+    dqs_ck: float | None = None  # allowed DQS vs CK difference (same unit)
 
 
 def measure_all(pcb: Path, groups) -> dict:
@@ -486,12 +512,13 @@ def measure_all(pcb: Path, groups) -> dict:
         if "P" in pn and "N" in pn:
             members = sorted(n for n, d in dn.items() if (d.chan, d.byte) == lane and d.role in ("dq", "dm"))
             out["lanes"].append(Lane(f"DQS {ddr._lane(*lane)}", R["unit"], R["dq_dqs"], R["dqs_pn"], pn["P"], pn["N"],
-                                     members, "dqs"))
+                                     members, "dqs", "/".join(x for x in lane[0] if x), R["dqs_ck"]))
     for (chan, _b), pn in sorted(ddr._pairs_of(dn, None, "ck").items(), key=lambda kv: ddr._lane_key(kv[0])):
         if "P" in pn and "N" in pn:
             members = sorted(n for n, d in dn.items() if d.role in ("ca", "cs", "cke") and d.chan == chan)
             out["lanes"].append(Lane(f"CK {'/'.join(x for x in chan if x) or '-'}", R["unit"], R["ca_ck"], R["ck_pn"], pn["P"], pn["N"],
-                                     members, "ck"))
+                                     members, "ck", "/".join(x for x in chan if x), R["dqs_ck"]))
+    out["lanes"].sort(key=lambda ln: (ln.kind != "ck", ln.label))  # CK first: DQS lanes are kept within reach of it
     return out
 
 
@@ -577,7 +604,22 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
         report["groups_failing_before"] = sorted(fails0)
 
         # which nets are in play
-        lane_list = [ln for ln in before["lanes"] if not lanes or any(x.lower() in ln.label.lower() for x in lanes)]
+        def lane_selected(ln) -> bool:
+            if nets and not any(_wanted(n, nets) for n in [ln.p, ln.n, *ln.members]):
+                return False
+            if not lanes:
+                return True
+            lane_nets_ = {ln.p, ln.n, *ln.members}
+            for x in lanes:
+                if x.lower() in ln.label.lower():
+                    return True
+                # a spec group name (DDR_CH0_BYTE_A1) selects the lane its nets belong to
+                for g in groups:
+                    if x.lower() in g.name.lower() and set(hispeed.match(before["nets"], g.nets)) & lane_nets_:
+                        return True
+            return False
+
+        lane_list = [ln for ln in before["lanes"] if lane_selected(ln)]
         lane_nets = {n for ln in lane_list for n in [ln.p, ln.n, *ln.members]}
         pair_jobs, group_jobs = [], []
         for g in groups:
@@ -619,25 +661,45 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
             r.added_mm = round(r.added_mm + done, 3)
             return done
 
-        # 2. lanes: reference pair first, then members to the level the pair reached
+        # 2. lanes: reference pair first, then members to the level the pair reached. CK channels go first, so each
+        # DQS lane can be kept within the DQS-vs-CK window of its channel's clock (trial 2, 12 Nov).
+        ck_level: dict[str, float] = {}
+
+        def detour(n: str) -> float | None:
+            """Routed length over the straight-line distance between the net's two farthest pads."""
+            pts = [(x, y) for pn_, x, y, _g, _l in bd.pads if pn_ == n]
+            if len(pts) < 2:
+                return None
+            far = max(math.dist(p_, q_) for i, p_ in enumerate(pts) for q_ in pts[i + 1:])
+            return cur["mm"].get(n, 0.0) / far if far > 0.5 else None
+
         for ln in lane_list:
             (vp, kp), (vn, kn) = val(ln.p), val(ln.n)
             ms = {m: val(m) for m in ln.members if val(m)[0] is not None}
             if vp is None or vn is None:
                 continue
-            target = max(vp, vn, (max(v for v, _ in ms.values()) - ln.tol / 2) if ms else 0.0)
+            vals0 = sorted(v for v, _ in ms.values())
+            median = vals0[len(vals0) // 2] if vals0 else 0.0
+            # an extreme detour (> 1.6x its straight line and well above the lane) must not drag the lane up
+            core = {m: v for m, (v, _) in ms.items() if not ((detour(m) or 1.0) > 1.6 and v > median + 2 * ln.tol)}
+            target = max(vp, vn, (max(core.values()) - ln.tol / 2) if core else 0.0)
+            ck = ck_level.get(ln.chan) if ln.kind == "dqs" else None
+            if ck is not None and ln.dqs_ck:
+                window = max(ln.dqs_ck - 4.0, ln.dqs_ck * 0.8) if ln.unit == "ps" else ln.dqs_ck * 0.8
+                target = min(target, max(ck + window, max(vp, vn)))
             want_p, want_n = target - vp, target - vn
             got_p = add(ln.p, want_p / kp, f"{ln.label} P to {target:.1f} {ln.unit}") * kp if _wanted(ln.p, nets) and want_p / kp > MIN_ADD else 0.0
             got_n = add(ln.n, want_n / kn, f"{ln.label} N to {target:.1f} {ln.unit}") * kn if _wanted(ln.n, nets) and want_n / kn > MIN_ADD else 0.0
             lp, lnv = vp + got_p, vn + got_n
-            if abs(lp - lnv) > max(abs(vp - vn), ln.pn_tol):
-                # one leg could not keep up: hold the other back so the pair's skew never grows
+            if abs(lp - lnv) > ln.pn_tol and max(lp, lnv) > max(vp, vn):
+                # one leg could not keep up: hold the higher one back to its partner (exactly), never below where it
+                # started; the pair's skew must not grow and ends as small as the copper allows
                 hi, hi_k, hi_v0 = (ln.p, kp, vp) if lp > lnv else (ln.n, kn, vn)
-                level = min(lp, lnv) + min(ln.pn_tol, abs(vp - vn)) * 0.5
+                level = max(hi_v0, min(lp, lnv))
                 placed[:] = [e for e in placed if e.net != hi]
                 r = res(hi)
                 r.added_mm, r.need_mm = 0.0, 0.0
-                redo = max(level - hi_v0, 0.0) / hi_k
+                redo = (level - hi_v0) / hi_k
                 got = add(hi, redo, f"{ln.label} held to its partner") * hi_k if redo > MIN_ADD else 0.0
                 r.status = "held"
                 r.note = "held back to its partner's level so the pair's skew does not grow"
@@ -646,22 +708,38 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                 else:
                     lnv = vn + got
             mid = (lp + lnv) / 2
-            outl = []
+            if ln.kind == "ck":
+                ck_level[ln.chan] = mid
+            outl, planned = [], {}
+            short_ref = mid < target - ln.tol
             for m, (v, k) in ms.items():
+                planned[m] = v
                 if v > mid + ln.tol:
+                    if nets and not _wanted(m, nets):
+                        continue
                     outl.append(m)
                     rr = res(m)
                     rr.status, rr.why = "outlier", f"{ln.label} member"
-                    rr.note = (f"{v - mid:.1f} {ln.unit} longer than its reference after tuning: shorten or re-route "
-                               "it; adding copper elsewhere cannot fix it")
+                    ratio = detour(m)
+                    if short_ref and ratio is not None and ratio <= 1.25:
+                        rr.note = (f"{v - mid:.1f} {ln.unit} longer than its reference, but it is already close to its "
+                                   f"straight line ({ratio:.2f}x): the reference pair could not reach "
+                                   f"{target:.1f} {ln.unit}; give the pair room rather than re-routing this net")
+                    else:
+                        rr.note = (f"{v - mid:.1f} {ln.unit} longer than its reference after tuning"
+                                   + (f" and {ratio:.1f}x its straight line" if ratio else "")
+                                   + ": shorten or re-route it; adding copper elsewhere cannot fix it")
                 elif v < mid - ln.tol * 0.5 and _wanted(m, nets):
-                    add(m, (mid - v) / k, f"{ln.label} member to {mid:.1f} {ln.unit}")
+                    got_m = add(m, (mid - v) / k, f"{ln.label} member to {mid:.1f} {ln.unit}")
+                    planned[m] = v + got_m * k
             report["outliers"] += [hispeed.bare(o) for o in outl]
             vals = [v for v, _ in ms.values()]
+            pv = list(planned.values())
             report["lanes"][ln.label] = {"unit": ln.unit, "pn_before": round(abs(vp - vn), 2),
                                          "pn_after_planned": round(abs(lp - lnv), 2), "target": round(target, 2),
                                          "ref_reached": round(mid, 2),
                                          "member_spread_before": round(max(vals) - min(vals), 2) if vals else 0.0,
+                                         "member_spread_planned": round(max(pv) - min(pv), 2) if pv else 0.0,
                                          "outliers": [hispeed.bare(o) for o in outl]}
 
         # 3. other pairs and length groups (mm)
@@ -690,7 +768,13 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
             if r.status != "held":
                 r.status = "tuned" if r.added_mm >= r.need_mm - MIN_ADD else ("partial" if r.added_mm > 0 else "no_room")
             if r.status in ("partial", "no_room"):
-                r.reason, r.note = why_no_room(bd, n)
+                if r.status == "partial":
+                    took = sum(math.dist(rr[1], rr[2]) for rr in _runs(bd, n))
+                    r.reason = "runs_full"
+                    r.note = (f"its straight runs outside the BGA fields ({took:.1f} mm in all) took {r.added_mm:.2f} mm "
+                              f"of serpentine; the other {r.need_mm - r.added_mm:.2f} mm needs more straight run")
+                else:
+                    r.reason, r.note = why_no_room(bd, n)
 
         # 4. a declared mm group that passed before must not fail after
         def lengths_after(eds):
@@ -703,12 +787,13 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
         broke = _group_fails(groups, mm_after, before["nets"]) - fails0
         if broke:
             broken_nets = {n for g in groups if g.name in broke for n in hispeed.match(before["nets"], g.nets)}
-            for e in placed:
+            for e in placed + edits:
                 if e.net in broken_nets:
                     r = res(e.net)
-                    r.status, r.added_mm = "rolled_back", 0.0
+                    r.status, r.added_mm, r.straightened_mm = "rolled_back", 0.0, 0.0
                     r.note = f"would break {', '.join(sorted(broke))} (length match in mm), so it was put back"
             placed = [e for e in placed if e.net not in broken_nets]
+            edits = [e for e in edits if e.net not in broken_nets]  # straightening can break a group too (trial 2)
         report["groups_broken_and_undone"] = sorted(broke)
 
         all_edits = edits + placed
@@ -769,9 +854,9 @@ def summary_text(rep: dict, limit: int = 80) -> str:
         lines.append(f"put back to keep mm length groups passing: {', '.join(rep['groups_broken_and_undone'])}")
     for name, ln in (rep.get("lanes") or {}).items():
         after = "planned" if rep.get("dry_run") else "after"
-        s = (f"{name}: P/N skew {ln['pn_before']} -> {ln.get('pn_after', ln['pn_after_planned'])} {ln['unit']} ({after})"
-             + (f", member spread {ln['member_spread_before']} -> {ln['member_spread_after']} {ln['unit']}"
-                if "member_spread_after" in ln else f", member spread {ln['member_spread_before']} {ln['unit']}"))
+        s = (f"{name}: P/N skew {ln['pn_before']} -> {ln.get('pn_after', ln['pn_after_planned'])} {ln['unit']}, "
+             f"member spread {ln['member_spread_before']} -> "
+             f"{ln.get('member_spread_after', ln.get('member_spread_planned'))} {ln['unit']} ({after})")
         if ln.get("outliers"):
             s += f"; outliers (too long, shorten or re-route): {', '.join(ln['outliers'])}"
         lines.append(s)

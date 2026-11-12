@@ -135,3 +135,28 @@ def test_pair_leg_without_room_holds_its_partner_and_long_members_are_outliers(t
     assert by["/d/DQS_N"]["status"] == "no_room" and by["/d/DQS_N"]["reason"] == "short_runs"
     assert by["/d/DQS_P"]["status"] == "held" and by["/d/DQS_P"]["added_mm"] <= 0.05  # skew must not grow
     assert by["/d/DQ0"]["status"] == "outlier" and rep["lanes"]["DQS test"]["outliers"] == ["DQ0"]
+
+
+def test_tiny_corrections_never_overshoot(tmp_path):
+    """Trial 2: a 0.069 mm need got a 0.37 mm bump (minimum height) and the report said 0.069."""
+    pcb = _board(tmp_path, _seg((5, 20), (45, 20), "/x/A", u="a"))
+    bd = tune.load_board(pcb, 0.1)
+    got, added = tune.place(bd, "/x/A", 0.069, [])
+    assert added <= 0.069 + 1e-9 and added == sum(e.added_mm for e in got)
+    got, added = tune.place(bd, "/x/A", 0.3, [])
+    assert abs(added - 0.3) < 1e-6
+
+
+def test_straightening_that_breaks_a_length_group_is_undone(tmp_path, monkeypatch):
+    stairs = ""
+    pts = [(5 + i * 1.0, 20 + (0.5 if i % 2 else 0.0)) for i in range(31)]  # 33.5 mm of staircase, chord 30 mm
+    for i, (a, b) in enumerate(zip(pts, pts[1:], strict=False)):
+        stairs += _seg(a, b, "/x/A", u=f"a{i}")
+    pcb = _board(tmp_path, stairs + _seg((5, 30), (38.0, 30), "/x/B", u="b"))
+    pro = tmp_path / "b.kicad_pro"
+    pro.write_text("{}")
+    g = HighSpeedGroup(name="BUS", nets=["/x/*"], kind="length_match", tolerance_mm=1.0)
+    monkeypatch.setattr(tune, "place", lambda *a, **k: ([], 0.0))  # no room for serpentines
+    before = pcb.read_text()
+    rep = tune.tune_board(pcb, pro, [g], verify=False)
+    assert rep["groups_broken_and_undone"] == ["BUS"] and pcb.read_text() == before
