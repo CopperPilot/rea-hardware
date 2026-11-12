@@ -413,8 +413,8 @@ parts:
       stem_len: 300.0           # above the bridge top face
       lower_cone_od: 34.95      # lower cone seat on the stem = Piaggio 56003R cone bore (RMS 39776)
       stem_thread: "MF30x1.5"   # upper cone / ring nuts (RMS 39775)
-      fork_oil_cc_per_leg: 80   # estimate
-      spring_rate_n_per_mm: 7.0 # per leg, estimate (rough_scooter wheel rate 14 N/mm for the pair)
+      fork_oil_cc_per_leg: 80   # estimate (SAE 15W fork oil)
+      spring_rate_n_per_mm: 8.0 # per leg, catalogue option (rough_scooter fork rate 16 N/mm for the pair, 15 mm spacer preload)
       caliper_lugs: [[-30.0, 108.0, -563.0], [-30.0, 108.0, -605.0]]   # fork frame, 42 mm apart (Stage6 S6-140065)
     interfaces:
       steer_axis: {at: [0, 0, 0], dir: [0, 0, 1], note: "origin on the steer axis at the bottom-bridge top face"}
@@ -426,7 +426,7 @@ parts:
                       bolt: "M8x1.25", spacing: 42.0,
                       note: "left leg, rear; lug face y = 108 (lug spans 108-122); 42 mm = Stage6 adapter fork side
                              (Piaggio/Minarelli Brembo forks), not confirmed on the SR leg"}
-      travel: {mm: 90.0, rate_n_per_mm_each: 7.0}
+      travel: {mm: 90.0, rate_n_per_mm_each: 8.0}
 
   steering_bearing_upper:
     kind: head_bearing

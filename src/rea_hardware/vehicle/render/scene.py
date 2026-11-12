@@ -35,6 +35,7 @@ class Scene:
     ground_z: float = 0.0
     hump: dict | None = None
     potholes: list = field(default_factory=list)
+    profile: list | None = None
     surface: str = "dry"
     kind: str = "road"
     notes: list = field(default_factory=list)
@@ -52,6 +53,9 @@ class Scene:
         for p in self.potholes:  # pothole floor (the rim is irregular; this is the dynamics 2D profile)
             xx = np.asarray(x, float)
             z = np.where((xx >= p["x0"]) & (xx <= p["x0"] + p["width"]), z - p["depth"], z)
+        if self.profile and len(self.profile) == 2 and not self.hump and not self.potholes:
+            px, pz = np.asarray(self.profile[0], float), np.asarray(self.profile[1], float)
+            z = z + np.interp(np.asarray(x, float), px, pz, left=0.0, right=0.0)
         return z
 
 
@@ -334,6 +338,27 @@ def skidpad_scene(scene, surface="dry", studio=False):
     for y in (-3.9, 3.9):  # timing light posts
         sc.props.append(Prop("timing post", pv.Cylinder(center=(0, y, 0.6), direction=(0, 0, 1), radius=0.04,
                                                         height=1.2), "default", color="#1e9e4a"))
+    return sc
+
+
+def autocross_scene(scene, surface="dry", studio=False):
+    """FS D6.1 autocross pad: asphalt pad covering the path extent, 3 m lane edge lines and cones."""
+    pts = np.asarray(scene.get("path", [[0, 0], [50, 0]]), float)
+    x0, x1 = float(pts[:, 0].min()) - 25.0, float(pts[:, 0].max()) + 25.0
+    y0, y1 = float(pts[:, 1].min()) - 25.0, float(pts[:, 1].max()) + 25.0
+    sc = Scene(kind="studio" if studio else "autocross", surface=surface)
+    sc.extent = (x0, x1, y0, y1)
+    if studio:
+        sc.props += studio_floor(x0, x1, y0, y1)
+    else:
+        diff = assets.pbr_texture("asphalt_02", "diff")
+        wet = surface == "wet"
+        sc.props.append(Prop("pad", plane(x0, x1, y0, y1, 0.0, tile=5.0), "default", texture=diff,
+                             color="#f0f0f0" if not wet else "#6a6a6a", roughness=0.85 if not wet else 0.3,
+                             receive_only=True))
+    guides = [_seg_strip(pts[i], pts[i + 1], 0.06) for i in range(0, len(pts) - 1, 2)]
+    if guides:
+        sc.props.append(Prop("centre line guide", _merge(guides), "paint_white", roughness=0.6))
     return sc
 
 

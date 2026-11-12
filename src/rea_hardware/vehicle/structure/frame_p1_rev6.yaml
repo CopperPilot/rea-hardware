@@ -221,7 +221,7 @@ fatigue:
                              # (I_pivot / L^2 ~ 14 kg at L = 340 mm): mass budget, ESTIMATE until re-run
 
 suspension:  # replaced by vehicle_p1.yaml + the rev-6 shock (run_phase1.load); kept so the frame builds on its own
-  front_rate_axis: 14000
+  front_rate_axis: 16000
   rear_wheel_rate: 16000
   front_travel: 90
   rear_travel: 100

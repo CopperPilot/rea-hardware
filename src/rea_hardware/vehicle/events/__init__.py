@@ -15,8 +15,8 @@ from pathlib import Path
 import numpy as np
 
 from .. import model as vmodel
-from ..dynamics.multibody import IX, Vehicle
-from ..dynamics.road import Hump, Pothole, Road
+from ..dynamics.multibody import IX, NQ, Inputs, Vehicle
+from ..dynamics.road import Hump, Iso8608Patch, Pothole, Road
 from ..dynamics.tyre import SURFACE_MU, band_overrides
 from ..rider import Path as RPath
 from ..rider import Rider, arc, line
@@ -337,6 +337,7 @@ def d7_speed_breaker(speed_kmh=30.0, out: Path = DEFAULT_OUT, params="rough_scoo
     if speed_kmh > 30:  # DESIGN.md 11: above 30 km/h only no bottoming and no loss of control
         metrics["pass_40kmh_rule"] = bool(checks["no_fork_bottom_out"] and checks["no_shock_bottom_out"]
                                           and checks["finished"])
+        metrics["pass"] = metrics["pass_40kmh_rule"]
     metrics["variant"] = var
     xs = np.linspace(hump_x - 1, hump_x + chord + 1, 200)
     scene = {"kind": "hump", "path": path.pts[::40].tolist(),
@@ -466,11 +467,261 @@ def d10_steer_pulse(speed_kmh=60.0, out: Path = DEFAULT_OUT, params="rough_scoot
     return metrics
 
 
-EVENTS = {"d1": d1_acceleration, "d3": d3_skidpad}
+# ---------------------------------------------------------------------------------------------- D2 (braking)
+def _brake_run(m, v0, mode: str, surface: str, t_b: float = 0.5, t_max: float = 10.0):
+    veh = Vehicle(m)
+    x0 = veh.static_equilibrium(v0)
+    path = RPath(line((-5.0, 0.0), (120.0, 0.0)))
+    rider = _rider(m, path, v0)
+    xb = [None]
+
+    def step_rider(t, x, dt):
+        inp = rider(t, x, dt)
+        if t >= t_b:
+            if xb[0] is None:
+                xb[0] = float(x[IX["x"]])
+            v = max(float(x[NQ + IX["x"]]), 0.0)
+            ramp = min(1.0, (t - t_b) / 0.20) * min(1.0, v / 1.5)
+            mu = 0.80 if surface == "dry" else 0.45
+            scale = mu / 0.80
+            if mode == "cbs":
+                bf = ramp * 195.0 * scale
+                br = ramp * 75.0 * scale
+                tm = -ramp * 4.0 * scale if v > 2.5 else 0.0
+            else:
+                bf = 0.0
+                br = ramp * 165.0 * scale
+                tm = 0.0
+            feet = float(np.clip((3.0 - v) / 1.5, 0.0, 1.0))
+            inp = Inputs(steer_torque=inp.steer_torque * min(1.0, v / 3.0), motor_torque=tm,
+                         brake_front=bf, brake_rear=br, feet=feet, lean_cmd=0.0)
+            rider.log.update({"T_motor": tm, "brake_f": bf, "brake_r": br, "v_ref": 0.0, "feet": feet})
+        return inp
+
+    step_rider.log = rider.log
+    step_rider.path = rider.path
+    rec, x, status, wall = simulate(veh, step_rider, x0, t_max,
+                                    stop=lambda t, x, r: "finished" if t > t_b and x[NQ + IX["x"]] <= 0.3 else None)
+    t, ch = rec.arrays()
+    x_start = xb[0] if xb[0] is not None else float(x0[IX["x"]])
+    dist = float(ch["x"][-1] - x_start)
+    moving = (t >= t_b) & (ch["speed"] > 2.0)
+    kf = float(np.max(np.abs(ch["front_kappa"][moving]))) if moving.any() else 0.0
+    kr = float(np.max(np.abs(ch["rear_kappa"][moving]))) if moving.any() else 0.0
+    lift_r = longest_run(t, ch["rear_Fz"] <= 0.0)
+    mfdd = float(v0**2 / (2.0 * max(dist, 1e-3)))
+    return rec, status, wall, x_start, dist, mfdd, kf, kr, lift_r, float(ch["rear_Fz"].min()), _deg(np.abs(ch["roll"]).max())
+
+
+def d2_braking(out: Path = DEFAULT_OUT, params="rough_scooter", speed_kmh=60.0, corner="nominal",
+               surface="dry", pillion=False):
+    """D2: 60-0 km/h braking within ECE R78 / AIS-146 stopping distance, with and without CBS; no lock-up with CBS."""
+    m, var = load_variant(params, corner, surface, pillion)
+    v0 = speed_kmh * KMH
+    rec_cbs, st_cbs, w1, xb, d_cbs, mfdd_cbs, kf_cbs, kr_cbs, lift_r, min_rfz, roll_cbs = _brake_run(m, v0, "cbs", surface)
+    _, st_nc, w2, _, d_nc, mfdd_nc, kf_nc, kr_nc, _, _, roll_nc = _brake_run(m, v0, "rear_only", surface)
+    # ECE R78 / AIS-146 Category L3 stopping distance from 60 km/h:
+    # dry CBS <= 33.3 m (0.1 v + v^2 / 132), dry single-control <= 54.0 m (0.1 v + v^2 / 75);
+    # wet CBS <= 51.0 m (MFDD >= 3.0 m/s^2), wet single-control <= 75.0 m.
+    lim_cbs = 33.3 if surface == "dry" else 51.0
+    lim_nc = 54.0 if surface == "dry" else 75.0
+    checks = {
+        "cbs_distance_ok": st_cbs == "finished" and d_cbs <= lim_cbs,
+        "without_cbs_distance_ok": st_nc == "finished" and d_nc <= lim_nc,
+        "no_lockup_cbs": max(kf_cbs, kr_cbs) <= 0.20,
+        "no_rear_lift": lift_r == 0.0,
+        "stable": st_cbs == "finished" and st_nc == "finished" and max(roll_cbs, roll_nc) <= 5.0,
+    }
+    metrics = {
+        "event": "D2 braking 60-0 km/h", "status": st_cbs, "wall_s": w1 + w2, "speed_kmh": speed_kmh,
+        "stopping_distance_cbs_m": d_cbs, "stopping_distance_without_cbs_m": d_nc,
+        "limit_cbs_m": lim_cbs, "limit_without_cbs_m": lim_nc,
+        "mfdd_cbs_ms2": mfdd_cbs, "mfdd_without_cbs_ms2": mfdd_nc,
+        "peak_front_slip_cbs": kf_cbs, "peak_rear_slip_cbs": kr_cbs,
+        "peak_rear_slip_without_cbs": kr_nc,
+        "rear_wheel_lift_s": lift_r, "min_rear_Fz_N": min_rfz,
+        "max_abs_roll_deg": max(roll_cbs, roll_nc),
+        "pass_marks": {"stopping_distance_cbs_m": f"<= {lim_cbs}", "stopping_distance_without_cbs_m": f"<= {lim_nc}",
+                       "peak_slip_cbs": "<= 0.20 (no lock-up)", "rear_wheel_lift_s": "== 0"},
+        "checks": {k: bool(v) for k, v in checks.items()},
+        "pass": all(checks.values()),
+        "variant": var,
+    }
+    path = RPath(line((-5.0, 0.0), (120.0, 0.0)))
+    scene = {"kind": "straight", "length": d_cbs, "start_x": float(xb), "finish_x": float(xb + d_cbs),
+             "path": path.pts[::40].tolist(), "surface": surface}
+    d_out = Path(out) / ("d2_braking" + variant_suffix(corner, surface, pillion))
+    write_replay(d_out / "replay.h5", rec_cbs, "D2", scene, m, var)
+    write_metrics(d_out / "metrics.json", metrics)
+    return metrics
+
+
+# ---------------------------------------------------------------------------------------------- D4 (autocross)
+def autocross_path(ds=0.25):
+    """FS-Rules D6.1 ~900 m autocross course: straights <= 60 m, constant-radius turns (R=16-18 m), S-bends."""
+    pts = [line((-15.0, 0.0), (0.0, 0.0), ds=ds)]
+    x, y, a = 0.0, 0.0, 0.0
+    segs = [
+        ("L", 55.0), ("A", 18.0, math.pi / 2), ("L", 50.0), ("A", 16.0, -math.pi / 2),
+        ("L", 45.0), ("A", 16.0, -math.pi / 2), ("L", 55.0), ("A", 18.0, math.pi / 2),
+        ("L", 60.0), ("A", 16.0, math.pi), ("L", 55.0), ("A", 18.0, -math.pi / 2),
+        ("L", 45.0), ("A", 18.0, math.pi / 2), ("L", 55.0), ("A", 16.0, math.pi / 2),
+        ("L", 60.0), ("A", 18.0, -math.pi / 2), ("L", 50.0), ("A", 16.0, math.pi / 2), ("L", 60.0),
+    ]
+    for s in segs:
+        if s[0] == "L":
+            L = s[1]
+            x1, y1 = x + L * math.cos(a), y + L * math.sin(a)
+            pts.append(line((x, y), (x1, y1), ds=ds)[1:])
+            x, y = x1, y1
+        else:
+            R, da = s[1], s[2]
+            sgn = 1.0 if da > 0 else -1.0
+            cx, cy = x - sgn * R * math.sin(a), y + sgn * R * math.cos(a)
+            a0 = a - sgn * math.pi / 2
+            a1 = a0 + da
+            pts.append(arc((cx, cy), R, a0, a1, ds=ds)[1:])
+            a = a + da
+            x, y = cx + R * math.cos(a1), cy + R * math.sin(a1)
+    return np.vstack(pts)
+
+
+def d4_autocross(out: Path = DEFAULT_OUT, params="rough_scooter", corner="nominal", surface="dry", pillion=False):
+    """D4: ~900 m FS D6.1 autocross course, 3 m track width.  Pass: completes without leaving the 3 m track (<= 1.5 m),
+    lean <= 40 deg, lap time reported."""
+    m, var = load_variant(params, corner, surface, pillion)
+    veh = Vehicle(m)
+    pts = autocross_path(ds=0.25)
+    path = RPath(pts)
+    R_min = 16.0
+    a_lat_g = 0.50 if surface == "dry" else 0.28
+    v = math.sqrt(a_lat_g * m.g * R_min)
+    x0 = veh.static_equilibrium(v)
+    x0[IX["x"]] = -15.0
+    rider = _rider(m, path, v)
+    finish_s = float(path.s[-1]) - 20.0
+    lat_err = []
+    step_k = [0]
+
+    def stop(t, x, r):
+        step_k[0] += 1
+        if step_k[0] % 20 == 1 or r.progress >= finish_s:
+            lat_err.append((t, r.progress, r.path.lateral_error(np.array([x[IX["x"]], x[IX["y"]]]))))
+        return "finished" if r.progress >= finish_s else None
+
+    rec, x, status, wall = simulate(veh, rider, x0, (finish_s + 20.0) / v + 10.0, dt=1e-3, record_every=10, stop=stop)
+    t, ch = rec.arrays()
+    le = np.array(lat_err)
+    timed = (le[:, 1] >= 15.0) & (le[:, 1] <= finish_s)
+    t0_idx = np.flatnonzero(le[:, 1] >= 15.0)
+    t1_idx = np.flatnonzero(le[:, 1] >= finish_s)
+    lap_s = float(le[t1_idx[0], 0] - le[t0_idx[0], 0]) if len(t0_idx) and len(t1_idx) else None
+    dev = float(np.max(np.abs(le[timed, 2]))) if timed.any() else None
+    lean_max = _deg(np.max(np.abs(ch["roll"])))
+    checks = {
+        "completed": status == "finished" and lap_s is not None,
+        "in_track": dev is not None and dev <= 1.5,
+        "lean": lean_max <= 40.0,
+    }
+    metrics = {
+        "event": "D4 autocross", "status": status, "wall_s": wall,
+        "course_length_m": round(finish_s - 15.0, 1), "speed_kmh": v / KMH,
+        "lap_time_s": lap_s, "max_path_deviation_m": dev, "lean_max_deg": lean_max,
+        "steer_torque_rms_Nm": float(np.sqrt(np.mean(ch["in_steer_torque"] ** 2))),
+        "pass_marks": {"max_path_deviation_m": "<= 1.5 (3 m track)", "lean_max_deg": "<= 40", "lap": "completed"},
+        "checks": {k: bool(v) for k, v in checks.items()},
+        "pass": all(checks.values()),
+        "variant": var,
+    }
+    scene = {"kind": "autocross", "path": pts[::8].tolist(), "surface": surface,
+             "course_length_m": round(finish_s - 15.0, 1)}
+    d_out = Path(out) / ("d4_autocross" + variant_suffix(corner, surface, pillion))
+    write_replay(d_out / "replay.h5", rec, "D4", scene, m, var)
+    write_metrics(d_out / "metrics.json", metrics)
+    return metrics
+
+
+# ---------------------------------------------------------------------------------------------- D9 (ride & vibration)
+def _comfort_band(rms: float) -> str:
+    if rms < 0.315:
+        return "not uncomfortable (< 0.315 m/s^2)"
+    if rms < 0.63:
+        return "a little uncomfortable (0.315-0.63 m/s^2)"
+    if rms < 1.0:
+        return "fairly uncomfortable (0.5-1.0 m/s^2)"
+    if rms < 1.6:
+        return "uncomfortable (0.8-1.6 m/s^2)"
+    if rms < 2.5:
+        return "very uncomfortable (1.25-2.5 m/s^2)"
+    return "extremely uncomfortable (> 2.0 m/s^2)"
+
+
+def d9_ride(road_class: str = "B", speed_kmh: float = 40.0, out: Path = DEFAULT_OUT, params="rough_scooter",
+            corner="nominal", surface="dry", pillion=False, length: float = 80.0):
+    """D9: ISO 8608 class B and C roads at 40 km/h: ISO 2631 Wk-weighted RMS reported against comfort bands;
+    no resonance with motor orders."""
+    m, var = load_variant(params, corner, surface, pillion)
+    patch = Iso8608Patch(x0=5.0, length=length, cls=road_class, seed=0)
+    road = Road([patch])
+    veh = Vehicle(m, road=road)
+    v = speed_kmh * KMH
+    x0 = veh.static_equilibrium(v)
+    path = RPath(line((-5.0, 0.0), (length + 30.0, 0.0)))
+    rider = _rider(m, path, v)
+    rec, x, status, wall = simulate(veh, rider, x0, (length + 15.0) / v + 2.0, record_every=1,
+                                    stop=lambda t, x, r: "finished" if x[IX["x"]] >= length + 8.0 else None)
+    t, ch = rec.arrays()
+    fs = 1.0 / (t[1] - t[0])
+    in_patch = (ch["x"] >= 10.0) & (ch["x"] <= length)
+    az = ch["seat_az"][in_patch]
+    azw = iso2631_wk(ch["seat_az"], fs)[in_patch]
+    rms_wk = float(np.sqrt(np.mean(azw**2)))
+    vdv = float(np.sum(azw**4 / fs) ** 0.25)
+    f_1x = (v / m.raw["wheels"]["rear"]["radius"]) * m.raw["motor"]["gear_ratio"] / (2 * math.pi)
+    freqs = np.fft.rfftfreq(len(az), d=1.0 / fs)
+    psd = np.abs(np.fft.rfft(az - az.mean())) ** 2
+    band_1x = (freqs >= 0.85 * f_1x) & (freqs <= 1.15 * f_1x)
+    share_1x = float(psd[band_1x].sum() / max(psd.sum(), 1e-12))
+    sus = m.susp
+    ff, rr = sus["front"], sus["rear"]
+    rshock = rr.get("shock") or {"stroke": rr["travel"]}
+    lim_rms = 2.0 if road_class == "B" else 3.15
+    checks = {
+        "completed": status == "finished",
+        "within_class_band": rms_wk <= lim_rms,
+        "no_motor_order_resonance": share_1x < 0.02,
+        "no_bottom_out": bool(ch["fork_travel"].max() < ff["travel"] and ch["shock_travel"].max() < rshock["stroke"]),
+    }
+    metrics = {
+        "event": f"D9 ride and vibration (ISO 8608 class {road_class}, {speed_kmh:.0f} km/h)",
+        "status": status, "wall_s": wall, "road_class": road_class, "speed_kmh": speed_kmh,
+        "seat_az_wk_rms_ms2": rms_wk, "seat_vdv_ms175": vdv,
+        "iso2631_comfort_band": _comfort_band(rms_wk),
+        "motor_1x_Hz": f_1x, "motor_1x_psd_fraction": share_1x,
+        "fork_travel_peak_mm": 1000 * float(ch["fork_travel"].max()),
+        "shock_stroke_peak_mm": 1000 * float(ch["shock_travel"].max()),
+        "pass_marks": {"seat_az_wk_rms_ms2": f"<= {lim_rms} (ISO 2631 comfort band reported)",
+                       "motor_1x_psd_fraction": "< 0.02 (no resonance with motor orders)",
+                       "bottom_out": "none"},
+        "checks": {k: bool(v) for k, v in checks.items()},
+        "pass": all(checks.values()),
+        "variant": var,
+    }
+    xs = np.linspace(5.0, 5.0 + length, 400)
+    scene = {"kind": "straight", "length": length, "start_x": 5.0, "finish_x": 5.0 + length,
+             "path": path.pts[::40].tolist(), "profile": [xs.tolist(), road.height(xs).tolist()], "surface": surface}
+    name = f"d9_ride_class{road_class}_{speed_kmh:.0f}kmh" + variant_suffix(corner, surface, pillion)
+    d_out = Path(out) / name
+    write_replay(d_out / "replay.h5", rec, "D9", scene, m, var)
+    write_metrics(d_out / "metrics.json", metrics)
+    return metrics
+
+
+EVENTS = {"d1": d1_acceleration, "d2": d2_braking, "d3": d3_skidpad, "d4": d4_autocross}
 BAND_RUNS = (("nominal", "dry"), ("soft_low", "dry"), ("stiff_high", "dry"), ("nominal", "wet"))
 
 
-def run_all(names=("d1", "d3", "d7", "d8", "d10"), out=DEFAULT_OUT, params="rough_scooter",
+def run_all(names=("d1", "d2", "d3", "d4", "d7", "d8", "d9", "d10"), out=DEFAULT_OUT, params="rough_scooter",
             d7_speeds=(10, 20, 30, 40), d8_speeds=(20, 30, 40), d10_speeds=(60, 70), band=False, two_up=True,
             workers=12):
     """Run events (and with ``band`` every tyre-band corner of each; ``two_up`` adds 2-up D7 / D8 runs).
@@ -490,6 +741,10 @@ def run_all(names=("d1", "d3", "d7", "d8", "d10"), out=DEFAULT_OUT, params="roug
                             jobs.append((k, ex.submit(d7_speed_breaker, float(s), out, params, corner=corner,
                                                       surface=surface, pillion=pil,
                                                       feature="hump" if n == "d7" else "pothole")))
+                elif n == "d9":
+                    for cls in ("B", "C"):
+                        k = f"d9_{cls}{tag}"
+                        jobs.append((k, ex.submit(d9_ride, cls, 40.0, out, params, corner=corner, surface=surface)))
                 elif n == "d10":
                     for s in d10_speeds:
                         for rigid in (False, True):

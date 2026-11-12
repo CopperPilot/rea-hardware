@@ -48,10 +48,31 @@ def jobs(run_dir=DEFAULT_OUT):
     c.slowmo = [SlowMo(0.0, 1.0, 0.5, "launch")]
     c.stills = (0.6, 3.0, 6.5)
     J["d1_acceleration"] = ("d1_acceleration", c)
+    # D2: 60-0 km/h CBS braking
+    if (run_dir / "d2_braking" / "replay.h5").exists():
+        c = preset("D2")
+        c.shots = [Shot("side", t1=1.8, distance=5.8, height=1.0, fov_deg=34, azimuth_deg=-15),
+                   Shot("chase", t0=1.8, distance=5.2, height=1.6, azimuth_deg=-30, fov_deg=38)]
+        c.stills = (0.8, 1.8, 3.2)
+        J["d2_braking"] = ("d2_braking", c)
     # D3: the whole figure eight
     c = preset("D3")
     c.stills = (5.0, 10.0, 16.0, 21.0, 26.0)
     J["d3_skidpad"] = ("d3_skidpad", c)
+    # D4: autocross opening section (first 24 s through the turns and S-bend)
+    if (run_dir / "d4_autocross" / "replay.h5").exists():
+        c = preset("D4")
+        c.t_range = (0.0, 24.0)
+        c.shots = [Shot("chase", t1=12.0, distance=5.4, height=2.1, azimuth_deg=-25, fov_deg=42),
+                   Shot("top", t0=12.0, height=8.5, fov_deg=48)]
+        c.stills = (4.0, 9.0, 16.0)
+        J["d4_autocross"] = ("d4_autocross", c)
+    # D9: ISO 8608 Class B road at 40 km/h
+    if (run_dir / "d9_ride_classB_40kmh" / "replay.h5").exists():
+        c = preset("D9")
+        c.t_range = (0.5, 6.5)
+        c.stills = (1.5, 3.5, 5.5)
+        J["d9_ride_classB_40kmh"] = ("d9_ride_classB_40kmh", c)
     # D7: 30 / 40 km/h, solo and 2-up
     for s in (30, 40):
         for tag in ("", "_2up"):

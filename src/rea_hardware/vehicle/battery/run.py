@@ -25,7 +25,7 @@ from . import thermal as TH
 
 DEFAULT_OUT = RUNS / "battery"
 REV4_RESULTS = RUNS_P1 / "battery" / "results.json"
-T_AMB = 40.0
+T_AMB = 45.0
 
 LIMITS = {  # Molicel P45B datasheet 11.1 / 11.2 and DESIGN.md D5
     "discharge": {"surface_max_c": 80.0, "environment_max_c": 60.0, "D5_cell_max_c": 55.0},

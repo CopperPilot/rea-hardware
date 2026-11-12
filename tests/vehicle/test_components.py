@@ -49,7 +49,8 @@ def test_enveloping_road_is_smooth_and_bounded():
 
 def test_motor_limits(m):
     mot = Motor.from_params(m.raw["motor"])
-    assert mot.limits(100.0)[0] == pytest.approx(16.0)
+    assert mot.limits(100.0)[0] == pytest.approx(m.raw["motor"]["peak_torque"])
+    assert m.raw["motor"]["peak_torque"] == pytest.approx(22.0)
     w = 600.0
     assert mot.limits(w)[0] * w == pytest.approx(4700.0)
     assert mot.limits(9000 * 2 * math.pi / 60)[0] == 0.0

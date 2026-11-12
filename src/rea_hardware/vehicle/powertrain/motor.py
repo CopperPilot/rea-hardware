@@ -31,7 +31,7 @@ class MotorParams:
     ls_h: float = 45e-6  # ASSUMED synchronous inductance (SPM, Ld = Lq)
     rs_20_ohm: float = 0.0050  # ASSUMED phase resistance at 20 degC for the rewind
     alpha_cu: float = 0.00393
-    i_phase_max_a: float = 200.0  # peak phase current (controller setting) -> 16 Nm [DES]
+    i_phase_max_a: float = 275.0  # peak phase current (controller setting) -> 22.1 Nm (within 22.5 Nm gearbox rating)
     speed_max_rpm: float = 8000.0  # ASSUMED rotor limit (QS publish 6800 rpm FW on the 72 V winding)
     modulation_max: float = 0.95  # fraction of the SVPWM linear limit Vdc/sqrt(3)
     # Iron loss (Steinmetz split, at full magnet flux): P = (kh f + ke f^2) (psi/psi_m)^2. ASSUMED: ~180 W at

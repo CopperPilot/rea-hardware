@@ -7,7 +7,7 @@
 # vertical stiffness ~110-125 kN/m, +-25 % uncertainty band; dry mu 0.8.
 
 suspension:
-  front_rate_axis: 14000       # N/m along the fork axis, both legs (rough_scooter.yaml suspension.front.rate)
+  front_rate_axis: 16000       # N/m along the fork axis, both legs (rough_scooter.yaml suspension.front.rate)
   rear_wheel_rate: 16000       # N/m at the rear wheel (rough_scooter.yaml suspension.rear.rate)
   front_travel: 90             # mm along the fork axis
   rear_travel: 100             # mm at the wheel
@@ -16,7 +16,7 @@ suspension:
   tyre_rate_rear: 125000
   steer_lock_rate: 2.0e5       # Nm/rad, rider holding the bars (statics)
   quarter_car:                 # SI units. Front values are along the fork axis (converted with cos(rake)).
-    front: {rate: 14000.0, preload: 400.0, c_bump: 700.0, c_rebound: 1600.0, v_knee: 0.30, knee_ratio: 0.40,
+    front: {rate: 16000.0, preload: 240.0, c_bump: 900.0, c_rebound: 1600.0, v_knee: 0.30, knee_ratio: 0.40,
             bumpstop_gap: 0.012, bumpstop_k: [2.0e+5, 3.0e+7]}
     rear:  {rate: 16000.0, preload: 450.0, c_bump: 900.0, c_rebound: 2200.0, v_knee: 0.30, knee_ratio: 0.40,
             bumpstop_gap: 0.012, bumpstop_k: [2.5e+5, 3.0e+7],

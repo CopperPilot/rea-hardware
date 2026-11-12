@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..paths import RUNS
 from .cycles import IDC_PERIOD_S, EnduranceProfile, idc_accel, idc_distance_km, idc_speed
 from .drive import InverterParams, inverter_losses
 from .motor import RPM, MotorParams, operate, torque_envelope
@@ -17,7 +18,7 @@ from .pack import ChargerParams, simulate_charge
 from .sim import Sim, SimConfig
 from .vehicle import VehicleParams, resist_forces
 
-DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase0/powertrain")
+DEFAULT_OUT = RUNS / "powertrain"
 
 UNITS = {
     "t": "s", "v_kmh": "km/h", "v_ref_kmh": "km/h", "x_km": "km", "a": "m/s^2", "f_req": "N", "f_motor": "N",
