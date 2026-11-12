@@ -3810,3 +3810,13 @@ Owner decision (11 Nov): FreeRouting becomes a pipeline step for dense boards. B
   (about 3 mm down) has to move as well.
 - **Tests:** 287 non-vehicle tests pass. New: tiny corrections never overshoot; straightening that breaks a group is
   undone.
+
+## v147: brand.clean never writes the brand into its own report (13 Nov)
+
+- **RCA:** the flip phone's final gates failed `brand.clean` on README.md alone. The README's gate table, from an
+  older run, quoted the gate's own message: "brand mark '<the brand>' appears in README.md". Every later run then
+  found the brand in that README, so the gate failed on its own report forever. The brand list itself is right: the
+  reference phone's maker is denylisted.
+- **Fix:** `brand.clean` masks the mark (`s*****g`) and gives the line number (`README.md:2`), so the agent can still
+  find the occurrence. The same applies to every product with a denylist.
+- **Tests:** 288 non-vehicle tests pass. New: the message never contains the mark, and the line number is right.

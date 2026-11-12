@@ -92,6 +92,12 @@ def _tracked_files(ws: Path) -> list[Path]:
     return [p for p in ws.rglob("*") if p.is_file() and ".git" not in p.parts]
 
 
+def mask_mark(mark: str) -> str:
+    """'samsung' -> 's*****g': enough for the agent to know which mark, without writing it into reports."""
+    m = mark.strip()
+    return m[0] + "*" * (len(m) - 2) + m[-1] if len(m) > 2 else "*" * len(m)
+
+
 @gate("brand.clean", "scope", "No third-party brand marks in names, silkscreen, case or docs")
 def brand_clean(ctx: Context, res: GateResult) -> None:
     spec = ctx.spec()
@@ -113,9 +119,14 @@ def brand_clean(ctx: Context, res: GateResult) -> None:
         except OSError:
             continue
         for mark, pat in pats:
-            if pat.search(text):
+            m = pat.search(text)
+            if m:
                 hits += 1
-                res.error(f"brand mark '{mark}' appears in {rel}", str(rel), "replace with a generic description")
+                line = text.count("\n", 0, m.start()) + 1
+                # never print the mark itself: the README's gate table quotes these messages, and an unmasked mark
+                # there failed the next run on its own report (flip phone, 13 Nov)
+                res.error(f"brand mark '{mask_mark(mark)}' appears in {rel} (line {line})", f"{rel}:{line}",
+                          "replace with a generic description")
     res.metrics["hits"] = hits
 
 

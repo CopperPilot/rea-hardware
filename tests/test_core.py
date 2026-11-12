@@ -2780,3 +2780,24 @@ def test_a_dead_agent_reloads_its_session_and_resumes_the_turn(tmp_path, monkeyp
     s._watch = watch
     r = asyncio.run(client.AgentSession.prompt(s, "fix the case"))
     assert r.stop_reason == "end_turn" and reloads == ["s1"] and sent == ["fix the case", "/resume"]
+
+
+def test_brand_clean_never_writes_the_mark_into_its_own_report(tmp_path):
+    """Flip phone (13 Nov): the README's gate table quoted "brand mark 'samsung' appears in ..." and the next run
+    failed brand.clean on that README alone."""
+    from types import SimpleNamespace
+
+    from rea_hardware.gates import GateResult
+    from rea_hardware.gates import scope as sc
+
+    (tmp_path / "README.md").write_text("intro\nmade like a Samsung phone\n")
+    ctx = SimpleNamespace(workspace=tmp_path, spec=lambda: SimpleNamespace(
+        fidelity=SimpleNamespace(brand_marks_excluded=["samsung"])))
+    res = GateResult("brand.clean", "scope", "t")
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    sc.brand_clean(ctx, res)
+    msgs = [f["message"] if isinstance(f, dict) else f.message for f in res.findings]
+    assert msgs and all("samsung" not in m.lower() for m in msgs) and "s*****g" in msgs[0] and "line 2" in msgs[0]
