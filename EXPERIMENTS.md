@@ -3700,3 +3700,38 @@ Owner decision (11 Nov): FreeRouting becomes a pipeline step for dense boards. B
   lightly: keep the work in the board files, the router and KiCad tools are available, and here is why (the turns
   earlier builds lost on routers of their own).
 - **Tests:** 278 non-vehicle tests pass; two assertions follow the new wording.
+
+## v144: `rea-hw tune` and the `length-tune` CopperPilot skill (12 Nov)
+
+- **Why:** the RK3588 run ended with DRC passing, but DDR length matching still failing: byte lanes spread 11-16 mm
+  against 1.5 mm allowed, DQS P/N skew up to 60 ps. Six agent fix turns did not move the 136 findings. Owner
+  (12 Nov):
+  - build an auto-tuner;
+  - ship it as a CopperPilot skill (files in the workspace plus a prompt mention, no CLI change);
+  - edit in place with automatic undo;
+  - v1 covers byte-lane length matching and P/N skew;
+  - two rounds of CopperPilot agents trying it before the RK3588 relaunch.
+- **What it does (`rea_hardware/tune.py`, `rea-hw tune <board> [--dry-run] [--nets ...] [--json]`):**
+  - **Targets** come from the gates' own code: `gates.ddr` roles, lanes, DQS/CK references and delay in ps; and
+    `hispeed` for the other declared pairs and groups.
+  - **Lanes:** when a DQ is already longer than its DQS, the whole lane, DQS included, is raised to it.
+  - **Placement:** one-sided serpentine bumps on the net's own straight runs, outside BGA ball fields (the part of a
+    segment outside counts), inside the board, clear of other copper with a margin. Pitch is at least 4 track
+    widths. Each bump adds exactly twice its height.
+  - **Undo:** KiCad DRC runs, and any net in a new violation is put back. A copy of the board before tuning is kept.
+- **Skill:** `data/skills/length-tune/` (SKILL.md plus `tune.sh`). It is installed at build start into
+  `.copperpilot/skills/length-tune/` with the build's own rea-hw command; the electrical and fix prompts mention it.
+  copper-pilot-cli's own skill reader accepts it.
+- **Measured on a copy of the RK3588 board (dry run, 13 s):** of 144 nets that need length, 5 tuned, 14 partial and
+  125 with no room.
+  - **Why:** each DRAM sits about 2.3 mm from the SoC's ball field (about 3.9 mm ball to ball), and the DDR routes
+    run almost entirely inside the ball fields in 0.6-1.5 mm staircase segments. There is nowhere to put serpentines.
+  - **Conclusion:** this is a placement decision for the owner: open a tuning channel by moving the DRAMs out, then
+    tune.
+- **Tests:** 283 non-vehicle tests pass. New in `tests/test_tune.py`:
+  - exact serpentine length;
+  - the short leg of a pair is found;
+  - placement avoids copper and BGA fields;
+  - in-place edit fixes the skew;
+  - DRC roll-back;
+  - the skill installs.

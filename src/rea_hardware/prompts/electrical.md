@@ -112,6 +112,9 @@ Deliver, in this order:
    placement, fan-out, length tuning (serpentines) and the leftovers; `$rhw route <board>.kicad_pcb` re-runs the
    router after you move parts. (The RK3588 board's agents once spent 10 hours on routers of their own without a
    track reaching the board, so keep the work in the board file.)
+   For length matching there is a skill in `.copperpilot/skills/length-tune/` (read its SKILL.md): it adds
+   serpentines to the short nets of each byte lane and to the short leg of each pair, using the gates' own targets,
+   and reports per net what it added or why there was no room.
    Check: `$rhw gates . --stage electrical,sourcing$board_flag` until every gate passes (ERC 0 errors, DRC with schematic
    parity 0/0/0, rules, board contract, 3D models, sourcing).
 3. Reply with a summary and the final gate output.

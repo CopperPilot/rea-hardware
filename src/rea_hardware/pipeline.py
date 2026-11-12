@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v143"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v144"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -300,6 +300,28 @@ def _install_refs(rec, ws: Path) -> list[dict]:
     out = auto_install(ws)
     for r in out:
         rec.event("scope", "reference_part", **r)
+    return out
+
+
+SKILLS = Path(__file__).parent / "data" / "skills"
+
+
+def install_skills(ws: Path, rhw: str) -> list[str]:
+    """Put rea-hardware's CopperPilot skills into the workspace (`.copperpilot/skills/<id>/`), with this build's
+    rea-hw command filled in. v144: `length-tune` (serpentines from the gates' own targets); agents read the folder."""
+    out = []
+    for src in sorted(SKILLS.iterdir()) if SKILLS.is_dir() else []:
+        if not (src / "SKILL.md").exists():
+            continue
+        dst = ws / ".copperpilot" / "skills" / src.name
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in src.iterdir():
+            if f.is_file():
+                text = f.read_text().replace("{rhw}", rhw)
+                (dst / f.name).write_text(text)
+                if f.suffix == ".sh":
+                    (dst / f.name).chmod(0o755)
+        out.append(src.name)
     return out
 
 
@@ -1325,6 +1347,10 @@ class Pipeline:
                 cur.write_text(cfg.prompt.strip() + "\n")
                 _git_commit(self.ws, "rea: inputs/prompt.md refreshed from the example prompt")
         self.rec = Recorder(self.run_dir, cfg)
+        with contextlib.suppress(OSError):
+            installed = install_skills(self.ws, self.rhw)
+            if installed:
+                self.rec.event("scope", "skills_installed", skills=installed)
         if relaxed:
             self.rec.event("scope", "via_ring_rule_relaxed", projects=relaxed)
         self.sessions: dict[str, AgentSession] = {}

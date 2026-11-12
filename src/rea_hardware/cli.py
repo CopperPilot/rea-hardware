@@ -371,6 +371,31 @@ def cmd_route(a) -> int:
     return 0
 
 
+def cmd_tune(a) -> int:
+    """Length-tune DDR byte lanes and P/N pairs with serpentines (see rea_hardware.tune)."""
+    from .spec import load_spec
+    from .tune import summary_text, tune_board
+
+    pcb = Path(a.pcb).resolve()
+    ws = Path(a.workspace).resolve() if a.workspace else next((p for p in [pcb.parent, *pcb.parents]
+                                                                if (p / "rea" / "spec.yaml").exists()), None)
+    if ws is None:
+        print("no rea/spec.yaml above this board: pass --workspace")
+        return 2
+    spec = load_spec(ws)
+    bid = a.board or "main"
+    groups = [g for g in spec.electrical.high_speed if g.board == bid]
+    pro = pcb.with_suffix(".kicad_pro")
+    rep = tune_board(pcb, pro, groups, dry_run=a.dry_run, nets=a.nets or None,
+                     report_dir=ws / "build" / "rea", verify=not a.no_verify)
+    out = ws / "build" / "rea" / f"tune-{bid}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(rep, indent=1, default=str))
+    print(json.dumps(rep, default=str) if a.json else summary_text(rep))
+    print(f"report: {out}")
+    return 0
+
+
 def cmd_mouth(a) -> int:
     from . import mech
     from .spec import load_spec
@@ -628,6 +653,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--clear", action="store_true", help="rip up every track and via first")
     s.set_defaults(fn=cmd_route)
 
+    s = sub.add_parser("tune", help="length-tune DDR byte lanes and P/N pairs with serpentines (in place, DRC-checked)")
+    s.add_argument("pcb")
+    s.add_argument("--workspace", help="the rea workspace (default: found above the board)")
+    s.add_argument("--board", help="board id from the spec (default main)")
+    s.add_argument("--nets", nargs="*", help="only these nets (names or globs, without the sheet path)")
+    s.add_argument("--dry-run", action="store_true", help="report what each net needs and where it fits; no edit")
+    s.add_argument("--no-verify", action="store_true", help="skip the DRC check and roll-back (faster, riskier)")
+    s.add_argument("--json", action="store_true", help="print the full report as JSON")
+    s.set_defaults(fn=cmd_tune)
     s = sub.add_parser("ref", help="install a verified reference part (symbol, footprint, 3D model, pinout)")
     s.add_argument("name", help="e.g. cm5, sc200e, rk3588")
     s.add_argument("project_dir", nargs="?", help="the KiCad project directory, e.g. hardware/")
