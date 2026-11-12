@@ -23,7 +23,7 @@ def tyre_radius_m(width_mm: float, aspect_pct: float, rim_in: float) -> float:
 
 @dataclass(frozen=True)
 class VehicleParams:
-    m_kerb_kg: float = 131.4  # [DES] rev-7 mass budget (131.42 kg <= 132 kg S2 target)
+    m_kerb_kg: float = 132.43  # [DES] rev-7 mass budget with CHS 76.3 x 2.3 floor_loop (132.43 kg)
     m_rider_kg: float = 75.0  # [DES]
     m_pillion_kg: float = 76.0  # [DES] GVW about 280 kg
     two_up: bool = False
