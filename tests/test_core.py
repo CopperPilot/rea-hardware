@@ -1676,7 +1676,7 @@ def test_gate_fix_loop_stops_when_turns_change_nothing(tmp_path, monkeypatch):
     # two unchanged turns -> scratch archived, one retry in a fresh session (with the brief) -> two more -> stop
     assert len(prompts) == 5 and "changed nothing" in prompts[2] and events[-1] == "fix_stalled"
     assert "stall_retry" in events and fresh == ["electrical-stall"]
-    assert "archived" in prompts[3] and "design it" in prompts[3] and "do not write a router" in prompts[3]
+    assert "archived" in prompts[3] and "design it" in prompts[3] and "in hardware/ itself" in prompts[3]
     assert not any(scratch.iterdir()) and not any((tmp_path / ".copperpilot" / "notes").iterdir())
     assert list((tmp_path / ".copperpilot-archive").glob("*/notes/old-fixes.md"))
 

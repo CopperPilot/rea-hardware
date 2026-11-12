@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v142"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v143"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -490,9 +490,8 @@ class Pipeline:
             if stall_note:
                 stall_note = False
                 fix = ("Two earlier turns left this board unchanged and their scratch files were archived. Start from "
-                       "the files in hardware/ and the exact failures below. Fix them directly in hardware/ with "
-                       "KiCad tools (kicad-cli is /usr/bin/kicad-cli; the pcbnew Python API is installed). For "
-                       "connections the router leaves, draw the tracks by hand; do not write a router. If a "
+                       "the files in hardware/ and the exact failures below, and make the fixes in hardware/ "
+                       "itself (kicad-cli and the pcbnew Python API are installed; `rea-hw route` re-routes). If a "
                        "connection cannot fit, move parts or write the problem to rea/blockers.md.\n\nThe original brief:\n\n"
                        + first_prompt + "\n\n---\n\n" + fix)
             staged = _unpromoted_staging(self.ws)
@@ -567,9 +566,9 @@ class Pipeline:
         return ("The pipeline routed this board with FreeRouting before this turn: unconnected items "
                 f"{out['before']['unconnected']} -> {out['after']['unconnected']}, DRC errors {out['before']['errors']}"
                 f" -> {out['after']['errors']}. It sized one net class per high-speed group (HS_* in the .kicad_pro) "
-                "from the stackup and the BGA pitch. Keep these tracks. Your job now: length-tune the groups "
-                "(serpentines), fix the DRC errors and route the leftovers listed below by hand. Do not write a "
-                "router and do not rip the routing up; `rea-hw route` is there for a re-route after moving parts."
+                "from the stackup and the BGA pitch. Building on these tracks, what is left: length-tune the "
+                "groups (serpentines), fix the DRC errors and connect the leftovers listed below; `rea-hw route` "
+                "can re-route after moving parts."
                 + (f"\nWhat the net classes could not meet:{notes}" if notes else ""))
 
     # --------------------------------------------------------------------------- stages

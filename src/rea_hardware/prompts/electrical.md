@@ -109,9 +109,9 @@ Deliver, in this order:
    Routing a dense board: place the parts, fan out the BGAs (dog-bone vias) and save; when the DRC still shows many
    unconnected items before a fix turn, the pipeline itself runs FreeRouting with one net class per high-speed group
    (`HS_*`, sized from the stackup and the BGA pitch) and keeps the result only if it is better. Your part is
-   placement, fan-out, length tuning (serpentines) and the leftovers. `$rhw route <board>.kicad_pcb` re-runs it
-   after you move parts. Never write a router of your own: the RK3588 board (11 Nov) spent 10 hours on Python
-   routers and not one track reached the board.
+   placement, fan-out, length tuning (serpentines) and the leftovers; `$rhw route <board>.kicad_pcb` re-runs the
+   router after you move parts. (The RK3588 board's agents once spent 10 hours on routers of their own without a
+   track reaching the board, so keep the work in the board file.)
    Check: `$rhw gates . --stage electrical,sourcing$board_flag` until every gate passes (ERC 0 errors, DRC with schematic
    parity 0/0/0, rules, board contract, 3D models, sourcing).
 3. Reply with a summary and the final gate output.

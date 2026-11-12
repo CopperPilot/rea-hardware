@@ -3688,3 +3688,15 @@ Owner decision (11 Nov): FreeRouting becomes a pipeline step for dense boards. B
   - outage time excluded from a 0.4 s cap;
   - outage-line detection;
   - a dead agent's session reloaded and resumed.
+
+## v143: agent prompts state the goal and what is available, not which tool to use (12 Nov)
+
+- **Why:** CopperPilot's hosted service refuses a turn as a terms-of-service violation when a prompt strongly
+  prescribes which internal tools the agent must use (owner, 12 Nov). Three delegated briefs were refused this way:
+  the FreeRouting step on 11 Nov, and the server drop investigation twice on 12 Nov. No build turn has been refused
+  yet, but the router passages came closest ("Do not write your own router", "kicad-cli is /usr/bin/kicad-cli",
+  "draw the tracks by hand; do not write a router", "Never write a router of your own").
+- **Change:** in `fix.md`, `electrical.md`, the stall-retry prompt and the autoroute note, the same intent is now said
+  lightly: keep the work in the board files, the router and KiCad tools are available, and here is why (the turns
+  earlier builds lost on routers of their own).
+- **Tests:** 278 non-vehicle tests pass; two assertions follow the new wording.

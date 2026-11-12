@@ -157,7 +157,7 @@ def test_pipeline_triggers_autoroute_only_on_many_open_connections(tmp_path, mon
 
     assert go(5) == "" and not ran  # a few leftovers: the agent finishes by hand
     note = go(499)
-    assert "499 -> 30" in note and "Do not write a router" in note and "40 ohm" in note and len(ran) == 1
+    assert "499 -> 30" in note and "Building on these tracks" in note and "40 ohm" in note and len(ran) == 1
     assert go(499) == "" and len(ran) == 1  # the same count again: no second pass on an unchanged board
     go(200)
     assert go(150) == "" and len(ran) == 2  # at most autoroute_runs per board
