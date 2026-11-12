@@ -144,10 +144,14 @@ def test_rev7_pack_lowered_and_switchgear_under_lid(spec, pts):
     from rea_hardware.vehicle.battery import slab as S
 
     L = S.build()
-    top_z = L.info["envelope"]["hi_mm"][2]
+    top_z = L.info["envelope"]["switchgear_top_z_mm"]
     assert top_z == pytest.approx(L.info["z"]["z_lid1"])  # switchgear under the floor lid (no raised hat)
     assert abs(top_z - pts["pmf_L"][2]) <= 30.0  # within +-30 mm of the floor-rail centreline
     assert abs(top_z - spec["geometry"]["floor_z"]) <= 30.0  # within +-30 mm of the floor-rail top
+    # Amphenol HVSL800022A16I receptacle + mated HVSL800062A125 plug sit in the rear under-seat bay behind the hoop
+    hv = next(b for b in L.boxes if b.name == "HV_connector")
+    pl = next(b for b in L.boxes if b.name == "HV_plug")
+    assert hv.hi[0] <= 462.0 and pl.hi[2] == pytest.approx(356.0)
 
 
 def test_rev7_motor_near_axle_and_lateral_com_balanced(spec, pts):

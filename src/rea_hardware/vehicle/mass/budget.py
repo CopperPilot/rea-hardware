@@ -227,7 +227,9 @@ def _subsystem_result(name: str) -> dict | None:
         if name == "battery":
             from ..battery import slab as SL
 
-            if d.get("layout", {}).get("z", {}).get("z_lid1") != SL.P["lid_top_z"]:
+            lay = d.get("layout", {})
+            z_lid1 = lay.get("envelope", {}).get("z", {}).get("z_lid1", lay.get("z", {}).get("z_lid1"))
+            if z_lid1 != SL.P["lid_top_z"]:
                 return None
         return d.get("mass_properties")
     except Exception:  # noqa: BLE001

@@ -107,7 +107,9 @@ def _apply_budget(spec: dict) -> None:
         mp = d.get("mass_properties", {})
         from ..battery import slab as SL
 
-        if mp.get("mass_kg") and d.get("layout", {}).get("z", {}).get("z_lid1") == SL.P["lid_top_z"]:
+        lay = d.get("layout", {})
+        z_lid1 = lay.get("envelope", {}).get("z", {}).get("z_lid1", lay.get("z", {}).get("z_lid1"))
+        if mp.get("mass_kg") and z_lid1 == SL.P["lid_top_z"]:
             spec["masses"]["pack"]["kg"] = float(mp["mass_kg"])
             spec["masses"]["pack"]["at"] = [float(v) for v in mp["com_mm"]]
             src["pack"] = f"battery/results.json {mp['mass_kg']} kg at {mp['com_mm']}"

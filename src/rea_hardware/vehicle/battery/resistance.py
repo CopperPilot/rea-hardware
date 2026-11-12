@@ -91,8 +91,9 @@ def budget(L: LY.Layout, i_peak: float = 100.0, i_idc_rms: float | None = None,
     ns, npar = LY.N_SERIES, LY.N_PARALLEL
     tab = tab_resistance()
     links = plate_links(L)
-    cable_len = sum(c["length_mm"] for c in L.cables) * 1e-3 + 0.35  # + HV bay wiring (AIR, fuse, MSD, connectors)
-    n_lugs = 2 * len(L.cables) + 10
+    int_cables = [c for c in L.cables if not c["name"].startswith(("hv_cable_bend_", "hvil_"))]
+    cable_len = sum(c["length_mm"] for c in int_cables) * 1e-3 + 0.35  # + HV bay wiring (AIR, fuse, MSD, connectors)
+    n_lugs = 2 * len(int_cables) + 10
     items = [
         {"item": "cell fuse tabs + welds (2 ends per cell, 14 in parallel, 16 groups)",
          "ohm": ns * 2 * tab["per_end"] / npar, "lo": ns * 2 * tab["per_end_lo"] / npar,
@@ -113,8 +114,8 @@ def budget(L: LY.Layout, i_peak: float = 100.0, i_idc_rms: float | None = None,
         {"item": "AIRs (2 x LEV100)", "ohm": 2 * 0.35e-3, "lo": 2 * K.AIR["r_contact_ohm"][0],
          "hi": 2 * K.AIR["r_contact_ohm"][1], "basis": "estimate (not published)"},
         {"item": "shunt", "ohm": K.SHUNT["ohm"], "lo": K.SHUNT["ohm"], "hi": K.SHUNT["ohm"], "basis": "design value"},
-        {"item": "HV connectors (2 x SurLok Plus 8 mm)", "ohm": 2 * 0.3e-3, "lo": 2 * 0.1e-3,
-         "hi": 2 * K.HV_CONNECTOR["r_contact_ohm"], "basis": "datasheet max 0.5 mOhm each; nominal estimate 0.3"},
+        {"item": "HV connector (Amphenol HVSL800022A16I, 2 x 8 mm Radsok poles)", "ohm": 2 * 0.3e-3, "lo": 2 * 0.1e-3,
+         "hi": 2 * K.HV_CONNECTOR["r_contact_ohm"], "basis": "datasheet max 0.5 mOhm per pole; nominal estimate 0.3"},
     ]
     if L.info.get("hv") == "scooter":  # DESIGN.md 11: one contactor, main fuse, precharge, BMS; no MSDs
         items = [q for q in items if not q["item"].startswith(("maintenance", "AIRs"))]

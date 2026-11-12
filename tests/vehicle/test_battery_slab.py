@@ -40,7 +40,7 @@ def test_lid_at_floor_level(L):
     assert L.info["z"]["z_lid1"] <= floor + 1e-9
     assert abs(floor - L.info["z"]["z_lid1"]) <= 30.0  # lowered into the floor within the +-30 mm parity band
     assert abs(L.info["z"]["z_lid1"] - rail_z) <= 30.0  # and within +-30 mm of the floor-rail centreline
-    assert L.info["envelope"]["hi_mm"][2] <= L.info["z"]["z_lid1"] + 1e-9  # switchgear moved under the floor lid
+    assert L.info["envelope"]["switchgear_top_z_mm"] <= L.info["z"]["z_lid1"] + 1e-9  # switchgear moved under the floor lid
     assert L.info["z"]["z_cell_top"] < L.info["z"]["z_lid0"]
 
 
@@ -87,10 +87,14 @@ def test_scooter_grade_hv(L):
     hv = S.hv_inventory(L)
     assert hv["contactors"] == 1 and hv["maintenance_plugs"] == 0 and hv["fs_segments"] == 0
     assert hv["main_fuse"] and hv["precharge"] and hv["bms"]
+    assert hv["hv_connector"] == "HVSL800022A16I"
+    assert hv["hv_plug"] == "HVSL800062A125"
+    assert hv["hvil_to_bms"]
     b = RS.budget(L)
     names = [q["item"] for q in b["items"]]
     assert not any(n.startswith(("maintenance", "AIRs")) for n in names)
     assert any("main contactor" in n for n in names)
+    assert any("HVSL800022A16I" in n for n in names)
     assert len(RS.plate_links(L)) == 15
 
 

@@ -78,13 +78,25 @@ SHUNT = {
 }
 
 HV_CONNECTOR = {
-    "name": "2 x Amphenol SurLok Plus 8 mm panel receptacle (single pole, keyed TS+ / TS-), IP67 mated",
-    "source": "Amphenol drawing 10-765468 (TME copy https://www.tme.com/Document/1ac4ee854f7058fe054b6c63496abbaf/"
-              "SLPHIRBBPNB1.pdf): 200 A max, contact resistance 0.5 mOhm max, 1500 Vdc, -40..125 degC, IP67 mated",
-    "i_max_a": 200.0, "r_contact_ohm": 0.5e-3, "ip": "IP67 (mated)", "mass_kg": 0.05, "mass_range_kg": (0.03, 0.08),
-    "mass_basis": "estimate per receptacle", "envelope_mm": (30.0, 36.0, 36.0), "basis": "datasheet",
-    "open": "SurLok Plus has no HVIL pin: add an HVIL loop through a separate LV connector or choose a 2-pole "
-            "connector with HVIL (TE HVA 280 class)",
+    "name": "Amphenol Excel|Mate S HVSL800022A16I 2-pole HV panel receptacle + HVSL800062A125 straight plug (built-in HVIL, IP67/IP6K9K)",
+    "source": "Amphenol Excel|Mate S (HVSL800) catalog (https://www.amphenol.co.jp/military/catalog/HVSL800.pdf, pp. 3-6, 10-11) "
+              "and Application Spec APCD-TD-493 Rev F (https://docs.rs-online.com/ab54/A700000011644303.pdf): "
+              "200 A max at 70 degC (50 mm2) / 170 A at 70 degC and 150 A continuous at 85 degC (25 mm2), 1000 Vdc, "
+              "contact resistance <= 0.5 mOhm per pole, >= 50 mating cycles, IP67/IP6K9K mated, IP2XB touch-proof, "
+              "built-in 2-pin last-to-make/first-to-break HVIL interlock",
+    "receptacle_mpn": "HVSL800022A16I",
+    "plug_mpn": "HVSL800062A125",
+    "plug_90deg_mpn": "HVSL800082A125",
+    "i_max_a": 200.0, "i_cont_25mm2_85c_a": 150.0, "v_max_vdc": 1000.0,
+    "r_contact_ohm": 0.5e-3, "ip": "IP67 / IP6K9K (mated), IP2XB (unmated)",
+    "mass_kg": 0.085, "plug_mass_kg": 0.055, "mass_range_kg": (0.06, 0.12),
+    "mass_basis": "estimate: 2-pole flange receptacle (~85 g) + mated straight plug (~55 g)",
+    "envelope_mm": (51.4, 72.4, 55.1),
+    "flange_mm": (51.4, 72.4), "cutout_mm": (36.6, 57.6), "bolt_pattern_mm": (37.0, 58.0),
+    "shroud_above_lid_mm": 35.7, "boss_below_lid_mm": 19.4, "pole_pitch_mm": 23.0,
+    "plug_envelope_mm": (36.0, 56.0, 66.0), "plug_above_lid_mm": 76.0, "cable_min_bend_r_mm": 60.0,
+    "open": "order with dummy dust/IP67 cap for unmated pack storage; confirm 90-deg plug HVSL800082A125 as harness option",
+    "basis": "datasheet",
 }
 
 MSD = {
