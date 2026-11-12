@@ -81,7 +81,7 @@ def test_pivot_low_and_clear_of_motor_over_travel(spec, pts):
     # motor envelope (gearbox.yaml motor_envelope: OD 162) rotates with the swingarm; the frame must clear it
     dy = FR.drum_shift(spec)
     motor = np.array([pts["sa_motor"][0], 0.0, pts["sa_motor"][2]])
-    assert motor[0] >= 217.0  # rev 7: motor moved forward to meet the parity check (>= 217 mm)
+    assert 44.0 <= motor[0] <= 94.0 and 254.0 <= motor[2] <= 304.0  # rev 7 (12 Nov): folded gearbox motor near rear axle
     y_lo, y_hi, r_m = 130.0 + dy, 250.0 + dy, 81.0
     sn = FR.shock_names(spec)
     sg = ShockGeometry(piv * 1e-3, pts[sn["top"]] * 1e-3, pts[sn["lower"]] * 1e-3, pts["rwc"] * 1e-3)
@@ -150,15 +150,16 @@ def test_rev7_pack_lowered_and_switchgear_under_lid(spec, pts):
     assert abs(top_z - spec["geometry"]["floor_z"]) <= 30.0  # within +-30 mm of the floor-rail top
 
 
-def test_rev7_motor_forward_and_lateral_com_balanced(spec, pts):
+def test_rev7_motor_near_axle_and_lateral_com_balanced(spec, pts):
     from rea_hardware.vehicle.mass import budget as B
 
-    assert pts["sa_motor"][0] >= 217.0  # meets parity check (>= 217 mm; was 143 mm in rev 6)
+    assert 44.0 <= pts["sa_motor"][0] <= 94.0 and 254.0 <= pts["sa_motor"][2] <= 304.0  # calibrated chassis_side_render.png (69, 279 mm)
     items, _ = B.collect()
     bud = B.budget(items)
+    assert bud["kerb_kg"] <= B.S2_MAX_KG  # kerb mass <= 132.0 kg S2 target
     assert bud["bodies"]["swingarm"]["com_mm"][1] > 100.0  # left-side swingarm CoM offset kept
     assert bud["bodies"]["chassis"]["com_mm"][1] < -5.0  # right-side pack/electronics counter-balance
-    assert 0.0 < bud["com_mm"][1] < 23.0  # net kerb lateral CoM reduced from +26.8 mm to ~+21.1 mm
+    assert 0.0 < bud["com_mm"][1] < 23.0  # net kerb lateral CoM reduced from +26.8 mm to ~+21.9 mm
 
 
 def test_rev7_road_peak_abuse_and_weld_life(spec):

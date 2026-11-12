@@ -141,8 +141,10 @@ motor_envelope:              # [est] QS 138-class rewind without the V3 internal
 
 layout:
   axle_xz: [0.0, 242.0]       # rear axle, vehicle coords (frame_p1.yaml / hardpoints)
-  motor_angle_deg: 30.0       # [design] input shaft direction from the axle (above horizontal, forward)
-  inter_side: up              # intermediate shaft above the axle-motor line
+  motor_distance_mm: 78.0     # [design] folded triangular 2-stage layout: axle -> motor distance (78.0 mm at 28.0 deg
+                              #   -> motor at [68.9, 278.6] mm, matching calibrated chassis_side_render.png)
+  motor_angle_deg: 28.0       # [design] input shaft direction from the axle (above horizontal, forward)
+  inter_side: up              # intermediate shaft above the axle-motor line ([20.6, 339.9] mm)
   case_inner_face_y: 37.0     # brake-panel face (drum opening at y = 35, catalogue.yaml rear_wheel)
   current_frame_motor_xz: [300.0, 245.0]   # frame_p1.yaml sa_motor (x, z); rough_scooter rotor_axis 0.30, 0.27
 

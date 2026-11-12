@@ -25,7 +25,7 @@ geometry:
                             #   rev-5 proposal: structure/frame_p1_rev5_proposal.yaml (both retired).
   steer_axis_top: 0.838     # [frame] distance along the steer axis from the axle-offset point to the top of the
                             #   taller rev-7 steering head (ht_top at s = 1085 mm, z = 975.3 mm)
-  rotor_axis: [0.225, 0.3245]  # [frame] (x, z) of the motor shaft: frame sa_motor moved forward to x = 225 mm (>= 217 mm)
+  rotor_axis: [0.0689, 0.2786]  # [frame] (x, z) of the motor shaft: frame sa_motor at [68.9, 278.6] mm (calibrated chassis_side_render.png)
   seat_point: [0.45, 0.0, 0.862]  # [frame] seat H-point at the reference (75 mm above cushion -> 787 mm ref, 770 mm at kerb sag)
 
 wheels:

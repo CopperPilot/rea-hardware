@@ -26,15 +26,15 @@ fallback:
 items:
   # ------------------------------------------------------------------ motor (swingarm)
   - {name: "motor, QS138-class rewound PMSM (58 V winding, no internal reduction)", kg: 9.0, range: [7.0, 11.0],
-     at: [225, 248, 324.5], box: [165, 110, 165], body: swingarm, subsystem: motor, basis: estimate,
+     at: [68.9, 248, 278.6], box: [165, 110, 165], body: swingarm, subsystem: motor, basis: estimate,
      source: "QS publishes no motor mass; endless-sphere.com QS138 threads quote ~10 kg for the 138 70H
               (https://endless-sphere.com/sphere/threads/qs-138-70h-with-gearbox.110723/latest); frame_p1.yaml uses
               9.5 kg; the gearbox concept estimates 7.5 kg (6.5-9) without the V3 reduction. Position: frame sa_motor
-              moved forward to x = 225 mm, z = 324.5 mm (rev 7)"}
+              at x = 68.9 mm, z = 278.6 mm (68.9 mm ahead, 36.6 mm above the rear axle per calibrated chassis_side_render.png)"}
 
   # ------------------------------------------------------------------ swingarm structure (non-gearbox)
   - {name: "swingarm left arm (cast A356): pivot to the gear-case lugs (3 x M8) and motor", kg: 1.5,
-     range: [1.0, 2.2], at: [290, 150, 315], box: [200, 50, 80], body: swingarm, subsystem: swingarm,
+     range: [1.0, 2.2], at: [215, 150, 290], box: [200, 50, 80], body: swingarm, subsystem: swingarm,
      basis: estimate, source: "beam equivalent 50x80x5 A356 pivot-to-motor part ~0.85 kg (frame_p1.yaml) + bosses;
               the gear case (gearbox results) takes the load from the motor to the axle"}
   - {name: "swingarm right arm (cast A356), axle-side boss", kg: 1.1, range: [0.8, 1.6], at: [170, -125, 271],

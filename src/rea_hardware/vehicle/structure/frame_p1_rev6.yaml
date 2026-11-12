@@ -38,11 +38,13 @@
 #   g. owner (10 Nov night): shock on the RIGHT, 60360-08 spring; parity review: front tie bars dropped (no reference
 #      counterpart; torsion 2.33 -> 1.48 kNm/deg, head lateral 463 N/mm vs rev 4 448), riser to the reference
 #      442 -> 181 line, tail shortened to x -110: all S11 cases pass, abuse 1.20, worst weld 171,000 km.
-#   h. rev 7 (owner, 11 Nov): seat/tail raised to 770 mm seat height with upward-sweeping tail (hp z 650 -> te z 745 ->
+#   h. rev 7 (owner, 11-12 Nov): seat/tail raised to 770 mm seat height with upward-sweeping tail (hp z 650 -> te z 745 ->
 #      tc z 752); shock top mount moved up and back to [30.9, -115, 621.6] above lower eye [-5.0, -115, 280.0] (6.0 deg
 #      from vertical, MR 0.994, rising rate 1.001, right side, 60360-08 spring); steering head extended to s = [735, 1085]
 #      (350 mm, top z 975 mm); diagonal hoop-to-pivot braces removed and upright hoop moved to x = 455 at the rear of
-#      the lowered pack bay (pack top z 280 mm, switchgear moved under the floor lid); motor moved forward to x = 225 mm.
+#      the lowered pack bay (pack top z 280 mm, switchgear moved under the floor lid); motor placed at [68.9, 100, 278.6] mm
+#      (68.9 mm ahead, 36.6 mm above the rear axle per calibrated chassis_side_render.png) with folded 2-stage 10:1 gearbox
+#      (intermediate shaft at [20.6, 339.9] mm); frame tube/plate gages lightened to 20.68 kg as-built (kerb 131.4 kg <= 132 kg).
 #   Result: see /media/NG/rea-hardware/runs/mushak-phase1b/structure/summary.txt.
 
 name: mushak-frame-p1-rev6-EL
@@ -79,25 +81,25 @@ sections:
                 why: "single large down tube (EL layout): carries the whole front moment in bending; 76.3 x 2.8 is a
                       JIS G 3444 / 3445 standard size (Mory catalogue lists 76.3 x 2.3-3.5; = IS 1161 65 NB 76.1
                       OD), ordered in IS 3074 CEW / STKM 13A grade"}
-  floor_loop:  {shape: circ_tube, od: 76.3, t: 2.8, material: STKM13A,
-                why: "low floor rails + front cross, one U-bent tube: pack bay sides, floorboard, feet, pivot"}
-  hoop:        {shape: circ_tube, od: 48.6, t: 3.2, material: STKM13C,
-                why: "upright seat-frame hoop legs (rails -> seat front; unbraced open hoop per reference wa18/wa19)"}
-  hoop_cross:  {shape: circ_tube, od: 31.8, t: 2.0, material: STKM13A,
+  floor_loop:  {shape: circ_tube, od: 76.3, t: 2.0, material: STKM13A,
+                why: "low floor rails + front cross, one U-bent tube: pack bay sides, floorboard, feet, pivot (76.3 x 2.0 saves 2.2 kg, abuse SF 1.11)"}
+  hoop:        {shape: circ_tube, od: 42.7, t: 2.3, material: STKM13C,
+                why: "upright seat-frame hoop legs (rails -> seat front; unbraced open hoop per reference wa18/wa19, 42.7 x 2.3 STKM13C abuse SF 1.34)"}
+  hoop_cross:  {shape: circ_tube, od: 28.6, t: 1.6, material: STKM13A,
                 why: "hoop top cross (seat hinge, boot front)"}
-  riser:       {shape: circ_tube, od: 48.6, t: 3.2, material: STKM13C,
-                why: "rear riser rails -> seat subframe: triangulates the open seat-frame hoop and carries shock / seat loads"}
-  seat_rail:   {shape: circ_tube, od: 48.6, t: 3.2, material: STKM13A,
-                why: "seat rails hoop -> mount box -> tail: seat, boot, pillion"}
-  tail_cross:  {shape: circ_tube, od: 42.7, t: 2.8, material: STKM13A,
+  riser:       {shape: circ_tube, od: 42.7, t: 2.3, material: STKM13C,
+                why: "rear riser rails -> seat subframe: triangulates the open seat-frame hoop and carries shock / seat loads (abuse SF 1.72)"}
+  seat_rail:   {shape: circ_tube, od: 48.6, t: 2.6, material: STKM13A,
+                why: "seat rails hoop -> mount box -> tail: seat, boot, pillion (48.6 x 2.6 keeps 3g vertical SF 1.67 and tail weld life > 500k km)"}
+  tail_cross:  {shape: circ_tube, od: 42.7, t: 2.6, material: STKM13A,
                 why: "ties the mount boxes: the right-hand shock load is shared by both risers"}
-  pivot_cross: {shape: circ_tube, od: 48.6, t: 3.2, material: STKM13A,
-                why: "closes the floor loop at the pivot nodes; pivot moment and lateral loads shared L / R"}
+  pivot_cross: {shape: circ_tube, od: 42.7, t: 2.3, material: STKM13A,
+                why: "closes the floor loop at the pivot nodes; pivot moment and lateral loads shared L / R (torsion SF 2.39)"}
   tail:        {shape: circ_tube, od: 22.2, t: 1.6, material: STKM13A,
                 why: "tail loop (tail-lamp / grab-rail mount)"}
-  pivot_lug:   {shape: rect_solid, b: 80.0, h: 10.0, material: SS400,
+  pivot_lug:   {shape: rect_solid, b: 70.0, h: 8.0, material: SS400,
                 why: "pivot lug plate under the rail end, bolt through its thickness (local z = global y)"}
-  shock_lug:   {shape: rect_solid, b: 60.0, h: 10.0, material: SS400,
+  shock_lug:   {shape: rect_solid, b: 55.0, h: 8.0, material: SS400,
                 why: "mount-box clevis plate: shock top eye under the right mount-box node, on the shock axis"}
   peg_stub:    {shape: circ_tube, od: 27.2, t: 3.2, material: STKM13A,
                 why: "pillion footpeg outrigger: 2 x 75 kg step-on"}
@@ -144,8 +146,8 @@ points:
   shock_top_R: {xyz: [30.9, -115, 621.6]}                       # top eye: lower eye + 343.5 mm (HO 227) at 6.0 deg forward
   # ---- running gear
   sa_axle:   {xyz: [0, 100, 242], mirror: true}
-  sa_jog:    {xyz: [295, 105, 312]}                             # cast left arm turns inboard ahead of the motor
-  sa_motor:  {xyz: [225, 100, 324.5]}                           # motor axis moved forward to x = 225 mm (>= 217 mm parity check)
+  sa_jog:    {xyz: [190, 100, 290]}                             # cast left arm turns inboard ahead of the folded gearbox/motor
+  sa_motor:  {xyz: [68.9, 100, 278.6]}                          # motor axis (78 mm at 28 deg from axle: 68.9 mm ahead, 36.6 mm above axle per chassis_side_render.png)
   sa_shock_R: {xyz: [-5.0, -115, 280.0]}                        # shock lower eye on the right arm end, 5 mm behind the axle
 
 members:
@@ -195,8 +197,8 @@ masses:
                 bush_k: [3.0e+5, 3.0e+5, 3.0e+5],
                 why: "16S14P P45B flat slab lowered into the floor bay (battery/slab.py, top z 280 mm, switchgear under
                       the floor lid); kg / CoM replaced by the battery results when present (run_phase1.load)"}
-  motor_gearbox: {kg: 16.9, at: [125, 127, 298], box: [290, 170, 250], node: sa_motor, follow_drum: true,
-                  why: "gearbox 9.39 kg + motor envelope 7.5 kg ESTIMATE with motor moved forward to [225, 190, 324.5]"}
+  motor_gearbox: {kg: 16.7, at: [39.0, 127, 279.1], box: [220, 170, 275], node: sa_motor, follow_drum: true,
+                  why: "folded 2-stage gearbox 9.22 kg (CoM [15.2, 76.3, 279.5]) + motor envelope 7.5 kg ESTIMATE at [68.9, 190, 278.6]"}
   rear_wheel:  {kg: 7.24, node: rhub, inertia: [0.105, 0.200, 0.105], why: "mass budget rwheel"}
   front_wheel: {kg: 7.39, node: fhub, inertia: [0.122, 0.229, 0.122], why: "mass budget fwheel"}
   fork_extra:  {kg: 2.5, spread: [fs_up_L, fs_up_R]}

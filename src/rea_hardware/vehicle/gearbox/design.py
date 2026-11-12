@@ -81,7 +81,7 @@ def layout() -> dict:
     a1, a2 = p1.aw, p2.aw
     O = np.array(L["axle_xz"], float)  # noqa: E741
     ang = math.radians(L["motor_angle_deg"])
-    dMO = 165.0  # [design] axle -> motor distance (< a1 + a2 = 174 so the intermediate shaft sits above the line)
+    dMO = float(L.get("motor_distance_mm", 78.0))  # [design] folded axle -> motor distance (< a1 + a2 = 178)
     M = O + dMO * np.array([math.cos(ang), math.sin(ang)])
     # intermediate I: |I - O| = a2, |I - M| = a1, the solution above the O-M line
     e = (M - O) / dMO
