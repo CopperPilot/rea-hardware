@@ -135,15 +135,19 @@ SEGMENTS = ("idc_urban", "cruise_60", "wot_launch_0_60", "hill")
 def _run_segment(name: str, two_up: bool) -> dict:
     """Run one powertrain segment; returns motor torque / speed time series and the distance."""
     from ..powertrain.cycles import IDC_PERIOD_S, idc_accel, idc_speed
+    from ..powertrain.motor import MotorParams
     from ..powertrain.sim import Sim, SimConfig
     from ..powertrain.vehicle import VehicleParams
 
     vp = VehicleParams(two_up=two_up)
+    mp = MotorParams()
+    t_peak = float(cfg()["input"]["T_peak_motor"])
+    mp = dataclasses.replace(mp, i_phase_max_a=t_peak / (1.5 * mp.pole_pairs * mp.flux_wb))
     dt = 0.01
     grade = 0.0
     if name == "hill":
         grade = 12.0 if two_up else 16.0
-    cfg_ = SimConfig(vehicle=vp, soc0=0.8, t_amb_c=30.0, dt=dt, record_dt=dt, grade_deg=grade)
+    cfg_ = SimConfig(vehicle=vp, motor=mp, soc0=0.8, t_amb_c=30.0, dt=dt, record_dt=dt, grade_deg=grade)
     s = Sim(cfg_)
     if name == "idc_urban":
         while s.t < IDC_PERIOD_S:
