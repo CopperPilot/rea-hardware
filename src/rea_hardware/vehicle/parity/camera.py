@@ -228,16 +228,18 @@ def _obs_points(obs) -> np.ndarray:
 
 def _curve_dist(pts, curve) -> np.ndarray:
     """Distance of each point to a closed polyline (dense samples of a projected circle)."""
-    d = np.linalg.norm(pts[:, None, :] - curve[None, :, :], axis=2)
-    return d.min(1)
+    dx = pts[:, None, 0] - curve[None, :, 0]
+    dy = pts[:, None, 1] - curve[None, :, 1]
+    return np.sqrt((dx * dx + dy * dy).min(1))
 
 
 def _residuals(x, wheels, size, fov_prior, roll_prior):
     cam = camera_from_params(x)
     res = []
     for (centre, radius), obs in wheels:
-        pts = _obs_points(obs)
-        uv, z = cam.project(tyre_circle(centre, radius, 360), size)
+        pts = obs if isinstance(obs, np.ndarray) else _obs_points(obs)
+        ring3d = centre if isinstance(centre, np.ndarray) and centre.ndim == 2 else tyre_circle(centre, radius, 180)
+        uv, z = cam.project(ring3d, size)
         if (z <= 0.05).any():
             res.append(np.full(len(pts), 1e3))
             continue
@@ -264,6 +266,7 @@ def calibrate(wheels, size, init: Camera, fov_prior=(35.0, 20.0), roll_prior: fl
     best = None
     c = np.asarray(init.focal_point, float)
     p = np.asarray(init.position, float)
+    pre_wheels = [((tyre_circle(centre, radius, 180), radius), _obs_points(obs)) for (centre, radius), obs in wheels]
     for dyaw in (0.0, -0.25, 0.25):
         for dist in (1.0, 0.7, 1.4):
             xs = x0.copy()
@@ -272,12 +275,16 @@ def calibrate(wheels, size, init: Camera, fov_prior=(35.0, 20.0), roll_prior: fl
             fwd = c - q
             xs[3] = math.atan2(fwd[1], fwd[0]) + dyaw
             xs = np.clip(xs, lo + 1e-6, hi - 1e-6)
-            r = least_squares(_residuals, xs, args=(wheels, size, fov_prior, roll_prior), bounds=(lo, hi),
-                              x_scale=[0.5, 0.5, 0.5, 0.1, 0.1, 0.1, 5.0], max_nfev=3000)
+            r = least_squares(_residuals, xs, args=(pre_wheels, size, fov_prior, roll_prior), bounds=(lo, hi),
+                              x_scale=[0.5, 0.5, 0.5, 0.1, 0.1, 0.1, 5.0], ftol=1e-4, xtol=1e-4, max_nfev=600)
             if best is None or r.cost < best.cost:
                 best = r
+            if best.cost < 8.0:
+                break
+        if best is not None and best.cost < 8.0:
+            break
     cam = camera_from_params(best.x)
-    geo = _residuals(best.x, wheels, size, None, None)  # the fit to the outlines alone (no priors)
+    geo = _residuals(best.x, pre_wheels, size, None, None)  # the fit to the outlines alone (no priors)
     cen, sz = [], []
     for (centre, radius), obs in wheels:
         pts = _obs_points(obs)

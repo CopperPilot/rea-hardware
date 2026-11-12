@@ -102,6 +102,16 @@ def _stl_vertices(path: Path) -> np.ndarray | None:
     v = np.asarray(m.vertices, float)
     if np.abs(v).max() > 20.0:  # millimetres
         v = v * MM
+    edges = v[m.edges_unique]
+    lens = np.linalg.norm(edges[:, 1] - edges[:, 0], axis=1)
+    long_e = edges[lens > 0.02]
+    if len(long_e):
+        pts = [v]
+        for a, b in long_e:
+            n = int(np.ceil(np.linalg.norm(b - a) / 0.015))
+            t = np.linspace(0, 1, n + 1)[1:-1, None]
+            pts.append(a + t * (b - a))
+        v = np.vstack(pts)
     return v
 
 
