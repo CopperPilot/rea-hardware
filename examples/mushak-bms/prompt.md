@@ -1,14 +1,14 @@
 Build the rev A Battery Management System (`mushak-bms`) for the `mushak-e-scooter` 16S14P Molicel INR-21700-P45B
 battery pack (`57.6 V` nominal, `67.2 V` max, `40.0 V` cutoff, `3.63 kWh`). The board mounts vertically on the FR-4
 barrier inside the IP67 TIG-welded 5052 aluminium floor-slab pack (`src/rea_hardware/vehicle/battery/slab.py`,
-`Box("bms_board")` at vehicle coordinates `x = 443.9..455.9 mm`, `y = -80..+80 mm`, `z = 224.35..292.0 mm`).
+`Box("bms_board")` at the rev-7 vehicle coordinates `x = 455.5..467.5 mm`, `y = -80..+80 mm`, `z = 204.35..272.65 mm`,
+on the rear face of the cell barrier in the rear floor bay under the `z = 280 mm` lid).
 Fabricated and assembled at JLCPCB; every part must have a live-verified in-stock LCSC part number.
 
 **What it has (all decided; see `docs/vehicle/PCB-PHASE.md` section 5 for full specification):**
 - **Form factor and stack-up:** `160 x 65 mm`, 4-layer `1.6 mm` FR-4 (`F.Cu`, `In1.Cu` GND/PACK- split planes,
   `In2.Cu` power/routing, `B.Cu`), `4 x M3` mounting holes (`3.2 mm` drill, `6.5 mm` pad/keep-out) inset `4.0 mm` from
-  corners so the board fits both the rev-6 vertical FR-4 barrier (`160 x 67.6 mm` slot) and horizontal mounting in the
-  `190 x 98 mm` HV switchgear box if frame rev 7 lowers the tub wall. Max component height `<= 12.0 mm`.
+  corners so the board fits the vertical FR-4 barrier slot (`160 x 67.6 mm`) in the rev-7 rear floor bay. Max component height `<= 12.0 mm`.
 - **Galvanic isolation boundary (`>= 3.0 mm` creepage/clearance):** Split the board clearly into an **HV Pack Domain**
   (referenced to `PACK-` / `C0`) and an **LV Chassis Domain** (referenced to vehicle `GND_LV` `12 V` return) with a
   `>= 3.0 mm` copper-free isolation keep-out strip across all 4 layers (and milled slot under the isolator/DC-DC).
