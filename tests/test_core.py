@@ -2801,3 +2801,11 @@ def test_brand_clean_never_writes_the_mark_into_its_own_report(tmp_path):
     sc.brand_clean(ctx, res)
     msgs = [f["message"] if isinstance(f, dict) else f.message for f in res.findings]
     assert msgs and all("samsung" not in m.lower() for m in msgs) and "s*****g" in msgs[0] and "line 2" in msgs[0]
+
+
+def test_nudge_ran_counts_a_timed_out_turn_that_worked():
+    from types import SimpleNamespace as NS
+    from rea_hardware.pipeline import _nudge_ran
+    assert _nudge_ran(NS(error=None, tool_calls=0))
+    assert _nudge_ran(NS(error="timeout", tool_calls=82))  # mushak-bms i1: ran 47 min, then the cap
+    assert not _nudge_ran(NS(error="A turn is already running", tool_calls=0))  # refused at once

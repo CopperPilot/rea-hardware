@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v147"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v148"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -188,6 +188,13 @@ class Recorder:
         self.metrics.update(extra)
         self.metrics["elapsed_s"] = round(time.time() - self.t0, 1)
         (self.run_dir / "metrics.json").write_text(json.dumps(self.metrics, indent=2, default=str))
+
+
+def _nudge_ran(r) -> bool:
+    """Did a nudge turn actually work? A clean finish did; so did one that ran tools and was then cut by the turn cap
+    (mushak-bms i1, 13 Nov: three nudges ran ~47 min and 80+ tool calls each, timed out, and v147 read the timeout as
+    "never ran", so 9 h passed with no edit). Only a turn refused at once ("A turn is already running") never ran."""
+    return not r.error or (r.tool_calls or 0) > 0
 
 
 def _design_digest(project) -> str:
@@ -876,7 +883,7 @@ class Pipeline:
                     r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding "
                                           "below still stands. Make the changes now.\n\n" + ask, timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
-                    if not r.error and _design_digest(projects[bid]) == before:
+                    if _nudge_ran(r) and _design_digest(projects[bid]) == before:
                         # (a nudge that errored never ran: laptop i11's was refused at once, "A turn is already
                         # running", and v57 wrongly called that a stall.) Twice with nothing on the board: stop paying for it. Band i7 spent 6.4 h (~600 tool calls)
                         # in a staging copy, hand-writing a router, without one edit reaching hardware/. The open

@@ -3820,3 +3820,15 @@ Owner decision (11 Nov): FreeRouting becomes a pipeline step for dense boards. B
 - **Fix:** `brand.clean` masks the mark (`s*****g`) and gives the line number (`README.md:2`), so the agent can still
   find the occurrence. The same applies to every product with a denylist.
 - **Tests:** 288 non-vehicle tests pass. New: the message never contains the mark, and the line number is right.
+
+## v148: a review-fix nudge that ran and timed out counts as a stall (14 Nov)
+
+mushak-bms i1 (v147) spent 9 h in the design-review fix loop with no edit reaching hardware/: the schematic was last
+written at 18:53, and three batches each logged `design_unchanged`. Every nudge ("your last turn did not change the
+schematic") ran ~47 min with 80+ tool calls, hit the 45-min cap and returned `error: timeout`. The stall rule only
+fired on a nudge with no error (it was written for nudges refused at once, "A turn is already running"), so a
+timed-out nudge never counted, and the loop moved on to the next batch every time.
+
+Fix: `_nudge_ran(r)` treats a nudge as having run if it finished cleanly or made any tool call. Two turns in a row
+that ran and left the design unchanged now stop the review loop for that board (`fix_stalled`); the findings stay
+open and `review.design` fails honestly. Test: `test_nudge_ran_counts_a_timed_out_turn_that_worked`.
