@@ -4,38 +4,38 @@
 # Units as rough_scooter.yaml: m, kg, kg m^2 about each body's CoM in chassis axes (x fwd, y left, z up;
 # origin on the ground under the rear axle). The chassis body here EXCLUDES the rider (rough_scooter keeps
 # the rider as its own body). Swingarm CoM is in vehicle coordinates (pivot from the frame YAML).
-# Kerb 136.53 kg (range [117.13, 161.89]), CoM [533.3, 26.8, 422.5] mm.
+# Kerb 132.43 kg (range [113.07, 157.7]), CoM [528.2, 22.1, 424.6] mm.
 source: /media/NG/rea-hardware/runs/mushak-phase1b/mass/mass_budget.json
-frame_revision: 6
-kerb_kg: 136.53
+frame_revision: 7
+kerb_kg: 132.43
 kerb_range_kg:
-- 117.13
-- 161.89
+- 113.07
+- 157.7
 kerb_com_m:
-- 0.5333
-- 0.0268
-- 0.4225
+- 0.5282
+- 0.0221
+- 0.4246
 subsystem_sources:
   battery_pack: battery/results.json
   gearbox: gearbox/results.json
 dynamics_overrides:
   bodies:
     chassis:
-      mass: 85.47
+      mass: 81.55
       com:
-      - 0.5528
-      - -0.0002
-      - 0.4377
+      - 0.5557
+      - -0.009
+      - 0.4459
       inertia:
-      - - 4.2499
-        - -0.0605
-        - 1.3062
-      - - -0.0605
-        - 10.9793
-        - 0.0457
-      - - 1.3062
-        - 0.0457
-        - 8.8194
+      - - 4.6611
+        - -0.1755
+        - 1.4241
+      - - -0.1755
+        - 11.7011
+        - 0.165
+      - - 1.4241
+        - 0.165
+        - 8.9542
     steer:
       mass: 9.23
       com:
@@ -69,21 +69,21 @@ dynamics_overrides:
         - 0.0069
         - 0.0092
     swingarm:
-      mass: 24.61
+      mass: 24.43
       com:
-      - 0.1067
-      - 0.143
-      - 0.2999
+      - 0.0693
+      - 0.1429
+      - 0.2857
       inertia:
-      - - 0.3965
-        - -0.0293
-        - -0.0358
-      - - -0.0293
-        - 0.3369
-        - -0.0244
-      - - -0.0358
-        - -0.0244
-        - 0.5783
+      - - 0.3959
+        - 0.0424
+        - -0.0143
+      - - 0.0424
+        - 0.316
+        - 0.0293
+      - - -0.0143
+        - 0.0293
+        - 0.5538
   wheels:
     front:
       mass: 7.25

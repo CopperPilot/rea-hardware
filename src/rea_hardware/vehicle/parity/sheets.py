@@ -107,11 +107,6 @@ class Scene:
         pv.OFF_SCREEN = True
         W, H = size
         pl = pv.Plotter(off_screen=True, window_size=(W, H), lighting="three lights")
-        env = assets.environment_texture("studio_small_09_2k.hdr") if studio else None
-        if env is not None:
-            pl.set_environment_texture(env, is_srgb=False, resample=1 / 4)
-            pl.renderer.SetEnvironmentUp(0, 0, 1)
-            pl.renderer.SetEnvironmentRight(1, 0, 0)
         pl.set_background("#8d9196", top="#c9ccd0")
         if floor:
             pl.add_mesh(pv.Plane(center=(0.7, 0, -0.001), direction=(0, 0, 1), i_size=12, j_size=12),
@@ -182,7 +177,9 @@ class Scene:
             top, _ = self.shock
             return np.vstack([top + np.array(d) * 0.06 for d in np.ndindex(2, 2, 2)] + [top - 0.03])
         if "hoop" in n:
-            return members(arr["hoops"])
+            mem = f.get("members", [])
+            ids = [i for i, m in enumerate(mem) if m.get("base") in ("hoop", "hoop_cross") or "hoop" in m["name"]]
+            return members(ids or arr["hoops"])
         if "subframe" in n or "seat frame" in n:
             tp = arr["tail_pts"]
             return tp if len(tp) else None
@@ -198,7 +195,9 @@ class Scene:
             if not pk:
                 return None
             lo, hi = np.asarray(pk["bbox"][0]), np.asarray(pk["bbox"][1])
-            return np.array([[lo[0], lo[1], pk["top_face_z"]], [lo[0] + 0.1, hi[1], hi[2]]])
+            p0 = np.array([lo[0], -0.05, pk["top_face_z"]])
+            p1 = np.array([lo[0] + 0.14, 0.09, hi[2]])
+            return np.array([p0 + (p1 - p0) * np.array(ix) for ix in np.ndindex(2, 2, 2)])
         if "battery" in n or "pack" in n:
             pk = f.get("pack")
             if not pk:

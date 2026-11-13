@@ -25,7 +25,7 @@ from . import thermal as TH
 
 DEFAULT_OUT = RUNS / "battery"
 REV4_RESULTS = RUNS_P1 / "battery" / "results.json"
-T_AMB = 40.0
+T_AMB = 45.0
 
 LIMITS = {  # Molicel P45B datasheet 11.1 / 11.2 and DESIGN.md D5
     "discharge": {"surface_max_c": 80.0, "environment_max_c": 60.0, "D5_cell_max_c": 55.0},
@@ -68,7 +68,7 @@ def mass_block(mp: dict) -> dict:
            "enclosure": ("cad", "CAD volume x 5052 2.68 g/cm3"),
            "switchgear": ("datasheet", "LEV100 190 g each (TE datasheet); fuse, relay, resistor, shunt estimates"),
            "bms": ("estimate", K.BMS["name"]),
-           "connector": ("estimate", "SurLok Plus receptacles, MSDs, LV connector, vent (class masses)"),
+           "connector": ("datasheet", "Amphenol HVSL800022A16I 2-pole HV receptacle + mated HVSL800062A125 plug, LV 12-pin, vent"),
            "mount": ("cad", "rubber 1.2 g/cm3, 6061 spacers"),
            "cable": ("estimate", "25 mm2 silicone cable 0.29 kg/m x routed length")}
     items = []
@@ -343,22 +343,22 @@ def hv_items(L) -> dict:
     pc = LY.precharge()
     dc = LY.discharge()
     return {
-        "main contactor": f"1 x {K.AIR['name']} on PACK+, in the raised HV box; 100 A cont / 200 A 3 min; coil "
-                          f"{K.AIR['coil_w']} W at 12 V (PWM economiser on the BMS driver recommended)",
+        "main contactor": f"1 x {K.AIR['name']} on PACK+, inside the rear floor bay under the z = 280 mm lid; "
+                          f"100 A cont / 200 A 3 min; coil {K.AIR['coil_w']} W at 12 V (PWM economiser on the BMS driver)",
         "precharge": f"{K.PRECHARGE_RELAY['name']} + {K.PRECHARGE_RESISTOR['ohm']:.0f} Ohm across the contactor; with "
                      f"the ASSUMED 2 mF controller DC link: tau {pc['tau_s'] * 1e3:.0f} ms, 95 % in {pc['t95_s']:.2f} s "
                      f"(1-4 mF: {pc['range']}), {pc['energy_resistor_J']:.1f} J and {pc['peak_power_W']:.0f} W peak",
         "discharge (S9)": f"{K.DISCHARGE_RESISTOR['name']} in the controller enclosure: < 60 V in "
                           f"{dc['t_below_60V_s']:.2f} s (4 mF: {dc['t_below_60V_4mF_s']:.2f} s), limit 5 s",
-        "main fuse": f"{K.FUSE['name']} on PACK+ in the HV box; 50 kA DC interrupting vs the ~2.5-4.5 kA prospective "
+        "main fuse": f"{K.FUSE['name']} on PACK+ in the rear floor bay; 50 kA DC interrupting vs the ~2.5-4.5 kA prospective "
                      f"fault (layout.prospective_fault_current)",
         "BMS": f"{K.BMS['name']}: cell voltages / temperatures, contactor + precharge drivers, coulomb counting on the "
-               f"shunt; opens the contactor on any fault, kill switch, side stand or VCU request (shutdown chain)",
-        "insulation (S9)": f"{K.IMD['name']} or the BMS's insulation measurement, in the controller enclosure; "
-                           f">= 500 Ohm/V x 67.2 V = 33.6 kOhm pack to chassis",
+               f"shunt, HVIL last-mate/first-break loop from the HVSL800022A16I auxiliary pins; opens the contactor on "
+               f"any fault, HVIL break, kill switch, side stand or VCU request (shutdown chain)",
+        "insulation (S9)": f"{K.IMD['name']} in the controller enclosure; >= 500 Ohm/V x 67.2 V = 33.6 kOhm pack to chassis",
         "dropped (owner, 10 Nov)": "FS EV segments + FR-4 segment walls, second AIR, two maintenance plugs (MSDs), "
                                    "TSAL tower; the pack is one 16S block",
-        "HV connector (IP67)": K.HV_CONNECTOR["name"] + "; " + K.HV_CONNECTOR["open"],
+        "HV connector (IP67 + HVIL)": K.HV_CONNECTOR["name"] + "; " + K.HV_CONNECTOR["open"],
     }
 
 
@@ -420,7 +420,7 @@ def slab_markdown(L, clr, ground, topo, sheet, mass, hv) -> str:
 
 def ip67_slab(L, ground) -> str:
     p = L.p
-    return f"""# IP67 enclosure notes (flat slab pack, phase 1b)
+    return f"""# IP67 enclosure notes (flat slab pack, phase 1b / rev 7)
 
 **Construction (5052-H32).**
 - **Tub:** one {p['floor_t']} mm blank cut and bent up on four sides at JLCCNC (flat pattern inside 800 mm); the four
@@ -429,21 +429,26 @@ def ip67_slab(L, ground) -> str:
   TIG-welded round the wall tops (continuous seam inside and out).
 - **Lid:** {p['lid_t']} mm, on a closed-cell silicone sponge gasket (2.5 mm free, ~40 % compression), M5 A2 bolts into
   closed-end rivet nuts in the flange at <= 60 mm pitch with compression limiters. The lid top is at z
-  {L.info['z']['z_lid1']:.0f} mm, flush with the floor-rail tops: the floorboard lies on the rails over it.
-- **HV box:** a {p['cbox_t']} mm hat TIG-welded to the lid over a cut-out at the rear (under the seat front); its top
-  carries the HV receptacles, the LV connector and the vent, all pointing up.
+  {L.info['z']['z_lid1']:.0f} mm, recessed 20.15 mm below the floor-rail tops (z 300.15 mm): the floorboard lies on the
+  rails over the cell bay forward of the x = 455 mm seat-frame hoop.
+- **Rear lid connector zone:** behind the x = 455 mm seat-frame hoop (under the hinged seat front, protected from the
+  rider's feet and from road spray), the flat z = {L.info['z']['z_lid1']:.0f} mm lid carries the 2-pole HV receptacle
+  ({K.HV_CONNECTOR['name']}), the 12-pin LV connector, and the {K.VENT['name']}, all pointing up with radial/flange
+  O-ring seals. No raised HV box is used in rev 7 (switchgear sits inside the rear floor bay under the lid).
 - **Mount lugs:** 4 mm 5052, TIG-welded to the side walls; no fastener passes through the tub.
 
-**Penetrations.** Only the HV box top: 2 x {K.HV_CONNECTOR['name']} (IP67 mated; cap for the unmated pack), one DT
-12-pin LV connector, one {K.VENT['name']}. No glands, no maintenance plugs.
+**Penetrations.** Only the rear lid zone under the seat front: 1 x {K.HV_CONNECTOR['name']} (2-pole with built-in HVIL
+pins, IP67/IP6K9K mated with {K.HV_CONNECTOR['plug_mpn']}; protective cap for the unmated pack), one DT 12-pin LV connector, one
+{K.VENT['name']}. No glands, no maintenance plugs.
 
 **Water path.** The tub floor is the lowest point of the chassis between the wheels (pack bottom z
 {ground['rows']['kerb_rider']['pack_bottom_z_mm']} mm at kerb + rider): road spray hits a welded floor and walls with
-no penetrations; the connectors are on top of the HV box inside the body under the seat (S13).
+no penetrations; the connectors sit on the rear lid at z = {L.info['z']['z_lid1']:.0f} mm inside the body shell under
+the hinged seat front (S13).
 
 **Insulation.** FR sheet over the top plates; insulating gap pad (>= 4 kV class) under the bottom plates; the PACK- strip
-is Kapton + PET sleeved in its side lane; FR-4 barrier between the cells and the BMS strip; creepage >= 4 mm between
-nets (check against IEC 60664-1 at 67 V when the plates are drawn).
+is Kapton + PET sleeved in its side lane; FR-4 barrier between the cells and the rear switchgear bay; creepage >= 4 mm
+between nets (check against IEC 60664-1 at 67 V when the plates are drawn).
 
 **Verification.** IEC 60529 IP67 (1 m, 30 min) after a thermal-shock soak; production pressure-decay test through the
 vent port; insulation >= 500 Ohm/V at 500 V DC after immersion (S9).

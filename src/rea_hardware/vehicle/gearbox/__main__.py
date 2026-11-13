@@ -15,10 +15,11 @@ from pathlib import Path
 
 import numpy as np
 
+from ..paths import RUNS
 from . import cad
 from . import design as D
 
-DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase1/gearbox")
+DEFAULT_OUT = RUNS / "gearbox"
 
 
 def _clean(o):

@@ -42,8 +42,8 @@ P = {
     "n_across": 11,         # cells per row (across the vehicle)
     "rows": 21,             # rows along x (231 positions)
     "cell_len": CELL_H_MAX,
-    # z stack (top down from the lid at floor level)
-    "lid_top_z": 300.0,     # <= floor level: rev-6 floor-rail top 300.25 (the floorboard seat)
+    # z stack (top down from the lid, lowered into the floor bay)
+    "lid_top_z": 280.0,     # lowered into the floor bay (within +-30 mm of both rail centre 262 and rail top 300.15)
     "lid_t": 2.5,           # 5052 2.5 mm (JLCCNC thickness)
     "gasket": 1.5,          # compressed silicone sponge (2.5 free, 40 %)
     "flange_t": 3.0,        # welded flange frame on the wall tops
@@ -62,17 +62,17 @@ P = {
     "lane": 3.0,            # side lanes inside the walls: PACK- strip (-y), sense harness (+y)
     "y_clear": 0.5,
     # x stack
-    "x_front": 870.0,       # tub front outer face: the front-brace feet (x 860, rising inward) set it
-    "x_rear": 430.0,        # tub rear outer face: the pivot-node crotch gussets reach x 420 at |y| >= 105
+    "x_front": 886.0,       # tub front outer face inside the open floor bay (clears floor_loop CLR 155 front bends)
+    "x_rear": 408.0,        # tub rear outer face ahead of the pivot cross (x 355); rear bay houses switchgear under the lid
     "x_clear": 0.5,
-    "barrier_t": 1.5,       # FR-4 between the cells and the switchgear bay
-    # raised connector box on the lid (rear, under the seat front)
-    "cbox_x": (432.0, 530.0), "cbox_y": 95.0, "cbox_top": 362.0, "cbox_t": 2.5,  # raised HV box on the lid
+    "barrier_t": 1.5,       # FR-4 between the cells and the internal rear switchgear bay
+    # internal rear switchgear bay under the floor lid (no raised hat above lid_top_z)
+    "cbox_x": (411.0, 471.0), "cbox_y": 132.0, "cbox_top": 280.0, "cbox_t": 2.5,
     # mounts (frame pack-mount nodes on the rails, frame_p1_rev6.yaml masses.pack.mounts)
     "mount_x": (840.0, 520.0),  # on the frame pack-mount nodes (pmf x 840, pmr x 520, frame_p1_rev6.yaml)
     "mount_k": 3.0e5,       # N/m per mount (frame bush_k)
     "mount_rubber_d": 22.0, "mount_rubber_h": 6.2,
-    "lug_t": 4.0, "lug_len": 40.0, "lug_y1": 157.0, "lug_z0": 232.0,  # lug under the rail (CHS 76.3: bottom 241 at y 160)
+    "lug_t": 4.0, "lug_len": 40.0, "lug_y1": 157.0, "lug_z0": 225.0,  # lug under the rail (CHS 76.3: bottom 223.85 at y 192)
     "bracket_t": 4.0, "bracket_y": (134.0, 160.0),
     # clearance policy
     "clear_static": 5.0,
@@ -180,10 +180,12 @@ def _enclosure(L: Layout):
             note="one 3.0 mm 5052 blank, 4 bends, TIG-welded corner seams"),
         Box("flange_lid", (x["x0"] - p["flange_w"], -fw, z["z_flange0"]), (x["x1"] + p["flange_w"], fw, z["z_lid1"]),
             "enclosure", "al5052", note="welded flange frame + gasket + 2.5 mm lid", explode=(0, 0, 220)),
-        Box("hv_box", (p["cbox_x"][0], -p["cbox_y"], z["z_lid1"] - 0.5), (p["cbox_x"][1], p["cbox_y"],
-                                                                                  p["cbox_top"]),
-            "enclosure", "al5052", note="raised HV box on the lid (under the seat front)", explode=(0, 0, 320)),
     ]
+    if p.get("cbox_top", z["z_lid1"]) > z["z_lid1"]:
+        L.boxes.append(
+            Box("hv_box", (p["cbox_x"][0], -p["cbox_y"], z["z_lid1"] - 0.5), (p["cbox_x"][1], p["cbox_y"], p["cbox_top"]),
+                "enclosure", "al5052", note="raised HV box on the lid", explode=(0, 0, 320))
+        )
 
 
 def _holders(L: Layout):
@@ -203,64 +205,105 @@ def _holders(L: Layout):
 
 
 def _switchgear(L: Layout):
-    """Raised HV box on the lid at the rear (under the seat front): ONE main contactor, main fuse, precharge relay
-    + resistor, shunt; HV receptacles, LV connector and vent on its top, pointing up. BMS board vertical in the
-    strip between the tub rear wall and the FR-4 barrier."""
+    """Internal rear switchgear bay under the floor lid (between the tub rear wall and the FR-4 cell barrier),
+    biased to the right (-y) side to help counter-balance the left-side swingarm/motor: ONE main contactor,
+    main fuse, precharge relay + resistor, shunt, vertical BMS board, and the 2-pole Amphenol HVSL800022A16I
+    HV receptacle + mated HVSL800062A125 straight plug on the rear lid behind the x = 455 mm seat-frame hoop."""
     p, z, x = L.p, L.info["z"], L.info["x"]
-    cx0, cx1 = p["cbox_x"]
-    xa = cx0 + p["cbox_t"] + 1.0
-    zf = z["z_lid1"]  # components on a mounting plate level with the lid top
-    ex = (0, 0, 320)
-    a = K.AIR["envelope_mm"]
-    L.boxes.append(Box("main_contactor", (xa, 30.0, zf), (xa + a[0], 30.0 + a[1], zf + a[2]), "switchgear",
-                       "contactor", note=K.AIR["name"] + " (single main contactor on PACK+)", explode=ex))
-    fu = K.FUSE["envelope_mm"]
-    xf = cx1 - p["cbox_t"] - 1.0 - fu[1]
-    L.boxes.append(Box("main_fuse", (xf, -88.0, zf), (xf + fu[1], -88.0 + fu[0], zf + fu[2]), "switchgear", "fuse",
+    xa = x["bay_x0"] + 1.0  # 412.0 mm
+    zf = z["z_floor_top"] + 1.5  # 204.35 mm: insulated mounting plate on the tub floor inside the rear bay
+    ex = (-160, 0, 180)
+    a = K.AIR["envelope_mm"]  # 54 x 54 x 58
+    L.boxes.append(Box("main_contactor", (xa, -128.0, zf), (xa + a[0], -128.0 + a[1], zf + a[2]), "switchgear",
+                       "contactor", note=K.AIR["name"] + " (single main contactor on PACK+, under the floor lid)",
+                       explode=ex))
+    fu = K.FUSE["envelope_mm"]  # 79 x 31 x 31 -> 31 along x, 79 along y, 31 tall (z <= 235.35 mm, under HVSL800 posts)
+    L.boxes.append(Box("main_fuse", (xa, -70.0, zf), (xa + fu[1], -70.0 + fu[0], zf + fu[2]), "switchgear", "fuse",
                        note=K.FUSE["name"], explode=ex))
-    pr = K.PRECHARGE_RELAY["envelope_mm"]
-    L.boxes.append(Box("precharge_relay", (xa, -5.0, zf), (xa + pr[0], -5.0 + pr[1], zf + pr[2]), "switchgear",
+    sh = K.SHUNT["envelope_mm"]  # 60 x 20 x 6 -> 20 along x, 60 along y, 6 tall (z <= 210.35 mm)
+    L.boxes.append(Box("shunt", (xa + 25.0, 12.0, zf), (xa + 25.0 + sh[1], 12.0 + sh[0], zf + sh[2]), "switchgear",
+                       "shunt", note=K.SHUNT["name"], explode=ex))
+    pr = K.PRECHARGE_RELAY["envelope_mm"]  # 40 x 30 x 35
+    L.boxes.append(Box("precharge_relay", (xa, 75.0, zf), (xa + pr[0], 75.0 + pr[1], zf + pr[2]), "switchgear",
                        "relay", note=K.PRECHARGE_RELAY["name"], explode=ex))
-    rr = K.PRECHARGE_RESISTOR["envelope_mm"]
-    L.boxes.append(Box("precharge_resistor", (xa, -88.0, zf), (xa + rr[0], -88.0 + rr[1], zf + rr[2]), "switchgear",
-                       "resistor", note=K.PRECHARGE_RESISTOR["name"], explode=ex))
-    sh = K.SHUNT["envelope_mm"]  # 60 x 20 x 6: 60 along y
-    L.boxes.append(Box("shunt", (xf + 4.0, 0.0, zf), (xf + 4.0 + sh[1], sh[0], zf + sh[2]), "switchgear", "shunt",
-                       note=K.SHUNT["name"], explode=ex))
-    bx1 = x["bay_x1"] - 1.0
-    L.boxes.append(Box("bms_board", (bx1 - 12.0, -80.0, z["z_floor_top"] + 1.5), (bx1, 80.0, z["z_top_main"] - 4.0),
-                       "bms", "pcb", note=K.BMS["name"] + "; board 160 x ~66 mm, vertical on the FR-4 barrier "
-                                                         "(phase-1b allowance, was 230 x 130)", explode=(-120, 0, 60)))
-    hv = K.HV_CONNECTOR["envelope_mm"]
-    xc = cx1 - p["cbox_t"] - 20.0
-    top = p["cbox_top"]
-    for nm, yc in (("HV_TS+", 25.0), ("HV_TS-", -25.0)):
-        L.boxes.append(Box(nm, (xc - hv[1] / 2, yc - hv[2] / 2, top - 6.0), (xc + hv[1] / 2, yc + hv[2] / 2, top + hv[0]),
-                           "connector", "connector", note=K.HV_CONNECTOR["name"] + " (pointing up)",
-                           explode=(0, 0, 400)))
-    L.boxes.append(Box("LV_connector", (xc - 13.0, 51.0, top - 6.0), (xc + 13.0, 73.0, top + 22.0), "connector",
-                       "connector", note="Deutsch DT 12-pin class (IP67/68): 12 V, CAN, enable, contactor coil, HVIL",
-                       explode=(0, 0, 400)))
-    L.boxes.append(Box("vent", (xa + 10.0, -77.0, top), (xa + 24.0, -63.0, top + 10.0), "connector", "vent",
-                       note=K.VENT["name"], explode=(0, 0, 400)))
+    rr = K.PRECHARGE_RESISTOR["envelope_mm"]  # 50 x 30 x 17 -> 30 along x, 50 along y on stand-off bracket above relay
+    L.boxes.append(Box("precharge_resistor", (xa, 75.0, zf + 37.5), (xa + rr[1], 75.0 + rr[0], zf + 37.5 + rr[2]),
+                       "switchgear", "resistor", note=K.PRECHARGE_RESISTOR["name"], explode=ex))
+    bx1 = x["bay_x1"] - 1.0  # 471.5 mm (vertical on the FR-4 barrier at x = 459.5..471.5 mm, y = -70..+90 mm)
+    L.boxes.append(Box("bms_board", (bx1 - 12.0, -70.0, zf), (bx1, 90.0, z["z_top_main"] - 5.5),
+                       "bms", "pcb", note=K.BMS["name"] + "; board 160 x ~66 mm, vertical on the FR-4 barrier; J7 HVIL "
+                                                         "header wired to HVSL800022A16I interlock pins",
+                       explode=(-120, 0, 120)))
+    # Amphenol Excel|Mate S HVSL800022A16I 2-pole HV receptacle + mated HVSL800062A125 straight plug on the rear lid
+    # at [436.0, -28.0, 280.0] mm (behind the x = 455.0 mm seat-frame hoop / footwell shroud, inside the under-seat bay)
+    xc, yc_hv = 436.0, -28.0
+    z_lid1 = z["z_lid1"]
+    fl_x, fl_y = K.HV_CONNECTOR["flange_mm"]
+    boss_z = K.HV_CONNECTOR["boss_below_lid_mm"]
+    shroud_z = K.HV_CONNECTOR["shroud_above_lid_mm"]
+    L.boxes.append(Box("HV_connector", (xc - fl_x / 2, yc_hv - fl_y / 2, z_lid1 - boss_z),
+                       (xc + fl_x / 2, yc_hv + fl_y / 2, z_lid1 + shroud_z),
+                       "connector", "connector",
+                       note=K.HV_CONNECTOR["name"] + " (mounted on rear lid behind x = 455 mm hoop; HV_TS+ at y = -39.5, "
+                                                     "HV_TS- at y = -16.5, underside M6 posts at z = 260.6 mm, built-in "
+                                                     "HVIL wired to BMS J7)",
+                       explode=(0, 0, 260)))
+    pl_x, pl_y, pl_z = K.HV_CONNECTOR["plug_envelope_mm"]
+    L.boxes.append(Box("HV_plug", (xc - pl_x / 2, yc_hv - pl_y / 2, z_lid1 + 10.0),
+                       (xc + pl_x / 2, yc_hv + pl_y / 2, z_lid1 + K.HV_CONNECTOR["plug_above_lid_mm"]),
+                       "connector", "connector",
+                       note="Amphenol HVSL800062A125 straight 2-pole HV plug + CPA latch +HVIL shunt bridge "
+                            "(vertical pull-up service access under the seat)",
+                       explode=(0, 0, 320)))
+    L.boxes.append(Box("hv_pole_barrier_fr4", (xc - 18.0, yc_hv - 1.5, z_lid1 - boss_z - 12.0),
+                       (xc + 18.0, yc_hv + 1.5, z["z_lid0"]),
+                       "holder", "fr4",
+                       note="3.0 mm FR-4 inter-pole phase barrier between HV_TS+ (y = -39.5) and HV_TS- (y = -16.5) M6 posts",
+                       explode=(0, 0, 220)))
+    L.boxes.append(Box("LV_connector", (xc - 13.0, 76.0, z_lid1 - 18.0), (xc + 13.0, 98.0, z_lid1 + 14.0),
+                       "connector", "connector",
+                       note="Deutsch DT 12-pin class (IP67/68): 12 V, CAN, enable, contactor coil, HVIL return",
+                       explode=(0, 0, 260)))
+    L.boxes.append(Box("vent", (xc - 7.0, 108.0, z_lid1 - 10.0), (xc + 7.0, 122.0, z_lid1 + 4.0), "connector",
+                       "vent", note=K.VENT["name"], explode=(0, 0, 260)))
 
 
 def _cables(L: Layout):
-    """PACK- strip (front bottom plate -> -y side lane -> rear strip -> up into the HV box) and the PACK+ lead
-    (rear bottom plate -> up into the HV box), both 25 mm2 class."""
+    """PACK- strip (front bottom plate -> -y side lane -> rear bay shunt -> HV_TS- M6 post), PACK+ lead
+    (rear bottom plate -> fuse -> main contactor -> HV_TS+ M6 post), internal HVIL jumper (HVSL800 -> BMS J7),
+    and the mated HVSL800062A125 plug's R = 60 mm 25 mm2 HV cable bends up into the under-seat bay."""
     p, z, y, x = L.p, L.info["z"], L.info["y"], L.info["x"]
     zl = z["z_floor_top"] + 4.0
     yl = -(y["half_in"] - 1.5)
-    xr = x["x0"] + p["wall_t"] + 5.0           # rear strip, behind the BMS board
-    zup = z["z_lid1"] + 10.0
+    xr = x["x0"] + p["wall_t"] + 5.0           # rear strip inside the switchgear bay
+    zup = z["z_lid1"] - K.HV_CONNECTOR["boss_below_lid_mm"]  # 260.6 mm (underside M6 posts of HVSL800022A16I)
     g1 = L.cells[L.group == 1]
-    pts = [(g1[:, 0].max(), g1[:, 1].min(), zl), (g1[:, 0].max(), yl, zl), (xr, yl, zl), (xr, -86.0, zl),
-           (xr, -86.0, zup)]
-    L.cables.append({"name": "strip_PACK-", "net": "PACK- (G1-)", "pts": np.array(pts), "area_mm2": 25.0,
-                     "note": "20 x 1.25 mm C11000 strip, Kapton + PET sleeve, in the -y side lane"})
+    pts_neg = [(g1[:, 0].max(), g1[:, 1].min(), zl), (g1[:, 0].max(), yl, zl), (447.0, yl, zl), (447.0, 68.0, zl),
+               (436.0, 68.0, zl), (436.0, -16.5, zl), (436.0, -16.5, zup - 18.0)]
+    L.cables.append({"name": "strip_PACK-", "net": "PACK- (G1- -> shunt -> HV_TS-)", "pts": np.array(pts_neg),
+                     "area_mm2": 25.0, "in_pack_power": True,
+                     "note": "20 x 1.25 mm C11000 strip in -y lane to shunt and HVSL800022A16I HV_TS- M6 post"})
     g16 = L.cells[L.group == N_SERIES]
-    pts = [(g16[:, 0].min(), 86.0, zl), (xr, 86.0, zl), (xr, 86.0, zup)]
-    L.cables.append({"name": "lead_PACK+", "net": "PACK+ (G16+)", "pts": np.array(pts), "area_mm2": 25.0})
+    pts_pos = [(g16[:, 0].min(), -86.0, zl), (427.5, -65.0, zl + 14.0), (439.0, -101.0, zup - 2.0),
+               (436.0, -39.5, zup)]
+    L.cables.append({"name": "lead_PACK+", "net": "PACK+ (G16+ -> fuse -> K_MAIN -> HV_TS+)",
+                     "pts": np.array(pts_pos), "area_mm2": 25.0, "in_pack_power": True})
+    # Built-in HVIL 2-pin interlock loop wired from HVSL800022A16I underside pins to mushak-bms J7 (B2B-PH-SM4-TB)
+    pts_hvil = [(436.0, -28.0, zup), (448.0, -28.0, zup - 4.0), (459.5, -28.0, zup - 0.6)]
+    L.cables.append({"name": "hvil_jumper_BMS_J7", "net": "HVIL_CONN_OUT / HVIL_CONN_IN (to BMS J7)",
+                     "pts": np.array(pts_hvil), "area_mm2": 0.5, "radius_mm": 1.5, "in_pack_power": False,
+                     "note": "2 x 0.5 mm2 twisted internal HVIL jumper from HVSL800022A16I interlock pins to BMS J7"})
+    # Vehicle-side 25 mm2 shielded HV cable bends (R = 60 mm >= 5 x 11.5 mm OD) from HVSL800062A125 plug top
+    r_bend = K.HV_CONNECTOR["cable_min_bend_r_mm"]
+    z_plug_top = z["z_lid1"] + K.HV_CONNECTOR["plug_above_lid_mm"]  # 356.0 mm
+    th = np.linspace(0.0, math.pi / 2, 9)
+    for pole, yp in (("TS+", -39.5), ("TS-", -16.5)):
+        arc = np.c_[(436.0 - r_bend) + r_bend * np.cos(th), np.full_like(th, yp), z_plug_top + r_bend * np.sin(th)]
+        L.cables.append({"name": f"hv_cable_bend_{pole}", "net": f"HV_LINK{pole[-1]} (25 mm2 shielded, R={r_bend:.0f} mm)",
+                         "pts": arc, "area_mm2": 25.0, "radius_mm": 5.75, "in_pack_power": False,
+                         "bend_radius_mm": r_bend,
+                         "note": f"25 mm2 shielded silicone HV cable exiting HVSL800062A125 plug at z={z_plug_top:.0f} mm "
+                                 f"with R={r_bend:.0f} mm bend into under-seat inverter bay"})
     for c in L.cables:
         c["length_mm"] = float(np.sum(np.linalg.norm(np.diff(c["pts"], axis=0), axis=1)))
 
@@ -295,9 +338,11 @@ def envelope(L: Layout) -> dict:
     lo = np.min([b.lo for b in bs], axis=0)
     hi = np.max([b.hi for b in bs], axis=0)
     tub = next(b for b in L.boxes if b.name == "tub")
+    sw_hi_z = max(b.hi[2] for b in L.boxes if b.group in ("enclosure", "switchgear", "bms", "holder"))
     return {"lo_mm": lo.round(2).tolist(), "hi_mm": hi.round(2).tolist(),
             "tub_lo_mm": list(tub.lo), "tub_hi_mm": list(tub.hi),
-            "lid_top_z_mm": L.info["z"]["z_lid1"], "bottom_z_mm": L.info["floor_z"]}
+            "lid_top_z_mm": L.info["z"]["z_lid1"], "switchgear_top_z_mm": round(float(sw_hi_z), 2),
+            "bottom_z_mm": L.info["floor_z"]}
 
 
 # ------------------------------------------------------------------------------------------------ checks
@@ -375,6 +420,20 @@ def clearance_report(L: Layout, mass_kg: float | None = None, frame_yaml=FRAME_Y
             c, nm, pt = LY.box_clearance(b.lo, b.hi, obs)
         rows.append({"item": b.name, "group": b.group, "clearance_mm": round(c, 2), "nearest": nm, "at": pt,
                      "ok": c >= need})
+    # external HV cable bends (mated HVSL800062A125 plug -> under-seat inverter bay)
+    from scipy.spatial import cKDTree
+
+    P_obs, r_obs, nm_obs = obs
+    tree = cKDTree(P_obs)
+    for c_ in L.cables:
+        if c_["name"].startswith("hv_cable_bend_"):
+            rc = float(c_.get("radius_mm", 5.75))
+            d, idx = tree.query(c_["pts"], k=1)
+            clr_arr = d - r_obs[idx] - rc
+            k = int(np.argmin(clr_arr))
+            c_val = float(clr_arr[k])
+            rows.append({"item": c_["name"], "group": "cable", "clearance_mm": round(c_val, 2),
+                         "nearest": nm_obs[idx[k]], "at": P_obs[idx[k]].round(1).tolist(), "ok": c_val >= need})
     # mount brackets / lugs: must not hit anything but the rail they hang from
     for b in L.boxes:
         if b.group == "mount" and b.material != "steel":
@@ -473,12 +532,14 @@ def sheet_parts(L: Layout) -> list:
         {"part": "flange frame (welded on the wall tops)", "t": p["flange_t"],
          "flat": (Lx + 2 * fw, Wy + 2 * fw), "process": "laser cut picture frame, TIG-welded to the wall tops"},
         {"part": "lid", "t": p["lid_t"], "flat": (Lx + 2 * fw, Wy + 2 * fw),
-         "process": "laser cut, rivet-nut / bolt holes, connector-box opening"},
-        {"part": "HV box (hat, TIG-welded to the lid)", "t": p["cbox_t"],
-         "flat": (cb[0] + 2 * cb[2], cb[1] + 2 * cb[2]), "process": "laser cut, 4 bends, TIG corners; connector cut-outs"},
+         "process": "laser cut, rivet-nut / bolt holes, recessed connector openings"},
         {"part": "mount lugs (x4)", "t": p["lug_t"], "flat": (p["lug_len"], p["lug_y1"] - y["half"] + 10.0),
          "process": "laser cut, TIG-welded to the side walls"},
     ]
+    if cb[2] > 0:
+        parts.insert(3, {"part": "HV box (hat, TIG-welded to the lid)", "t": p["cbox_t"],
+                         "flat": (cb[0] + 2 * cb[2], cb[1] + 2 * cb[2]),
+                         "process": "laser cut, 4 bends, TIG corners; connector cut-outs"})
     for q in parts:
         q["max_mm"] = round(max(q["flat"]), 1)
         q["ok"] = q["max_mm"] <= 800.0 and 0.5 <= q["t"] <= 6.0
@@ -500,10 +561,14 @@ def topology(L: Layout) -> dict:
 
 def hv_inventory(L: Layout) -> dict:
     names = [b.name for b in L.boxes]
+    cnames = [c["name"] for c in L.cables]
     return {"contactors": sum(1 for b in L.boxes if b.material == "contactor"),
             "maintenance_plugs": sum(1 for b in L.boxes if b.material == "msd"),
             "main_fuse": "main_fuse" in names, "precharge": "precharge_relay" in names and "precharge_resistor" in names,
-            "bms": "bms_board" in names, "fs_segments": 0}
+            "bms": "bms_board" in names, "fs_segments": 0,
+            "hv_connector": "HVSL800022A16I" if "HV_connector" in names else None,
+            "hv_plug": "HVSL800062A125" if "HV_plug" in names else None,
+            "hvil_to_bms": "hvil_jumper_BMS_J7" in cnames and any("hv_cable_bend_" in n for n in cnames)}
 
 
 # ------------------------------------------------------------------------------------------------ CAD
@@ -565,7 +630,20 @@ def build_bodies(L: Layout, detail: bool = True) -> list:
             elif b.material == "fuse":
                 sh = occ.fuse(occ.cyl_c(min(b.size[0], b.size[2]) / 2, b.size[1] * 0.73, c, (0, 1, 0)),
                               occ.box((c[0] - 9, b.lo[1], b.lo[2]), (c[0] + 9, b.hi[1], b.lo[2] + 3)))
-            elif b.material in ("rubber", "vent") or (b.material == "connector" and b.name.startswith("HV")):
+            elif b.name == "HV_connector":
+                # 2-pole flange (51.4 x 72.4 x 4.0) + dual-shroud (36.0 x 56.0 x 31.7) + underside boss + 2 x 8mm posts
+                zlid = z["z_lid1"]
+                fl = occ.box((b.lo[0], b.lo[1], zlid), (b.hi[0], b.hi[1], zlid + 4.0))
+                shr = occ.box((c[0] - 18.0, c[1] - 28.0, zlid + 4.0), (c[0] + 18.0, c[1] + 28.0, b.hi[2]))
+                boss = occ.box((c[0] - 18.2, c[1] - 29.5, b.lo[2] + 6.0), (c[0] + 18.2, c[1] + 29.5, zlid))
+                posts = [occ.cyl(6.0, 6.0, (c[0], c[1] + dy, b.lo[2]), (0, 0, 1)) for dy in (-11.5, 11.5)]
+                sh = occ.fuse_many([fl, shr, boss, *posts])
+            elif b.name == "HV_plug":
+                # Mated 2-pole straight plug body + two M25 strain-relief cable glands (23 mm pole pitch)
+                body = occ.box((b.lo[0], b.lo[1], b.lo[2]), (b.hi[0], b.hi[1], b.hi[2] - 20.0))
+                glands = [occ.cyl(10.0, 20.0, (c[0], c[1] + dy, b.hi[2] - 20.0), (0, 0, 1)) for dy in (-11.5, 11.5)]
+                sh = occ.fuse_many([body, *glands])
+            elif b.material in ("rubber", "vent") or b.material == "connector":
                 d = min(b.size[0], b.size[1])
                 sh = occ.cyl(d / 2, b.size[2], (c[0], c[1], b.lo[2]), (0, 0, 1))
             elif b.material == "shunt":
@@ -579,8 +657,13 @@ def build_bodies(L: Layout, detail: bool = True) -> list:
             segs = [occ.box(np.minimum(a, b_) - [0.6, 0.6, 0], np.maximum(a, b_) + [0.6, 0.6, 20.0])
                     for a, b_ in zip(P_[:-1], P_[1:], strict=True)]
             B.append(Body(c["name"], occ.fuse_many(segs), "copper_ni", "cable", (0, -60, 20)))
+        elif c["name"].startswith("hvil_"):
+            P_ = c["pts"]
+            segs = [occ.box(np.minimum(a, b_) - [1.2, 1.2, 1.2], np.maximum(a, b_) + [1.2, 1.2, 1.2])
+                    for a, b_ in zip(P_[:-1], P_[1:], strict=True)]
+            B.append(Body(c["name"], occ.fuse_many(segs), "copper_ni", "cable", (0, 0, 40)))
         else:
-            B.append(Body(c["name"], occ.pipe(c["pts"], 5.25), "cable", "cable", (-60, 0, 20)))
+            B.append(Body(c["name"], occ.pipe(c["pts"], float(c.get("radius_mm", 5.25))), "cable", "cable", (-60, 0, 260)))
     _resolve_density(B)
     return B
 
@@ -605,13 +688,26 @@ def enclosure_bodies(L: Layout) -> list:
     cx0, cx1 = p["cbox_x"]
     cy = p["cbox_y"]
     lid = rounded_prism(x0 - fw, x1 + fw, h + fw, z["z_lid0"], z["z_lid1"], p["flange_r"])
-    lid = occ.cut(lid, occ.box((cx0 + 2.5, -cy + 2.5, z["z_lid0"] - 1), (cx1 - 2.5, cy - 2.5, z["z_lid1"] + 1)))
-    hat = occ.cut(occ.box((cx0, -cy, z["z_lid1"]), (cx1, cy, p["cbox_top"])),
-                  occ.box((cx0 + 2.5, -cy + 2.5, z["z_lid1"] - 1), (cx1 - 2.5, cy - 2.5, p["cbox_top"] - 2.5)))
-    for b in L.boxes:
-        if b.group == "connector":
-            c = 0.5 * (np.asarray(b.lo) + np.asarray(b.hi))
-            hat = occ.cut(hat, occ.cyl(min(b.size[0], b.size[1]) / 2 - 2, 10.0, (c[0], c[1], p["cbox_top"] - 5),
-                                       (0, 0, 1)))
-    out.append(Body("lid + connector box", occ.fuse(lid, hat), "al5052", "enclosure", (0, 0, 260)))
+    if p.get("cbox_top", z["z_lid1"]) > z["z_lid1"]:
+        lid = occ.cut(lid, occ.box((cx0 + 2.5, -cy + 2.5, z["z_lid0"] - 1), (cx1 - 2.5, cy - 2.5, z["z_lid1"] + 1)))
+        hat = occ.cut(occ.box((cx0, -cy, z["z_lid1"]), (cx1, cy, p["cbox_top"])),
+                      occ.box((cx0 + 2.5, -cy + 2.5, z["z_lid1"] - 1), (cx1 - 2.5, cy - 2.5, p["cbox_top"] - 2.5)))
+        for b in L.boxes:
+            if b.group == "connector" and not b.name.startswith("HV_plug"):
+                c = 0.5 * (np.asarray(b.lo) + np.asarray(b.hi))
+                hat = occ.cut(hat, occ.cyl(min(b.size[0], b.size[1]) / 2 - 2, 10.0, (c[0], c[1], p["cbox_top"] - 5),
+                                           (0, 0, 1)))
+        out.append(Body("lid + connector box", occ.fuse(lid, hat), "al5052", "enclosure", (0, 0, 260)))
+    else:
+        for b in L.boxes:
+            if b.group == "connector" and not b.name.startswith("HV_plug"):
+                c = 0.5 * (np.asarray(b.lo) + np.asarray(b.hi))
+                if b.name == "HV_connector":
+                    # 36.4 x 59.0 mm rectangular cut-out in the 2.5 mm lid for the HVSL800022A16I underside boss
+                    lid = occ.cut(lid, occ.box((c[0] - 18.2, c[1] - 29.5, z["z_lid0"] - 2),
+                                               (c[0] + 18.2, c[1] + 29.5, z["z_lid1"] + 2)))
+                else:
+                    lid = occ.cut(lid, occ.cyl(min(b.size[0], b.size[1]) / 2 - 2, 10.0, (c[0], c[1], z["z_lid0"] - 2),
+                                               (0, 0, 1)))
+        out.append(Body("lid", lid, "al5052", "enclosure", (0, 0, 260)))
     return out

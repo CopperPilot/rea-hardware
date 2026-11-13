@@ -129,7 +129,7 @@ class RollSteer:
     h: float = 0.75
     omega: float = 6.0  # roll-error bandwidth at and below 10 m/s, rising to omega_hi at 20 m/s
     omega_hi: float = 8.5
-    zeta: float = 1.0
+    zeta: float = 1.2  # [decided 11 Nov] raised from 1.0 to 1.2 for figure-8 roll-reversal damping
     ki: float = 0.0  # optional integral on roll error (scaled by L / v^2); off: the path loop removes offsets
     k_steer: float = 220.0
     c_steer: float = 6.0
@@ -180,7 +180,7 @@ class SpeedPI:
 
 @dataclass
 class Motor:
-    peak_torque: float = 16.0
+    peak_torque: float = 22.0
     peak_power: float = 4700.0
     max_rpm: float = 8000.0
     regen_torque: float = 8.0
@@ -220,7 +220,7 @@ class Rider:
     feet_speed: tuple = (1.0, 2.5)  # feet down below the first speed, fully up above the second
     phi_rate: float = 0.8  # rider lean-rate limit on the roll reference [rad/s] (~46 deg/s)
     follower: str = "preview"  # "preview" (curvature preview + error feedback) or "pure_pursuit"
-    max_lean: float = 0.64  # rider never asks for more kinematic lean (37 deg; ~39 deg with the tyre-width term)
+    max_lean: float = 0.59  # rider never asks for more kinematic lean (33.8 deg; ~35.5 deg with the tyre-width term)
     phid_ff: float = 0.0  # feed-forward of the roll-reference rate (off: it removes roll damping in transitions)
     # active upper-body lean (needs the multibody rider DOF): the rider leans his trunk into the turn by this
     # fraction of the bike's lean ("lean-in"; 0 = "lean with", the default; events use 0.25), through a lag
@@ -291,7 +291,9 @@ class Rider:
         w_motor = self.G * u[IX["spin_r"]]
         vr = self.v_ref(t, self.progress) if callable(self.v_ref) else float(self.v_ref)
         if self.throttle_only:
-            T_req = self.motor.peak_torque
+            slip = (self.Rr * float(u[IX["spin_r"]]) - vx) / max(v, 1.5)
+            tc = float(np.clip(1.0 - (slip - 0.055) / 0.030, 0.15, 1.0))
+            T_req = self.motor.peak_torque * tc
             bf = brr = 0.0
         else:
             tmax, tmin = self.motor.limits(w_motor)

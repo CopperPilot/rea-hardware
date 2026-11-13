@@ -5,8 +5,8 @@ from . import DEFAULT_OUT, run_all
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Run vehicle dynamic events (d1, d3, d7, d8, d10)")
-    ap.add_argument("events", nargs="*", default=["d1", "d3", "d7", "d8", "d10"])
+    ap = argparse.ArgumentParser(description="Run vehicle dynamic events (d1, d2, d3, d4, d7, d8, d9, d10)")
+    ap.add_argument("events", nargs="*", default=["d1", "d2", "d3", "d4", "d7", "d8", "d9", "d10"])
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--params", default="rough_scooter")
     ap.add_argument("--d7-speeds", default="10,20,30,40")

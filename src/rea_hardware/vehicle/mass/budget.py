@@ -41,7 +41,7 @@ BODIES = ("chassis", "steer", "forklow", "fwheel", "swingarm", "rwheel")
 # Reference points (mm) shared with the frame and the renderer.
 FRONT_AXLE = np.array([1352.0, 0.0, 259.0])  # frame_p1.yaml geometry (wheelbase, front tyre radius)
 REAR_AXLE = np.array([0.0, 0.0, 242.0])
-SEAT_HPOINT = np.array([520.0, 0.0, 800.0])  # rough_scooter.yaml seat_point (used by the renderer)
+SEAT_HPOINT = np.array([450.0, 0.0, 862.0])  # rough_scooter.yaml seat_point (used by the renderer)
 RAKE_DEG = 26.0
 
 
@@ -223,7 +223,15 @@ def _subsystem_result(name: str) -> dict | None:
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text()).get("mass_properties")
+        d = json.loads(p.read_text())
+        if name == "battery":
+            from ..battery import slab as SL
+
+            lay = d.get("layout", {})
+            z_lid1 = lay.get("envelope", {}).get("z", {}).get("z_lid1", lay.get("z", {}).get("z_lid1"))
+            if z_lid1 != SL.P["lid_top_z"]:
+                return None
+        return d.get("mass_properties")
     except Exception:  # noqa: BLE001
         return None
 
@@ -273,14 +281,23 @@ def drum_dy() -> float:
 
 
 def motor_position_override(items: list[Item], gearbox_mp: dict | None) -> None:
-    """If the gearbox result proposes a motor axis, move the motor estimate there (keeps its y / box)."""
+    """If the gearbox result proposes a motor axis, move the motor estimate there (with the frame's sa_motor x/z and drum plane y)."""
     if not gearbox_mp or "motor_axis_mm" not in gearbox_mp:
         return
     ax = np.asarray(gearbox_mp["motor_axis_mm"], float) + [0.0, drum_dy(), 0.0]
+    try:
+        from ..structure import frame as FR
+        from ..structure import run_phase1 as R1
+
+        pts, _ = FR._resolve_points(FR.load_spec(R1.P1_YAML))
+        if "sa_motor" in pts:
+            ax[0], ax[2] = float(pts["sa_motor"][0]), float(pts["sa_motor"][2])
+    except Exception:  # noqa: BLE001
+        pass
     for it in items:
         if it.subsystem == "motor":
             it.com = np.asarray(ax, float).copy()
-            it.source += (f"; moved to the gearbox concept's motor axis x={ax[0]:.0f}, y={ax[1]:.0f}, z={ax[2]:.0f} "
+            it.source += (f"; moved to the frame/gearbox motor axis x={ax[0]:.0f}, y={ax[1]:.0f}, z={ax[2]:.0f} "
                           f"mm (gear case follows the drum plane, y {drum_dy():+.1f})")
 
 
@@ -432,9 +449,13 @@ def run(out: Path = DEFAULT_OUT, video: bool = True, log=print) -> dict:
     rider = with_rider(items, rough["rider"])
     rk_m, rk_c = rough_kerb_com(rough)
     over = bud["kerb_kg"] - TARGET_KG
+    from ..structure import frame as FR
+    from ..structure import run_phase1 as R1
+
+    frev = FR.load_spec(R1.P1_YAML).get("revision", 7)
     res = {
-        "title": "mushak-e-scooter phase-1b mass budget (kerb, no rider), rev-6 EL frame",
-        "frame_revision": 6,
+        "title": f"mushak-e-scooter phase-1b mass budget (kerb, no rider), rev-{frev} EL frame",
+        "frame_revision": frev,
         "units": "kg, mm (vehicle axes: x fwd from the rear contact patch, y left, z up, ground z = 0), kg m^2",
         "target_kg": TARGET_KG, "s2_max_kg": S2_MAX_KG, "over_target_kg": round(over, 2),
         "subsystem_sources": used,

@@ -1,91 +1,80 @@
-# Pack layout and clearances (phase-1 frame floor bay)
+# Pack layout and clearances: flat slab in the rev-6 EL floor (phase 1b)
 
-- **Cells:** 224 x Molicel P45B, 16S14P, lying across the vehicle (axis y) in three slabs A (left) / B / C (right) of 70.45 mm, hex pitch 22.2 mm, 5 rows of 16/15 (+ a 6th row of 8 cells in slab A under the lid hump). Spare positions: {'A': 2, 'B': 8, 'C': 8} (B / C top-row ends = cable channel; A / C top-row front positions removed under the front upper-cross gussets).
-- **Segments (FS-Rules 2026 EV 5.3.2: <= 120 V, <= 6 MJ, <= 12 kg):** A: G1-G6 84 cells, 25.2 V max, 5.72 MJ, 5.67 kg OK; B: G7-G11 70 cells, 21.0 V max, 4.76 MJ, 4.73 kg OK; C: G12-G16 70 cells, 21.0 V max, 4.76 MJ, 4.73 kg OK. Whole pack 15.24 MJ.
-- **Series path:** A runs front->rear (G1- = PACK- at the front), B rear->front, C front->rear (G16+ = PACK+ at the rear). Groups are 14-cell bands across the slab height; adjacent groups alternate polarity so one copper plate on a face joins G(n)+ to G(n+1)-. Segment ends go to two 2-pole maintenance plugs in the HV bay (MSD1 = PACK- and G6+/G7-; MSD2 = G11+/G12- and G16+); front-end terminals reach the HV bay through 25 mm2 cables in the top-row channel and the hump.
-- **Envelope (vehicle coordinates, mm):** tub x 547.7..911.9, |y| <= 113.28, z 222.0..326.25; lid flange |y| <= 119.3, lid top z 330.25; hump x 615.0..820.5 to z 347.98; notch x 843.5..880.0 |y| > 100.0 z > 310.0; HV bay x 465.0..547.7 |y| <= 100.0 z 232.0..330.25, tower to x 518.0 z 390.0. Overall 447 x 239 x 168 mm.
-- **Mass:** 22.09 kg (range 20.96-23.85), CoM [707.1, 2.4, 279.0] mm (frame_p1.yaml placeholder: 25 kg at [690, 0, 292]).
+- **Cells:** 224 x Molicel P45B, 16S14P, upright (axis z) in ONE hex layer of 21 rows x 11 cells across the vehicle (pitch 22.2 mm; 7 spare positions at the rear of the last row).
+- **Series path:** groups of 14 follow the rows front -> rear in a serpentine; odd groups + up, even + down. Top plates join G(2k-1)+/G(2k)-, bottom plates G(2k)+/G(2k+1)-. PACK- (G1-, front, bottom) returns along a 20 x 1.25 mm copper strip in the -y side lane; PACK+ (G16+, rear, bottom) goes straight up into the HV box.
+- **Envelope (vehicle mm):** tub x 408.0..886.0, |y| <= 135.32 (flange 141.32, R 15 plan corners), z 199.85..276.00; lid top z 280.0 (floor level: rail top 300.25); raised HV box x 411.0..471.0 |y| <= 132.0 to z 280.0 (connectors to z 356). Overall 490 x 283 x 80.2 mm slab (+ HV box).
+- **Mass:** 21.34 kg (range 20.35-22.92), CoM [665.2, -2.2, 240.0] mm.
 
-## Clearances to the frame (every tube and gusset plate of frame_p1.yaml rev 4, sampled at 1 mm)
+## Clearances to the frame (frame_p1_rev6.yaml: every tube, gusset and the swingarm, plus the swingarm cross's swept radius; sampled at 1 mm)
 
-Required: 5.0 mm static + 0.54 mm rubber-mount travel (1 g sag + S11 3 g vertical bump, 4 x 300 kN/m) = **5.54 mm**. Minimum found: **5.79 mm** -> PASS.
+Required 5.0 mm static + 0.52 mm mount travel (1 g sag + 3 g bump on 4 x 300 kN/m) = **5.52 mm**; minimum found **7.13 mm** -> PASS. Pack half-width 141.32 mm vs the rails' inner face 153.85 mm: between the rails.
 
 | item | clearance mm | nearest frame part | point (mm) |
 |---|---|---|---|
-| tub_front | 5.79 | G-fl_L-lower_chord_L | [913.0, 120.5, 247.4] |
-| lid_rear | 6.00 | G-fu_L-upper_cross_front | [849.9, 117.4, 334.2] |
-| tub_rear | 6.18 | pack_cross_rear | [560.0, 112.4, 203.1] |
-| hump | 6.90 | upper_cross_front | [840.0, 112.6, 350.0] |
-| hv_bay | 7.05 | upper_cross_rear | [540.0, 99.6, 350.0] |
-| lid_notch | 7.35 | upper_cross_front | [840.0, 99.6, 350.0] |
-| hv_tower | 9.30 | upper_cross_rear | [540.0, 99.6, 350.0] |
-| segment_wall_AB | 9.75 | upper_cross_front | [840.0, 37.2, 350.0] |
-| segment_wall_BC | 9.75 | upper_cross_front | [840.0, -37.2, 350.0] |
-| holder_A+y | 10.37 | G-fu_L-upper_cross_front | [850.4, 110.1, 333.4] |
-| holder_C-y | 10.37 | G-fu_R-upper_cross_front | [850.4, -110.1, 333.4] |
-| tub_notch_mid | 10.81 | G-fu_L-upper_cross_front | [849.7, 109.2, 334.4] |
-| holder_A+y_2 | 10.82 | G-fl_L-lower_chord_L | [911.2, 120.9, 245.8] |
-| holder_C-y_2 | 10.82 | G-fl_R-lower_chord_R | [911.2, -120.9, 245.8] |
-| cells (worst: cell 15) | 10.91 | G-fl_L-lower_chord_L | [909.3, 121.3, 244.2] |
-| holder_A-y | 10.98 | pack_cross_rear | [560.0, 48.0, 203.1] |
-| holder_B+y | 10.98 | pack_cross_rear | [560.0, 34.7, 203.1] |
-| holder_B-y | 10.98 | pack_cross_rear | [560.0, -25.5, 203.1] |
-| holder_C+y | 10.98 | pack_cross_rear | [560.0, -39.8, 203.1] |
-| tub_notch_low | 11.55 | G-fu_L-upper_cross_front | [859.8, 123.3, 318.4] |
-| hv_barrier_fr4 | 11.84 | upper_cross_rear | [540.0, 96.6, 350.0] |
-| bms_board | 15.30 | upper_cross_rear | [540.0, 91.5, 350.0] |
-| holder_A+y_1 | 16.45 | G-fl_L-lower_chord_L | [886.9, 126.1, 225.2] |
-| holder_C-y_1 | 16.45 | G-fl_R-lower_chord_R | [886.9, -126.1, 225.2] |
-| precharge_relay | 16.80 | upper_cross_rear | [540.0, 49.3, 350.0] |
-| AIR+ | 18.07 | G-pv_L-rear_chord_L | [463.2, 83.7, 217.2] |
-| AIR- | 18.07 | G-pv_R-rear_chord_R | [463.2, -83.7, 217.2] |
-| MSD1 | 18.93 | upper_cross_rear | [540.0, 84.5, 350.0] |
-| MSD2 | 18.93 | upper_cross_rear | [540.0, -5.0, 350.0] |
-| holder_A_hump+y | 19.12 | upper_cross_front | [840.0, 108.6, 350.0] |
-| holder_A_hump-y | 19.12 | upper_cross_front | [840.0, 48.3, 350.0] |
-| lid_front | 19.67 | G-fu_L-upper_cross_front | [860.6, 124.4, 317.1] |
-| main_fuse | 25.58 | upper_cross_rear | [540.0, 39.2, 350.0] |
-| precharge_resistor | 26.80 | upper_cross_rear | [540.0, -20.1, 350.0] |
-| shunt | 30.81 | pack_cross_rear | [560.0, -35.7, 203.1] |
-| vent | 37.30 | upper_cross_rear | [540.0, -66.4, 350.0] |
-| LV_connector | 45.15 | seat_post_L | [430.2, 129.9, 365.0] |
-| HV_TS+ | 56.30 | upper_cross_rear | [540.0, 39.2, 350.0] |
-| HV_TS- | 56.30 | upper_cross_rear | [540.0, -4.0, 350.0] |
+| flange_lid | 7.13 | floor_loop | [900.1, 180.5, 262.0] |
+| mount0L_lug | 8.34 | floor_loop | [864.1, 189.5, 262.0] |
+| mount0R_lug | 8.34 | floor_loop | [864.1, -189.5, 262.0] |
+| tub | 8.99 | floor_loop | [903.8, 179.0, 262.0] |
+| mount1L_lug | 9.95 | floor_loop | [500.4, 192.0, 262.0] |
+| mount1R_lug | 9.95 | floor_loop | [539.4, -192.0, 262.0] |
+| mount0L_rubber | 11.50 | floor_loop | [855.0, 190.7, 262.0] |
+| mount0R_rubber | 11.50 | floor_loop | [855.0, -190.7, 262.0] |
+| mount1L_rubber | 12.22 | floor_loop | [509.7, 192.0, 262.0] |
+| mount1R_rubber | 12.22 | floor_loop | [530.2, -192.0, 262.0] |
+| HV_connector | 13.65 | swingarm_cross (swept) | [355.0, 8.0, 325.0] |
+| holder_top | 16.40 | floor_loop | [903.8, 179.0, 262.0] |
+| main_contactor | 19.53 | G-pv_R-pivot_cross | [401.2, -146.1, 262.0] |
+| HV_plug | 20.57 | swingarm_cross (swept) | [355.0, 0.0, 325.0] |
+| bay_barrier_fr4 | 21.53 | floor_loop | [471.5, 192.0, 262.0] |
+| precharge_resistor | 22.36 | G-pv_L-pivot_cross | [399.7, 145.2, 262.0] |
+| precharge_relay | 32.02 | pivot_lug_L | [355.0, 132.0, 262.0] |
+| LV_connector | 32.31 | swingarm_cross (swept) | [355.0, 98.0, 325.0] |
+| vent | 32.31 | floor_loop | [429.1, 192.0, 262.0] |
+| holder_bottom | 34.24 | floor_loop | [903.8, 179.0, 262.0] |
+| hv_pole_barrier_fr4 | 36.47 | swingarm_cross (swept) | [355.0, -27.0, 325.0] |
+| main_fuse | 41.57 | pivot_cross | [355.0, 8.6, 262.0] |
+| hv_cable_bend_TS+ | 50.98 | swingarm_cross | [355.0, -40.0, 325.0] |
+| hv_cable_bend_TS- | 50.98 | swingarm_cross | [355.0, -16.7, 325.0] |
+| bms_board | 63.85 | floor_loop | [459.1, 192.0, 262.0] |
+| shunt | 75.56 | pivot_cross | [355.0, 71.3, 262.0] |
 
-**Crush margin:** pack lowest point z = 222.0 mm, bottom of the floor tubes (lower chords / pack crosses, z 190 - 12.7) = 177.3 mm: the pack sits **44.7 mm** above them (required >= 10) and entirely inside the floor truss, so a ground strike lands on the tubes first. Ground clearance (S1, 160 mm) is set by the tubes, not the pack.
+## Ground clearance and crush margin
 
-## Rubber mounts
+Static frame drop from the topped-out reference (loads: kerb 129 kg ~45 % front;
+    rider 75 kg ~45 % front; pillion 75 kg 13 % front; unsprung 10 kg front / 21 kg rear. Front: fork 14 kN/m along
+    the axis, 400 N preload, rake 26 deg; rear: model.shock.rear_shock() (progressive spring) at the frame's mean
+    motion ratio, solo / 2-up preload settings of model.shock; tyres 110 / 125 (145 2-up) kN/m).).
 
-Four bonded pads dia 22.0 x 6.2 mm on the frame's M8 pack-cross bosses ([820, +-100, 190], [560, +-100, 203.1]); front pair on 13.1 mm 6061 spacers. Gent estimate 290 kN/m each (target 300 kN/m, frame_p1.yaml bush_k); buy to the supplier's curve. Static sag 0.18 mm; rebound washers retain the pack at the FS 60 deg tilt (S4) and under rebound.
+| state | front drop mm | rear drop mm | pack bottom z mm | margin to the 160 mm S1 line |
+|---|---|---|---|---|
+| reference_topped_out | 0 | 0 | 199.8 | 39.8 |
+| kerb | 13.2 | 18.4 | 183.0 | 23.0 |
+| kerb_rider | 39.8 | 34.6 | 161.8 | 1.8 |
+| two_up | 47.5 | 43.7 | 153.7 | -6.3 |
 
-## Sheet-metal parts (JLCCNC sheet metal: max 800 mm, 0.5-6 mm; 5052 at 2.5 / 3.0 / 4.0 mm; https://jlccnc.com/sheet-metal-fabrication)
+The pack floor (3.0 mm 5052, flat, no penetrations) is the lowest point of the chassis between the wheels: it is the skid face. A ground strike loads the tub floor in bending between the four rubber mounts; a 2 mm PP under-guard (body panels) is the sacrificial layer.
+Other low points at the reference: {'floor rails bottom': 223.85, 'mount brackets bottom': 214.8, 'motor envelope bottom': 243.5, 'gearbox case bottom (axle -140 mm floor step radius)': "~102 behind the axle at the wheel; inside the rear wheel's 242 mm radius"}.
+
+## Mounts and retention (S4)
+
+Four 5052 lugs TIG-welded to the tub side walls sit on bonded rubber pads dia 22.0 x 6.2 mm (Gent 290 kN/m, target 300 kN/m) on SS400 L-brackets dropped from the floor-rail undersides at x 840 and 520 mm (pads at [[840.0, 146.825, 225.0], [840.0, -146.825, 225.0], [520.0, 146.825, 225.0], [520.0, -146.825, 225.0]]); M8 8.8 through-bolts with steel sleeves and rebound washers. Static sag 0.17 mm. At the S4 60 deg tilt the lateral load is 181 N (~45 N per bolt, against an M8 8.8 shear capacity of ~15 kN): the rebound washers retain the pack. The frame FEM's pack-mount nodes are at x 860 / 520: the front pads sit 10 mm aft of the 860 node.
+
+## Sheet-metal parts (JLCCNC sheet metal: max 800 mm, 0.5-6 mm; https://jlccnc.com/sheet-metal-fabrication)
 
 | part | t mm | flat pattern mm | max mm | process | ok |
 |---|---|---|---|---|---|
-| tub floor | 4.0 | 364.2 x 226.6 | 364.2 | laser cut, PEM studs | yes |
-| tub side wall L / R (with lid flange, x2) | 2.5 | 364.2 x 118.3 | 364.2 | laser cut, 2 bends (floor flange, lid flange) | yes |
-| tub end walls front / rear (x2) | 2.5 | 242.6 x 118.3 | 242.6 | laser cut, 3 bends | yes |
-| lid (main) | 2.5 | 364.2 x 238.6 | 364.2 | laser cut, hump cut-out, rivet-nut holes | yes |
-| hump hat | 2.5 | 245.5 x 282.0 | 282.0 | laser cut, 4 bends, welded corners | yes |
-| HV bay box (U-shell + 2 sides) | 2.5 | 598.7 x 102.7 | 598.7 | laser cut, bends, welded / sealed seams | yes |
-| HV bay tower lid | 2.5 | 69.0 x 216.0 | 216.0 | laser cut (MSD + vent cut-outs) | yes |
+| tub blank (floor + 4 walls, corner seams TIG-welded) | 3.0 | 630.3 x 422.9 | 630.3 | laser cut, 4 bends (box brake), TIG corner seams, PEM studs | yes |
+| flange frame (welded on the wall tops) | 3.0 | 490.0 x 282.6 | 490.0 | laser cut picture frame, TIG-welded to the wall tops | yes |
+| lid | 2.5 | 490.0 x 282.6 | 490.0 | laser cut, rivet-nut / bolt holes, recessed connector openings | yes |
+| mount lugs (x4) | 4.0 | 40.0 x 31.7 | 40.0 | laser cut, TIG-welded to the side walls | yes |
 
-## Busbars and fusing
+## HV safety (scooter-grade, DESIGN.md 11)
 
-- Per-cell fuse tabs: Ni201 0.2 mm, pad 8 x 13 mm on the cell cap (2 resistance welds), neck 2.0 x 3.0 mm to the group plate (see resistance_budget.md for the fusing estimate; pulse-test before release).
-- Group plates: 0.5 mm nickel-plated C11000 copper, one hexagonal land per cell with a 10 mm weld window, bridges only between cells of the same plate (1.5 mm gaps to the next net). Series links carry the pack current across the band boundary: section ~49.6 mm2 -> 2.0 A/mm2 at 100 A.
-- Inter-segment / terminal leads: 25 mm2 class-5 silicone (2.0 A/mm2 continuous at the 100 A bus limit here, 8.5 A/mm2 for 3 min at the LEV100 200 A rating).
-
-## FS-EV-style HV safety (FS-Rules 2026 EV 5-6)
-
-- AIRs (EV 5.6): 2 x TE KILOVAC LEV100A4ANG (12 V coil, bottom mount), NO, one per pole, in the HV bay; 100 A cont / 200 A 3 min; coil 5.5 W each at 12 V -> add an economiser (PWM hold) on the BMS driver
-- pre-charge (EV 5.7): mechanical NO precharge relay, >= 100 Vdc / 10 A (FS EV 5.7.2); e.g. a second LEV-class or a small sealed DC relay + 47 Ohm; with the ASSUMED 2 mF controller DC link: tau 94 ms, 95 % in 0.28 s (1-4 mF: {'C=1mF': 0.141, 'C=2mF': 0.282, 'C=4mF': 0.563}), 4.5 J and 96 W peak in the resistor
-- discharge (EV 6.1.5): 220 Ohm 25 W wirewound on a normally-closed relay (vehicle side of the AIRs) in the controller enclosure: < 60 V in 0.05 s (4 mF: 0.10 s), limit 5 s
-- main fuse (EV 5.4.2): Eaton Bussmann FWX-150A (150 A, 250 V, high-speed, bolt-on), inside the TSAC on PACK+; 50 kA DC interrupting vs the ~2.5-4.5 kA prospective fault
-- segments + maintenance plugs (EV 5.3.2, 5.4.4-5.4.6, 5.5.7): 3 segments (6S/5S/5S) separated by FR-4 walls up to the lid; 2 x two-pole tool-free maintenance plug (FS EV 5.4.4-5.4.5), automotive MSD class, >= 150 A in the tower lid (tool-free, keyed, visible)
-- AIR / fuse barrier (EV 5.5.13): 1.5 mm FR-4 on the tub rear wall between the cells and the HV bay
-- IMD (EV 6.3): Bender ISOMETER IR155-3204 (FS EV 6.3.2 listed IMD); outside the pack, in the controller enclosure (FS EV 6.3.5: vehicle side of the AIRs); not in the pack mass; response set >= 500 Ohm/V x 67.2 V = 33.6 kOhm
-- TSAL / voltage indicator (EV 5.4.8-5.4.10): hard-wired red LED on the tower lid, supplied from the vehicle side of the AIRs; TSAL logic in the VCU
-- HV connector (IP67): 2 x Amphenol SurLok Plus 8 mm panel receptacle (single pole, keyed TS+ / TS-), IP67 mated; SurLok Plus has no HVIL pin: add an HVIL loop through a separate LV connector or choose a 2-pole connector with HVIL (TE HVA 280 class)
-- TSAC material (EV 5.5.5): aluminium: bottom 4.0 mm (>= 3.2), walls / lid 2.5 mm (>= 2.3)
-- pressure relief (EV 5.5.19): FS EV 5.5.19 also wants a pressure relief for a sealed TSAC: a degassing vent (GORE battery-vent class) or a burst disc, to be chosen
+- main contactor: 1 x TE KILOVAC LEV100A4ANG (12 V coil, bottom mount) on PACK+, inside the rear floor bay under the z = 280 mm lid; 100 A cont / 200 A 3 min; coil 5.5 W at 12 V (PWM economiser on the BMS driver)
+- precharge: mechanical NO precharge relay, >= 100 Vdc / 10 A (FS EV 5.7.2); e.g. a second LEV-class or a small sealed DC relay + 47 Ohm across the contactor; with the ASSUMED 2 mF controller DC link: tau 94 ms, 95 % in 0.28 s (1-4 mF: {'C=1mF': 0.141, 'C=2mF': 0.282, 'C=4mF': 0.563}), 4.5 J and 96 W peak
+- discharge (S9): 220 Ohm 25 W wirewound on a normally-closed relay (vehicle side of the AIRs) in the controller enclosure: < 60 V in 0.05 s (4 mF: 0.10 s), limit 5 s
+- main fuse: Eaton Bussmann FWX-150A (150 A, 250 V, high-speed, bolt-on) on PACK+ in the rear floor bay; 50 kA DC interrupting vs the ~2.5-4.5 kA prospective fault (layout.prospective_fault_current)
+- BMS: our BMS: TI BQ76952 (16S monitor, passive balance), MCU, AIR / precharge drivers, CAN, isolated TSAL voltage indicator (FS EV 5.4.8): cell voltages / temperatures, contactor + precharge drivers, coulomb counting on the shunt, HVIL last-mate/first-break loop from the HVSL800022A16I auxiliary pins; opens the contactor on any fault, HVIL break, kill switch, side stand or VCU request (shutdown chain)
+- insulation (S9): Bender ISOMETER IR155-3204 (FS EV 6.3.2 listed IMD) in the controller enclosure; >= 500 Ohm/V x 67.2 V = 33.6 kOhm pack to chassis
+- dropped (owner, 10 Nov): FS EV segments + FR-4 segment walls, second AIR, two maintenance plugs (MSDs), TSAL tower; the pack is one 16S block
+- HV connector (IP67 + HVIL): Amphenol Excel|Mate S HVSL800022A16I 2-pole HV panel receptacle + HVSL800062A125 straight plug (built-in HVIL, IP67/IP6K9K); order with dummy dust/IP67 cap for unmated pack storage; confirm 90-deg plug HVSL800082A125 as harness option

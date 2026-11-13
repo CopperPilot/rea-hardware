@@ -56,6 +56,38 @@ class Pothole:
 
 
 @dataclass
+class Iso8608Patch:
+    """Random road elevation patch (ISO 8608 class A-E) with raised-cosine entry/exit tapers."""
+
+    x0: float = 5.0
+    length: float = 80.0
+    cls: str = "B"
+    seed: int = 0
+    dx: float = 0.02
+    _x: np.ndarray = field(init=False, repr=False)
+    _z: np.ndarray = field(init=False, repr=False)
+
+    def __post_init__(self):
+        from ..structure.fatigue import iso8608_profile
+
+        xs, zs = iso8608_profile(self.length, self.cls, dx=self.dx, seed=self.seed)
+        taper = np.ones_like(xs)
+        w = xs < 4.0
+        taper[w] = 0.5 * (1.0 - np.cos(math.pi * xs[w] / 4.0))
+        w2 = xs > (self.length - 4.0)
+        taper[w2] = 0.5 * (1.0 - np.cos(math.pi * (self.length - xs[w2]) / 4.0))
+        self._x = self.x0 + xs
+        self._z = zs * taper
+
+    @property
+    def span(self) -> tuple[float, float]:
+        return self.x0, self.x0 + self.length
+
+    def h(self, x):
+        return np.interp(np.asarray(x, float), self._x, self._z, left=0.0, right=0.0)
+
+
+@dataclass
 class Road:
     features: list = field(default_factory=list)
     dx: float = 0.002

@@ -862,11 +862,17 @@ def _drive_meshes(model: dict):
     except Exception:  # noqa: BLE001
         dy = 0.0
     out = []
+    fpts = _frame_points_m(model)
     for fn, nm, mat in (("assembly_vehicle.stl", "gearbox case + cover (gearbox export)", "aluminium_cast"),
                         ("motor_envelope_vehicle.stl", "motor QS138-class envelope (gearbox export)", "motor")):
         if (d / fn).exists():
             m = load_mesh(d / fn)
-            out.append((nm, m.translate((0.0, dy * 1e-3, 0.0), inplace=False), mat))
+            dx = dz = 0.0
+            if fn == "motor_envelope_vehicle.stl" and fpts is not None and "sa_motor" in fpts:
+                b = m.bounds
+                dx = float(fpts["sa_motor"][0]) - 0.5 * (b[0] + b[1])
+                dz = float(fpts["sa_motor"][2]) - 0.5 * (b[4] + b[5])
+            out.append((nm, m.translate((dx, dy * 1e-3, dz), inplace=False), mat))
     return {"parts": out, "source": f"{d} (y {dy:+.1f} mm with the drum plane)", "dy_mm": dy} if out else None
 
 

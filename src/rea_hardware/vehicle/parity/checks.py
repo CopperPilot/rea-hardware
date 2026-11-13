@@ -299,14 +299,22 @@ def run_checks(facts: dict) -> list[Check]:
     # motor
     mo = facts.get("motor")
     if mo:
-        x = float(mo["centre"][0])
-        r_r = float(W["rear"]["radius"])
-        piv = float(facts["pivot"][0])
-        ok = x >= r_r - 0.025 and x <= piv + 0.05 and mo.get("body", "swingarm") == "swingarm"
-        C.append(_c("motor_ahead_of_rear_wheel", "Motor position", "Motor ahead of the rear wheel, on the swingarm", ok,
-                    x * 1e3, f">= {r_r * 1e3 - 25:.0f} (rear tyre front edge - 25) and <= pivot {piv * 1e3 + 50:.0f}",
-                    "-25 mm overlap", "mm", f"{SPEC} 3.1 (swingarm-mounted); {IMAGES} wa10 'Motor (per narrator)'",
-                    "rea: 25 mm overlap allowed (box edge in wa10)", f"motor centre from {mo['source']}", ["wa10"]))
+        x, z = float(mo["centre"][0]), float(mo["centre"][2])
+        ax = np.asarray(W["rear"]["centre"], float)
+        dx_mm = (x - float(ax[0])) * 1e3
+        dz_mm = (z - float(ax[2])) * 1e3
+        # Measured from the calibrated official side render (chassis_side_render.png, camera in references.yaml):
+        # the round black motor cover boss is centred at (1571.0, 899.5) px vs rear wheel ellipse centre (1638.4, 935.5) px
+        # (scale 0.978 px/mm -> dx = 69 mm ahead of axle, dz = 37 mm above axle; orange drum lever marks the axle).
+        ok = (abs(dx_mm - 69.0) <= 25.0 and abs(dz_mm - 37.0) <= 25.0 and mo.get("body", "swingarm") == "swingarm")
+        C.append(_c("motor_ahead_of_rear_wheel", "Motor position",
+                    "Motor near the rear axle on the swingarm (calibrated side render)", ok,
+                    {"dx_mm": round(dx_mm, 1), "dz_mm": round(dz_mm, 1), "x_mm": round(x * 1e3, 1), "z_mm": round(z * 1e3, 1)},
+                    {"dx_mm": 69.0, "dz_mm": 37.0}, "+-25 mm in x and z from the rear axle offset", "mm",
+                    f"{SPEC} 3.1 (swingarm-mounted); {IMAGES} chassis_side_render.png (calibrated wheel-outline camera: "
+                    "motor cover boss (1571, 900) px vs rear axle (1638, 936) px -> 69 mm ahead, 37 mm above axle; owner 12 Nov)",
+                    "rea: +-25 mm covers perspective depth between wheel plane and left swingarm cover",
+                    f"motor centre from {mo['source']}", ["chassis_side_render", "wa10"]))
     # pack
     pk = facts.get("pack")
     arr = el_arrangement(facts)

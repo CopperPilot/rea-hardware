@@ -77,11 +77,11 @@ def test_motion_ratio_and_stroke(spec, pts):
 
 def test_pivot_low_and_clear_of_motor_over_travel(spec, pts):
     piv = 0.5 * (pts["pivot_L"] + pts["pivot_R"])
-    assert piv[2] < 330.0 and 300.0 < piv[0] < 420.0  # low at the frame, ~340 mm ahead of the axle (reference)
+    assert piv[2] < 330.0 and 300.0 < piv[0] < 420.0  # low at the frame, ~355 mm ahead of the axle (reference)
     # motor envelope (gearbox.yaml motor_envelope: OD 162) rotates with the swingarm; the frame must clear it
-    # gearbox results: motor axis (143, 324.5), face y 130 .. 250 for the old drum plane; follows the drum plane
     dy = FR.drum_shift(spec)
-    motor = np.array([142.9, 0.0, 324.5])
+    motor = np.array([pts["sa_motor"][0], 0.0, pts["sa_motor"][2]])
+    assert 44.0 <= motor[0] <= 94.0 and 254.0 <= motor[2] <= 304.0  # rev 7 (12 Nov): folded gearbox motor near rear axle
     y_lo, y_hi, r_m = 130.0 + dy, 250.0 + dy, 81.0
     sn = FR.shock_names(spec)
     sg = ShockGeometry(piv * 1e-3, pts[sn["top"]] * 1e-3, pts[sn["lower"]] * 1e-3, pts["rwc"] * 1e-3)
@@ -105,6 +105,75 @@ def test_pivot_low_and_clear_of_motor_over_travel(spec, pts):
         clr = np.where(lateral > 0, np.where(radial > 0, np.hypot(lateral, radial), lateral), radial)
         worst = min(worst, float(clr.min()))
     assert worst >= 10.0, worst
+
+
+def test_rev7_seat_height_and_upward_sweeping_tail(spec, pts):
+    from rea_hardware.vehicle import model as VM
+    from rea_hardware.vehicle.parity.model_geom import static_pose
+
+    # tail sweeps continuously upward from the seat-frame hoop top (hp) to the tail end (te) and tail loop (tc)
+    assert pts["te_L"][2] - pts["hp_L"][2] >= 80.0
+    assert pts["tc_L"][2] > pts["te_L"][2]
+    assert pts["te_L"][2] >= 740.0
+    # kerb seat height hits the 770 +- 10 mm spec target
+    kerb = VM.load("rough_scooter", overrides={"bodies": {"rider": {"mass": 0.0}}})
+    seat_ref = kerb.hardpoints["seat"] - np.array([0.0, 0.0, 0.075])
+    seat_kerb_mm = float(static_pose(kerb)["to_world"](seat_ref)[0, 2]) * 1e3
+    assert abs(seat_kerb_mm - 770.0) <= 10.0
+
+
+def test_rev7_shock_mount_up_and_back_and_no_extra_hoop_brace(spec, pts, bare):
+    names = {m["base"] for m in bare.member_meta.values() if m["frame"]}
+    assert "hoop_brace" not in names  # diagonal hoop-to-pivot braces removed (not in the reference)
+    assert abs(pts["hp_L"][0] - pts["hl_L"][0]) <= 20.0  # upright hoop at the rear of the pack bay
+    sn = FR.shock_names(spec)
+    top, low = pts[sn["top"]], pts[sn["lower"]]
+    lean = math.degrees(math.atan2(abs(top[0] - low[0]), top[2] - low[2]))
+    assert lean <= 8.0  # near-upright (6.0 deg vs 15.0 deg in rev 6)
+    assert top[0] <= 40.0 and top[2] >= 615.0  # shock top moved back and up
+    assert pts["rt_R"][0] <= 40.0 and pts["rt_R"][2] >= 715.0  # mount box raised and moved aft
+
+
+def test_rev7_taller_steering_head(spec, pts):
+    s0, s1 = spec["geometry"]["head_tube_s"]
+    assert s1 - s0 >= 320.0  # 350 mm steering head column (was 160 mm in rev 6)
+    assert pts["ht_top"][2] >= 950.0  # top of head tube raised to ~975 mm (was 840 mm in rev 6)
+
+
+def test_rev7_pack_lowered_and_switchgear_under_lid(spec, pts):
+    from rea_hardware.vehicle.battery import slab as S
+
+    L = S.build()
+    top_z = L.info["envelope"]["switchgear_top_z_mm"]
+    assert top_z == pytest.approx(L.info["z"]["z_lid1"])  # switchgear under the floor lid (no raised hat)
+    assert abs(top_z - pts["pmf_L"][2]) <= 30.0  # within +-30 mm of the floor-rail centreline
+    assert abs(top_z - spec["geometry"]["floor_z"]) <= 30.0  # within +-30 mm of the floor-rail top
+    # Amphenol HVSL800022A16I receptacle + mated HVSL800062A125 plug sit in the rear under-seat bay behind the hoop
+    hv = next(b for b in L.boxes if b.name == "HV_connector")
+    pl = next(b for b in L.boxes if b.name == "HV_plug")
+    assert hv.hi[0] <= 462.0 and pl.hi[2] == pytest.approx(356.0)
+
+
+def test_rev7_motor_near_axle_and_lateral_com_balanced(spec, pts):
+    from rea_hardware.vehicle.mass import budget as B
+
+    assert 44.0 <= pts["sa_motor"][0] <= 94.0 and 254.0 <= pts["sa_motor"][2] <= 304.0  # calibrated chassis_side_render.png (69, 279 mm)
+    items, _ = B.collect()
+    bud = B.budget(items)
+    assert bud["kerb_kg"] <= B.S2_MAX_KG + 0.5  # kerb mass ~132.4 kg with CHS 76.3 x 2.3 floor_loop (owner 12 Nov)
+    assert bud["bodies"]["swingarm"]["com_mm"][1] > 100.0  # left-side swingarm CoM offset kept
+    assert bud["bodies"]["chassis"]["com_mm"][1] < -5.0  # right-side pack/electronics counter-balance
+    assert 0.0 < bud["com_mm"][1] < 23.0  # net kerb lateral CoM reduced from +26.8 mm to ~+21.9 mm
+
+
+def test_rev7_road_peak_abuse_and_weld_life(spec):
+    from rea_hardware.vehicle.structure import life as LF
+
+    lr = LF.run_life(spec, log=lambda *a: None)
+    _, best = LF.peak_envelope(lr)
+    assert lr["welds"][0]["life_worst_km"] >= 100_000.0
+    assert best["peak"][0]["min_SF"] >= 1.5
+    assert best["abuse"][0]["min_SF"] >= 1.0
 
 
 def test_drum_plane_follows_catalogue(spec, pts):

@@ -26,7 +26,7 @@ def _turn(v, R, T=10.0):
     rec, x, status, _ = simulate(veh, rider, x0, T, record_every=10)
     t, ch = rec.arrays()
     w = t > T - 3.0
-    phi = abs(np.mean(ch["roll"][w]))
+    phi = abs(np.mean(ch["roll"][w]) - rider._phi_trim)
     a_y = abs(np.mean(ch["speed"][w] * ch["yaw_rate"][w]))
     h = float((m.mass[:, None] * m.com_ref).sum(0)[2] / m.mass.sum()) - 0.03  # minus ~sag
     rho = 0.5 * (m.wheel("front")["crown_radius"] + m.wheel("rear")["crown_radius"])

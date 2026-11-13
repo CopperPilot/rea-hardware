@@ -30,8 +30,10 @@ RIDER_ANKLE = np.array([0.765, 0.125, 0.495])
 GHOST_SKIP = {"tyre_f", "tyre_r", "rim_f", "rim_r", "front_wheel", "rear_wheel", "disc", "front_disc", "calliper",
               "front_caliper", "lever", "mirror", "mirror_left", "mirror_right", "cbs_lever", "front_master_cylinder",
               "switch_left", "switch_right", "grab_rail", "peg", "stand", "side_stand", "centre_stand", "front_fork"}
-EVENT_TITLES = {"D1": "D1 Acceleration, 75 m", "D3": "D3 Skidpad, FS figure eight",
-                "D7": "D7 Speed breaker, IRC:99 hump", "D8": "D8 Pothole, 100 mm x 500 mm"}
+EVENT_TITLES = {"D1": "D1 Acceleration, 75 m", "D2": "D2 Braking, 60-0 km/h (CBS)",
+                "D3": "D3 Skidpad, FS figure eight", "D4": "D4 Autocross, FS D6.1 course",
+                "D7": "D7 Speed breaker, IRC:99 hump", "D8": "D8 Pothole, 100 mm x 500 mm",
+                "D9": "D9 Ride & vibration, ISO 8608 road"}
 
 
 def _pv():
@@ -152,6 +154,8 @@ class Renderer:
         x = rp.ch["x"]
         if kind == "skidpad":
             self.scene = SC.skidpad_scene(rp.scene, surface, studio)
+        elif kind == "autocross":
+            self.scene = SC.autocross_scene(rp.scene, surface, studio)
         else:
             hump = rp.scene.get("hump") if kind == "hump" else None
             sf = None
@@ -161,6 +165,7 @@ class Renderer:
             pots = rp.scene.get("potholes", [])
             self.scene = SC.road_scene(float(x.min()), float(x.max()), surface, hump=hump, potholes=pots,
                                        start_finish=sf, studio=studio)
+            self.scene.profile = rp.scene.get("profile")
             if kind == "slalom" and rp.scene.get("cones"):  # D10 low-speed slalom cones on the centre line
                 cs = [SC.cone((c[0], c[1])) for c in rp.scene["cones"]]
                 self.scene.props.append(SC.Prop("slalom cones", SC._merge([m for m, _ in cs]), "cone_orange"))

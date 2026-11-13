@@ -161,7 +161,7 @@ def stub_facts(**over):
         "shock_frame": {"top": [-0.03, -0.115, 0.64], "lower": [-0.04, -0.115, 0.30], "source": "stub"},
         "shock_dynamics": {"top": [-0.03, -0.115, 0.64], "lower": [-0.04, -0.115, 0.30], "source": "stub"},
         "gear_case": {"side_y": 1.0, "source": "stub"},
-        "motor": {"centre": [0.30, 0.15, 0.30], "source": "stub", "body": "swingarm"},
+        "motor": {"centre": [0.069, 0.15, 0.279], "source": "stub", "body": "swingarm"},
         "pack": {"bbox": [[0.47, -0.11, 0.20], [0.93, 0.11, 0.33]], "top_face_z": 0.33, "bottom_z": 0.20,
                  "length": 0.46, "height_main": 0.13, "source": "stub"},
         "frame": {"name": "stub", "revision": 1}, "dynamics_frame": {"name": "stub", "revision": 1, "file": "x"},

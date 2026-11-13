@@ -243,11 +243,11 @@ def default_plots(event: str) -> list:
                 hlines=[(10.0, "10 % slip limit")])
     lat = Plot("Lateral", [_ch("a_y", "speed*yaw_rate/9.81", "g", "#c27c0e"),
                            _ch("steer torque", "in_steer_torque/10", "x10 N m", "#5d6d7e")])
-    if event == "D1":
+    if event in ("D1", "D2"):
         return [speed, slip, loads, Plot("Pitch / rider hunch", [_ch("pitch", "deg(pitch)", "deg", "#d9822b"),
                                                                  _ch("rider hunch", "deg(rider_hunch)", "deg",
                                                                      "#7a3ea1")])]
-    if event == "D3":
+    if event in ("D3", "D4"):
         return [speed, lean, lat, loads]
     if event == "D10":
         return [Plot("Steer (wobble)", [_ch("steer", "deg(steer)", "deg", "#2e8b57"),

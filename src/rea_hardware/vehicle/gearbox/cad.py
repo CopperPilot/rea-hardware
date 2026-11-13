@@ -215,7 +215,7 @@ def housing(clear=4.0, wall=6.0):
     # swingarm mounting lugs (3 x M8) at the front of the case, towards the pivot
     M = S["input"]
     np.array([1.0, 0.0])
-    lugs = [M + np.array([38.0, -30.0]), M + np.array([30.0, 26.0]),
+    lugs = [M + np.array([38.0, -30.0]), M + np.array([38.0, 26.0]),
             S["intermediate"] + np.array([20.0, 70.0])]
     for p in lugs:
         case = occ.fuse(case, occ.cyl(10, y_split - 7 - yhi[0], (p[0], yhi[0], p[1]), Y))

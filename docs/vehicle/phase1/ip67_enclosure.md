@@ -1,53 +1,32 @@
-# IP67 enclosure notes (pack TSAC)
+# IP67 enclosure notes (flat slab pack, phase 1b / rev 7)
 
-**Construction (JLCCNC sheet metal, 5052-H32, clear anodised).**
-- **Tub:** 4.0 mm floor plate and 2.5 mm walls, bent with a 6 mm outward lid flange at the top.
-  - Corner and floor seams are TIG-welded (preferred, watertight by construction).
-  - Alternative: riveted with an MS-polymer seam sealant inside and out.
-  - JLCCNC lists bending, not welding, on its sheet-metal page. Welding is an open question: a local TIG shop is the
-    fallback.
-- **Lid:** 2.5 mm, with a welded 2.5 mm hump hat over x 615.0-820.5 mm.
-- **HV bay box:** 2.5 mm, bolted to the tub rear wall through an O-ring-sealed flange around the pass-through cut-out.
-  The tower lid carries the maintenance plugs, the voltage indicator and the vent.
-- **Size:** every flat pattern is within JLCCNC's 800 mm limit (layout_report.md).
+**Construction (5052-H32).**
+- **Tub:** one 3.0 mm blank cut and bent up on four sides at JLCCNC (flat pattern inside 800 mm); the four
+  corner seams are TIG-welded by a local shop (JLCCNC bends but does not weld), then leak-tested.
+- **Flange:** a 3.0 mm picture-frame flange, 6.0 mm wide with R 15 plan corners,
+  TIG-welded round the wall tops (continuous seam inside and out).
+- **Lid:** 2.5 mm, on a closed-cell silicone sponge gasket (2.5 mm free, ~40 % compression), M5 A2 bolts into
+  closed-end rivet nuts in the flange at <= 60 mm pitch with compression limiters. The lid top is at z
+  280 mm, recessed 20.15 mm below the floor-rail tops (z 300.15 mm): the floorboard lies on the
+  rails over the cell bay forward of the x = 455 mm seat-frame hoop.
+- **Rear lid connector zone:** behind the x = 455 mm seat-frame hoop (under the hinged seat front, protected from the
+  rider's feet and from road spray), the flat z = 280 mm lid carries the 2-pole HV receptacle
+  (Amphenol Excel|Mate S HVSL800022A16I 2-pole HV panel receptacle + HVSL800062A125 straight plug (built-in HVIL, IP67/IP6K9K)), the 12-pin LV connector, and the GORE PolyVent High Airflow PRO, M12 x 1.5 screw-in, all pointing up with radial/flange
+  O-ring seals. No raised HV box is used in rev 7 (switchgear sits inside the rear floor bay under the lid).
+- **Mount lugs:** 4 mm 5052, TIG-welded to the side walls; no fastener passes through the tub.
 
-**Seal.**
-- **Gasket:** closed-cell silicone sponge (2.5 mm free, ~40 % compression to 1.5 mm, 6 mm wide) on the outward
-  flange.
-- **Clamping:** M5 A2 bolts into closed-end (blind) rivet nuts at <= 60 mm pitch (~34 bolts), with steel compression
-  limiters so the flange is not over-crushed.
-- **Gasket corners:** moulded or vulcanised; no butt joints at corners.
-- **Notch:** the flange turns inward (the notched top-row cells are absent there).
-- **Mounts:** M8 studs into the floor are welded-in or PEM blind studs. No through-holes in the floor.
+**Penetrations.** Only the rear lid zone under the seat front: 1 x Amphenol Excel|Mate S HVSL800022A16I 2-pole HV panel receptacle + HVSL800062A125 straight plug (built-in HVIL, IP67/IP6K9K) (2-pole with built-in HVIL
+pins, IP67/IP6K9K mated with HVSL800062A125; protective cap for the unmated pack), one DT 12-pin LV connector, one
+GORE PolyVent High Airflow PRO, M12 x 1.5 screw-in. No glands, no maintenance plugs.
 
-**Penetrations.**
-- **HV:** 2 x 2 x Amphenol SurLok Plus 8 mm panel receptacle (single pole, keyed TS+ / TS-), IP67 mated, IP67 mated. A cap is needed for the unmated, stored pack (FS EV 5.3.6 dummy
-  connector).
-- **LV:** one DT-class 12-pin sealed connector (12 V, CAN, SDC, TSAL indicator, HVIL, AIR coils).
-- **Maintenance plugs:** IP67 class is required of the chosen MSD (open).
-- **No cable glands:** none are used, because all wiring is on connectors.
+**Water path.** The tub floor is the lowest point of the chassis between the wheels (pack bottom z
+161.8 mm at kerb + rider): road spray hits a welded floor and walls with
+no penetrations; the connectors sit on the rear lid at z = 280 mm inside the body shell under
+the hinged seat front (S13).
 
-**Breathing and pressure.**
-- **Vent:** GORE PolyVent High Airflow PRO, M12 x 1.5 screw-in (GORE Screw-In Series data sheet (https://www.gore.com/node/1819, https://kr.gore.com/system/files/2025-04/gore-ptv-screwin-datasheet-en.pdf): IP68 (2 m, 1 h) and IP69K; 7600 ml/min typical at 70 mbar) on the tower lid, which is the highest point and protected under the
-  seat. It equalises pressure from the 40 degC daily swing and altitude, so the gasket is not loaded.
-- **Pressure relief:** FS EV 5.5.19 also needs a pressure relief for a sealed TSAC (cell venting). Fit a degassing
-  vent or a burst disc in the lid (open).
+**Insulation.** FR sheet over the top plates; insulating gap pad (>= 4 kV class) under the bottom plates; the PACK- strip
+is Kapton + PET sleeved in its side lane; FR-4 barrier between the cells and the rear switchgear bay; creepage >= 4 mm
+between nets (check against IEC 60664-1 at 67 V when the plates are drawn).
 
-**Insulation (FS EV 5.4.1, conductive TSAC).**
-- **Lid and walls:** 0.25 mm FR liner under the lid; insulating thermal pads (1 mm, >= 4 kV class) between the outer
-  busbars and the side walls.
-- **Floor:** a 1 mm gap pad between the cells (cans are at cell potential under the wrap) and the floor.
-- **Segment walls:** FR-4 segment walls and an FR-4 HV barrier.
-- **Creepage / clearance:** >= 4 mm between nets on the plates (1.5 mm plate gaps are inside FR-4 or under
-  insulating film; check against IEC 60664-1 at 67 V once the plates are drawn).
-
-**Verification.**
-- IP67 per IEC 60529: 1 m, 30 min immersion of the closed pack.
-- Production: a pressure-decay leak test of every pack through the vent port.
-- Thermal: a thermal-shock soak before the immersion test, so the gasket is tested hot / cold.
-- Insulation: pack-to-chassis insulation >= 500 Ohm/V (S9) measured at 500 V DC after the immersion.
-
-**Water path from the road.**
-- **Floor:** the pack floor sits 45 mm above the floor tubes. Road spray
-  hits the floor and walls, which have no penetrations.
-- **Connectors:** all connectors face rearward / up inside the body under the seat (S13 spray).
+**Verification.** IEC 60529 IP67 (1 m, 30 min) after a thermal-shock soak; production pressure-decay test through the
+vent port; insulation >= 500 Ohm/V at 500 V DC after immersion (S9).
