@@ -1,0 +1,5 @@
+name: mushak-taillight
+description: Tail, stop, rear turn-indicator, and number-plate lamp PCB for the mushak-e-scooter (AL8860WT-7 constant-current drivers, dual-intensity red 2835 tail/brake array, outboard amber 2835 turn indicators, and bottom-edge white number-plate downlight) on a 140 x 45 mm 2-layer board in the IP65 rear tail cowl, JLCPCB fab and assembly.
+images_dir: ~/Projects/rea-hardware-inputs/e-scooter
+brand_denylist: [ather, "ather 450", rizta, konarc, ola]
+video_style: cinema
