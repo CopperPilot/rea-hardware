@@ -1,8 +1,7 @@
-Build the rev A Vehicle Control Unit (`mushak-vcu`) for the `mushak-e-scooter`. In the rev-6 frame model
-(`src/rea_hardware/vehicle/structure/frame_p1_rev6.yaml` and `mass/items.yaml`), the VCU mounts at `[420, 0, 560] mm`
-under the seat front between the seat-frame hoop (`hp = [600, +-150, 640] mm`) and the controller/charger enclosure
-(`[300, 0, 615] mm`). Include a `150 mm` harness service loop and slotted mounting brackets on the enclosure so rev-7
-seat/tail subframe adjustments require zero board changes. Fabricated and assembled at JLCPCB using live in-stock LCSC
+Build the rev A Vehicle Control Unit (`mushak-vcu`) for the `mushak-e-scooter`. In the rev-7 vehicle model
+(`src/rea_hardware/vehicle/mass/items.yaml`, "VCU board + housing"), the VCU mounts at `[420, -80, 610] mm`
+under the seat front, ahead of the controller/charger enclosure. Include a `150 mm` harness service loop and slotted
+mounting brackets on the enclosure so small seat/tail subframe changes need no board changes. Fabricated and assembled at JLCPCB using live in-stock LCSC
 parts.
 
 **What it has (all decided; see `docs/vehicle/PCB-PHASE.md` sections 1-4):**
