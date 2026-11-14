@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v148"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v149"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -188,6 +188,13 @@ class Recorder:
         self.metrics.update(extra)
         self.metrics["elapsed_s"] = round(time.time() - self.t0, 1)
         (self.run_dir / "metrics.json").write_text(json.dumps(self.metrics, indent=2, default=str))
+
+
+def _unconnected_stuck(seen: list[int]) -> bool:
+    """A few unconnected items the agent cannot close: the same non-zero count two gate rounds running. Flip phone i1
+    lid_board (14 Nov): 4 unconnected camera-rail nets (/CAM_1V2_EN, /CAM_AVDD_2V8) sat through 4 fix turns, below the
+    10-item autoroute floor. The router keeps its result only if the board improves, so trying it is safe."""
+    return len(seen) >= 2 and seen[-1] > 0 and seen[-1] == seen[-2]
 
 
 def _nudge_ran(r) -> bool:
@@ -568,7 +575,10 @@ class Pipeline:
             n = max(n, int(m.group(1))) if m else n
         bid = board or "main"
         done = self.__dict__.setdefault("_autoroute_done", {}).setdefault(bid, [])
-        if n < route.AUTOROUTE_MIN_UNCONNECTED or len(done) >= self.cfg.autoroute_runs or n in done:
+        seen = self.__dict__.setdefault("_unconnected_seen", {}).setdefault(bid, [])
+        seen.append(n)
+        if n < route.AUTOROUTE_MIN_UNCONNECTED and not _unconnected_stuck(seen) \
+                or len(done) >= self.cfg.autoroute_runs or n in done:
             return ""
         spec = load_spec(self.ws)
         projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])

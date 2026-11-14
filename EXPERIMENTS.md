@@ -3832,3 +3832,14 @@ timed-out nudge never counted, and the loop moved on to the next batch every tim
 Fix: `_nudge_ran(r)` treats a nudge as having run if it finished cleanly or made any tool call. Two turns in a row
 that ran and left the design unchanged now stop the review loop for that board (`fix_stalled`); the findings stay
 open and `review.design` fails honestly. Test: `test_nudge_ran_counts_a_timed_out_turn_that_worked`.
+
+## v149: autoroute a few unconnected items that outlast two fix rounds (14 Nov)
+
+Flip phone i1 lid_board kept 4 unconnected items (/CAM_1V2_EN x2, /CAM_AVDD_2V8, /CAM_DVDD_1V2_EN), left by the
+datasheet-review rework of the camera power sequencing, through 4 fix turns. The v141 autoroute only runs at 10 or
+more unconnected items, so the agent was left to hand-route them and kept failing.
+
+Fix: `_unconnected_stuck(seen)` lets `_autoroute` run below the floor when the same non-zero count repeats on two
+gate rounds of a board. `autoroute_board` already works on a copy, never clears below 100 unconnected, and keeps the
+result only if unconnected + DRC errors improve, so a try costs only router time. Test:
+`test_unconnected_stuck_lets_the_router_try_a_few_lasting_items`.

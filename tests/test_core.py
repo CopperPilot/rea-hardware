@@ -2809,3 +2809,11 @@ def test_nudge_ran_counts_a_timed_out_turn_that_worked():
     assert _nudge_ran(NS(error=None, tool_calls=0))
     assert _nudge_ran(NS(error="timeout", tool_calls=82))  # mushak-bms i1: ran 47 min, then the cap
     assert not _nudge_ran(NS(error="A turn is already running", tool_calls=0))  # refused at once
+
+
+def test_unconnected_stuck_lets_the_router_try_a_few_lasting_items():
+    from rea_hardware.pipeline import _unconnected_stuck
+    assert not _unconnected_stuck([4])
+    assert _unconnected_stuck([5, 4, 4])  # flip lid_board: 4 unconnected through every fix turn
+    assert not _unconnected_stuck([6, 4])
+    assert not _unconnected_stuck([0, 0])
