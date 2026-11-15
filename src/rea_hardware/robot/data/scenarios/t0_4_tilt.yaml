@@ -1,0 +1,26 @@
+id: T0.4
+name: Tilt
+tier: 0
+kind: tilt
+description: >
+  Stand on a plate under the robot's own control (stand controller, no gantry load) and tilt the plate slowly
+  (toes up, toes down, left side up, right side up) until the robot slips, lifts a foot or falls. Result: the
+  largest angle held for hold_s. The sim angle is the hardware reference: SPEC 10 asks hardware >= 80 % of it.
+  In sim the plate tilt is a rotation of the gravity vector (same physics for a rigid plate). The standing
+  torque before the tilt starts is checked against the thermal proposal (sustained <= 70 % of rated).
+runs_on: [sim, hardware]
+status: ready
+trials: 3
+spec: ["SPEC 4 mass and COM", "SPEC 6 thermal derating (Prop)", "SPEC 10 Tilt"]
+params:
+  directions: [toes_up, toes_down, left_up, right_up]
+  settle_s: 1.5              # stand before tilting; standing torque is measured over [0.5, settle_s]
+  rate_deg_s: 1.5            # Prop: quasi-static ramp
+  max_deg: 45.0
+  hold_s: 0.5                # angle held for this long counts
+  failure: {tilt_deg: 20.0, height_drop_m: 0.10, slip_m: 0.02, lift_n: 5.0, lift_s: 0.05}
+  randomize: {friction: [0.7, 0.9], mass_scale: [0.97, 1.03]}   # trial 1 nominal, later trials sampled (Prop)
+criteria:
+  - {metric: min_tilt_deg, op: ">=", limit: 10.0, tag: Prop, note: "worst direction, worst trial"}
+  - {metric: stand_thermal_ratio_max, op: "<=", limit: 1.0, tag: Prop, note: "RMS standing torque / (0.7 x rated), every motor"}
+metrics: [min_tilt_deg, tilt_toes_up_deg, tilt_toes_down_deg, tilt_left_up_deg, tilt_right_up_deg, stand_thermal_ratio_max]

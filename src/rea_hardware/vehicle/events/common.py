@@ -13,6 +13,7 @@ from ..dynamics.codegen import ALL_BODIES
 from ..dynamics.multibody import IB, IX, NQ, Vehicle, rk4_step
 from ..dynamics.occupant import Occupant
 
+from ...machine.metrics import first_time, longest_run, write_metrics  # noqa: F401  (shared, re-exported)
 from ..paths import RUNS
 
 DEFAULT_OUT = RUNS / "dynamics"  # phase 1b (rev-6 EL frame); phase 1 runs stay in mushak-phase1/dynamics
@@ -189,39 +190,6 @@ def write_replay(path: Path, rec: Recorder, event: str, scene: dict, model, vari
         for k, v in ch.items():
             gc.create_dataset(k, data=v, compression="gzip")
     return path
-
-
-def write_metrics(path: Path, metrics: dict):
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    def conv(o):
-        if isinstance(o, (np.floating, np.integer)):
-            return o.item()
-        if isinstance(o, np.ndarray):
-            return o.tolist()
-        if isinstance(o, (np.bool_,)):
-            return bool(o)
-        raise TypeError(type(o))
-
-    path.write_text(json.dumps(metrics, indent=2, default=conv))
-    return path
-
-
-def first_time(t, cond):
-    idx = np.flatnonzero(cond)
-    return float(t[idx[0]]) if len(idx) else None
-
-
-def longest_run(t, cond):
-    """Longest contiguous duration where cond is true."""
-    best, start = 0.0, None
-    for i, c in enumerate(cond):
-        if c and start is None:
-            start = t[i]
-        if (not c or i == len(cond) - 1) and start is not None:
-            best = max(best, (t[i] if not c else t[i]) - start)
-            start = None
-    return best
 
 
 def iso2631_wk(a, fs):

@@ -1,0 +1,15 @@
+id: T0.7
+name: Battery / BMS cutoffs
+tier: 0
+kind: bms
+description: >
+  Over-current, under-voltage and over-temperature cutoffs behave as specified; capacity >= 95 % of rated.
+  The pack, cell and BMS are not chosen yet (SPEC Open Q5).
+runs_on: [hardware]
+status: stub
+needs: [pack and BMS selection, hardware]
+trials: 1
+spec: ["SPEC 5 pack / BMS", "SPEC 10 Battery / BMS"]
+params: {}
+criteria: []
+metrics: [capacity_pct, oc_trip_a, uv_trip_v, ot_trip_c]

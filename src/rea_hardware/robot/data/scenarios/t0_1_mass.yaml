@@ -1,0 +1,22 @@
+id: T0.1
+name: Mass properties
+tier: 0
+kind: mass_properties
+description: >
+  Weigh the robot, locate the centre of mass and compare with the model. In sim: the compiled MuJoCo model vs the
+  description's mass budget (a check of the model generator), plus the SPEC mass target. On hardware: scale +
+  COM rig vs the same MJCF.
+runs_on: [sim, hardware]
+status: ready
+trials: 1
+spec: ["SPEC 2 mass <= 31 kg", "SPEC 4 mass budget", "SPEC 10 Mass properties"]
+params:
+  stand_settle_s: 1.0        # standing COM height measured after this settle time
+criteria:
+  - {metric: mass_kg, op: "<=", limit: 31.0, tag: O, note: "SPEC 2: <= 31 kg with battery (nominal budget)"}
+  - {metric: model_mass_err_pct, op: "<=", limit: 0.5, tag: Prop, note: "MJCF total vs description (sim); scale vs MJCF +-3 % (hw)"}
+  - {metric: model_com_err_mm, op: "<=", limit: 2.0, tag: Prop, note: "zero-pose COM, MJCF vs description"}
+  - {metric: limb_mass_err_pct_max, op: "<=", limit: 5.0, tag: Prop, note: "SPEC 10: each limb within +-5 % of the model"}
+  - {metric: height_err_mm, op: "<=", limit: 10.0, tag: Prop, note: "zero-pose height vs 1230 mm (SPEC 2, C)"}
+metrics: [mass_kg, mass_low_kg, mass_high_kg, model_mass_kg, model_mass_err_pct, model_com_err_mm,
+          limb_mass_err_pct_max, height_mm, height_err_mm, standing_com_height_mm]
