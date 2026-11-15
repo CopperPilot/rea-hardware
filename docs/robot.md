@@ -77,8 +77,30 @@ Two controllers exist so far:
   It does not step. Its gains are proposals. Tier 0 tilt and push numbers are what this controller achieves:
   a lower bound for a better one.
 
-The walking controllers (MPC + whole-body QP, and the RL policy) are **not** started. They implement the same
-protocol and are scored on the same scenarios.
+Two walking controllers implement the same protocol and are scored on the same scenarios (Tier 1 below). Both
+read the commanded velocity (vx, vy, wz in the heading frame) from `state.extra['cmd_vel']`.
+
+### Controller A: footstep MPC + whole-body QP (`mpc.py`, `wbc.py`, `walk_mpc.py`)
+
+- **Planner** (`mpc.py`): linear inverted pendulum MPC after Herdt et al. 2010. Decision variables: COM jerk
+  over 24 samples of 50 ms (1.2 s) and the next footsteps. Cost: jerk, velocity tracking, ZMP centring, footsteps
+  near nominal. Constraints: ZMP inside the (shrunk) stance foot, each footstep inside a kinematic box relative to
+  the previous foot, and the COM within `reach_x` = 0.28 m (along the foot) of its support foot, which keeps the
+  plan inside the 0.6 m leg. Solved with quadprog every 10 ms from the measured COM state. When a push makes it
+  infeasible, the ZMP / reach rows are dropped first; the footstep kinematics stay hard.
+- **Gait** (`walk_mpc.py`): stand, start (0.35 s double support), steps of 0.38 → 0.26 s single support (faster
+  with speed) + 0.06 s double support, stop back to stand. The COM height drops from 0.66 to 0.60 m with speed.
+  Footstep yaws follow the planned heading at touchdown; the heading may lead the feet by 0.6 rad. Swing feet follow
+  a re-planned minimum-jerk path to the latest footstep (frozen at 75 % of the swing) plus a 7 cm height bump, then
+  descend until the per-foot sensor reads > 40 N. The command is rate-limited (0.8 m/s², 1.5 rad/s²).
+- **Whole-body QP** (`wbc.py`): ddq (32) and 3-D forces at the four sole corners of each stance foot. Exact
+  floating-base dynamics; friction pyramids (μ 0.6); every motor inside its torque–speed envelope at the present
+  speed and bus voltage (ankle pitch / roll mapped to motors A / B). Tasks: COM (MPC reference + PD, weight 300),
+  pelvis and torso orientation, stance feet fixed, swing foot, posture. The drives get the QP torque as tau_ff with
+  kd 0.5 (kp 0). Solved every 1 ms; about 0.6× real time in Python.
+- **What it does** (sim, rs03): walks straight up to about 1.25–1.3 m/s held (1.5 m/s commanded is not held;
+  above that it falls); turns in place and on 1 m circles at 0.5 m/s. Lateral pushes while walking are its weak
+  point. Numbers per event are in the Tier 1 cards.
 
 ## Scenarios, log and metrics
 
