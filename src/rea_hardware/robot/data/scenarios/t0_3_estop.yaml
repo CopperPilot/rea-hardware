@@ -1,0 +1,19 @@
+id: T0.3
+name: E-stop
+tier: 0
+kind: estop
+description: >
+  Time from the trigger to damping and then to zero torque / contactor open, while standing, walking and
+  carrying a load. Owner decision: damp every joint at once, then open the main contactor after a fixed delay.
+  T0.3 measures both times.
+runs_on: [sim, hardware]
+status: stub
+needs: [walking controller, e-stop and contactor model, hardware]
+trials: 5
+spec: ["SPEC 5 e-stop path", "SPEC 10 E-stop", "Owner decision: damp then cut"]
+params:
+  conditions: [standing, walking_1.0_m_s, carrying_2_kg_per_arm]
+criteria:
+  - {metric: t_damp_ms, op: "<=", limit: 100, tag: Prop}
+  - {metric: t_bus_safe_s, op: "<=", limit: 1.0, tag: Prop}
+metrics: [t_damp_ms, t_contactor_open_ms, t_bus_safe_s]

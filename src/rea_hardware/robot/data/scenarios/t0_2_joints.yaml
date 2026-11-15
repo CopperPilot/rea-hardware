@@ -1,0 +1,25 @@
+id: T0.2
+name: Joint range and torque
+tier: 0
+kind: joint_sweep
+description: >
+  Drive each joint alone through its full range (others held at the zero pose, base fixed, gravity on) and
+  compare with the joint table. Check that each actuator's peak covers the joint's URDF effort and report the
+  speed margins at the nominal and empty bus. Holding rated torque for a pulse needs a static rig, so that part
+  is hardware only. Self-collision is not modelled (no CAD yet).
+runs_on: [sim, hardware]
+status: ready
+trials: 1
+spec: ["SPEC 3 joint table", "SPEC 3.1 ankle linkage", "SPEC 10 Joint range, Joint torque / speed"]
+params:
+  sweep_speed_rad_s: 3.0     # Prop: well below every no-load speed
+  sweep_accel_rad_s2: 8.0    # Prop: keeps the inertial torque small (a range check, not a dynamics test)
+  end_hold_s: 0.4            # hold at each limit
+  range_tol_deg: 2.0         # SPEC 10 (Prop)
+  base_height_m: 1.6         # fixed base, feet clear of the floor
+criteria:
+  - {metric: range_short_deg_max, op: "<=", limit: 2.0, tag: Prop, note: "every joint reaches both limits within 2 deg"}
+  - {metric: effort_margin_min, op: ">=", limit: 1.0, tag: C, note: "actuator peak / URDF effort (ankle: 2 x RS06 through the linkage)"}
+  - {metric: sweep_saturation_frac_max, op: "<=", limit: 0.0, tag: Prop, note: "no actuator saturates during the sweep"}
+metrics: [range_short_deg_max, effort_margin_min, sweep_saturation_frac_max, speed_margin_nominal_min,
+          speed_margin_empty_min, ankle_crank_deg_range]

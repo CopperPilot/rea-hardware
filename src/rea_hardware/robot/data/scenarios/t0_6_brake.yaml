@@ -1,0 +1,17 @@
+id: T0.6
+name: Brake (stopping distance)
+tier: 0
+kind: brake
+description: >
+  Stopping distance from set walking and running speeds. The SPEC 10 "Brake / regen" checks belong here too:
+  back-drive, drop and fall-arrest keep the bus <= 55 V with the pack at 50.4 V (clamp onset ~52 V).
+runs_on: [sim, hardware]
+status: stub
+needs: [walking controller, pack + regen clamp model]
+trials: 5
+spec: ["SPEC 5 regen clamp", "SPEC 10 Brake / regen", "Owner decision: 1.5 m/s design point"]
+params:
+  speeds_m_s: [1.0, 1.5, 2.5]
+criteria:
+  - {metric: bus_voltage_max_v, op: "<=", limit: 55.0, tag: Prop}
+metrics: [stop_distance_m, stop_time_s, bus_voltage_max_v]
