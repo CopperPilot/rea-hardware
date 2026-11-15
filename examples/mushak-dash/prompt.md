@@ -1,6 +1,6 @@
-Build the rev A 7-inch Dashboard Display Carrier (`mushak-dash`) for the `mushak-e-scooter`. In the rev-6 frame and
-renderer (`src/rea_hardware/vehicle/render/vehicle_geom.py`), the dashboard sits on the `steer` body above the
-handlebar clamp at `[877.2, 0.0, 1155.5] mm` inside a `200 x 130 x 60 mm` IP65 front-bonded housing. Per `DESIGN.md`
+Build the rev A 7-inch Dashboard Display Carrier (`mushak-dash`) for the `mushak-e-scooter`. In the rev-7 vehicle model
+(`src/rea_hardware/vehicle/mass/items.yaml`, "7 in dashboard"), the dashboard sits on the `steer` body at
+`[1010, 0, 1000] mm`, inside a `200 x 130 x 60 mm` IP65 front-bonded housing. Per `DESIGN.md`
 section 11, it drives a 7-inch TFT display with Bluetooth phone connectivity and no cellular modem. Fabricated and
 assembled at JLCPCB using live in-stock LCSC parts.
 
