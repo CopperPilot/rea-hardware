@@ -1,0 +1,395 @@
+# Reference manifest for the mushak-e-scooter parity gate (DESIGN.md s11 "reference parity", s12 deviations).
+#
+# One entry per reference image under `root`.  Per entry:
+#   view       side-left / side-right / front-3/4-left / front-3/4-right / rear-3/4-left / rear-3/4-right /
+#              top-down / rear-section / head-on.  The view is read from the IMAGE (which way the front points,
+#              legible backdrop text), not from the caption: see `note` where the two disagree.
+#   caption    the walk-around overlay's own caption (frames 01-20), verbatim
+#   camera     our renderer's camera (pyvista: position, focal_point, up, fov = vertical view angle, deg), vehicle
+#              axes (x fwd from the rear contact patch, y left, z up, m)
+#   calibration
+#     method: wheel-outline  -> camera fitted to tyre-edge points picked on the image (wheel_points, px, full-res);
+#                               `python -m rea_hardware.vehicle.parity calibrate` refits and writes `camera` + `fit`
+#     method: hand           -> camera set by hand against the sheet (no two wheels to fit); quality judged by eye
+#   features   labelled boxes (walk-around: transcribed from the overlay boxes; others: drawn here), px [x0, y0, x1, y1]
+#   show       optional: which of our groups to draw (frame / running / trim / panel); default all but panels
+#   panels     hidden (bare chassis references) or glass (finished-vehicle references; stand-in panels)
+#   phase      the phase whose design the image constrains (styling images are phase 2)
+#
+# Points and boxes are approximate (+-5 px on the renders, +-10 px on the video frames).
+root: /home/aditya/Projects/rea-hardware-inputs/e-scooter
+references:
+  - id: chassis_side_render
+    image: chassis_side_render.png
+    view: side-left
+    caption: "owner's EL chassis side render (main side-profile reference)"
+    phase: 1
+    panels: hidden
+    calibration:
+      method: wheel-outline
+      fov_prior: [20, 15]
+      wheel_points:
+        front: [[33, 900], [558, 900], [295, 637], [295, 1157], [112, 712], [480, 715], [115, 1082], [478, 1082]]
+        rear: [[1400, 950], [1878, 940], [1640, 702], [1640, 1162], [1808, 770], [1815, 1100], [1460, 1100]]
+    camera: {position: [0.8801, 4.0225, 0.9971], focal_point: [0.6946, -0.0339, 0.5522], up: [0.0198, -0.1099, 0.9937], fov: 17.194}
+    fit: {rms_px: 4.4, max_px: 9.1}
+    features:
+      - {name: front wheel, box: [30, 634, 560, 1160]}
+      - {name: rear wheel, box: [1398, 700, 1880, 1164]}
+      - {name: rear shock, box: [1630, 410, 1745, 830]}
+      - {name: tail mount box, box: [1630, 405, 1745, 560]}
+      - {name: tail subframe, box: [1140, 405, 1745, 620]}
+      - {name: front downtube, box: [585, 400, 700, 900]}
+      - {name: battery, box: [600, 840, 1250, 965]}
+      - {name: steering head, box: [440, 120, 720, 590]}
+      - {name: motor, box: [1340, 760, 1660, 1010]}
+  - id: chassis_internal
+    image: chassis_internal.png
+    view: front-3/4-right
+    caption: "bare chassis (owner: 'left side')"
+    note: >-
+      The front points right and the rear wheel shows its spoked face (no gear case): this is the vehicle's RIGHT side
+      from the front-right, not the left side as labelled.  Open question to the owner.
+    phase: 1
+    panels: hidden
+    calibration:
+      method: wheel-outline
+      fov_prior: [35, 15]
+      wheel_points:
+        front: [[370, 280], [443, 192], [527, 290], [457, 357], [503, 217], [390, 337]]
+        rear: [[96, 215], [100, 190], [130, 163], [105, 250], [130, 278], [170, 262]]
+    camera: {position: [2.094, -1.9408, 0.6321], focal_point: [0.8176, 0.1047, 0.4953], up: [-0.1044, 0.0013, 0.9945], fov: 30.217}
+    fit: {rms_px: 2.2, max_px: 5.4}
+    features:
+      - {name: front wheel, box: [365, 190, 530, 361]}
+      - {name: rear wheel, box: [94, 160, 180, 280]}
+      - {name: rear shock, box: [135, 100, 160, 170]}
+      - {name: seat subframe, box: [86, 88, 245, 200]}
+      - {name: battery, box: [180, 175, 320, 255]}
+      - {name: steering head, box: [330, 40, 420, 175]}
+      - {name: handlebar, box: [218, 5, 385, 35]}
+  - id: finished_3q
+    image: finished_3q.png
+    view: front-3/4-left
+    caption: "finished scooter, front-left 3/4 (styling: phase 2)"
+    phase: 2
+    panels: glass
+    calibration:
+      method: wheel-outline
+      fov_prior: [25, 8]
+      wheel_points:
+        front: [[294, 1250], [314, 1159], [359, 1077], [432, 1014], [305, 1359], [386, 1445], [468, 1441], [550, 1386]]
+        rear: [[1214, 1279], [1243, 1336], [1343, 1368], [1407, 1336]]
+    camera: {position: [8.1731, 7.5954, 3.0547], focal_point: [0.6164, -0.0713, 0.6682], up: [-0.0224, -0.277, 0.9606], fov: 9.524}
+    fit: {rms_px: 3.9, max_px: 9.3}
+    features:
+      - {name: front wheel, box: [300, 1000, 640, 1455]}
+      - {name: rear wheel, box: [1210, 1150, 1460, 1370]}
+      - {name: seat, box: [1000, 620, 1650, 800]}
+      - {name: boot, box: [1000, 620, 1660, 1060]}
+      - {name: headlamp, box: [740, 390, 960, 530]}
+      - {name: floorboard, box: [930, 1060, 1300, 1200]}
+  - id: platform_exploded
+    image: platform_exploded.png
+    view: side-left
+    caption: "EL01 platform parts wall (frame hung on the wall; wheels, shocks and packs beside it)"
+    phase: 1
+    panels: hidden
+    show: [frame]
+    calibration: {method: box-fit, fov_prior: [12, 4], fit_features: [frame]}
+    camera: {position: [0.5653, 7.8937, 0.0268], focal_point: [0.5636, -0.0068, 0.42], up: [-0.0028, 0.0497, 0.9988], fov: 19.407}
+    fit: {rms_px: 2.0, max_px: 2.9, on: boxes}
+    features:
+      - {name: frame, box: [280, 178, 556, 336]}
+  - id: boot_space
+    image: boot_space.png
+    view: top-down
+    caption: "boot from above, seat open (body: phase 2)"
+    phase: 2
+    panels: glass
+    calibration: {method: hand}
+    hide: [seat]
+    camera: {position: [0.2, 0.0, 2.25], focal_point: [0.2, 0.0, 0.6], up: [0, 1, 0], fov: 30}
+    features:
+      - {name: boot, box: [95, 205, 470, 380]}
+  - id: headlight
+    image: headlight.png
+    view: head-on
+    caption: "headlamp close-up (styling: phase 2)"
+    phase: 2
+    panels: glass
+    calibration: {method: hand}
+    camera: {position: [2.3, 0.0, 1.15], focal_point: [1.05, 0.0, 0.98], up: [0, 0, 1], fov: 20}
+    features:
+      - {name: headlamp, box: [590, 560, 1510, 920]}
+  - id: taillight
+    image: taillight.png
+    view: rear-section
+    caption: "tail lamp close-up from behind (styling: phase 2)"
+    phase: 2
+    panels: glass
+    calibration: {method: hand}
+    camera: {position: [-1.5, 0.0, 0.85], focal_point: [-0.25, 0.0, 0.68], up: [0, 0, 1], fov: 22}
+    features:
+      - {name: tail lamp, box: [210, 140, 845, 345]}
+  # ------------------------------------------------------------------------- chassis walk-around (720 x 1280 frames)
+  - id: wa01
+    image: chassis-walkaround/01.jpg
+    view: front-3/4-right
+    caption: "01 Full skeletal chassis. Front-left 3/4 - eye level"
+    note: "front points right in the frame: the vehicle's right side (the walk-around captions call it left)"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [55, 10], fit_features: ["complete frame"]}
+    camera: {position: [3.1839, -1.6847, 1.4894], focal_point: [0.7534, 0.1475, 0.4907], up: [-0.2471, 0.1901, 0.9501], fov: 55.495}
+    fit: {rms_px: 0.1, max_px: 0.2, on: boxes}
+    features:
+      - {name: complete frame, box: [122, 402, 558, 928]}
+  - id: wa02
+    image: chassis-walkaround/02.jpg
+    view: front-3/4-right
+    caption: "02 Main assemblies. Front-left 3/4"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [60, 10], fit_features: ["handlebar", "battery", "telescopic fork"]}
+    camera: {position: [2.6491, -0.883, 1.5811], focal_point: [0.9198, 0.0292, 0.6349], up: [-0.3126, 0.3309, 0.8904], fov: 68.509}
+    fit: {rms_px: 36.5, max_px: 85.2, on: boxes}
+    features:
+      - {name: handlebar, box: [82, 390, 427, 488]}
+      - {name: seat subframe, box: [2, 493, 200, 699]}
+      - {name: battery, box: [222, 661, 438, 829]}
+      - {name: telescopic fork, box: [402, 512, 504, 878]}
+  - id: wa03
+    image: chassis-walkaround/03.jpg
+    view: side-right
+    caption: "03 Steering head & handlebar. Left side, close"
+    note: "front points right: right side"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [65, 10], fit_features: ["handlebar", "steering head", "battery"]}
+    camera: {position: [1.395, -0.7259, 1.15], focal_point: [0.8473, -0.0775, 0.6374], up: [-0.3183, 0.4078, 0.8558], fov: 94.581}
+    fit: {rms_px: 18.9, max_px: 39.3, on: boxes}
+    features:
+      - {name: handlebar, box: [152, 301, 539, 429]}
+      - {name: rear shock, box: [0, 450, 121, 660]}
+      - {name: steering head, box: [451, 430, 570, 679]}
+      - {name: battery, box: [171, 680, 450, 819]}
+  - id: wa04
+    image: chassis-walkaround/04.jpg
+    view: top-down
+    caption: "04 Battery pack (top face). Top-down, floorboard - 'battery down low'"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [55, 10], fit_features: ["battery", "port / connector"]}
+    camera: {position: [0.6839, 0.7335, 0.7418], focal_point: [0.6334, -0.0397, 0.3991], up: [0.0209, -0.4063, 0.9135], fov: 72.064}
+    fit: {rms_px: 30.6, max_px: 62.0, on: boxes}
+    features:
+      - {name: battery, box: [22, 622, 709, 938]}
+      - {name: port / connector, box: [464, 701, 570, 819]}
+  - id: wa05
+    image: chassis-walkaround/05.jpg
+    view: side-right
+    caption: "05 Battery mounted low in frame. Left side, low"
+    note: "front points right: right side"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [65, 10], fit_features: ["battery"]}
+    camera: {position: [0.5725, -1.1731, 0.7446], focal_point: [0.7182, 0.0307, 0.4268], up: [0.0329, 0.2514, 0.9673], fov: 64.377}
+    fit: {rms_px: 0.1, max_px: 0.1, on: boxes}
+    features:
+      - {name: front downtube, box: [432, 302, 718, 669]}
+      - {name: battery, box: [3, 662, 539, 898]}
+  - id: wa06
+    image: chassis-walkaround/06.jpg
+    view: front-3/4-right
+    caption: "06 Front wheel & fork. Front-left"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [60, 10], fit_features: ["fork leg", "front wheel"]}
+    camera: {position: [1.3933, -1.8931, 0.2234], focal_point: [1.2569, -0.0153, 0.4531], up: [-0.1136, -0.1288, 0.9851], fov: 62.593}
+    fit: {rms_px: 33.3, max_px: 62.5, on: boxes}
+    features:
+      - {name: fork leg, box: [222, 301, 398, 718]}
+      - {name: front wheel, box: [232, 670, 578, 909]}
+  - id: wa07
+    image: chassis-walkaround/07.jpg
+    view: front-3/4-right
+    caption: "07 14-inch front wheel. Front-left, close - narrator: '14-inch front wheel'"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [55, 10], fit_features: ["front wheel"]}
+    camera: {position: [2.2281, -1.0786, 1.106], focal_point: [1.3142, 0.0497, 0.3843], up: [-0.2803, 0.3458, 0.8955], fov: 56.691}
+    fit: {rms_px: 0.1, max_px: 0.1, on: boxes}
+    features:
+      - {name: front wheel, box: [202, 552, 539, 928]}
+  - id: wa08
+    image: chassis-walkaround/08.jpg
+    view: rear-3/4-right
+    caption: "08 Rear section. Rear-left 3/4"
+    note: "the frame runs forward to the right of the rear wheel: camera at the rear-right"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [55, 10], fit_features: ["rear wheel"]}
+    camera: {position: [-0.4263, -1.3504, 1.7767], focal_point: [0.1878, 0.0341, 0.3568], up: [0.2733, 0.6269, 0.7295], fov: 56.073}
+    fit: {rms_px: 0.8, max_px: 0.9, on: boxes}
+    features:
+      - {name: tail / seat subframe, box: [101, 352, 499, 549]}
+      - {name: rear shock, box: [221, 482, 299, 592]}
+      - {name: rear wheel, box: [122, 602, 408, 848]}
+  - id: wa09
+    image: chassis-walkaround/09.jpg
+    view: side-right
+    caption: "09 12-inch rear wheel + rear suspension. Left side - narrator: '12-inch rear wheel'"
+    note: "front points right: right side"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [55, 10], fit_features: ["12\" rear wheel"]}
+    camera: {position: [0.1585, -1.7173, 1.1874], focal_point: [0.0274, 0.0263, 0.2895], up: [-0.034, 0.4555, 0.8896], fov: 56.972}
+    fit: {rms_px: 1.0, max_px: 1.1, on: boxes}
+    features:
+      - {name: tail mount box, box: [302, 242, 450, 389]}
+      - {name: rear shock, box: [300, 410, 380, 549]}
+      - {name: 12" rear wheel, box: [192, 526, 490, 808]}
+  - id: wa10
+    image: chassis-walkaround/10.jpg
+    view: top-down
+    caption: "10 Motor location. Top-down, rear under seat frame - narrator: 'motor is right here'"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [60, 10], fit_features: ["rear tyre"]}
+    camera: {position: [0.3042, -0.7024, 1.5574], focal_point: [-0.045, 0.3457, 0.6671], up: [-0.1987, 0.5951, 0.7787], fov: 61.057}
+    fit: {rms_px: 0.1, max_px: 0.1, on: boxes}
+    features:
+      - {name: rear shock, box: [2, 691, 168, 838]}
+      - {name: motor, box: [162, 731, 598, 877]}
+      - {name: rear tyre, box: [123, 902, 499, 1198]}
+  - id: wa11
+    image: chassis-walkaround/11.jpg
+    view: rear-3/4-right
+    caption: "11 Battery & steering column from above. Rear-left, elevated"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [60, 10], fit_features: ["steering column", "battery"]}
+    camera: {position: [0.3892, -1.6861, 0.5013], focal_point: [0.6489, 0.0228, 0.6359], up: [-0.0422, -0.0721, 0.9965], fov: 60.411}
+    fit: {rms_px: 40.8, max_px: 82.0, on: boxes}
+    features:
+      - {name: steering column, box: [502, 379, 669, 718]}
+      - {name: battery, box: [202, 781, 558, 938]}
+  - id: wa12
+    image: chassis-walkaround/12.jpg
+    view: side-right
+    caption: "12 Right-side profile - EL platform. Right side - narrator: 'based on the EL platform'"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [57, 10], fit_features: ["steering head", "battery", "rear wheel", "front wheel"]}
+    camera: {position: [0.5163, -2.0698, 1.5713], focal_point: [0.6996, 0.122, 0.6901], up: [0.0129, 0.3721, 0.9281], fov: 62.337}
+    fit: {rms_px: 17.7, max_px: 34.9, on: boxes}
+    features:
+      - {name: steering head, box: [451, 490, 590, 709]}
+      - {name: seat subframe, box: [0, 640, 180, 749]}
+      - {name: battery, box: [241, 780, 480, 899]}
+      - {name: rear wheel, box: [0, 751, 156, 939]}
+      - {name: front wheel, box: [500, 720, 710, 930]}
+  - id: wa13
+    image: chassis-walkaround/13.jpg
+    view: side-right
+    caption: "13 Right side, rear 3/4 - 'modular platform'"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [55, 10], fit_features: ["battery", "head + fork", "rear wheel"]}
+    camera: {position: [-0.317, -2.5522, 1.3214], focal_point: [0.4788, 0.1357, 0.7015], up: [0.0729, 0.2036, 0.9763], fov: 59.467}
+    fit: {rms_px: 18.3, max_px: 30.8, on: boxes}
+    features:
+      - {name: seat subframe + shock, box: [82, 533, 330, 758]}
+      - {name: battery, box: [362, 731, 558, 848]}
+      - {name: head + fork, box: [538, 482, 690, 838]}
+      - {name: rear wheel, box: [82, 773, 278, 960]}
+  - id: wa14
+    image: chassis-walkaround/14.jpg
+    view: rear-3/4-right
+    caption: "14 Full chassis from behind. Rear-left 3/4, elevated"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [55, 10], fit_features: ["handlebar", "battery", "rear wheel"]}
+    camera: {position: [-0.3507, -0.6546, 1.0603], focal_point: [0.5034, 0.0712, 0.6712], up: [0.391, 0.0331, 0.9198], fov: 98.702}
+    fit: {rms_px: 24.3, max_px: 47.1, on: boxes}
+    features:
+      - {name: handlebar, box: [362, 341, 579, 459]}
+      - {name: seat subframe, box: [62, 701, 328, 878]}
+      - {name: battery, box: [341, 701, 530, 838]}
+      - {name: rear wheel, box: [122, 882, 379, 1197]}
+  - id: wa15
+    image: chassis-walkaround/15.jpg
+    view: front-3/4-right
+    caption: "15 Front wheel & fork. Front-right"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [60, 10], fit_features: ["fork leg", "front wheel", "battery"]}
+    camera: {position: [-0.307, -1.7703, 2.6383], focal_point: [1.4316, 0.0873, 0.7201], up: [0.3094, 0.5274, 0.7912], fov: 43.621}
+    fit: {rms_px: 42.0, max_px: 78.7, on: boxes}
+    features:
+      - {name: fork leg, box: [192, 602, 288, 917]}
+      - {name: front wheel, box: [261, 661, 478, 960]}
+      - {name: battery, box: [2, 902, 168, 1117]}
+  - id: wa16
+    image: chassis-walkaround/16.jpg
+    view: front-3/4-right
+    caption: "16 Fork, headstock & front wheel. Front-right 3/4"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [60, 10], fit_features: ["handlebar / head", "telescopic fork", "front wheel"]}
+    camera: {position: [2.1667, -2.176, 1.2284], focal_point: [1.2929, 0.0871, 0.8422], up: [-0.2011, 0.0888, 0.9755], fov: 49.414}
+    fit: {rms_px: 55.2, max_px: 86.3, on: boxes}
+    features:
+      - {name: handlebar / head, box: [2, 491, 229, 638]}
+      - {name: telescopic fork, box: [181, 462, 288, 928]}
+      - {name: front wheel, box: [202, 901, 499, 1197]}
+  - id: wa17
+    image: chassis-walkaround/17.jpg
+    view: head-on
+    caption: "17 Head-on front view. Front"
+    phase: 1
+    panels: hidden
+    calibration: {method: hand}
+    camera: {position: [2.42, -0.12, 1.0], focal_point: [1.05, 0.15, 0.94], up: [0, 0, 1], fov: 60}
+    features:
+      - {name: handlebar, box: [61, 526, 459, 602]}
+      - {name: triple clamp / headstock, box: [101, 600, 339, 998]}
+      - {name: fork legs, box: [122, 1002, 339, 1277]}
+  - id: wa18
+    image: chassis-walkaround/18.jpg
+    view: front-3/4-left
+    caption: "18 Seat-frame hoop & battery. Front-left 3/4"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [60, 10], fit_features: ["seat-frame hoop", "battery"]}
+    camera: {position: [2.8753, 0.5108, 0.8548], focal_point: [0.5022, 0.2232, 0.6108], up: [-0.1036, 0.0115, 0.9945], fov: 57.441}
+    fit: {rms_px: 28.5, max_px: 50.2, on: boxes}
+    features:
+      - {name: seat-frame hoop, box: [203, 581, 370, 798]}
+      - {name: battery, box: [131, 790, 290, 898]}
+  - id: wa19
+    image: chassis-walkaround/19.jpg
+    view: top-down
+    caption: "19 Seat subframe over battery. Top-down from rear"
+    note: "elevated from the vehicle's LEFT side, slightly behind the pack (front at the image left), not from the rear"
+    phase: 1
+    panels: hidden
+    calibration: {method: hand}
+    camera: {position: [0.75, 1.25, 1.55], focal_point: [0.3, -0.3, 0.75], up: [0, 0, 1], fov: 60}
+    features:
+      - {name: seat subframe loop, box: [242, 691, 717, 958]}
+      - {name: battery top, box: [3, 901, 318, 1277]}
+  - id: wa20
+    image: chassis-walkaround/20.jpg
+    view: top-down
+    caption: "20 Steering stem & battery tray. Top-down from seat position"
+    phase: 1
+    panels: hidden
+    calibration: {method: box-fit, fov_prior: [60, 10], fit_features: ["handlebar", "steering column", "battery tray"]}
+    camera: {position: [-0.4165, 1.1565, 1.4274], focal_point: [0.9074, 0.0331, 0.8236], up: [0.3456, -0.0946, 0.9336], fov: 46.425}
+    fit: {rms_px: 33.4, max_px: 61.7, on: boxes}
+    features:
+      - {name: handlebar, box: [2, 381, 680, 518]}
+      - {name: steering column, box: [221, 461, 398, 757]}
+      - {name: battery tray, box: [261, 922, 659, 1277]}

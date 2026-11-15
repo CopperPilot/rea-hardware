@@ -922,11 +922,20 @@ def cavity_fraction(mesh: trimesh.Trimesh, travel: np.ndarray, n: int = 21) -> f
     return float(np.mean(depth > MOUTH_DEPTH_MM))
 
 
-def mouth_direction(mesh: trimesh.Trimesh) -> tuple[np.ndarray | None, dict]:
+def mouth_direction(mesh: trimesh.Trimesh, into_board: np.ndarray | None = None) -> tuple[np.ndarray | None, dict]:
     """The world direction a connector's mouth faces (outward, where a plug/card/cable comes from), from its 3D
-    model, or None when no side shows a cavity (a simplified or wrong model)."""
+    model, or None when no side shows a cavity (a simplified or wrong model).
+
+    ``into_board`` is the direction from the part into its own board. A receptacle never opens into its board, so
+    that side is never the mouth. RK3588 i1 (10 Nov): the LCSC models of the HDMI, RJ45 and both USB-A parts have
+    no bottom face, rays entered them from below, and all four read as "mouth faces into the PCB"."""
     scores = {tuple(int(x) for x in ax): cavity_fraction(mesh, ax) for ax in _AXES6}
-    best = max(scores, key=scores.get)
+    allowed = scores
+    if into_board is not None:
+        ib = np.asarray(into_board, float)
+        # the mouth faces -ax (rays travelling +ax entered it): drop the axis whose mouth would face into the board
+        allowed = {k: v for k, v in scores.items() if float(-np.array(k, float) @ ib) < 0.9} or scores
+    best = max(allowed, key=allowed.get)
     if scores[best] < MOUTH_MIN_FRACTION:
         return None, scores
     return -np.array(best, float), scores  # rays travelling +X entered it: the mouth faces -X

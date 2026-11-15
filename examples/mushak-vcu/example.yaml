@@ -1,0 +1,7 @@
+name: mushak-vcu
+description: Vehicle Control Unit PCB for the mushak-e-scooter (STM32G473RCT6, dual CAN_PT + CAN_BODY buses, dual-channel Hall APPS conditioning, hardware LM393 BSPD brake-over-throttle latch, validated DAC throttle output + CAN torque control, shutdown/HVIL supervisor, and TPS1H100/VN7050 smart high-side load switches for lighting, horn, and seat lock) on a 120 x 90 mm 4-layer board in an IP67 under-seat aluminium enclosure, JLCPCB fab and assembly.
+images_dir: ~/Projects/rea-hardware-inputs/e-scooter
+brand_denylist: [ather, "ather 450", rizta, konarc, ola]
+video_style: cinema
+mount: internal  # v150: board inside the under-seat electronics enclosure; judged on fit (board.fit)
+envelope_mm: [120, 90]  # PCB-PHASE.md board size at items.yaml "VCU board + housing" [420, -80, 610]

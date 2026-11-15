@@ -780,7 +780,7 @@ def _high_speed(res, bid: str, proj, groups) -> None:
                       "design guide", "", "add electrical.high_speed entries with board: " + bid)
         return
     segs, st = hispeed.load(proj.pcb)
-    nets = sorted({s.net for s in segs if s.net} | set(hispeed._net_names(sx.load(proj.pcb)).values()))
+    nets = sorted({s.net for s in segs if s.net} | hispeed.board_nets(sx.load(proj.pcb)))
     for g in groups:
         probs, m = hispeed.check_group(g, segs, st, nets)
         res.metrics[g.name] = m

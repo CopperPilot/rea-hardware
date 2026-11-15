@@ -308,29 +308,54 @@ def ddr_gate(ctx: Context, res: GateResult) -> None:
 
     per_board(ctx, res, one)
     if not applied:
+        declared = sorted(g.name for g in groups if g.role or any(re.search(r"DDR|DRAM", p, re.I) for p in
+                                                                  [g.name, *g.nets]))
+        if declared:  # the spec promises DDR: an empty or DRAM-less board must not read as a pass
+            res.error(f"the spec declares DDR groups ({', '.join(declared[:6])}{' ...' if len(declared) > 6 else ''})"
+                      " but no LPDDR part with DDR nets is on the PCB", "",
+                      "place the DRAM and the SoC on the PCB (from the schematic) and route the DDR nets")
+            return
         raise NotApplicable("no LPDDR memory on the boards")
 
 
-def check(res, b: BoardDDR, groups) -> bool:
-    """Run every board.ddr rule on one board; findings go to res. False when the board carries no LPDDR."""
-    text = " ".join(t for _, t in b.dram)
+def ddr_nets(b: BoardDDR, groups) -> tuple[dict[str, DNet], list[str]]:
+    """The board's DDR nets with their roles, and the DRAM nets whose role cannot be told (shared with rea-hw tune)."""
     role_of = {}
     for g in groups:
         if g.role:
             for n in hispeed.match(b.nets, g.nets):
                 role_of[n] = g.role
     dn: dict[str, DNet] = {}
+    unnamed: list[str] = []
     for n in b.nets:
         if n.startswith("unconnected-") or _GND.match(hispeed.bare(n)) or _DDR_SUPPLY.match(hispeed.bare(n)):
             continue
-        d = classify(n, role_of.get(n))
+        # the name decides when it says the role (DM0, DQS0P): a byte-lane group declaring `role: dq` also holds
+        # its DM and DQS nets (RK3588 i1); the group role is only the fallback for names that say nothing
+        d = classify(n) or classify(n, role_of.get(n))
         named_ddr = re.search(r"DDR|DRAM|LPDDR", n, re.I)
         if d and (n in b.dram_nets or named_ddr or n in role_of) and d.role != "zq":
             dn[n] = d
         elif n in b.dram_nets and not d:
-            res.warn(f"net {hispeed.bare(n)} on the DRAM cannot be given a DDR role from its name", n,
-                     "rename it after its DRAM ball (DQ5_A, DQS0_t_A, CA3_A, CK_t_A...) or declare `role:` on the "
-                     "electrical.high_speed group that holds it")
+            unnamed.append(n)
+    return dn, unnamed
+
+
+def rules_key(b: BoardDDR) -> tuple[bool, str]:
+    """(HDI board?, key into RULES) for this board's DRAM and vias."""
+    text = " ".join(t for _, t in b.dram)
+    hdi = any(v.kind for v in b.vias) and len(b.st.copper) >= 10
+    return hdi, "lp5" if _LP5.search(text) else ("lp4x_hdi" if hdi else "lp4x_pth")
+
+
+def check(res, b: BoardDDR, groups) -> bool:
+    """Run every board.ddr rule on one board; findings go to res. False when the board carries no LPDDR."""
+    text = " ".join(t for _, t in b.dram)
+    dn, unnamed = ddr_nets(b, groups)
+    for n in unnamed:
+        res.warn(f"net {hispeed.bare(n)} on the DRAM cannot be given a DDR role from its name", n,
+                 "rename it after its DRAM ball (DQ5_A, DQS0_t_A, CA3_A, CK_t_A...) or declare `role:` on the "
+                 "electrical.high_speed group that holds it")
     if not b.dram and not any(d.role == "dq" for d in dn.values()):
         return False
     if b.dram and _NOT_LP.search(text) and not re.search("LPDDR", text, re.I):
@@ -340,8 +365,7 @@ def check(res, b: BoardDDR, groups) -> bool:
         res.error(f"the board carries DRAM ({', '.join(r for r, _ in b.dram)}) but no net on it is named as a DDR "
                   "signal", "", "name the nets after the DRAM balls (DQ0_A, DQS0_t_A, CA0_A, CK_t_A...)")
         return True
-    hdi = any(v.kind for v in b.vias) and len(b.st.copper) >= 10
-    key = "lp5" if _LP5.search(text) else ("lp4x_hdi" if hdi else "lp4x_pth")
+    hdi, key = rules_key(b)
     R = RULES[key]
     res.metrics["ddr_rules"] = f"{R['name']}: {R['src']}"
     res.metrics["ddr_nets"] = len(dn)
@@ -391,7 +415,8 @@ def _coverage(res, dn: dict[str, DNet], groups, b: BoardDDR) -> None:
                   "channel), one for each channel's CA/CS/CKE + CK_P/N; ODT and RESET in a group too")
     for g in groups:
         ms = [dn[n] for n in hispeed.match(b.nets, g.nets) if n in dn]
-        lanes = sorted({(d.chan, d.byte) for d in ms if d.role in DATA})
+        # a group's `role:` can name a data net whose name carries no byte number (byte None): sort it first
+        lanes = sorted({(d.chan, d.byte) for d in ms if d.role in DATA}, key=_lane_key)
         if len(lanes) > 1:
             res.error(f"group {g.name} mixes {len(lanes)} byte lanes "
                       f"({', '.join(_lane(c, y) for c, y in lanes[:6])}): each byte lane is matched to its own DQS",
@@ -403,10 +428,16 @@ def _coverage(res, dn: dict[str, DNet], groups, b: BoardDDR) -> None:
     for n, d in dn.items():
         if d.role in ("dq", "dm") and n in member:
             by_lane.setdefault((d.chan, d.byte), set()).add(member[n][0])
-    for (c, y), gs in sorted(by_lane.items()):
+    for (c, y), gs in sorted(by_lane.items(), key=lambda kv: _lane_key(kv[0])):
         if len(gs) > 1:
             res.error(f"byte lane {_lane(c, y)} is split across groups {sorted(gs)}", "",
                       "put DQ0-7 + DM of a byte lane in one group")
+
+
+def _lane_key(lane: tuple) -> tuple:
+    """Sort key for (channel, byte) lanes; byte is None when a net's name carries no byte number."""
+    chan, byte = lane
+    return (chan, -1 if byte is None else byte)
 
 
 def _lane(chan: tuple, byte) -> str:
@@ -476,7 +507,7 @@ def _matching(res, dn, meas, R) -> None:
             return ck_ref[chan]
         return next(iter(ck_ref.values())) if len(ck_ref) == 1 else None
 
-    lanes = sorted({(d.chan, d.byte) for d in dn.values() if d.role in ("dq", "dm")})
+    lanes = sorted({(d.chan, d.byte) for d in dn.values() if d.role in ("dq", "dm")}, key=_lane_key)
     for lane in lanes:
         ref = lane_ref.get(lane)
         if ref is None:
@@ -497,7 +528,7 @@ def _matching(res, dn, meas, R) -> None:
                           "route the channel's CK_P/N (CK_t/CK_c)")
                 continue
             _cmp(res, R, "ca_ck", n, meas[n], c[0], c[1], R["ca_ck"], "command/address vs CK")
-    for (chan, _byte), (name, v) in sorted(lane_ref.items()) + sorted(wck_ref.items()):
+    for (chan, _byte), (name, v) in sorted(lane_ref.items(), key=lambda kv: _lane_key(kv[0])) + sorted(wck_ref.items(), key=lambda kv: _lane_key(kv[0])):
         c = clock_for(chan)
         if c is None:
             continue

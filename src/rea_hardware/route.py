@@ -14,13 +14,16 @@ programs; neither is redistributed.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
+from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 
@@ -54,6 +57,8 @@ if mode == "export":
     sys.exit(0 if pcbnew.ExportSpecctraDSN(b, path) else 3)
 ok = pcbnew.ImportSpecctraSES(b, path)
 if ok:
+    if clear:  # "1" on import: refill the zones round the new tracks
+        pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     b.Save(pcb)
 sys.exit(0 if ok else 4)
 """
@@ -100,36 +105,59 @@ def kicad_python() -> str:
     raise RuntimeError("no Python with KiCad's pcbnew module (set KICAD_PYTHON)")
 
 
+def _hms(seconds: float) -> str:
+    """FreeRouting's job timeout. Set it on every call: ~/.config/freerouting/freerouting.json (written by the GUI)
+    held "00:06:00", and every rea-hw route on that machine silently stopped after 6 minutes (RK3588, 11 Nov)."""
+    s = int(seconds)
+    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+def preexisting_violations(log: str) -> int:
+    """Clearance violations FreeRouting found in the loaded board (fixed items it cannot move round)."""
+    m = re.search(r"Board has (\d+) pre-existing clearance violation", log)
+    return int(m.group(1)) if m else 0
+
+
 def unrouted(log: str) -> int | None:
     m = re.findall(r"\((\d+) unrouted and (\d+) violations\)", log)
     return int(m[-1][0]) if m else None
 
 
-def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int = 1800) -> dict:
-    """Route ``pcb`` in place. Returns {unrouted, violations, seconds, log}."""
+def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int = 1800, refill: bool = False,
+          memory: str | None = None) -> dict:
+    """Route ``pcb`` in place. Returns {unrouted, violations, seconds, log}. ``memory`` runs FreeRouting in a
+    memory-capped systemd scope (e.g. "16G")."""
     pcb = Path(pcb).resolve()
     py = kicad_python()
     with tempfile.TemporaryDirectory(prefix="rea-route-") as td:
         dsn, ses, script = Path(td) / "board.dsn", Path(td) / "board.ses", Path(td) / "kicad_io.py"
         script.write_text(_PCBNEW)
         p = subprocess.run([py, str(script), "export", str(pcb), str(dsn), "1" if clear else "0"],
-                           capture_output=True, text=True, timeout=300)
+                           capture_output=True, text=True, timeout=1800)
         if p.returncode:
             raise RuntimeError(f"DSN export failed: {p.stderr[-800:]}")
         # Cap the heap: uncapped, FreeRouting reached 7.5 GB on retro i7 and the OOM killer took it (2 Nov).
-        cmd = [java(), "-Xmx3g", "-jar", str(freerouting_jar()), "-de", str(dsn), "-do", str(ses), "-mp", str(passes),
+        cmd = [java(), "-Xmx" + os.environ.get("REA_ROUTE_HEAP", "3g"), "-jar", str(freerouting_jar()), "-de", str(dsn), "-do", str(ses),
+               f"--router.autorouter.max_passes={passes}", f"--router.job_timeout={_hms(max(60, timeout - 120))}",
+               # one BGA fan-out pass: RK3588's first escaped 1691 pins in 7 min, two more took 43 min for 969 more
+               # and left no time to route (11 Nov)
+               "--router.fanout.max_passes=1",
                "--gui.enabled=false"]
+        if memory:
+            from .acp.client import memory_capped
+
+            cmd = memory_capped(cmd, memory)
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         log = r.stdout + r.stderr
         if not ses.exists():
             raise RuntimeError(f"FreeRouting produced no session file:\n{log[-1500:]}")
-        p = subprocess.run([py, str(script), "import", str(pcb), str(ses), "0"],
-                           capture_output=True, text=True, timeout=300)
+        p = subprocess.run([py, str(script), "import", str(pcb), str(ses), "1" if refill else "0"],
+                           capture_output=True, text=True, timeout=900)
         if p.returncode:
             raise RuntimeError(f"SES import failed: {p.stderr[-800:]}")
     m = re.findall(r"completed in ([\d.]+) seconds.*?\((\d+) unrouted and (\d+) violations\)", log)
     out = {"unrouted": unrouted(log), "violations": int(m[-1][2]) if m else None,
-           "seconds": float(m[-1][0]) if m else None, "log": log[-3000:]}
+           "seconds": float(m[-1][0]) if m else None, "log": log[-3000:], "blocked": preexisting_violations(log)}
     nets = re.findall(r"Net '([^']+)' \((\d+) unrouted", log)
     out["unrouted_nets"] = [n for n, _ in nets][:40]
     return out
@@ -200,4 +228,85 @@ def turn_connectors(pcb: str | Path, refs: list[str], deg: float = 180.0, reach_
             removed += int((p.stdout.strip() or "0").splitlines()[-1])
     out = route(pcb, passes=passes)
     out["stubs_removed"] = removed
+    return out
+
+
+AUTOROUTE_MIN_UNCONNECTED = 10
+# Rip-up and re-route from bare pads only on a board that is mostly unrouted. From bare pads FreeRouting left the
+# RK3588 with 644 of 1752 connections open after 50 minutes; its agents had routed all but 8.
+CLEAR_MIN_UNCONNECTED = 100  # below this the agent finishes by hand: a router pass costs minutes on a big board
+
+
+def drc_counts(pro: Path, pcb: Path, out: Path) -> dict:
+    """{unconnected, errors} from kicad-cli DRC (zones refilled, no schematic parity)."""
+    from . import kicad
+
+    data = kicad.drc(kicad.Project(pcb.parent, pro, pcb.with_suffix(".kicad_sch"), pcb), out, parity=False, refill=True)
+    errs = [v for v in data.get("violations", []) if v.get("severity") == "error"]
+    return {"unconnected": len(data.get("unconnected_items", [])), "errors": len(errs),
+            "error_types": dict(Counter(v.get("type") for v in errs).most_common(8))}
+
+
+def _route_env(pcb: Path, heap: str, **kw) -> dict:
+    old = os.environ.get("REA_ROUTE_HEAP")
+    os.environ["REA_ROUTE_HEAP"] = heap
+    try:
+        return route(pcb, **kw)
+    finally:
+        if old is None:
+            os.environ.pop("REA_ROUTE_HEAP", None)
+        else:
+            os.environ["REA_ROUTE_HEAP"] = old
+
+
+def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int = 20, timeout: int = 2400,
+                    memory: str = "16G", heap: str = "10g") -> dict:
+    """The pipeline's router step for one board. On a copy: size the net classes for the stackup and BGA pitch
+    (``netclasses.plan``), keep every existing track, let FreeRouting route the rest, refill zones, and DRC it.
+    The copy replaces the board only if it leaves fewer unconnected items and errors in total than before; the
+    agent then length-tunes and finishes the leftovers. Returns the before/after numbers and the plan's notes."""
+    from . import netclasses
+
+    pro, pcb = Path(pro).resolve(), Path(pcb).resolve()
+    t0 = time.time()
+    with tempfile.TemporaryDirectory(prefix="rea-autoroute-") as td:
+        cp_pro, cp_pcb = Path(td) / pro.name, Path(td) / pcb.name
+        shutil.copy2(pro, cp_pro)
+        shutil.copy2(pcb, cp_pcb)
+        before = drc_counts(cp_pro, cp_pcb, Path(td) / "drc-before.json")
+        plan = netclasses.plan(cp_pcb, groups, netclasses.Rules.of(json.loads(cp_pro.read_text())))
+        applied = netclasses.apply(cp_pro, plan)
+        out = {"before": before, "classes": applied, "notes": plan.notes[:12], "kept": False}
+        pristine = Path(td) / "pristine.kicad_pcb"
+        shutil.copy2(cp_pcb, pristine)
+        score0 = before["unconnected"] + before["errors"]
+        # First keep every existing track. If those block the router (fixed vias and stubs it cannot move round:
+        # RK3588's 199 dangling fan-out vias gave 2040 such violations and FreeRouting escaped no BGA pin), try again
+        # from bare pads. Either result replaces the board only if it is better than before.
+        for clear in (False, True):
+            if clear and before["unconnected"] < CLEAR_MIN_UNCONNECTED:
+                break  # a mostly-routed board keeps the agent's copper (RK3588: 29,477 segments, 8 open)
+            if clear:
+                shutil.copy2(pristine, cp_pcb)
+            try:
+                r = _route_env(cp_pcb, heap, passes=passes, timeout=timeout, refill=True, memory=memory, clear=clear)
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                out.setdefault("attempts", []).append({"clear": clear, "error": f"{type(exc).__name__}: {exc}"[:600]})
+                out["error"] = out["attempts"][-1]["error"]
+                continue
+            after = drc_counts(cp_pro, cp_pcb, Path(td) / f"drc-after-{int(clear)}.json")
+            att = {"clear": clear, "after": after, "blocked": r.get("blocked", 0),
+                   "router": {k: r.get(k) for k in ("unrouted", "violations", "seconds")}}
+            out.setdefault("attempts", []).append(att)
+            out.update(after=after, router=att["router"], blocked=att["blocked"], cleared=clear,
+                       unrouted_nets=r.get("unrouted_nets", [])[:20], log=r.get("log", "")[-2000:])
+            out.pop("error", None)
+            if after["unconnected"] + after["errors"] < score0:
+                shutil.copy2(cp_pcb, pcb)
+                shutil.copy2(cp_pro, pro)
+                out["kept"] = True
+                break
+            if not r.get("blocked"):
+                break  # nothing in the way: a bare-pad run would not do better
+    out["seconds"] = round(time.time() - t0, 1)
     return out

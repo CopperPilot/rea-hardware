@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v133"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v151"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -116,10 +116,16 @@ class BuildConfig:
     label: str = ""
     brand_denylist: list[str] = field(default_factory=list)
     video_style: str = "classic"  # classic | line (examples/<name>/example.yaml: video_style)
+    # v150: "internal" = a board that mounts bare inside a larger product (scooter BMS/VCU/charge port): no look-alike
+    # judge (the reference photos never show it), judged on fit instead (board.fit against envelope_mm)
+    mount: str = "product"
+    envelope_mm: list[float] = field(default_factory=list)  # [length, width] of the space the board must fit
     resume: bool = False
     review: bool = True  # CopperPilot validate design review per board after its gates pass
     review_rounds: int = 3  # P1s are fixed too (owner, 2 Nov): one more round than the P0-only loop had
     owner_feedback: str = ""  # resumed build: owner changes routed like judge items (scope, then boards + enclosure)
+    autoroute: bool = True  # v141: FreeRouting runs before an electrical fix turn when a board has many open connections
+    autoroute_runs: int = 2  # per board per build: a second pass after the agent moved parts; never a loop
 
 
 class Recorder:
@@ -188,6 +194,34 @@ class Recorder:
         (self.run_dir / "metrics.json").write_text(json.dumps(self.metrics, indent=2, default=str))
 
 
+def write_mount(ws: Path, mount: str, envelope_mm: list[float]) -> None:
+    """rea/mount.yaml: how the board is mounted (v150). Removed for ordinary products so a re-used workspace is clean."""
+    p = ws / "rea" / "mount.yaml"
+    if mount == "internal":
+        p.write_text(yaml.safe_dump({"mount": "internal", "envelope_mm": [float(x) for x in envelope_mm]}))
+    elif p.exists():
+        p.unlink()
+
+
+def read_mount(ws: Path) -> dict:
+    p = Path(ws) / "rea" / "mount.yaml"
+    return (yaml.safe_load(p.read_text()) or {}) if p.exists() else {}
+
+
+def _unconnected_stuck(seen: list[int]) -> bool:
+    """A few unconnected items the agent cannot close: the same non-zero count two gate rounds running. Flip phone i1
+    lid_board (14 Nov): 4 unconnected camera-rail nets (/CAM_1V2_EN, /CAM_AVDD_2V8) sat through 4 fix turns, below the
+    10-item autoroute floor. The router keeps its result only if the board improves, so trying it is safe."""
+    return len(seen) >= 2 and seen[-1] > 0 and seen[-1] == seen[-2]
+
+
+def _nudge_ran(r) -> bool:
+    """Did a nudge turn actually work? A clean finish did; so did one that ran tools and was then cut by the turn cap
+    (mushak-bms i1, 13 Nov: three nudges ran ~47 min and 80+ tool calls each, timed out, and v147 read the timeout as
+    "never ran", so 9 h passed with no edit). Only a turn refused at once ("A turn is already running") never ran."""
+    return not r.error or (r.tool_calls or 0) > 0
+
+
 def _design_digest(project) -> str:
     from .review import design_digest
 
@@ -245,6 +279,46 @@ def _unpromoted_staging(ws: Path) -> list[str]:
         out.append(f"{f.relative_to(ws)} ({n} {what}) is newer than {rel} ({n_live} {what})")
     return out
 
+def _board_digest(ws: Path, board: str | None) -> str:
+    """What a fix turn on one board can change: that board's KiCad project, or all work when no board is named.
+
+    VR glasses i1 (10 Nov): left_rim and right_rim were fixed in parallel in one module workspace. The stall check
+    hashed all of hardware/, so each rim's edits made the other look busy, and neither stopped. The left rim's PCB
+    did not change from 09:36 to 15:20 (8 turns), and the right rim's from 11:11 (7 turns)."""
+    if board:
+        try:
+            from . import kicad
+
+            spec = load_spec(ws)
+            projects = kicad.find_projects(ws, spec.product.slug, [b.id for b in spec.sub_boards])
+            if board in projects:
+                return _design_digest(projects[board])
+        except Exception:  # noqa: BLE001 - fall back to the whole workspace
+            pass
+    return _work_digest(ws)
+
+
+def _archive_scratch(ws: Path, board: str | None) -> list[str]:
+    """Move stale CopperPilot scratch out of the agent's sight (nothing is deleted).
+
+    Each fresh session re-read old staging boards, DRC reports and notes in .copperpilot/tmp and notes and trusted them
+    (VR glasses: 3.1 GB, 427 items; flip phone: 715 MB). With a board named, only entries whose name mentions it move,
+    because boards fixed in parallel share the folder."""
+    moved = []
+    dest = ws / ".copperpilot-archive" / time.strftime("%Y%m%d-%H%M%S")
+    for sub in ("tmp", "notes"):
+        src = ws / ".copperpilot" / sub
+        if not src.exists():
+            continue
+        for f in sorted(src.iterdir()):
+            if board and board.lower() not in f.name.lower():
+                continue
+            (dest / sub).mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), str(dest / sub / f.name))
+            moved.append(f"{sub}/{f.name}")
+    return moved
+
+
 def _render(name: str, **kw) -> str:
     common = Template((PROMPTS / "common.md").read_text()).safe_substitute(**kw)
     body = Template((PROMPTS / f"{name}.md").read_text()).safe_substitute(**kw)
@@ -261,8 +335,52 @@ def _install_refs(rec, ws: Path) -> list[dict]:
     return out
 
 
+SKILLS = Path(__file__).parent / "data" / "skills"
+
+
+def install_skills(ws: Path, rhw: str) -> list[str]:
+    """Put rea-hardware's CopperPilot skills into the workspace (`.copperpilot/skills/<id>/`), with this build's
+    rea-hw command filled in. v144: `length-tune` (serpentines from the gates' own targets); agents read the folder."""
+    out = []
+    for src in sorted(SKILLS.iterdir()) if SKILLS.is_dir() else []:
+        if not (src / "SKILL.md").exists():
+            continue
+        dst = ws / ".copperpilot" / "skills" / src.name
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in src.iterdir():
+            if f.is_file():
+                text = f.read_text().replace("{rhw}", rhw)
+                (dst / f.name).write_text(text)
+                if f.suffix == ".sh":
+                    (dst / f.name).chmod(0o755)
+        out.append(src.name)
+    return out
+
+
+def _exclude_nested_repos(ws: Path) -> None:
+    """Keep KiCad 10's local history (``<project>/.history/``, a git repository of its own) and any other nested
+    repository out of the workspace commit: one made ``git add -A`` abort ("does not have a commit checked out"), and
+    the flip phone's workspace went two days (9-11 Nov) without a commit."""
+    info = ws / ".git" / "info"
+    if not info.is_dir():
+        return
+    want = {".history/"}
+    for g in ws.glob("**/.git"):
+        rel = g.parent.relative_to(ws)
+        if str(rel) != "." and len(rel.parts) <= 6:
+            want.add(f"/{rel.as_posix()}/")
+    ex = info / "exclude"
+    have = set(ex.read_text().splitlines()) if ex.exists() else set()
+    new = sorted(want - have)
+    if new:
+        with ex.open("a") as f:
+            f.write("".join(x + "\n" for x in new))
+
+
 def _git_commit(ws: Path, msg: str) -> None:
     """Commit the workspace; a failure is printed to the run log (laptop i7 had no commits at all for a day)."""
+    with contextlib.suppress(OSError, ValueError):
+        _exclude_nested_repos(ws)
     for attempt in range(2):
         add = subprocess.run(["git", "add", "-A"], cwd=ws, capture_output=True, text=True)
         com = subprocess.run(["git", "-c", "user.name=rea-hardware", "-c",
@@ -392,6 +510,7 @@ class Pipeline:
         if board:
             gate_args += f" --board {board}"
         unchanged = 0
+        retried = stall_note = False
         for _ in range(rounds):
             if report["verdict"] == "PASS" or (report["verdict"] == "INCOMPLETE" and not any(
                     x["status"] in ("FAIL", "ERROR") for x in report["results"])):
@@ -399,7 +518,17 @@ class Pipeline:
             if r.error and "usage" in (r.error or "").lower():
                 self.rec.event(stage, "usage_limit", error=r.error)
                 break
+            routed_note = ""
+            if stage.startswith("electrical") and getattr(getattr(self, "cfg", None), "autoroute", False):
+                routed_note = await self._autoroute(stage, board, report)
+                if routed_note:
+                    report = await self.gates(stages, only, board)
+                    self.rec.gate_round(stage, report)
+                    if report["verdict"] == "PASS":
+                        break
             fix = _render("fix", **self.kw(report=_short_report(report), gate_args=gate_args))
+            if routed_note:
+                fix = routed_note + "\n\n" + fix
             if r.error and "usage" not in r.error.lower():
                 # The hosted turn died (often context pressure on long sessions). Continue in a fresh session
                 # with the original brief; the work so far is on disk.
@@ -412,27 +541,92 @@ class Pipeline:
             if unchanged:
                 fix = ("Your last turn changed nothing under hardware/, case/ or rea/, so the failures below still "
                        "stand. Edits in a staging copy do not count: copy the result back now.\n\n" + fix)
+            if stall_note:
+                stall_note = False
+                fix = ("Two earlier turns left this board unchanged and their scratch files were archived. Start from "
+                       "the files in hardware/ and the exact failures below, and make the fixes in hardware/ "
+                       "itself (kicad-cli and the pcbnew Python API are installed; `rea-hw route` re-routes). If a "
+                       "connection cannot fit, move parts or write the problem to rea/blockers.md.\n\nThe original brief:\n\n"
+                       + first_prompt + "\n\n---\n\n" + fix)
             staged = _unpromoted_staging(self.ws)
             if staged:
                 fix = ("Work that is not in hardware/ yet (the gates only see hardware/): " + "; ".join(staged[:6])
                        + ". If it checks out, copy it into hardware/ first, then continue there.\n\n" + fix)
-            before = _work_digest(self.ws)
+            before = _board_digest(self.ws, board)
             r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
             report = await self.gates(stages, only, board)
             self.rec.gate_round(stage, report)
-            if _work_digest(self.ws) == before and not (r.error and "usage" in r.error.lower()):
+            if _board_digest(self.ws, board) == before and not (r.error and "usage" in r.error.lower()):
                 unchanged += 1
                 self.rec.event(stage, "work_unchanged", count=unchanged)
                 if unchanged >= 2:
                     # Laptop i12 usb_left: three gate-fix turns (~3 h) stitched GND islands in a staging copy that
-                    # never reached hardware/. Twice with nothing changed: stop; the failures stay open honestly.
-                    self.rec.event(stage, "fix_stalled", where="gate_fix")
-                    break
+                    # never reached hardware/. Twice with nothing changed: archive the scratch and retry once in a
+                    # fresh session (owner's rule, 10 Nov); a second stall stops, and the failures stay open honestly.
+                    if retried:
+                        self.rec.event(stage, "fix_stalled", where="gate_fix", board=board or "")
+                        break
+                    retried, unchanged = True, 0
+                    moved = _archive_scratch(self.ws, board)
+                    self.rec.event(stage, "stall_retry", board=board or "", archived=len(moved))
+                    sess = await self.replace_session(sess, sess.spec.name, f"{stage}-stall")
+                    if stage in self.sessions:
+                        self.sessions[stage] = sess
+                    stall_note = True
+                    r = TaskResult(agent=sess.spec.name)  # the stale error must not trigger another fresh session
             else:
                 unchanged = 0
         self.rec.stage(stage)["verdict"] = report["verdict"]
         return report
+
+    async def _autoroute(self, stage: str, board: str | None, report: dict) -> str:
+        """v141: route a board with FreeRouting before its agent's fix turn, when the DRC shows many unconnected
+        items. RK3588 i1 (11 Nov): 499 unconnected items and 138 unrouted DDR nets after 10 hours of agent turns that
+        wrote Python routers and changed nothing on the board. Returns the note for the fix prompt ("" if not run)."""
+        from . import kicad, route
+
+        drc = next((x for x in report.get("results", []) if x.get("id") == "kicad.drc"), None)
+        n = 0
+        for f in (drc or {}).get("findings", []):
+            m = re.match(r"(\d+) unconnected items", str(f.get("message", "")))
+            n = max(n, int(m.group(1))) if m else n
+        bid = board or "main"
+        done = self.__dict__.setdefault("_autoroute_done", {}).setdefault(bid, [])
+        seen = self.__dict__.setdefault("_unconnected_seen", {}).setdefault(bid, [])
+        seen.append(n)
+        if n < route.AUTOROUTE_MIN_UNCONNECTED and not _unconnected_stuck(seen) \
+                or len(done) >= self.cfg.autoroute_runs or n in done:
+            return ""
+        spec = load_spec(self.ws)
+        projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        proj = projects.get(bid)
+        if proj is None or not proj.pcb.exists():
+            return ""
+        done.append(n)
+        groups = [g for g in spec.electrical.high_speed if g.board == bid]
+        self.rec.event(stage, "autoroute_start", board=bid, unconnected=n, groups=len(groups))
+        try:
+            out = await asyncio.to_thread(route.autoroute_board, proj.pro, proj.pcb, groups)
+        except Exception as exc:  # noqa: BLE001 - the router is a helper; the agent turn goes ahead without it
+            self.rec.event(stage, "autoroute_error", board=bid, error=f"{type(exc).__name__}: {exc}"[:300])
+            return ""
+        self.rec.event(stage, "autoroute", board=bid, kept=out.get("kept"), before=out.get("before"),
+                       after=out.get("after"), router=out.get("router"), seconds=out.get("seconds"),
+                       error=out.get("error"), classes=len((out.get("classes") or {}).get("classes", [])),
+                       notes=out.get("notes", [])[:6])
+        if not out.get("kept"):
+            return ""
+        _git_commit(self.ws, f"rea: {bid} autorouted (FreeRouting, {out['before']['unconnected']} -> "
+                             f"{out['after']['unconnected']} unconnected)")
+        notes = "".join(f"\n- {x}" for x in out.get("notes", []))
+        return ("The pipeline routed this board with FreeRouting before this turn: unconnected items "
+                f"{out['before']['unconnected']} -> {out['after']['unconnected']}, DRC errors {out['before']['errors']}"
+                f" -> {out['after']['errors']}. It sized one net class per high-speed group (HS_* in the .kicad_pro) "
+                "from the stackup and the BGA pitch. Building on these tracks, what is left: length-tune the "
+                "groups (serpentines), fix the DRC errors and connect the leftovers listed below; `rea-hw route` "
+                "can re-route after moving parts."
+                + (f"\nWhat the net classes could not meet:{notes}" if notes else ""))
 
     # --------------------------------------------------------------------------- stages
     async def scope(self) -> None:
@@ -717,7 +911,7 @@ class Pipeline:
                     r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding "
                                           "below still stands. Make the changes now.\n\n" + ask, timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
-                    if not r.error and _design_digest(projects[bid]) == before:
+                    if _nudge_ran(r) and _design_digest(projects[bid]) == before:
                         # (a nudge that errored never ran: laptop i11's was refused at once, "A turn is already
                         # running", and v57 wrongly called that a stall.) Twice with nothing on the board: stop paying for it. Band i7 spent 6.4 h (~600 tool calls)
                         # in a staging copy, hand-writing a router, without one edit reaching hardware/. The open
@@ -1126,6 +1320,13 @@ class Pipeline:
         if not (self.ws / "docs" / "render-front.png").exists():
             self.rec.event(stage, "skipped", reason="no renders")
             return
+        if read_mount(self.ws).get("mount") == "internal":
+            # v150: the reference photos never show an internal board; it is judged on fit (board.fit) instead.
+            # Its datasheet-review findings still get their revise rounds.
+            self.rec.event(stage, "skipped", reason="internal board: judged on fit (board.fit)")
+            with self.rec.timed(stage):
+                await self._ensure_reviews(stage)
+            return
         with self.rec.timed(stage):
             # a resumed run skips the electrical stage, and with it the per-board review: review now, so the
             # revise loop below sees any open P0 (desktop i10's computer reached the judge never reviewed)
@@ -1177,6 +1378,7 @@ class Pipeline:
             (self.ws / "rea" / "brand_denylist.txt").write_text("\n".join(cfg.brand_denylist) + "\n")
         if cfg.video_style != "classic":
             (self.ws / "rea" / "video.yaml").write_text(f"style: {cfg.video_style}\n")
+        write_mount(self.ws, cfg.mount, cfg.envelope_mm)
         if not cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
             cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
         elif cfg.prompt and cfg.resume:
@@ -1188,6 +1390,10 @@ class Pipeline:
                 cur.write_text(cfg.prompt.strip() + "\n")
                 _git_commit(self.ws, "rea: inputs/prompt.md refreshed from the example prompt")
         self.rec = Recorder(self.run_dir, cfg)
+        with contextlib.suppress(OSError):
+            installed = install_skills(self.ws, self.rhw)
+            if installed:
+                self.rec.event("scope", "skills_installed", skills=installed)
         if relaxed:
             self.rec.event("scope", "via_ring_rule_relaxed", projects=relaxed)
         self.sessions: dict[str, AgentSession] = {}

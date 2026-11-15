@@ -1,0 +1,95 @@
+# Phase-1b mass budget (python -m rea_hardware.vehicle.mass). GENERATED, do not hand-edit.
+# Read by the dynamics: rough_scooter.yaml names this file in `mass_budget`, and model.load applies
+# `dynamics_overrides` (bodies + wheels) before any caller overrides.
+# Units as rough_scooter.yaml: m, kg, kg m^2 about each body's CoM in chassis axes (x fwd, y left, z up;
+# origin on the ground under the rear axle). The chassis body here EXCLUDES the rider (rough_scooter keeps
+# the rider as its own body). Swingarm CoM is in vehicle coordinates (pivot from the frame YAML).
+# Kerb 132.43 kg (range [113.07, 157.7]), CoM [528.2, 22.1, 424.6] mm.
+source: /media/NG/rea-hardware/runs/mushak-phase1b/mass/mass_budget.json
+frame_revision: 7
+kerb_kg: 132.43
+kerb_range_kg:
+- 113.07
+- 157.7
+kerb_com_m:
+- 0.5282
+- 0.0221
+- 0.4246
+subsystem_sources:
+  battery_pack: battery/results.json
+  gearbox: gearbox/results.json
+dynamics_overrides:
+  bodies:
+    chassis:
+      mass: 81.55
+      com:
+      - 0.5557
+      - -0.009
+      - 0.4459
+      inertia:
+      - - 4.6611
+        - -0.1755
+        - 1.4241
+      - - -0.1755
+        - 11.7011
+        - 0.165
+      - - 1.4241
+        - 0.165
+        - 8.9542
+    steer:
+      mass: 9.23
+      com:
+      - 1.0136
+      - -0.0039
+      - 0.9005
+      inertia:
+      - - 0.6417
+        - -0.0051
+        - 0.2586
+      - - -0.0051
+        - 0.6541
+        - 0.0066
+      - - 0.2586
+        - 0.0066
+        - 0.3028
+    forklow:
+      mass: 2.92
+      com:
+      - 1.2948
+      - 0.0235
+      - 0.3418
+      inertia:
+      - - 0.0367
+        - 0.0026
+        - -0.0033
+      - - 0.0026
+        - 0.0383
+        - 0.0069
+      - - -0.0033
+        - 0.0069
+        - 0.0092
+    swingarm:
+      mass: 24.43
+      com:
+      - 0.0693
+      - 0.1429
+      - 0.2857
+      inertia:
+      - - 0.3959
+        - 0.0424
+        - -0.0143
+      - - 0.0424
+        - 0.316
+        - 0.0293
+      - - -0.0143
+        - 0.0293
+        - 0.5538
+  wheels:
+    front:
+      mass: 7.25
+      Iyy: 0.2282
+      Ixx: 0.1207
+    rear:
+      mass: 7.06
+      Iyy: 0.1893
+      Ixx: 0.1034

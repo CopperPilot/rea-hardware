@@ -1,0 +1,159 @@
+# mushak-e-scooter: two-stage 10:1 helical gearbox concept (DESIGN.md section 11, "10 Nov, motor": option A).
+#
+# Every number carries its basis: [cat] catalogue / datasheet (source given), [spec] owner decision, [design] our
+# choice, [est] engineering estimate with a range. Units mm, N, N m, kg unless stated.
+#
+# Sources
+#   KHK  KHK Gears "Helical Gears" catalogue 2025 (KHG ground helical gears, pages 191-200),
+#        https://khkgears.us/media/3brezdia/catalog-2025-helical-gears.pdf  (KHG: SCM440 thermal refined, teeth
+#        induction hardened 50-60 HRC, ground, JIS B1702-1:1998 grade N6, transverse module, transverse pressure
+#        angle 20 deg, helix 21 deg 30 min; strength basis JGMA 401-01 / 402-01: sigma_Flim 30 kgf/mm^2, sigma_Hlim
+#        112 kgf/mm^2, 100 cSt at 50 C, 600 rpm, > 1e7 cycles, uniform load, bidirectional bending at 2/3)
+#   SKF  SKF deep groove ball bearing data via the SKF distributor listing coolenbearings.com (C, C0, Pu, f0, mass):
+#        https://www.coolenbearings.com/skf/ball-bearings/deep-groove/6203-2rsh  (6203)
+#        https://www.coolenbearings.com/skf/ball-bearings/deep-groove/6204-2rsh  (6204)
+#        https://www.coolenbearings.com/skf/ball-bearings/deep-groove/6205-2rsh  (6205, f0 = 13.9)
+#        https://www.coolenbearings.com/skf/ball-bearings/deep-groove/6206-2z    (6206)
+#        https://www.coolenbearings.com/skf/ball-bearings/deep-groove/6304-2rsh  (6304)
+#        Open (non-sealed) variants of the same sizes have the same C / C0 and are used inside the oil bath.
+#   JLC  JLCCNC capabilities, https://jlccnc.com/capabilities/cnc-machining-service : 3-axis up to 950 x 560 x 120 mm
+#        (selected setups), min 5 x 5 x 1 mm, general tolerance ISO 2768-m, best +-0.02 mm, aluminium alloys.
+#   CAT  vehicle/data/parts/catalogue.yaml rear_wheel (TVS Jupiter 125 hub spline: ESTIMATE, must be measured).
+
+name: mushak-gearbox-p1
+ratio_target: 10.0          # [spec]
+input:
+  T_peak_motor: 16.0        # [spec] N m, motor option A
+  T_rated: 22.5             # [spec] N m, gearbox + swingarm rating (future current increase)
+  n_max_rpm: 7900.0         # [spec] >= 7,900 rpm (58 V winding)
+  life_km: 100000.0         # [spec]
+
+stages:
+  - name: stage1
+    pinion: KHG2-18L        # left hand on the input (motor) shaft
+    pinion_form: integral_shaft   # [design, rev 2] cut on the input shaft (KHG2-18 tooth data), see below
+    wheel: KHG2-60R
+  - name: stage2
+    pinion: KHG2.5-20R
+    pinion_form: integral_shaft   # [design, rev 2] cut on the intermediate shaft (KHG2.5-20 tooth data)
+    wheel: KHG2.5-60L
+# Stage-2 history: KHG3-16R / KHG3-48L (a = 96) gave 70,000-150,000 km pitting life (ISO 6336 method C K_Hbeta
+# dominated by the 20-22 mm intermediate shaft under a 48 mm pinion); KHG2.5-20 / 60 (a = 100) is lighter
+# (3.58 vs 4.17 kg catalogue), 5 mm narrower and lives ~200,000 km on the nominal mission.
+# Rev 2 (owner, DESIGN.md 11 "phase 1 review": upgrade stage 2 so 22.5 N m continuous also gives 100,000 km).
+#   Rev 1 (bought KHG pinions re-bored onto 17 / 22 mm shafts) on the mission scaled to 22.5 N m: stage-2 pinion
+#   51,000 km, stage-1 pinion 95,000 km (flank pitting; K_Hbeta from the slender pinion shafts). Bigger catalogue
+#   pairs do not fix it (KHG3-16/48 on a 22 mm shaft: 39,000 km): the shaft is the problem, and a re-bored KHG hub
+#   (OD 30 / 40 mm) cannot take a 25-35 mm shaft with a key.
+#   Fix: both pinions become INTEGRAL PINION SHAFTS - the same tooth data as the KHG part (m_t, z, b, helix, hand,
+#   N6 ground, induction hardened 50-60 HRC; sigma_Hlim / sigma_Flim kept at the KHK values, so the custom part must
+#   be specified and inspected to the KHG standard), cut on 42CrMo4+QT shafts: input body 22 mm (6203 journals
+#   kept), intermediate body 35 mm on 25 mm journals (6205). Wheels stay catalogue KHG (stage-1 wheel re-bored 35).
+#   Result: 22.5 N m-scaled nominal life 131,000 km (stage-1 pinion, limiting) / 223,000 km (stage 2).
+#   Cost: two custom ground helical pinion shafts instead of two bought KHG pinions (gear grinding at a gear shop).
+
+# KHK KHG catalogue entries used [cat KHK, pages 198 / 200]. Torques: KHK allowable (JGMA basis above), N m.
+gears:
+  KHG2-18:  {mt: 2.0, z: 18, bore: 12, hub_d: 30, d: 36, da: 40, b: 16, hub_w: 13, length: 29,
+             T_bend: 48.6, T_surf: 29.5, kg: 0.17}
+  KHG2-60:  {mt: 2.0, z: 60, bore: 20, hub_d: 65, d: 120, da: 124, b: 16, hub_w: 13, length: 29,
+             T_bend: 225, T_surf: 408, kg: 1.65}
+  KHG2-15:  {mt: 2.0, z: 15, bore: 12, hub_d: 24, d: 30, da: 34, b: 16, hub_w: 13, length: 29,
+             T_bend: 40.5, T_surf: 21.1, kg: 0.11}
+  KHG2-50:  {mt: 2.0, z: 50, bore: 20, hub_d: 60, d: 100, da: 104, b: 16, hub_w: 13, length: 29,
+             T_bend: 181, T_surf: 274, kg: 1.16}
+  KHG3-16:  {mt: 3.0, z: 16, bore: 18, hub_d: 38, d: 48, da: 54, b: 25, hub_w: 16, length: 41,
+             T_bend: 143, T_surf: 80.5, kg: 0.42}
+  KHG3-48:  {mt: 3.0, z: 48, bore: 25, hub_d: 85, d: 144, da: 150, b: 25, hub_w: 16, length: 41,
+             T_bend: 604, T_surf: 916, kg: 3.75}
+  KHG3-45:  {mt: 3.0, z: 45, bore: 25, hub_d: 80, d: 135, da: 141, b: 25, hub_w: 16, length: 41,
+             T_bend: 559, T_surf: 795, kg: 3.28}
+  KHG2.5-20: {mt: 2.5, z: 20, bore: 18, hub_d: 40, d: 50, da: 55, b: 20, hub_w: 14, length: 34,
+             T_bend: 111, T_surf: 75.0, kg: 0.38}
+  KHG2.5-60: {mt: 2.5, z: 60, bore: 25, hub_d: 80, d: 150, da: 155, b: 20, hub_w: 14, length: 34,
+             T_bend: 439, T_surf: 815, kg: 3.20}
+khg_common: {alpha_t_deg: 20.0, beta_deg: 21.5, material: SCM440 QT + induction hardened teeth 50-60 HRC,
+             grade: "JIS B1702-1:1998 N6 (= ISO 1328-1:1995 grade 6)", finish: ground}
+
+# ISO 6336 material numbers used for the KHG gears.
+material:
+  iso_class: IF             # ISO 6336-5 induction hardened
+  sigma_hlim: 1098.0        # [cat KHK] 112 kgf/mm^2 (KHK's own allowable Hertz stress for KHG)
+  sigma_flim: 294.0         # [cat KHK] 30 kgf/mm^2 (KHK's own allowable root stress for KHG, unidirectional)
+  note: >-
+    KHK's JGMA allowables are used as sigma_Hlim / sigma_Flim. ISO 6336-5 gives induction-hardened (IF) values of
+    the same order for ML-MQ quality; the KHK values are the published ones for these exact parts.
+  rz_flank_um: 3.2          # [est] ground flank, Rz 2-4 (Ra ~0.4-0.6)
+  rz_root_um: 16.0          # [est] hobbed / ground root, Rz 10-25
+  rack: {haP_t: 1.0, hfP_t: 1.25, rhofP_n: 0.30}   # transverse full depth ("standard full depth", KHK);
+                                                    # root radius 0.25-0.38 m_n [est]
+
+bearings:   # [cat SKF] open deep groove ball bearings, oil-bath lubricated
+  "6203": {d: 17, D: 40, B: 12, C: 9950, C0: 4750, Pu: 200, f0: 13.0, kg: 0.065}
+  "6204": {d: 20, D: 47, B: 14, C: 13500, C0: 6550, Pu: 280, f0: 13.0, kg: 0.106}
+  "6205": {d: 25, D: 52, B: 15, C: 14800, C0: 7800, Pu: 335, f0: 13.9, kg: 0.129}
+  "6206": {d: 30, D: 62, B: 16, C: 20300, C0: 11200, Pu: 475, f0: 13.8, kg: 0.21}
+  "6304": {d: 20, D: 52, B: 15, C: 16800, C0: 7800, Pu: 335, f0: 12.4, kg: 0.144}
+  f0_note: "f0 is published for 6205 (13.9); the other f0 values are estimates (12-14, SKF typical for these series)"
+
+shafts:
+  input:        {bearings: ["6203", "6203"], material: "42CrMo4+QT (SCM440 equivalent), integral stage-1 pinion",
+                 d_bearing: 17, d_pinion_body: 22,
+                 coupling: "internal spline to the motor shaft (motor spline: open question)"}
+  intermediate: {bearings: ["6205", "6205"], material: "42CrMo4+QT, integral stage-2 pinion", d_bearing: 25,
+                 d_gear_seat: 35, d_pinion_body: 35}
+  output:       {bearings: ["6206", "6205"], material: "42CrMo4+QT, induction hardened spline", d_bearing: [30, 25],
+                 spline: {teeth: 19, major_d: 17.0, minor_d: 15.0, length: 40.0, nut: "M14x1.5 castle nut"},
+                 spline_status: "ESTIMATE from catalogue.yaml rear_wheel; the TVS Jupiter 125 hub spline is unpublished and MUST BE MEASURED on a hub before the shaft is cut"}
+
+seals:      # radial lip seals, DIN 3760 / ISO 6194-1 standard sizes, FKM lip (oil at up to ~120 C)
+  input:  {size: "17 x 30 x 6", lip: FKM, v_max_mps: 7.0, note: "7900 rpm on 17 mm = 7.0 m/s; FKM, ground shaft Ra 0.2-0.8"}
+  output: {size: "30 x 47 x 7", lip: FKM, note: "wheel side, behind the brake drum; dust lip"}
+
+oil:
+  grade: "SAE 75W-90 GL-4 synthetic gear oil (ISO VG ~100-110 at 40 C)"
+  nu40: 100.0              # [est] mm^2/s, 75W-90 class (85-120)
+  basis: >-
+    splash (dip) lubrication; ~16-19 m/s pitch-line velocity on stage 1 at 7,900 rpm favours a low viscosity to cut
+    churning; GL-4 (not GL-5) is chosen for yellow-metal-free but safe additive chemistry; class choice, not a cited
+    rating.
+  fill: "stage-2 wheel dipped to 2 x module (6 mm) below the lowest tooth tip"
+
+housing:
+  material: "EN AW-6061-T6 (CNC milled from plate, JLCCNC)"
+  rp02: 240.0              # MPa, EN 573/755 minimum for 6061-T6 bar/plate
+  density: 2.70
+  wall: 6.0                # [design] side walls; bearing bosses 8 mm radial behind each outer ring
+  face_wall: 6.0           # [design] case floor and cover plate
+  clearance_tip: 4.0       # [design] gear tip to inner wall
+  split: "axial (y) split: case (wheel side, acts as the drum brake panel) + cover (motor side)"
+  bolts_split: "M6 x 25, 8.8, pitch <= 60 mm on the flange, 8 Nm; FIPG (Loctite 5910 class) flange sealant"
+  bolts_motor: "4 x M6 on the motor flange PCD (motor flange: open question to QS)"
+  bolts_swingarm: "3 x M8 x 30, 10.9, into the cast left swingarm arm, 25 Nm, threadlock"
+  surface: "hard anodised outside (emissivity ~0.8), bare/clear inside"
+  emissivity: 0.80
+  jlccnc_limits_mm: [950, 560, 120]   # [cat JLC] 3-axis
+
+motor_envelope:              # [est] QS 138-class rewind without the V3 internal reduction
+  od: 162.0                  # QS 138 70H spec sheet (powertrain/motor.py [QS3])
+  length: 120.0              # ESTIMATE, range 110-150 (70 mm stack + end turns + housing)
+  mass_kg: 7.5               # ESTIMATE, range 6.5-9 (V3 complete ~9.5 kg with its reduction)
+
+layout:
+  axle_xz: [0.0, 242.0]       # rear axle, vehicle coords (frame_p1.yaml / hardpoints)
+  motor_distance_mm: 78.0     # [design] folded triangular 2-stage layout: axle -> motor distance (78.0 mm at 28.0 deg
+                              #   -> motor at [68.9, 278.6] mm, matching calibrated chassis_side_render.png)
+  motor_angle_deg: 28.0       # [design] input shaft direction from the axle (above horizontal, forward)
+  inter_side: up              # intermediate shaft above the axle-motor line ([20.6, 339.9] mm)
+  case_inner_face_y: 37.0     # brake-panel face (drum opening at y = 35, catalogue.yaml rear_wheel)
+  current_frame_motor_xz: [300.0, 245.0]   # frame_p1.yaml sa_motor (x, z); rough_scooter rotor_axis 0.30, 0.27
+
+mission:   # ASSUMPTION (owner to confirm); S11 fatigue mission is 70 % solo / 30 % 2-up
+  solo_share: 0.70
+  distance_shares:          # of the 100,000 km
+    idc_urban: 0.60          # IDC cycle (AIS-040), repeated
+    cruise_60: 0.25          # steady 60 km/h
+    wot_launch_0_60: 0.10    # repeated full-throttle launches 0-60 km/h + brake (aggressive riding)
+    hill: 0.05               # climbs: 1-up 16 deg / 2-up 13 deg from rest, full throttle
+  severity_range: {low: {wot_launch_0_60: 0.05, hill: 0.02}, high: {wot_launch_0_60: 0.20, hill: 0.10}}
+  KA: 1.25                   # ISO 6336-6 / -1 Annex: uniform driver, moderate shocks driven (road)

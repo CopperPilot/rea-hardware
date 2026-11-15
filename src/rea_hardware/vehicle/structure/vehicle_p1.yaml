@@ -1,0 +1,47 @@
+# mushak-e-scooter phase 1: vehicle-level inputs for the frame analysis (merged over a frame YAML by
+# run_phase1.py; the same inputs are used for the phase-0 "before" frame and the phase-1 frame).
+#
+# Suspension and damper values mirror src/rea_hardware/vehicle/data/rough_scooter.yaml (the dynamics parameter set)
+# so the frame's road loads come from the same suspension the events use. Tyre values are the owner's decisions of
+# 10 Nov (DESIGN.md section 11): CEAT 90/90-14 front at 26 psi, MRF 100/90-12 rear at 30 psi solo / 36 psi 2-up,
+# vertical stiffness ~110-125 kN/m, +-25 % uncertainty band; dry mu 0.8.
+
+suspension:
+  front_rate_axis: 16000       # N/m along the fork axis, both legs (rough_scooter.yaml suspension.front.rate)
+  rear_wheel_rate: 16000       # N/m at the rear wheel (rough_scooter.yaml suspension.rear.rate)
+  front_travel: 90             # mm along the fork axis
+  rear_travel: 100             # mm at the wheel
+  damping_ratio: 0.30          # phase-0 fatigue only (unused in phase 1)
+  tyre_rate_front: 110000      # N/m, nominal (beam model and modes)
+  tyre_rate_rear: 125000
+  steer_lock_rate: 2.0e5       # Nm/rad, rider holding the bars (statics)
+  quarter_car:                 # SI units. Front values are along the fork axis (converted with cos(rake)).
+    front: {rate: 16000.0, preload: 240.0, c_bump: 900.0, c_rebound: 1600.0, v_knee: 0.30, knee_ratio: 0.40,
+            bumpstop_gap: 0.012, bumpstop_k: [2.0e+5, 3.0e+7]}
+    rear:  {rate: 16000.0, preload: 450.0, c_bump: 900.0, c_rebound: 2200.0, v_knee: 0.30, knee_ratio: 0.40,
+            bumpstop_gap: 0.012, bumpstop_k: [2.5e+5, 3.0e+7],
+            preload_2up_extra: 640.0}   # [ASSUMED] rider sets the rear preload for 2-up: + the pillion's rear
+                                         #   axle share (75 kg x 9.81 x 0.87) keeps the 2-up sag at the solo ~40 %
+    topout_k: 2.0e+6
+    hardstop_k: 5.0e+6
+
+tyres:
+  front:
+    k_solo: 110000.0           # N/m at 26 psi [owner, 10 Nov]
+    k_2up: 110000.0            # 26 psi for 2-up too
+    ct: 150.0                  # N s/m radial damping (rough_scooter.yaml)
+    rim_strike_mm: 57          # [ASSUMED] 90/90-14: section height 81 mm - rim flange ~14 mm - two crushed walls ~10 mm
+    rim_k: 3.0e+6              # [ASSUMED] N/m once the tyre is pinched on the rim flange
+  rear:
+    k_solo: 125000.0           # N/m at 30 psi [owner]
+    k_2up: 145000.0            # [ASSUMED] 36 psi: bias-ply radial rate ~ 15 % carcass + 85 % proportional to pressure
+    ct: 150.0
+    rim_strike_mm: 66          # [ASSUMED] 100/90-12: section height 90 mm - 14 - 10
+    rim_k: 3.0e+6
+  band: 0.25                   # +-25 % on vertical stiffness [owner]
+  mu_dry: 0.8
+
+motor:
+  reference_Nm: 16.0           # [decided] motor peak torque
+  rated_Nm: 22.5               # [decided] swingarm, gearbox and drive mounts are rated for this
+  ratio: 10.0

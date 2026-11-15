@@ -3500,3 +3500,370 @@ layout yet. Before launching it:
   last contact (AFC01-S45: tabs 46 and 47). With a grounded tab, the 45-way hinge flex compared pin 1 with pin 47.
 - **Film captions name the board's fab house from its profile.** The Lion Circuits camera said "Made for JLCPCB".
 - Tests: 254 pass.
+
+## v134: `board.ddr` fails when the spec promises DDR and the board has none (10 Nov)
+
+- The RK3588 schematic was built one sheet per CopperPilot task (8 sheets, 330 parts, all 14 SoC units, ERC 0) and
+  promoted into `rk3588-devboard-i1`. On the still-empty PCB, `board.ddr` read **PASS** ("not applicable: no
+  LPDDR memory"), because not-applicable is reported as a pass. With DDR byte-lane groups declared in the spec,
+  that is wrong: it now fails with "the spec declares DDR groups ... but no LPDDR part with DDR nets is on the
+  PCB". With no DDR groups in the spec it stays not applicable.
+- Tests: `tests/test_ddr.py` 16 pass.
+
+## v138: closing a session never hangs, and the agent process is always killed (11 Nov)
+
+- **RCA (VR glasses i1, v135 run).**
+  - The glasses main board and left arm went silent at 04:19 and 04:34, just after their gates; no new session
+    started for 3.5 h.
+  - The old agent process (3951158, 4014877) was still alive and idle. acp's `close()` waits for its handler tasks
+    (`_tasks.shutdown()`), and one never finished. `asyncio.wait_for(close, 20)` then never returned, because on
+    Python 3.11 it also waits for the cancelled close. So the kill after it was never reached.
+  - The same path leaked about 30 replaced `copper-pilot acp` processes across the VR and flip-phone runs (oldest
+    34 h).
+- **Fix.**
+  - `AgentSession.__aexit__` runs the close as its own task, waits at most 20 s without awaiting the cancel, and
+    then kills the agent process if it is still alive. It logs `close_unanswered` when the close did not finish.
+  - The handshake (spawn, initialize, new_session, configure) is bounded at 300 s the same way and retried.
+- Tests: a close and a handshake that swallow their cancel both return on time, and the process is killed.
+
+## v137: each agent runs in a 16 GB memory-capped scope (11 Nov)
+
+- **RCA (rk3588-devboard i1 layout, 10 Nov 22:55).**
+  - The build unit was killed by the kernel OOM killer. The process was a python child of the CopperPilot agent at
+    44 GB RSS, not a gate.
+  - The agent (gemini-4-argon) was writing its own Steiner/Voronoi router in `python -c` scripts
+    ("Routed: 658/767") and ran the last one in the background. Both the electrical and fix prompts forbid this
+    (v135); it ignored them.
+  - The global OOM also killed processes in unrelated desktop sessions.
+  - The board had been stuck at 30 errors (drc, high_speed, ddr) for 4 turns of 45 min.
+- **Fix.** The agent command is wrapped in
+  `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0` (`REA_AGENT_MEMORY_MAX`, "" disables). On
+  systemd 249 a child over the cap is killed alone (rc -9), and the agent and pipeline keep running. Build units
+  are launched with `-p MemoryMax=40G` as well.
+- Tests: the wrapper's command shape and its fallbacks.
+
+## v136: board.ddr reads roles from names first; a mouth never faces into its own board (10 Nov)
+
+- **`board.ddr` crashed on the RK3588** (`TypeError: '<' not supported between 'NoneType' and 'int'`).
+  - Its byte-lane groups declare `role: dq` and also hold DM0 and DQS0P/N. Forcing dq on those gave byte None,
+    and the lanes could not be sorted.
+  - The name now decides the role when it states it; the group role is only the fallback. Lane sorting is safe for
+    a byte of None.
+  - The gate now reads clearly on the placed board: 138 DDR nets unrouted, a CK net without its P partner, and the
+    DQS group mixing 8 lanes.
+- **`board.port_facing` and `integration.ports` failed every RK3588 edge port.**
+  - The failures read "mouth faces [0,0,-1]" for HDMI, RJ45 and both USB-A. Their LCSC models have no bottom face,
+    so rays from below entered them, and the probe scored the board side as the mouth.
+  - The direction into the part's own board is now excluded. Port facing passes; the RJ45 sitting 5.5 mm behind
+    its opening (max 4.0) is still reported, and it is real.
+- Tests: 257 pass.
+
+## v135: per-board stall check; archive scratch and retry once; no home-made routers (10 Nov)
+
+- **RCA (VR glasses i1, flip phone i1).**
+  - The VR rims were fixed in parallel in one module workspace, and "this turn changed nothing" hashed all of
+    `hardware/`, so each rim's edits hid the other's stall. The left rim's PCB did not change from 09:36 to
+    15:20 (8 turns of 45 min), and the right rim's from 11:11.
+  - The turns went into hand-written A* routers in pcbnew Python (`heapq`/`astar` hundreds of times in the logs)
+    and staging copies.
+  - About 140-180 calls per log were spent re-finding kicad-cli.
+  - Fresh ACP sessions did start clean, but they re-read 3.1 GB / 427 items of stale `.copperpilot/tmp`
+    (VR glasses) and 715 MB (flip phone): old staging boards, DRC reports and notes.
+  - The rims themselves are over-full: 42 parts on 28 x 6.5 mm, 4 layers. That is an owner decision: move the
+    support parts to the arms.
+- **Stall check per board.** The check hashes the board's own KiCad project when a board is named.
+- **Archive and retry once.** On two unchanged turns, the board's scratch (`.copperpilot/tmp`, `notes`,
+  entries naming the board) moves to `.copperpilot-archive/<ts>/`. The fix then retries once in a fresh session,
+  with the brief, the exact failures and "fix in hardware/ with KiCad tools; do not write a router". A second
+  stall stops honestly (owner's rule).
+- **Fix prompt.** It gives the kicad-cli path, says draw the router's leftovers by hand, and forbids a home-made
+  router.
+- Tests: 255 pass.
+
+## v139: brand.clean reads the product, not part sourcing data or agent scratch (11 Nov)
+
+- **RCA (flip-phone i1, v138 run, 11 Nov 18:06).**
+  - The reference phone's maker is on the brand denylist ("samsung"). Two 0402 capacitors are Samsung parts, so their
+    LCSC datasheet links and "Manufacturer" fields in the schematic, board and symbol library matched.
+  - The gate also read the agent's scratch copies of the board in `.copperpilot/tmp` (untracked, not ignored).
+  - The scope agent spent four turns (~80 min) on it, the hits came back from the library and scratch copies, and
+    the run stopped with "scope gates still failing" (16 errors, every other gate passing).
+- **Fix.** `brand.clean` skips `.copperpilot/` and strips sourcing fields (Datasheet, Manufacturer, MPN, LCSC,
+  supplier) from KiCad files before matching. Silkscreen, values, names, case and docs are still checked.
+- **Result.** The flip-phone workspace goes from 16 errors to PASS (0 hits); a planted silkscreen mark still fails
+  (test `test_brand_clean_ignores_part_sourcing_fields_and_agent_scratch`). 261 non-vehicle tests pass.
+
+## v140: a turn the service dropped is continued, not taken as done (11 Nov)
+
+- **RCA:** copper-pilot retries a dropped chat socket 9 times itself. When those all fail, it ends the turn
+  *normally* with stop reason `max_turn_requests`, no error, and the text "The turn stopped before it finished
+  (... close code 1011 sent: keepalive ping timeout ...). send "continue"". rea-hw saw a finished turn, ran the gates
+  on half-done work and spent a fix round. 53 turns across 28 agent logs ended this way (flip phone, RK3588, VR
+  glasses, desktop). Close code 1011 and "keepalive ping timeout" were also missing from `TRANSIENT`, and the five
+  backoffs (15.5 min in total) were shorter than the CopperPilot Test server's outages on 11 Nov (503s and 1011s
+  for hours).
+- **Fix:** `acp/client.py`:
+  - when a turn's own message says it stopped on a transient cause (`stopped_by_outage`), wait and send
+    "continue" to the same session (event `outage_continue`);
+  - add 1011, keepalive ping timeout, internal server error and bad gateway to `TRANSIENT`;
+  - backoff 30 s to 10 min, nine steps, about 56 min in total, still bounded by the turn deadline.
+- **Tests:** a turn dropped twice and then finished is continued twice and returns the real end. 262 non-vehicle
+  tests pass.
+
+## v141: router step with sized net classes; KiCad 10 net names; FreeRouting's hidden 6-minute cap; nested repos (11 Nov)
+
+Owner decision (11 Nov): FreeRouting becomes a pipeline step for dense boards. Built and measured on the RK3588 board.
+
+- **High-speed gate on KiCad 10 boards.** KiCad 10 board files have no numbered net table. `board.high_speed`
+  listed only nets that already had track, so every unrouted group read "no net matches", as if the nets were
+  misnamed. `hispeed.board_nets` reads the nets from the pads too; such a group now says "11 nets have no routed
+  track".
+- **Net classes (`netclasses.py`).** One `HS_*` class per declared high-speed group:
+  - track width from the stackup impedance, using the same `z0`/`zdiff` the gate checks;
+  - width clamped to what escapes the BGAs the group's nets touch;
+  - pair width and gap scanned for the differential target;
+  - a via that fits between four balls.
+
+  When a target cannot be met at an escapable width, the plan says so.
+  - RK3588: the 85, 90 and 100 ohm pairs all fit.
+  - DDR at 40 ohm needs 0.23 mm, but 0.15 mm escapes the LPDDR4X (about 51 ohm). That is an owner question:
+    stackup or neck-down.
+- **Router step.** `route.autoroute_board` plus `Pipeline._autoroute`.
+  - **When it runs:** before an electrical fix turn on a board with 10 or more unconnected items, at most twice per
+    board, never twice at the same count.
+  - **How it runs:** on a copy, with the classes applied and existing tracks kept. If old copper blocks the router
+    and the board is mostly unrouted (100 or more open), it tries again from bare pads.
+  - **What it keeps:** the result only if unconnected items plus DRC errors drop.
+  - **Afterwards:** the fix prompt tells the agent to keep the tracks, length-tune, finish the leftovers and never
+    write a router. FreeRouting runs in a 16 GB scope.
+- **FreeRouting's hidden cap.** `~/.config/freerouting/freerouting.json` held `job_timeout: 00:06:00`, so every
+  `rea-hw route` on this machine stopped after 6 minutes. `route()` now always passes `--router.job_timeout`,
+  `--router.autorouter.max_passes` and `--router.fanout.max_passes=1`.
+- **Workspace commits.** KiCad 10's `hardware/.history/` is a git repository of its own and made `git add -A`
+  abort. The flip phone's workspace had no commit from 9 Nov 11:59 to 11 Nov. `_git_commit` now excludes nested
+  repositories.
+- **Measured on RK3588** (29,477 segments, 8 unconnected; the agents had routed it):
+  - With the board's tracks kept, FreeRouting met 2,040 fixed clearance violations from old fan-out vias, escaped 0
+    BGA pins and changed nothing. The step discarded the result.
+  - From bare pads, within 50 min: the fan-out escaped 1,691 pins and the first routing pass ran 43 min, leaving
+    644 of 1,752 connections open.
+
+  So on a dense BGA board, FreeRouting from bare pads is far behind the agents. The step stays for early boards and
+  the guard keeps it harmless. RK3588's open work is DDR quality:
+  - lengths spread 14-16 mm against 1.5 mm allowed;
+  - DQS P/N skew up to 60 ps;
+  - 0.092 mm tracks, about 64 ohm against 40;
+  - no reference plane under many DDR runs.
+- **Tests:** 274 non-vehicle tests pass, 12 of them new (`tests/test_autoroute.py`, plus the nested-repo commit test).
+
+## v142: a turn cut by an outage is resumed from its journal for as long as the outage lasts (12 Nov)
+
+- **RCA (owner asked why a crashed agent loses its chat):**
+  - **What happened:** on 11 Nov the CopperPilot test server dropped sessions about 650 times: 553 close-code-1011
+    keepalive timeouts and 48 HTTP 503s. They came in bursts of up to 9 sessions in the same second, with heartbeat
+    timeouts in between, so the server stalled.
+  - **CLI budget:** copper-pilot-cli keeps a turn journal on disk and resumed only 8 times or 10 minutes per turn.
+    Its budget also never reset within a turn.
+  - **How it ended:** the CLI then ended the ACP prompt like a normal finish.
+  - **rea-hardware:**
+    - v140 sent "continue" at most 9 times;
+    - its socket-error retry re-sent the whole prompt, which starts a new turn;
+    - a dead agent process got a new session, which abandoned the journal.
+
+  The scooter rev-7 task lost four attempts this way: nothing on disk was lost, but nothing resumed it.
+- **Fix, copper-pilot-cli PR #52 (merged):**
+  - headless runs (ACP, `-n`, MCP) ride out 60 minutes of outage, with backoff from 5 s to a 5-minute cap;
+  - the resume budget resets after an attempt has stayed connected for 2 minutes, matching the desktop client;
+  - an unfinished turn now ends with `_meta.copperpilot.unfinishedTurn` and `resumeWith: "/resume"`.
+- **Fix, rea-hardware `acp/client.py`:**
+  - **Resume:** an unfinished turn (the marker, or the old text) is resumed with `/resume` on the same session.
+    There is no limit on resumes; backoff goes 30 s, 60 s, 2 min, 5 min and stays at 10 min.
+  - **Socket errors** retry with no limit too.
+  - **Turn clock:** time the agent spends riding out an outage is not counted against the turn's cap. Neither are
+    our own backoff waits; the recorder measures the outage from the CLI's retry and heartbeat lines.
+  - **Dead agent process:** the restarted agent reloads the old session (ACP `load_session`) and resumes it with
+    `/resume`. The replayed history is kept out of the turn's text.
+- **Tests:** 278 non-vehicle tests pass. New ones cover:
+  - 14 unfinished turns in a row resumed with `/resume`;
+  - outage time excluded from a 0.4 s cap;
+  - outage-line detection;
+  - a dead agent's session reloaded and resumed.
+
+## v143: agent prompts state the goal and what is available, not which tool to use (12 Nov)
+
+- **Why:** CopperPilot's hosted service refuses a turn as a terms-of-service violation when a prompt strongly
+  prescribes which internal tools the agent must use (owner, 12 Nov). Three delegated briefs were refused this way:
+  the FreeRouting step on 11 Nov, and the server drop investigation twice on 12 Nov. No build turn has been refused
+  yet, but the router passages came closest ("Do not write your own router", "kicad-cli is /usr/bin/kicad-cli",
+  "draw the tracks by hand; do not write a router", "Never write a router of your own").
+- **Change:** in `fix.md`, `electrical.md`, the stall-retry prompt and the autoroute note, the same intent is now said
+  lightly: keep the work in the board files, the router and KiCad tools are available, and here is why (the turns
+  earlier builds lost on routers of their own).
+- **Tests:** 278 non-vehicle tests pass; two assertions follow the new wording.
+
+## v144: `rea-hw tune` and the `length-tune` CopperPilot skill (12 Nov)
+
+- **Why:** the RK3588 run ended with DRC passing, but DDR length matching still failing: byte lanes spread 11-16 mm
+  against 1.5 mm allowed, DQS P/N skew up to 60 ps. Six agent fix turns did not move the 136 findings. Owner
+  (12 Nov):
+  - build an auto-tuner;
+  - ship it as a CopperPilot skill (files in the workspace plus a prompt mention, no CLI change);
+  - edit in place with automatic undo;
+  - v1 covers byte-lane length matching and P/N skew;
+  - two rounds of CopperPilot agents trying it before the RK3588 relaunch.
+- **What it does (`rea_hardware/tune.py`, `rea-hw tune <board> [--dry-run] [--nets ...] [--json]`):**
+  - **Targets** come from the gates' own code: `gates.ddr` roles, lanes, DQS/CK references and delay in ps; and
+    `hispeed` for the other declared pairs and groups.
+  - **Lanes:** when a DQ is already longer than its DQS, the whole lane, DQS included, is raised to it.
+  - **Placement:** one-sided serpentine bumps on the net's own straight runs, outside BGA ball fields (the part of a
+    segment outside counts), inside the board, clear of other copper with a margin. Pitch is at least 4 track
+    widths. Each bump adds exactly twice its height.
+  - **Undo:** KiCad DRC runs, and any net in a new violation is put back. A copy of the board before tuning is kept.
+- **Skill:** `data/skills/length-tune/` (SKILL.md plus `tune.sh`). It is installed at build start into
+  `.copperpilot/skills/length-tune/` with the build's own rea-hw command; the electrical and fix prompts mention it.
+  copper-pilot-cli's own skill reader accepts it.
+- **Measured on a copy of the RK3588 board (dry run, 13 s):** of 144 nets that need length, 5 tuned, 14 partial and
+  125 with no room.
+  - **Why:** each DRAM sits about 2.3 mm from the SoC's ball field (about 3.9 mm ball to ball), and the DDR routes
+    run almost entirely inside the ball fields in 0.6-1.5 mm staircase segments. There is nowhere to put serpentines.
+  - **Conclusion:** this is a placement decision for the owner: open a tuning channel by moving the DRAMs out, then
+    tune.
+- **Tests:** 283 non-vehicle tests pass. New in `tests/test_tune.py`:
+  - exact serpentine length;
+  - the short leg of a pair is found;
+  - placement avoids copper and BGA fields;
+  - in-place edit fixes the skew;
+  - DRC roll-back;
+  - the skill installs.
+
+## v145: length tuner v2 after the first CopperPilot trial (12 Nov)
+
+- **Trial 1.** A CopperPilot agent used the skill on a scratch copy of the RK3588 board, with only SKILL.md as
+  guidance. It wrote its own staircase straightening and picked nets by hand. Result, with no regressions:
+  `board.ddr` 96 -> 87 errors and `board.high_speed` 40 -> 33. Its findings:
+  - FreeRouting's 0.07-0.75 mm staircase chains hid almost every straight run.
+  - Tuning one DQS leg when its partner had no room raised the skew from 26 to 64 ps.
+  - Members were tuned to a reference level the pair never reached.
+  - Delay matching in ps can break a mm length group (CKE_D).
+  - SKILL.md overstated the guarantee.
+  - `--nets` before the board path swallowed the path.
+  - It asked for a lane selector, a clearance override, reasons for "no room", and an outlier report.
+
+  It also reported that the console output was cut at 40 nets. That claim is wrong: there was no such cut. Totals are
+  printed now anyway.
+- **v2 (`tune.py`):**
+  - **Straightening** pre-pass: chains outside BGA fields with no via or pad at the joints become one segment where
+    the straight segment is clear.
+  - **Reference pair first:** each lane's pair is tuned first; if one leg falls short, the other is held back so the
+    skew never grows (`held`).
+  - **Members** go to the level the pair actually reached; members already longer are reported as `outlier`.
+  - **Reasons** for partial and no-room nets: `short_runs`, `inside_bga`, or `blocked` with the nearest nets named.
+  - **mm groups:** changes that would make a declared group fail when it passed before are put back.
+  - **CLI:** `--lane`, `--clearance`, `--no-straighten`; `--nets` is now one comma-separated value.
+  - **SKILL.md** rewritten to match.
+- **Measured (dry run on the untouched RK3588 copy, 3 min 40 s):** 536 chains straightened; 12 nets tuned, 15
+  partial, 1 held, 32 outliers (CA nets 2-4x their lane's length). DQS 1/D byte 1 P/N went from 33 to 13 ps. The
+  CKE_D change that would have broken its mm group was put back.
+  - Most of the remaining no-room nets are `short_runs`, from the DRAMs sitting 2.3 mm from the SoC. The owner has
+    decided to move them out about 4 mm (`examples/rk3588-devboard/owner-feedback-i1-ddr-channel.md`).
+- **Tests:** 285 non-vehicle tests pass. New: staircase straightening; a leg with no room holds its partner; outliers
+  are reported.
+
+## v146: length tuner fixes from the second CopperPilot trial (12 Nov)
+
+- **Trial 2** (v145, fresh RK3588 copy):
+  - **Original placement:** `board.high_speed` 40 -> 33, `board.ddr` 96 -> 95, DRC 0 -> 0. The DRC roll-back undid 3
+    straightenings that came too close to a square pad.
+  - **Channel 0 DRAM moved 4 mm out and re-routed cleanly** through the 6.3 mm channel: 47 of 50 nets tuned, every
+    lane under 16 ps of member spread, and channel 0's `board.ddr` timing errors 35 -> 2. Both remaining errors came
+    from tuner bugs.
+  - **Bugs and gaps it found, all fixed here:**
+    - A broken mm group undid the serpentines but not the straightening (CKE_D was left failing).
+    - A minimum bump height of 2 W overshot tiny corrections, and `place` reported the need rather than what was
+      added (DQS 0/B byte 0 went from 0.49 to 2.1 ps).
+    - Straightening halved whole chains before dropping the parts inside BGA fields.
+    - The hold-back missed both legs stopping at a common ceiling, and deliberately left 0.5 ps of skew.
+    - DQS-vs-CK (40 ps) was not enforced.
+    - Pads were modelled as circles.
+    - `--lane` did not accept spec group names; `--nets` still reported every lane; SKILL.md had the wrong report
+      file names.
+    - "Outlier" told nets that are already near their straight line to re-route.
+- **Fixes (`tune.py`):**
+  - **Rollback:** a mm-group break undoes straightening too.
+  - **Accounting:** no minimum bump height (bumps below W/2 are skipped), and `place` returns what it added.
+  - **Straightening:** chains are split at segments touching BGA fields first, then smaller pieces are tried, which
+    never share a segment.
+  - **Hold-back:** applies when the pair ends beyond tolerance and grew, and holds the higher leg to exactly its
+    partner.
+  - **CK first:** CK lanes run before DQS lanes, and each DQS target stays within 80% of the DQS-vs-CK window of its
+    channel's CK.
+  - **Targets:** extreme detours (over 1.6x their straight line and well above the lane) do not set a lane's target.
+  - **Outlier notes** give the detour ratio and tell apart "re-route this net" from "give the reference pair room".
+  - **Partial nets** report `runs_full` with how much their runs took.
+  - **Pads** are real rotated rectangles.
+  - **Selection:** `--lane` accepts spec group names; `--nets` limits the lanes reported.
+  - **Dry runs** print the planned member spread.
+- **Measured (dry run on the untouched RK3588 copy):** 598 chains straightened (v145: 536); 13 tuned and 20 partial
+  (v145: 12 and 15); DQS 1/D byte 1 P/N 33 -> 2.9 ps (v145: 13). The CKE_D change was fully undone.
+- **Placement constraint for the real board** (from trial 2): moving U3 4 mm up hits the GPIO header J8 (1.7 mm of
+  courtyard clearance), and moving U2 4 mm left clips the eMMC U9. The SoC (about 2.5 mm down-right) or the eMMC
+  (about 3 mm down) has to move as well.
+- **Tests:** 287 non-vehicle tests pass. New: tiny corrections never overshoot; straightening that breaks a group is
+  undone.
+
+## v147: brand.clean never writes the brand into its own report (13 Nov)
+
+- **RCA:** the flip phone's final gates failed `brand.clean` on README.md alone. The README's gate table, from an
+  older run, quoted the gate's own message: "brand mark '<the brand>' appears in README.md". Every later run then
+  found the brand in that README, so the gate failed on its own report forever. The brand list itself is right: the
+  reference phone's maker is denylisted.
+- **Fix:** `brand.clean` masks the mark (`s*****g`) and gives the line number (`README.md:2`), so the agent can still
+  find the occurrence. The same applies to every product with a denylist.
+- **Tests:** 288 non-vehicle tests pass. New: the message never contains the mark, and the line number is right.
+
+## v148: a review-fix nudge that ran and timed out counts as a stall (14 Nov)
+
+mushak-bms i1 (v147) spent 9 h in the design-review fix loop with no edit reaching hardware/: the schematic was last
+written at 18:53, and three batches each logged `design_unchanged`. Every nudge ("your last turn did not change the
+schematic") ran ~47 min with 80+ tool calls, hit the 45-min cap and returned `error: timeout`. The stall rule only
+fired on a nudge with no error (it was written for nudges refused at once, "A turn is already running"), so a
+timed-out nudge never counted, and the loop moved on to the next batch every time.
+
+Fix: `_nudge_ran(r)` treats a nudge as having run if it finished cleanly or made any tool call. Two turns in a row
+that ran and left the design unchanged now stop the review loop for that board (`fix_stalled`); the findings stay
+open and `review.design` fails honestly. Test: `test_nudge_ran_counts_a_timed_out_turn_that_worked`.
+
+## v149: autoroute a few unconnected items that outlast two fix rounds (14 Nov)
+
+Flip phone i1 lid_board kept 4 unconnected items (/CAM_1V2_EN x2, /CAM_AVDD_2V8, /CAM_DVDD_1V2_EN), left by the
+datasheet-review rework of the camera power sequencing, through 4 fix turns. The v141 autoroute only runs at 10 or
+more unconnected items, so the agent was left to hand-route them and kept failing.
+
+Fix: `_unconnected_stuck(seen)` lets `_autoroute` run below the floor when the same non-zero count repeats on two
+gate rounds of a board. `autoroute_board` already works on a copy, never clears below 100 unconnected, and keeps the
+result only if unconnected + DRC errors improve, so a try costs only router time. Test:
+`test_unconnected_stuck_lets_the_router_try_a_few_lasting_items`.
+
+## v150: internal boards are judged on fit, not on the product photos (15 Nov)
+
+Owner decision (15 Nov): the scooter's internal boards (BMS, VCU, charge port) never appear in the scooter's reference
+photos, so the look-alike judge compared them against nothing relevant, and the pipeline gave the BMS a plastic box
+although it mounts bare in the sealed pack.
+
+- `example.yaml: mount: internal` + `envelope_mm: [length, width]` -> `rea/mount.yaml`.
+- The judge stage skips the look-alike judge for an internal board (the datasheet reviews still run), and
+  `fidelity.judge` passes with `internal: true`.
+- New gate `board.fit` (release): the board outline must fit the envelope the vehicle model gives it.
+- The board's owner list tells the agents: bare board, conformal coat, standoffs, no enclosure.
+- Visible boards (dash, switches, lights) keep the look-alike judge.
+
+## v151: a cable seen outside the product fails the film (15 Nov)
+
+Owner (15 Nov, flip phone film): the hinge flex runs out over the hinge and base at 33-36 s, and lid cable segments
+show through the display in the assembled shots at 42-45 s. The film critic had seen it ("small segments of the lid
+internal cable", 34 s) but rated it P1, so `film.review` only warned and the film passed.
+
+- The critic prompt now lists any cable, flex or internal part showing outside the case or through a screen or shell
+  as a P0 with `cause: design`, so the film stage's design-fix round sends it to the mechanical agent.
+- `film.review` fails on a P0 or P1 finding that names a cable/flex/wire/ribbon/harness together with
+  outside/through/clipping/visible/showing (`_cable_escapes`). Test: `test_cable_outside_the_product_fails_the_film`.

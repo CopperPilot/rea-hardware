@@ -10,3 +10,4 @@ fp-info-cache
 _autosave-*
 rea/runs/**/*.jsonl
 rea/runs/**/*.log
+.copperpilot-archive/

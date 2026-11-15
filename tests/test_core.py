@@ -676,7 +676,8 @@ def test_review_context_carries_owner_decisions(tmp_path, monkeypatch):
 
 def test_review_sees_the_other_boards(tmp_path, monkeypatch):
     """Tablet i2: each review saw one board and reported the USB-C daughterboard as missing (a P0, three rounds)."""
-    from rea_hardware import kicad, review, spec as spec_mod
+    from rea_hardware import kicad, review
+    from rea_hardware import spec as spec_mod
 
     hw = tmp_path / "hardware"
     (hw / "usbc").mkdir(parents=True)
@@ -1364,7 +1365,7 @@ def test_turn_cap_holds_when_the_agent_ignores_cancel():
     s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
     s.spec = N(name="x", images=True)
     s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
-    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(),
+    s.recorder = N(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, last_activity=time.monotonic(),
                    _log=lambda k, d: logged.append(k))
     cl.CANCEL_WAIT_S = 0.2
     t0 = time.monotonic()
@@ -1653,14 +1654,58 @@ def test_gate_fix_loop_stops_when_turns_change_nothing(tmp_path, monkeypatch):
         return {"verdict": "FAIL", "results": [{"status": "FAIL", "id": "kicad.drc"}]}
 
     p = pipeline.Pipeline.__new__(pipeline.Pipeline)
-    p.ws, p.gates = tmp_path, gates
+    p.ws, p.gates, p.sessions = tmp_path, gates, {}
     p.kw = lambda **k: k
     p.rec = SimpleNamespace(agent_result=lambda *a: None, gate_round=lambda *a: None,
                             event=lambda s, k, **kw: events.append(k), stage=lambda s: {})
+    fresh = []
+
+    async def replace_session(old, agent, name):
+        fresh.append(name)
+        return Sess()
+
+    p.replace_session = replace_session
+    scratch = tmp_path / ".copperpilot" / "tmp"
+    scratch.mkdir(parents=True)
+    (scratch / "staging").mkdir()
+    (tmp_path / ".copperpilot" / "notes").mkdir()
+    (tmp_path / ".copperpilot" / "notes" / "old-fixes.md").write_text("stale")
     monkeypatch.setattr(pipeline, "_render", lambda name, **kw: "fix it")
     monkeypatch.setattr(pipeline, "_short_report", lambda r: "")
-    asyncio.run(p.agent_loop("electrical", Sess(), "design it", [], ["electrical"], None, 5))
-    assert len(prompts) == 3 and "changed nothing" in prompts[2] and events[-1] == "fix_stalled"
+    asyncio.run(p.agent_loop("electrical", Sess(), "design it", [], ["electrical"], None, 8))
+    # two unchanged turns -> scratch archived, one retry in a fresh session (with the brief) -> two more -> stop
+    assert len(prompts) == 5 and "changed nothing" in prompts[2] and events[-1] == "fix_stalled"
+    assert "stall_retry" in events and fresh == ["electrical-stall"]
+    assert "archived" in prompts[3] and "design it" in prompts[3] and "in hardware/ itself" in prompts[3]
+    assert not any(scratch.iterdir()) and not any((tmp_path / ".copperpilot" / "notes").iterdir())
+    assert list((tmp_path / ".copperpilot-archive").glob("*/notes/old-fixes.md"))
+
+
+def test_stall_check_and_archive_are_per_board(tmp_path, monkeypatch):
+    """VR glasses i1: left_rim and right_rim were fixed in parallel; each one's edits hid the other's stall."""
+    from rea_hardware import pipeline
+
+    for b in ("left_rim", "right_rim"):
+        (tmp_path / "hardware" / b).mkdir(parents=True)
+        (tmp_path / "hardware" / b / f"x-{b}.kicad_pcb").write_text("(kicad_pcb)")
+    projects = {b: SimpleNamespace(name=b) for b in ("left_rim", "right_rim")}
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: SimpleNamespace(
+        product=SimpleNamespace(slug="x"), sub_boards=[SimpleNamespace(id="left_rim"), SimpleNamespace(id="right_rim")]))
+    from rea_hardware import kicad
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: projects)
+    state = {"left_rim": "a", "right_rim": "b"}
+    monkeypatch.setattr(pipeline, "_design_digest", lambda proj: state[proj.name])
+    before = pipeline._board_digest(tmp_path, "left_rim")
+    state["right_rim"] = "changed"  # the other board's turn edits its own files
+    assert pipeline._board_digest(tmp_path, "left_rim") == before
+    assert pipeline._board_digest(tmp_path, None) == pipeline._work_digest(tmp_path)
+
+    tmp = tmp_path / ".copperpilot" / "tmp"
+    tmp.mkdir(parents=True)
+    (tmp / "left_rim_batch1").mkdir()
+    (tmp / "right_rim_sync").mkdir()
+    moved = pipeline._archive_scratch(tmp_path, "left_rim")
+    assert moved == ["tmp/left_rim_batch1"] and (tmp / "right_rim_sync").exists()
 
 
 def test_cm5_must_be_the_reference_mesh_not_a_lookalike(tmp_path):
@@ -1771,15 +1816,61 @@ def test_turn_deadline_spans_transient_retries():
     s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
     s.spec = N(name="x", images=True)
     s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
-    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
-    old = cl.TRANSIENT_BACKOFF_S
-    cl.TRANSIENT_BACKOFF_S = (0.01,) * 50
+    s.recorder = N(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    old = cl.OUTAGE_BACKOFF_S
+    cl.OUTAGE_BACKOFF_S = (0.01,)
     try:
         t0 = time.monotonic()
         r = asyncio.run(s.prompt("hi", timeout_s=0.6))
     finally:
-        cl.TRANSIENT_BACKOFF_S = old
+        cl.OUTAGE_BACKOFF_S = old
     assert r.error == "timeout" and time.monotonic() - t0 < 1.5
+
+
+def test_turn_dropped_by_the_service_is_continued_not_taken_as_done():
+    """copper-pilot ends a turn normally after 9 dropped sockets and asks for "continue"; 53 turns were taken as done."""
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    sent = []
+
+    class Conn:
+        def __init__(self, rec):
+            self.rec = rec
+
+        async def prompt(self, prompt, **_):
+            sent.append(prompt[0])
+            if len(sent) < 3:
+                self.rec.message_parts.append(
+                    "Working...\n\nThe turn stopped before it finished (Chat socket closed before a final response "
+                    "(close code 1011 sent: keepalive ping timeout). [all 9 attempts failed the same way]). Its "
+                    "progress is saved on this device; send \u201ccontinue\u201d to pick it up.")
+                return N(stop_reason="max_turn_requests")
+            self.rec.message_parts.append("All gates pass.")
+            return N(stop_reason="end_turn")
+
+        async def cancel(self, **_):
+            return None
+
+    s = object.__new__(cl.AgentSession)
+    s.recorder = N(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(s.recorder), "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    old = cl.OUTAGE_BACKOFF_S
+    cl.OUTAGE_BACKOFF_S = (0.01,)
+    try:
+        r = asyncio.run(s.prompt("fix the board", timeout_s=30))
+    finally:
+        cl.OUTAGE_BACKOFF_S = old
+    assert len(sent) == 3 and r.stop_reason == "end_turn" and r.text.endswith("All gates pass.")
+    assert [b.text for b in sent[1:]] == ["/resume", "/resume"]  # the journal is resumed, not re-prompted
+    assert cl.stopped_by_outage("The turn stopped before it finished (HTTP 503).")
+    assert not cl.stopped_by_outage("The turn stopped before it finished because the board is done.")
+    assert not cl.stopped_by_outage("All gates pass; connection refused errors in the old log are fixed.")
 
 
 def test_pd_charging_needs_an_autonomous_sink_controller():
@@ -1899,13 +1990,13 @@ def test_generic_hosted_failure_is_retried_as_an_outage():
     s._conn, s.session_id, s.turns, s.idle_timeout_s = Conn(), "sid", 0, 10_000
     s.spec = N(name="x", images=True)
     s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
-    s.recorder = N(message_parts=[], tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
-    old = cl.TRANSIENT_BACKOFF_S
-    cl.TRANSIENT_BACKOFF_S = (0.01,) * 5
+    s.recorder = N(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, last_activity=time.monotonic(), _log=lambda k, d: None)
+    old = cl.OUTAGE_BACKOFF_S
+    cl.OUTAGE_BACKOFF_S = (0.01,)
     try:
         r = asyncio.run(s.prompt("hi", timeout_s=5))
     finally:
-        cl.TRANSIENT_BACKOFF_S = old
+        cl.OUTAGE_BACKOFF_S = old
     assert r.error is None and r.stop_reason == "end_turn" and len(calls) == 3
 
 
@@ -2312,7 +2403,7 @@ def test_a_dead_agent_process_is_restarted_and_the_turn_resent(tmp_path, monkeyp
 
     monkeypatch.setattr(client, "TRANSIENT_BACKOFF_S", (0, 0))
     s = client.AgentSession.__new__(client.AgentSession)
-    s.recorder = SimpleNamespace(message_parts=[], tool_calls=0, tokens=0, _log=lambda *a, **k: None)
+    s.recorder = SimpleNamespace(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0, _log=lambda *a, **k: None)
     s.spec = SimpleNamespace(name="fake", images=False)
     s.workspace, s.log_path, s.session_id, s.effort, s.turns = tmp_path, tmp_path / "x.jsonl", "s1", None, 0
     starts, sent = [], []
@@ -2422,6 +2513,7 @@ def test_system_export_drops_the_brand_list_from_system_yaml():
 def test_unpromoted_staging_names_staged_work_newer_than_hardware(tmp_path):
     """A staged schematic with symbols, newer than the empty one in hardware/, is named in the fix prompt."""
     import os
+
     from rea_hardware.pipeline import _unpromoted_staging
     live = tmp_path / "hardware" / "x.kicad_sch"
     live.parent.mkdir(parents=True)
@@ -2435,3 +2527,310 @@ def test_unpromoted_staging_names_staged_work_newer_than_hardware(tmp_path):
     os.utime(live, None)  # hardware/ caught up: nothing to report
     os.utime(staged, (2000, 2000))
     assert _unpromoted_staging(tmp_path) == []
+
+
+def test_mouth_never_faces_into_its_own_board(monkeypatch):
+    """RK3588 i1: LCSC HDMI/RJ45/USB-A models have no bottom face; rays from below entered them and every port read
+    'mouth faces into the PCB'. The side towards the board is excluded when the board direction is known."""
+    import numpy as np
+
+    from rea_hardware import mech
+
+    fake = {(0, 0, 1): 1.0, (0, 1, 0): 0.72, (0, -1, 0): 0.07, (0, 0, -1): 0.07, (1, 0, 0): 0.1, (-1, 0, 0): 0.1}
+    monkeypatch.setattr(mech, "cavity_fraction", lambda mesh, ax: fake[tuple(int(x) for x in ax)])
+    mouth, _ = mech.mouth_direction(None)
+    assert mouth.tolist() == [0, 0, -1]  # without the board direction: the open bottom wins
+    mouth, _ = mech.mouth_direction(None, into_board=np.array([0.0, 0, -1]))
+    assert mouth.tolist() == [0, -1, 0]  # rays travelling +Y entered: the mouth faces -Y, out of the board edge
+
+
+def test_agent_command_runs_in_memory_capped_scope(monkeypatch):
+    from rea_hardware.acp import client
+    monkeypatch.setattr(client.shutil, "which", lambda name: "/usr/bin/systemd-run")
+    monkeypatch.setattr(client.sys, "platform", "linux")
+    cmd = client.memory_capped(["copper-pilot", "acp"], "16G")
+    assert cmd[:5] == ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect"]
+    assert "MemoryMax=16G" in cmd and cmd[-3:] == ["--", "copper-pilot", "acp"]
+    assert client.memory_capped(["copper-pilot", "acp"], "") == ["copper-pilot", "acp"]
+    monkeypatch.setattr(client.shutil, "which", lambda name: None)
+    assert client.memory_capped(["a"], "16G") == ["a"]
+
+
+def test_session_close_never_hangs_and_kills_the_agent(monkeypatch, tmp_path):
+    """VR glasses i1 (11 Nov): acp's close never returned, two boards hung and replaced agents stayed alive."""
+    import asyncio
+    import time as _time
+
+    from rea_hardware.acp import client
+
+    monkeypatch.setattr(client, "CLOSE_WAIT_S", 0.2)
+
+    class StubbornClose:
+        async def __aexit__(self, *exc):
+            try:  # swallows its first cancel, like a task-group join; wait_for would sit out the whole sleep
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                await asyncio.sleep(3)
+
+    class Proc:
+        returncode = None
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
+    class Rec:
+        logged: list = []
+
+        def _log(self, kind, data):
+            self.logged.append(kind)
+
+    sess = client.AgentSession.__new__(client.AgentSession)
+    sess._cm, sess._proc, sess._stderr, sess.recorder = StubbornClose(), Proc(), None, Rec()
+
+    async def go():
+        t0 = _time.monotonic()
+        await sess.__aexit__(None, None, None)
+        return _time.monotonic() - t0
+
+    took = asyncio.run(asyncio.wait_for(go(), 5))
+    assert took < 1.5 and sess._proc.killed and "close_unanswered" in Rec.logged
+    asyncio.run(sess.__aexit__(None, None, None))  # idempotent
+
+
+def test_bounded_raises_on_a_coroutine_that_ignores_cancel():
+    import asyncio
+
+    from rea_hardware.acp import client
+
+    async def stubborn():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await asyncio.sleep(3)
+
+    async def go():
+        try:
+            await client._bounded(stubborn(), 0.1, "handshake")
+        except asyncio.TimeoutError as exc:
+            return str(exc)
+
+    assert "handshake" in asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_brand_clean_ignores_part_sourcing_fields_and_agent_scratch(tmp_path):
+    """flip-phone 11 Nov: 'samsung' (the reference phone's maker) failed scope four times on a Samsung capacitor's
+    LCSC datasheet link and Manufacturer field, and on board copies in .copperpilot/tmp."""
+    from rea_hardware.gates import GateResult
+    from rea_hardware.gates.scope import brand_clean
+
+    (tmp_path / "hardware").mkdir()
+    (tmp_path / ".copperpilot/tmp").mkdir(parents=True)
+    sch = ('(symbol (lib_id "lcsc:CL05") (property "Value" "220n" (at 0 0 0))\n'
+           '  (property "Datasheet" "https://lcsc.com/product-detail/MLCC_SAMSUNG_CL05B224KO5NNNC_C16772.html")\n'
+           '  (property "Manufacturer" "SAMSUNG(x)") (property "MPN" "Samsung CL05B224KO5NNNC"))\n')
+    (tmp_path / "hardware/phone.kicad_sch").write_text(sch)
+    (tmp_path / ".copperpilot/tmp/copy.kicad_sch").write_text('(gr_text "Samsung")')
+    ctx = SimpleNamespace(workspace=tmp_path,
+                          spec=lambda: SimpleNamespace(fidelity=SimpleNamespace(brand_marks_excluded=["samsung"])))
+    res = GateResult("brand.clean", "scope", "t")
+    brand_clean(ctx, res)
+    assert res.metrics["hits"] == 0
+
+    # A real mark on the product still fails: silkscreen text and the value field.
+    (tmp_path / "hardware/phone.kicad_pcb").write_text('(gr_text "SAMSUNG" (layer "F.SilkS"))')
+    res = GateResult("brand.clean", "scope", "t")
+    brand_clean(ctx, res)
+    assert res.metrics["hits"] == 1
+
+
+def test_workspace_commit_skips_kicad_history_repos(tmp_path):
+    """KiCad 10's hardware/.history is a git repo with no commit: `git add -A` aborted and no commit landed."""
+    import subprocess
+
+    from rea_hardware.pipeline import _git_commit
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "hardware" / ".history").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path / "hardware" / ".history")], check=True)
+    (tmp_path / "hardware" / ".history" / "x").write_text("x")
+    (tmp_path / "hardware" / "board.kicad_pcb").write_text("(kicad_pcb)")
+    _git_commit(tmp_path, "test")
+    files = subprocess.run(["git", "ls-files"], cwd=tmp_path, capture_output=True, text=True).stdout.split()
+    assert files == ["hardware/board.kicad_pcb"]
+
+
+
+def _outage_session(cl, conn):
+    import time
+    from types import SimpleNamespace as N
+
+    s = object.__new__(cl.AgentSession)
+    s.recorder = cl._Recorder(Path("."), Path("/dev/null"))
+    s._conn, s.session_id, s.turns, s.idle_timeout_s = conn, "sid", 0, 10_000
+    s.spec = N(name="x", images=True)
+    s.workspace, s.log_path, s.effort = Path("."), Path("x.jsonl"), None
+    s.recorder.last_activity = time.monotonic()
+    return s
+
+
+def test_unfinished_marker_is_resumed_until_the_service_recovers(monkeypatch):
+    """Owner (11 Nov): keep resuming while the service is down; v140 gave up after nine tries."""
+    import asyncio
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    sent = []
+    meta = {"copperpilot": {"unfinishedTurn": True, "resumable": True, "resumeWith": "/resume"}}
+
+    class Conn:
+        async def prompt(self, prompt, **_):
+            sent.append(prompt[0].text)
+            if len(sent) <= 14:  # longer than any fixed retry table
+                return N(stop_reason="max_turn_requests", field_meta=meta)
+            return N(stop_reason="end_turn", field_meta=None)
+
+        async def cancel(self, **_):
+            return None
+
+    monkeypatch.setattr(cl, "OUTAGE_BACKOFF_S", (0.0,))
+    r = asyncio.run(_outage_session(cl, Conn()).prompt("route the board", timeout_s=30))
+    assert r.stop_reason == "end_turn" and len(sent) == 15 and set(sent[1:]) == {"/resume"}
+    assert cl.outage_wait(1) == 0.0
+
+
+def test_outage_time_does_not_count_against_the_turn_cap(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    class Conn:
+        async def prompt(self, **_):
+            rec = s.recorder
+            await rec.session_update("sid", N(session_update="agent_thought_chunk", model_dump=lambda **k: {},
+                                              content=N(text="Retrying (1/8) in 5s: socket closed")))
+            await asyncio.sleep(0.6)  # the agent rides out an outage by itself
+            await rec.session_update("sid", N(session_update="agent_message_chunk", model_dump=lambda **k: {},
+                                              content=N(text="done")))
+            return N(stop_reason="end_turn", field_meta=None)
+
+        async def cancel(self, **_):
+            return None
+
+    s = _outage_session(cl, Conn())
+    t0 = time.monotonic()
+    r = asyncio.run(s.prompt("hi", timeout_s=0.4))  # shorter than the outage, longer than the work
+    assert r.stop_reason == "end_turn" and r.error is None and time.monotonic() - t0 >= 0.6
+    assert s.recorder.outage_seconds() >= 0.5
+
+
+def test_recorder_times_outages_from_the_agents_retry_lines():
+    from types import SimpleNamespace as N
+
+    from rea_hardware.acp import client as cl
+
+    assert cl.OUTAGE_THOUGHT.match("Waiting for CopperPilot to come back online…")
+    assert cl.OUTAGE_THOUGHT.match("Attempt 3/9 failed: socket closed")
+    assert not cl.OUTAGE_THOUGHT.match("Retrying the DRC after moving C12")
+    assert cl.unfinished_marker(N(field_meta={"copperpilot": {"unfinishedTurn": True}}))
+    assert cl.unfinished_marker(N(field_meta=None)) is None
+
+
+def test_a_dead_agent_reloads_its_session_and_resumes_the_turn(tmp_path, monkeypatch):
+    import asyncio
+
+    from rea_hardware.acp import client
+
+    monkeypatch.setattr(client, "TRANSIENT_BACKOFF_S", (0, 0))
+    s = client.AgentSession.__new__(client.AgentSession)
+    s.recorder = SimpleNamespace(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0,
+                                 _log=lambda *a, **k: None)
+    s.spec = SimpleNamespace(name="fake", images=False)
+    s.workspace, s.log_path, s.session_id, s.effort, s.turns = tmp_path, tmp_path / "x.jsonl", "s1", None, 0
+    sent, reloads = [], []
+
+    class Conn:
+        def __init__(self, die):
+            self.die = die
+
+        async def prompt(self, session_id, prompt):
+            sent.append(prompt[0].text)
+            if self.die:
+                raise ConnectionError("Connection closed")
+            return SimpleNamespace(stop_reason="end_turn", field_meta=None)
+
+    s._conn = Conn(True)
+
+    async def aenter():
+        reloads.append(s._reload_id)
+        s._conn = Conn(False)  # the session id stays: load_session succeeded
+        return s
+
+    async def aexit(*a):
+        return None
+
+    s.__aenter__, s.__aexit__ = aenter, aexit
+
+    async def watch(task, left):
+        return await task
+
+    s._watch = watch
+    r = asyncio.run(client.AgentSession.prompt(s, "fix the case"))
+    assert r.stop_reason == "end_turn" and reloads == ["s1"] and sent == ["fix the case", "/resume"]
+
+
+def test_brand_clean_never_writes_the_mark_into_its_own_report(tmp_path):
+    """Flip phone (13 Nov): the README's gate table quoted "brand mark 'samsung' appears in ..." and the next run
+    failed brand.clean on that README alone."""
+    from types import SimpleNamespace
+
+    from rea_hardware.gates import GateResult
+    from rea_hardware.gates import scope as sc
+
+    (tmp_path / "README.md").write_text("intro\nmade like a Samsung phone\n")
+    ctx = SimpleNamespace(workspace=tmp_path, spec=lambda: SimpleNamespace(
+        fidelity=SimpleNamespace(brand_marks_excluded=["samsung"])))
+    res = GateResult("brand.clean", "scope", "t")
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    sc.brand_clean(ctx, res)
+    msgs = [f["message"] if isinstance(f, dict) else f.message for f in res.findings]
+    assert msgs and all("samsung" not in m.lower() for m in msgs) and "s*****g" in msgs[0] and "line 2" in msgs[0]
+
+
+def test_nudge_ran_counts_a_timed_out_turn_that_worked():
+    from types import SimpleNamespace as NS
+    from rea_hardware.pipeline import _nudge_ran
+    assert _nudge_ran(NS(error=None, tool_calls=0))
+    assert _nudge_ran(NS(error="timeout", tool_calls=82))  # mushak-bms i1: ran 47 min, then the cap
+    assert not _nudge_ran(NS(error="A turn is already running", tool_calls=0))  # refused at once
+
+
+def test_unconnected_stuck_lets_the_router_try_a_few_lasting_items():
+    from rea_hardware.pipeline import _unconnected_stuck
+    assert not _unconnected_stuck([4])
+    assert _unconnected_stuck([5, 4, 4])  # flip lid_board: 4 unconnected through every fix turn
+    assert not _unconnected_stuck([6, 4])
+    assert not _unconnected_stuck([0, 0])
+
+
+def test_internal_mount_file_round_trip(tmp_path):
+    from rea_hardware.pipeline import read_mount, write_mount
+    (tmp_path / "rea").mkdir()
+    write_mount(tmp_path, "internal", [160, 67.6])
+    assert read_mount(tmp_path) == {"mount": "internal", "envelope_mm": [160.0, 67.6]}
+    write_mount(tmp_path, "product", [])  # an ordinary product clears it
+    assert read_mount(tmp_path) == {}
+
+
+def test_cable_outside_the_product_fails_the_film():
+    from rea_hardware.gates.package import _cable_escapes
+    assert _cable_escapes({"severity": "P1", "shot": "wire", "issue": "small segments of the lid internal cable show "
+                                                                      "through the display"})
+    assert not _cable_escapes({"severity": "P1", "shot": "wire", "issue": "the cable draws on too fast"})
+    assert not _cable_escapes({"severity": "P2", "shot": "finale", "issue": "flex visible for one frame"})

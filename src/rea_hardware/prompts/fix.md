@@ -6,5 +6,5 @@ the rules, tests, spec dimensions of purchased parts, or fab profile), then re-r
 $report
 ```
 
-If a change needs re-routing, run `$rhw route <board>.kicad_pcb` (FreeRouting) and finish its few leftovers by hand.
+If a change needs re-routing, `$rhw route <board>.kicad_pcb` (FreeRouting) is available, and kicad-cli and the pcbnew Python API are installed. What matters is that the fix lands in the board files: earlier builds that wrote their own routers (the VR rims, 10 Nov) spent many turns with nothing reaching the board. If the leftovers will not fit, move parts, or write the problem to `rea/blockers.md`. For length-matching failures (byte lanes, P/N skew), the `length-tune` skill in `.copperpilot/skills/` adds the serpentines and says per net what still needs room.
 Turns are cut at 45 minutes and only the files under hardware/ count: if you work on a staging copy, copy each result back into hardware/ as soon as it checks out (laptop i12's usb_left lost two 45-minute turns of GND stitching to a staging copy that never reached hardware/).

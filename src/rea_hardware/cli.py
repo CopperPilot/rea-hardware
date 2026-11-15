@@ -133,12 +133,15 @@ def cmd_build(a) -> int:
     prompt = Path(a.prompt_file).read_text() if a.prompt_file else (a.prompt or "")
     denylist: list[str] = []
     video_style = "classic"
+    mount, envelope_mm = "product", []
     if a.example:
         ex_images, ex_prompt, meta = load_example(a.example)
         images = images or ex_images
         prompt = prompt or ex_prompt
         denylist = meta.get("brand_denylist", [])
         video_style = meta.get("video_style", "classic")
+        mount = meta.get("mount", "product")
+        envelope_mm = list(meta.get("envelope_mm") or [])
     if not images:
         print("need --images or --example", file=sys.stderr)
         return 2
@@ -146,7 +149,7 @@ def cmd_build(a) -> int:
                       mech_agent=a.mech_agent, judge_agent=a.judge_agent, fab=a.fab, effort=a.effort,
                       parallel=not a.sequential, judge=not a.no_judge, video=not a.no_video, echo=a.echo,
                       stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds, resume=a.resume, review=not a.no_review,
-                      brand_denylist=denylist, video_style=video_style,
+                      brand_denylist=denylist, video_style=video_style, mount=mount, envelope_mm=envelope_mm,
                       owner_feedback=Path(a.owner_feedback).read_text() if a.owner_feedback else "")
     try:
         # Agents sometimes `pkill -f <package>` to clear their own stuck commands; don't be a match.
@@ -368,6 +371,33 @@ def cmd_route(a) -> int:
     if out.get("unrouted"):
         print(f"{out['unrouted']} connections are still unrouted: route those by hand (or move parts and run "
               "again), then run the gates (DRC with zone refill)")
+    return 0
+
+
+def cmd_tune(a) -> int:
+    """Length-tune DDR byte lanes and P/N pairs with serpentines (see rea_hardware.tune)."""
+    from .spec import load_spec
+    from .tune import summary_text, tune_board
+
+    pcb = Path(a.pcb).resolve()
+    ws = Path(a.workspace).resolve() if a.workspace else next((p for p in [pcb.parent, *pcb.parents]
+                                                                if (p / "rea" / "spec.yaml").exists()), None)
+    if ws is None:
+        print("no rea/spec.yaml above this board: pass --workspace")
+        return 2
+    spec = load_spec(ws)
+    bid = a.board or "main"
+    groups = [g for g in spec.electrical.high_speed if g.board == bid]
+    pro = pcb.with_suffix(".kicad_pro")
+    split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()] or None  # noqa: E731
+    rep = tune_board(pcb, pro, groups, dry_run=a.dry_run, nets=split(a.nets), lanes=split(a.lane),
+                     report_dir=ws / "build" / "rea", verify=not a.no_verify, straighten_first=not a.no_straighten,
+                     clearance=a.clearance)
+    out = ws / "build" / "rea" / f"tune-{bid}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(rep, indent=1, default=str))
+    print(json.dumps(rep, default=str) if a.json else summary_text(rep))
+    print(f"report: {out}")
     return 0
 
 
@@ -628,6 +658,21 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--clear", action="store_true", help="rip up every track and via first")
     s.set_defaults(fn=cmd_route)
 
+    s = sub.add_parser("tune", help="length-tune DDR byte lanes and P/N pairs with serpentines (in place, DRC-checked)")
+    s.add_argument("pcb")
+    s.add_argument("--workspace", help="the rea workspace (default: found above the board)")
+    s.add_argument("--board", help="board id from the spec (default main)")
+    s.add_argument("--nets", help="only these nets: comma-separated names or globs without the sheet path, "
+                   "e.g. 'DDR_CH0_DQ*_A,DDR_CH0_DM*_A'")
+    s.add_argument("--lane", help="only these byte lanes / CK channels / groups: comma-separated parts of their "
+                   "names as the report prints them, e.g. 'DQS 0/A byte 1,USB3'")
+    s.add_argument("--clearance", type=float, help="clearance to other copper in mm (default: the Default net "
+                   "class clearance, at least the board minimum)")
+    s.add_argument("--no-straighten", action="store_true", help="do not straighten staircase chains first")
+    s.add_argument("--dry-run", action="store_true", help="report what each net needs and where it fits; no edit")
+    s.add_argument("--no-verify", action="store_true", help="skip the DRC check and roll-back (faster, riskier)")
+    s.add_argument("--json", action="store_true", help="print the full report as JSON")
+    s.set_defaults(fn=cmd_tune)
     s = sub.add_parser("ref", help="install a verified reference part (symbol, footprint, 3D model, pinout)")
     s.add_argument("name", help="e.g. cm5, sc200e, rk3588")
     s.add_argument("project_dir", nargs="?", help="the KiCad project directory, e.g. hardware/")
