@@ -3,3 +3,5 @@ description: 16S14P Molicel P45B battery management system PCB (TI BQ76952PFBR 1
 images_dir: ~/Projects/rea-hardware-inputs/e-scooter
 brand_denylist: [ather, "ather 450", rizta, konarc, ola]
 video_style: cinema
+mount: internal  # v150: bare board inside the pack; judged on fit (board.fit), not on the scooter photos
+envelope_mm: [160, 68.3]  # rev-7 slab.py Box("bms_board"): y -70..90, z 204.35..272.65

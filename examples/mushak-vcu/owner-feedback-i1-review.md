@@ -24,3 +24,9 @@ Owner changes for mushak-vcu i1 (15 Nov). The build passed every gate and the ju
 
 Keep everything else (board size, connectors, parts already chosen, the throttle architecture: CAN torque plus the
 BSPD-gated 0.8-4.2 V analog output to the Fardriver).
+
+
+**Mounting (owner, 15 Nov):** this board mounts inside the scooter, not as a product of its own: no plastic
+enclosure. Model it as the bare board, conformally coated, on metal standoffs at its mounting holes (as it will sit
+in the vehicle), with the harness connectors free to mate. It is judged on fit in the rev-7 scooter model, not against
+the scooter photos.

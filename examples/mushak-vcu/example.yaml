@@ -3,3 +3,5 @@ description: Vehicle Control Unit PCB for the mushak-e-scooter (STM32G473RCT6, d
 images_dir: ~/Projects/rea-hardware-inputs/e-scooter
 brand_denylist: [ather, "ather 450", rizta, konarc, ola]
 video_style: cinema
+mount: internal  # v150: board inside the under-seat electronics enclosure; judged on fit (board.fit)
+envelope_mm: [120, 90]  # PCB-PHASE.md board size at items.yaml "VCU board + housing" [420, -80, 610]

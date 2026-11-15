@@ -13,3 +13,9 @@ Owner changes for mushak-bms i1 (15 Nov, second review list). The P0s are closed
    path), so it lights even if the MCU is hung.
 
 Keep everything else.
+
+
+**Mounting (owner, 15 Nov):** this board mounts inside the scooter, not as a product of its own: no plastic
+enclosure. Model it as the bare board, conformally coated, on metal standoffs at its mounting holes (as it will sit
+in the vehicle), with the harness connectors free to mate. It is judged on fit in the rev-7 scooter model, not against
+the scooter photos.

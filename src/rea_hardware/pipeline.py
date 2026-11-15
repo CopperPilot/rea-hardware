@@ -34,7 +34,7 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v149"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v150"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -116,6 +116,10 @@ class BuildConfig:
     label: str = ""
     brand_denylist: list[str] = field(default_factory=list)
     video_style: str = "classic"  # classic | line (examples/<name>/example.yaml: video_style)
+    # v150: "internal" = a board that mounts bare inside a larger product (scooter BMS/VCU/charge port): no look-alike
+    # judge (the reference photos never show it), judged on fit instead (board.fit against envelope_mm)
+    mount: str = "product"
+    envelope_mm: list[float] = field(default_factory=list)  # [length, width] of the space the board must fit
     resume: bool = False
     review: bool = True  # CopperPilot validate design review per board after its gates pass
     review_rounds: int = 3  # P1s are fixed too (owner, 2 Nov): one more round than the P0-only loop had
@@ -188,6 +192,20 @@ class Recorder:
         self.metrics.update(extra)
         self.metrics["elapsed_s"] = round(time.time() - self.t0, 1)
         (self.run_dir / "metrics.json").write_text(json.dumps(self.metrics, indent=2, default=str))
+
+
+def write_mount(ws: Path, mount: str, envelope_mm: list[float]) -> None:
+    """rea/mount.yaml: how the board is mounted (v150). Removed for ordinary products so a re-used workspace is clean."""
+    p = ws / "rea" / "mount.yaml"
+    if mount == "internal":
+        p.write_text(yaml.safe_dump({"mount": "internal", "envelope_mm": [float(x) for x in envelope_mm]}))
+    elif p.exists():
+        p.unlink()
+
+
+def read_mount(ws: Path) -> dict:
+    p = Path(ws) / "rea" / "mount.yaml"
+    return (yaml.safe_load(p.read_text()) or {}) if p.exists() else {}
 
 
 def _unconnected_stuck(seen: list[int]) -> bool:
@@ -1302,6 +1320,13 @@ class Pipeline:
         if not (self.ws / "docs" / "render-front.png").exists():
             self.rec.event(stage, "skipped", reason="no renders")
             return
+        if read_mount(self.ws).get("mount") == "internal":
+            # v150: the reference photos never show an internal board; it is judged on fit (board.fit) instead.
+            # Its datasheet-review findings still get their revise rounds.
+            self.rec.event(stage, "skipped", reason="internal board: judged on fit (board.fit)")
+            with self.rec.timed(stage):
+                await self._ensure_reviews(stage)
+            return
         with self.rec.timed(stage):
             # a resumed run skips the electrical stage, and with it the per-board review: review now, so the
             # revise loop below sees any open P0 (desktop i10's computer reached the judge never reviewed)
@@ -1353,6 +1378,7 @@ class Pipeline:
             (self.ws / "rea" / "brand_denylist.txt").write_text("\n".join(cfg.brand_denylist) + "\n")
         if cfg.video_style != "classic":
             (self.ws / "rea" / "video.yaml").write_text(f"style: {cfg.video_style}\n")
+        write_mount(self.ws, cfg.mount, cfg.envelope_mm)
         if not cfg.prompt and (self.ws / "inputs" / "prompt.md").exists():
             cfg.prompt = (self.ws / "inputs" / "prompt.md").read_text()
         elif cfg.prompt and cfg.resume:

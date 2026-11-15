@@ -125,6 +125,10 @@ def tests_integrity(ctx: Context, res: GateResult) -> None:
 
 @gate("fidelity.judge", "release", "Independent visual judge: renders match the reference photos")
 def fidelity_gate(ctx: Context, res: GateResult) -> None:
+    if _mount(ctx).get("mount") == "internal":
+        # v150: an internal board never appears in the reference photos; board.fit checks it instead
+        res.metrics.update(internal=True)
+        return
     p = ctx.workspace / "rea" / "fidelity.json"
     if not p.exists():
         raise Skip("rea/fidelity.json not produced yet (judge stage)")
@@ -141,6 +145,40 @@ def fidelity_gate(ctx: Context, res: GateResult) -> None:
     res.metrics["requirements_score"] = data.get("requirements_score")
     if score < threshold:
         res.error(f"fidelity score {score} < {threshold}")
+
+
+def _mount(ctx: Context) -> dict:
+    import yaml
+
+    p = ctx.workspace / "rea" / "mount.yaml"
+    return (yaml.safe_load(p.read_text()) or {}) if p.exists() else {}
+
+
+@gate("board.fit", "release", "Internal board: the outline fits the space the vehicle model gives it")
+def board_fit_gate(ctx: Context, res: GateResult) -> None:
+    """v150 (owner, 15 Nov): scooter BMS/VCU/charge port are judged on fit in the rev-7 model, not on the photos."""
+    m = _mount(ctx)
+    if m.get("mount") != "internal":
+        res.metrics.update(applies=False)
+        return
+    env = [float(x) for x in (m.get("envelope_mm") or [])]
+    if len(env) < 2:
+        res.error("rea/mount.yaml has no envelope_mm [length, width]")
+        return
+    proj = kicad.find_projects(ctx.workspace, ctx.spec().product.slug).get("main")
+    if proj is None or not proj.pcb.exists():
+        raise Skip("no main board yet")
+    board = kicad.load_board(proj.pcb)
+    if not board.outline_bbox:
+        res.error("no Edge.Cuts outline")
+        return
+    x0, y0, x1, y1 = board.outline_bbox
+    size = sorted([x1 - x0, y1 - y0], reverse=True)
+    room = sorted(env[:2], reverse=True)
+    res.metrics.update(board_mm=[round(v, 2) for v in size], envelope_mm=room)
+    if size[0] > room[0] + 0.05 or size[1] > room[1] + 0.05:
+        res.error(f"board {size[0]:.1f} x {size[1]:.1f} mm does not fit the {room[0]:.1f} x {room[1]:.1f} mm space "
+                  "the vehicle model gives it")
 
 
 def _cinema(ctx: Context) -> bool:

@@ -3843,3 +3843,16 @@ Fix: `_unconnected_stuck(seen)` lets `_autoroute` run below the floor when the s
 gate rounds of a board. `autoroute_board` already works on a copy, never clears below 100 unconnected, and keeps the
 result only if unconnected + DRC errors improve, so a try costs only router time. Test:
 `test_unconnected_stuck_lets_the_router_try_a_few_lasting_items`.
+
+## v150: internal boards are judged on fit, not on the product photos (15 Nov)
+
+Owner decision (15 Nov): the scooter's internal boards (BMS, VCU, charge port) never appear in the scooter's reference
+photos, so the look-alike judge compared them against nothing relevant, and the pipeline gave the BMS a plastic box
+although it mounts bare in the sealed pack.
+
+- `example.yaml: mount: internal` + `envelope_mm: [length, width]` -> `rea/mount.yaml`.
+- The judge stage skips the look-alike judge for an internal board (the datasheet reviews still run), and
+  `fidelity.judge` passes with `internal: true`.
+- New gate `board.fit` (release): the board outline must fit the envelope the vehicle model gives it.
+- The board's owner list tells the agents: bare board, conformal coat, standoffs, no enclosure.
+- Visible boards (dash, switches, lights) keep the look-alike judge.

@@ -2817,3 +2817,12 @@ def test_unconnected_stuck_lets_the_router_try_a_few_lasting_items():
     assert _unconnected_stuck([5, 4, 4])  # flip lid_board: 4 unconnected through every fix turn
     assert not _unconnected_stuck([6, 4])
     assert not _unconnected_stuck([0, 0])
+
+
+def test_internal_mount_file_round_trip(tmp_path):
+    from rea_hardware.pipeline import read_mount, write_mount
+    (tmp_path / "rea").mkdir()
+    write_mount(tmp_path, "internal", [160, 67.6])
+    assert read_mount(tmp_path) == {"mount": "internal", "envelope_mm": [160.0, 67.6]}
+    write_mount(tmp_path, "product", [])  # an ordinary product clears it
+    assert read_mount(tmp_path) == {}
