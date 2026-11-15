@@ -139,7 +139,7 @@ def test_cli_tier0_quick_subset(tmp_path, monkeypatch):
     rc = cli.main(["robot", "tier0", "--variant", "rs03", "--quick", "--out", str(tmp_path)])
     card = json.loads((tmp_path / "scorecard.json").read_text())
     assert rc in (0, 1)
-    assert {r["id"]: r["status"] for r in card["results"]}["T0.3"] == "STUB"
+    assert {r["id"]: r["status"] for r in card["results"]}["T0.3"] in ("PASS", "FAIL")
     assert [r["id"] for r in card["results"]] == [f"T0.{i}" for i in range(1, 9)]
     assert (tmp_path / "scorecard.md").read_text().startswith("# humanoid-oss Tier 0")
     assert (tmp_path / "humanoid_oss_rs03.xml").exists()

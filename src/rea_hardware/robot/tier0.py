@@ -1,5 +1,6 @@
 """Tier 0 inspection gates in simulation: T0.1 mass, T0.2 joint range / torque, T0.4 tilt, T0.5 static push.
-T0.3 and T0.6-T0.8 are stub scenarios (they need a walking controller, power models or hardware).
+T0.3 runs with the MPC walking controller (robot/tier1.py t03_estop); T0.6-T0.8 are stub scenarios (they need
+power models or hardware).
 
 Every runnable scenario returns a machine.scorecard.TestResult. Its metrics are computed from run logs
 (robot/metrics.py) or, for T0.1 / T0.2 capability checks, from the model. Repeated trials randomise friction and
@@ -370,7 +371,17 @@ def t05_push(desc, sc, opt):
     return _ramp_test(desc, sc, opt, "push")
 
 
-RUNNERS = {"mass_properties": t01_mass, "joint_sweep": t02_joints, "tilt": t04_tilt, "push": t05_push}
+def t03_estop(desc, sc, opt):
+    """T0.3 with the MPC + whole-body QP walking controller (the walking condition needs one); the Tier 1 card of
+    each controller repeats it with that controller (robot/tier1.py)."""
+    from . import tier1
+
+    o = tier1.Options(trials=opt.trials, quick=opt.quick, seed=opt.seed, log=opt.log, save_logs=opt.save_logs)
+    return tier1.t03_estop("mpc", desc, sc, o)
+
+
+RUNNERS = {"mass_properties": t01_mass, "joint_sweep": t02_joints, "estop": t03_estop, "tilt": t04_tilt,
+           "push": t05_push}
 
 
 # ------------------------------------------------------------------------------------------------ torque report

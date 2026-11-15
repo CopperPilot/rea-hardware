@@ -1,0 +1,17 @@
+id: T2.5
+name: Thermal
+tier: 2
+kind: thermal
+description: >
+  Temperature rise per joint and derating onset. The sim logs first-order and two-node winding temperatures
+  (estimated parameters, machine/actuator.py) and T1.4 extrapolates them; this test needs the SPEC Open Q14 bench
+  data (continuous torque in a closed limb, time constants, the drives' derating behaviour) to replace the
+  estimates, then compares sim and hardware temperature curves.
+runs_on: [sim, hardware]
+status: stub
+needs: [bench thermal test per actuator in a mock limb (SPEC Open Q14), RobStride derating behaviour]
+trials: 3
+spec: ["TASK 3 T2.5", "SPEC 6 thermal"]
+params: {}
+criteria: []
+metrics: [temp_rise_c_per_joint, derate_onset_s]

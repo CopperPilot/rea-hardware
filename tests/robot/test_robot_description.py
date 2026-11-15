@@ -97,6 +97,6 @@ def test_scenarios_tier0():
     sc = load_dir(SCENARIOS, tier=0)
     assert [s.id for s in sc] == [f"T0.{i}" for i in range(1, 9)]
     stubs = {s.id for s in sc if not s.runnable}
-    assert stubs == {"T0.3", "T0.6", "T0.7", "T0.8"}
+    assert stubs == {"T0.6", "T0.7", "T0.8"}
     assert all(s.needs for s in sc if not s.runnable)
     assert all(s.criteria for s in sc if s.runnable)

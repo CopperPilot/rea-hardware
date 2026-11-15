@@ -1,0 +1,16 @@
+id: T1.2
+name: Agility course
+tier: 1
+kind: agility
+description: >
+  Cones, turns, a stop and a narrow gap. Score = time minus penalties for cone strikes, stumbles and falls.
+  Needs a course layout (cone positions, gap width), a path follower that turns the course into velocity
+  commands (or waypoint input to the controllers), and cone / gap collision geometry in the sim.
+runs_on: [sim, hardware]
+status: stub
+needs: [course layout (Prop), path follower over the velocity-command interface, cone and gap collision geometry]
+trials: 3
+spec: ["TASK 3 T1.2"]
+params: {}
+criteria: []
+metrics: [course_time_s, cone_strikes, stumbles, falls, score]

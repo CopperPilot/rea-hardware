@@ -62,8 +62,10 @@ class GaitParams:
     step_y: tuple = (0.14, 0.34)
     replan_dt: float = 0.01
     cmd_eps: float = 0.03
-    max_yaw_step: float = 0.5
-    max_heading_lead: float = 0.6  # heading may lead the mean foot yaw by at most this (rad)
+    max_yaw_step: float = 0.35
+    max_heading_lead: float = 0.45  # heading may lead the mean foot yaw by at most this (rad)
+    zmp_margin_x: float = 0.025
+    zmp_margin_y: float = 0.012
     cmd_accel: float = 0.8  # command rate limit, m/s^2
     cmd_yaw_accel: float = 1.5  # rad/s^2
     damping_kd: float = 0.5
@@ -95,7 +97,7 @@ class MPCController:
         self.n = len(desc.joints)
         p = desc.params
         L, W = p["foot_length_m"], p["foot_width_m"]
-        self.half_foot = (0.5 * L - 0.025, 0.5 * W - 0.012)
+        self.half_foot = (0.5 * L - self.gp.zmp_margin_x, 0.5 * W - self.gp.zmp_margin_y)
         self.wbc_every = max(1, int(wbc_every))
         groups = [j.group for j in desc.joints]
         leg = {"hip_pitch", "hip_roll", "hip_yaw", "knee", "ankle_pitch", "ankle_roll"}
@@ -109,6 +111,7 @@ class MPCController:
         self.k = 0
         self.tau = np.zeros(self.n)
         self.cmd_f = np.zeros(3)
+        self._payload: dict = {}
         self.log: list = []
 
     def _init_from(self, s: RobotState):
@@ -305,6 +308,22 @@ class MPCController:
         yaw = self.sw_yaw0 + (wrap(self.sw_yaw_target - self.sw_yaw0)) * min(phase / 0.8, 1.0)
         return (np.r_[p, z0 + z], np.r_[v, zd], np.r_[a, zdd], yaw)
 
+    def _sync_payload(self, s: RobotState):
+        """Carried payload reported by the task layer (state.extra['payload'] = {body: (kg, pos)}): add it to the
+        controller's model so the COM, gravity compensation and contact forces include it."""
+        from .sim import add_point_mass
+
+        pl = (s.extra or {}).get("payload") or {}
+        if pl == self._payload:
+            return
+        w = self.wbc
+        for body, (kg, pos) in pl.items():
+            prev = self._payload.get(body, (0.0, pos))[0]
+            if kg != prev:
+                add_point_mass(w.mj, w.m, w.d, body, kg - prev, pos)
+        self._payload = dict(pl)
+        w.mass = float(w.m.body_subtreemass[w.pelvis])
+
     # ------------------------------------------------------------------ tick
     def __call__(self, s: RobotState) -> JointCommand:
         w = self.wbc
@@ -314,6 +333,7 @@ class MPCController:
             return JointCommand(s.q.copy(), np.zeros(self.n), np.zeros(self.n), np.full(self.n, g.damping_kd),
                                 self.tau.copy())
         self.k += 1
+        self._sync_payload(s)
         w.set_state(s)
         if self.mode == "init":
             self._init_from(s)

@@ -12,7 +12,8 @@ Per control tick (1 kHz, the physics step):
      ``record_every`` ticks
 
 E-stop (owner decision: damp, then cut): at the trigger the drives switch to damping (kp = 0, tau_ff = 0,
-kd = ``estop_kd``) after ``estop_damp_latency_s``; the controller's command is ignored from then on. After
+kd = ``estop_kd_scale`` x the stand-controller kd of each joint group) after ``estop_damp_latency_s``; the
+controller's command is ignored from then on. After
 ``estop_cut_delay_s`` the main contactor opens: every motor torque is zero and the bus capacitance discharges
 through the drives' standby load (time constant ``bus_bleed_tau_s``).
 
@@ -64,6 +65,22 @@ def tilted_gravity(pitch_deg: float = 0.0, roll_deg: float = 0.0) -> np.ndarray:
     return G * g / np.linalg.norm(g)
 
 
+def add_point_mass(mj, m, d, body: str, kg: float, pos_local=(0.0, 0.0, 0.0)) -> None:
+    """Add a point mass to ``body`` of model ``m`` at ``pos_local`` (body frame): COM shift + parallel-axis inertia
+    (diagonal approximation in the body's inertial frame)."""
+    b = mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, body)
+    m0, c0 = float(m.body_mass[b]), m.body_ipos[b].copy()
+    p = np.asarray(pos_local, float)
+    m1 = m0 + kg
+    c1 = (m0 * c0 + kg * p) / m1
+    d0, d1 = c0 - c1, p - c1
+    add = m0 * (d0 @ d0) - m0 * d0 ** 2 + kg * (d1 @ d1) - kg * d1 ** 2
+    m.body_mass[b] = m1
+    m.body_ipos[b] = c1
+    m.body_inertia[b] += np.abs(add)
+    mj.mj_setConst(m, mj.MjData(m))  # scratch data: mj_setConst overwrites the state it is given
+
+
 @dataclass
 class SimConfig:
     timestep: float = 0.001
@@ -77,7 +94,7 @@ class SimConfig:
     electronics_w: float | None = None  # None: description value
     estop_damp_latency_s: float = 0.002  # Prop: one 1 kHz cycle + CAN frame to every drive
     estop_cut_delay_s: float = 0.5  # Prop: fixed delay before the contactor opens (owner decision: damp then cut)
-    estop_kd: float = 4.0  # Prop: damping-mode gain, N m s / rad (joint space)
+    estop_kd_scale: float = 4.0  # Prop: damping kd = 4 x the stand kd (legs 20-24, arms 8, wrist 4 N m s/rad); T0.3
     contactor_open_s: float = 0.015  # P: typical DC contactor drop-out time
     bus_bleed_tau_s: float = 0.3  # U: bus capacitance x standby load (capacitance not in the research)
     bus_safe_v: float = 24.0  # Prop: "bus below a safe level"
@@ -110,6 +127,7 @@ class MujocoRobot:
         self.knee = np.array([a.knee_fraction for a in self.mspec])
         self.bank = MotorBank(self.mspec, model=self.cfg.thermal_model)
         self.bank_burst = MotorBank(self.mspec, model="two_node")
+        self.estop_kd = self.cfg.estop_kd_scale * np.array([desc.gains[j.group][1] for j in desc.joints], float)
         self.electronics_w = (desc.raw.get("electronics_w", 0.0) if self.cfg.electronics_w is None
                               else self.cfg.electronics_w)
         self.B = desc.ankle_matrix()
@@ -126,6 +144,7 @@ class MujocoRobot:
         self.ext_force = np.zeros(3)
         self.cmd_vel = np.zeros(3)
         self.payload_kg = 0.0
+        self.payload: dict = {}  # body -> (kg, pos): what the task layer tells the controller it carries
         self.schema = schema(self.jnames, self.mnames)
         self._last = None
         self._clear_estop()
@@ -180,18 +199,9 @@ class MujocoRobot:
     def add_payload(self, body: str, kg: float, pos_local=(0.0, 0.0, 0.0)):
         """Add a point mass to ``body`` at ``pos_local`` (body frame): COM shift + parallel-axis inertia (diagonal
         approximation in the body's inertial frame). Used for the 2 kg-per-arm carry (owner decision)."""
-        b = self.mj.mj_name2id(self.m, self.mj.mjtObj.mjOBJ_BODY, body)
-        m0, c0 = float(self.m.body_mass[b]), self.m.body_ipos[b].copy()
-        p = np.asarray(pos_local, float)
-        m1 = m0 + kg
-        c1 = (m0 * c0 + kg * p) / m1
-        d0, d1 = c0 - c1, p - c1
-        add = m0 * (d0 @ d0) - m0 * d0 ** 2 + kg * (d1 @ d1) - kg * d1 ** 2
-        self.m.body_mass[b] = m1
-        self.m.body_ipos[b] = c1
-        self.m.body_inertia[b] += np.abs(add)
+        add_point_mass(self.mj, self.m, self.d, body, kg, pos_local)
         self.payload_kg += kg
-        self.mj.mj_setConst(self.m, self.d)
+        self.payload[body] = (self.payload.get(body, (0.0, None))[0] + kg, tuple(pos_local))
         self.total_mass = float(self.m.body_subtreemass[0])
 
     def trigger_estop(self):
@@ -255,7 +265,7 @@ class MujocoRobot:
         return RobotState(float(d.time), q, qd, *base, gravity=self.m.opt.gravity.copy(),
                           foot_force=ff, bus_v=self.v_bus,
                           extra={"cop": cop, "cmd_vel": self.cmd_vel.copy(), "estop": self.estop_t is not None,
-                                 "motor_temp": self.bank.temp.copy()})
+                                 "motor_temp": self.bank.temp.copy(), "payload": dict(self.payload)})
 
     # ------------------------------------------------------------------ actuation
     def joint_to_motor(self, tau_joint: np.ndarray) -> np.ndarray:
@@ -290,7 +300,7 @@ class MujocoRobot:
     def apply(self, cmd: JointCommand, st: RobotState) -> dict:
         phase = self.estop_phase
         if phase in ("damp", "cut"):
-            tau_cmd = -self.cfg.estop_kd * st.qd if phase == "damp" else np.zeros(self.n)
+            tau_cmd = -self.estop_kd * st.qd if phase == "damp" else np.zeros(self.n)
         else:
             tau_cmd = cmd.torque(st.q, st.qd)
         tm_cmd = self.joint_to_motor(tau_cmd)

@@ -1,0 +1,19 @@
+id: T1.6
+name: Payload
+tier: 1
+kind: payload
+description: >
+  Maximum static hold, then carry at set speeds; plot payload vs speed. Owner decision: 2 kg per arm, tested toward
+  3 kg. Needs an arm posture / reach target for the hold (SPEC Open Q3 "posture to be defined"), an end-effector or
+  mount (SPEC Open Q18), and the walking controllers told about the payload (or robust to it). The simulator side
+  exists (MujocoRobot.add_payload, used by T0.3 and T1.4).
+runs_on: [sim, hardware]
+status: stub
+needs: [hold posture definition (SPEC Open Q3), end-effector / mount (Open Q18), payload-aware arm task in the controllers]
+trials: 3
+spec: ["Owner decision: 2 kg per arm", "TASK 3 T1.6"]
+params:
+  payload_kg_per_arm: [1.0, 2.0, 3.0]
+  speeds_m_s: [0.5, 1.0, 1.5]
+criteria: []
+metrics: [max_static_hold_kg, payload_vs_speed]

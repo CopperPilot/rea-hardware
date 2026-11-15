@@ -1,0 +1,19 @@
+id: T1.8
+name: Terrain
+tier: 1
+kind: terrain
+description: >
+  Slopes, stairs, uneven ground, low-friction patches. Needs terrain models in the MJCF (height fields / boxes),
+  terrain-aware footstep planning for the MPC (foot height and slope in the constraints) and terrain curricula in the
+  RL training, and a perception or terrain-map input. Low-friction patches only need a friction map.
+runs_on: [sim, hardware]
+status: stub
+needs: [terrain geometry in the MJCF, terrain-aware footsteps (MPC) / terrain curriculum (RL), terrain map input]
+trials: 3
+spec: ["TASK 3 T1.8"]
+params:
+  slopes_deg: [5, 10, 15]
+  stair_rise_m: [0.10, 0.15]
+  friction_patch: 0.3
+criteria: []
+metrics: [max_slope_deg, max_stair_rise_m, low_friction_success]
