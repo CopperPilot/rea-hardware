@@ -89,8 +89,39 @@ protocol and are scored on the same scenarios.
   - Channels: joint q / q̇ / demand / delivered torque; motor demand / delivered / velocity / phase current;
     base pose and twist; COM; foot forces and positions; CoP; gravity (plate tilt); external force; bus
     voltage / current / power.
-  - In sim the bus is a fixed voltage source and power is Σ τω. Copper loss is not modelled because the RobStride
-    phase resistance is unpublished (SPEC Open Q15), so the logged bus power is a lower bound.
+  - Schema version 2 adds `motor_temp` (first-order winding model), `motor_temp_burst` (two-node model),
+    `motor_loss` (copper loss) and `cmd_vel` (commanded velocity).
+  - In sim the bus is a fixed voltage source. Bus power comes from the actuator electro-thermal model below.
+
+## Actuator electro-thermal model (`machine/actuator.py`, `electro_thermal` in the YAML)
+
+The owner asked for estimates of the RobStride data that is not in the research, each with a band and a source.
+Reading the RobStride CN spec overview (2026-10-09) showed that more is published than the SPEC assumed:
+
+| Item | RS03 | RS04 | RS06 | RS05 | Tag / source |
+|---|---|---|---|---|---|
+| Phase resistance, per phase at 25 °C (Ω) | 0.195 (0.175–0.215) | 0.080 (0.072–0.088) | 0.115 (0.104–0.127) | 1.36 (1.22–1.50) | C: line R ±10 % in the CN overview p19/23/31/27; per phase = line / 2 (I: checked against Synapticon ACTILINK-JD, which uses motors with the same Kt) |
+| Kt, output (N·m/A rms) | 2.36 | 2.1 | 1.09 | 0.94 | C, EN manuals (RS05 Kt was thought unpublished; it is in its manual p11) |
+| Rated / peak current | 13 / 43 A pk | 27 / 90 A pk | 14.3 / 57 A pk | 2.4 / 11 A pk | C. **Amplitudes**, not rms (the SPEC 5.1 bound treated them as amplitudes too) |
+| Kt at peak / linear Kt | 0.84 | 0.90 | 0.82 | 0.75 | I: vendor peak torque ÷ (Kt × peak A rms). Peers at peak: DAMIAO J10010L 0.74, ENCOS EC-A8116 0.81 (P) |
+| R_th winding–ambient, one node (K/W) | 2.5 (1.65–3.5) | 1.6 (0.93–2.8) | 3.2 (2.3–4.7) | 7.5 (4–12) | I: low = RobStride's plate rating; nominal / high = no plate, scaled from ENCOS EC-A8116 and MyActuator X8/X10/X6/X4 temperature-rise tables by housing area |
+| τ_th, one node (s) | 300 (140–1200) | 400 (110–1250) | 250 (110–550) | 150 (75–500) | I, same sources |
+| Trip temperature (°C) | 145 | 145 | 135 (manual says 145 and 135) | 135 | C, EN manuals. No derating point is published: derate from 120 °C (Prop) |
+| Standby | ≤ 1.9 W | ≤ 1.9 W | ≤ 0.86 W | ≤ 0.86 W | C (≤ 40 / 18 mA at 48 V) |
+
+Model, per motor and every physics step:
+- phase current from torque with the Kt saturation above rated current (`tau = Kt I − k (I − I_r)²`, k puts the
+  vendor peak torque at the vendor peak current);
+- copper loss `3 R(T) I²` with R rising 0.393 %/K; drag `I_no-load × Kt × |ω|`;
+- bus power = mechanical power through the gear (0.92, I) and driver (0.97, I) efficiencies, plus losses, actuator
+  standby and a 30 W electronics load (U: motion computer, IMUs, camera; not in the research). Braking returns power;
+- winding temperature, first-order (owner decision; logged as `motor_temp`, drives the derating), and a two-node
+  winding / housing model fitted to RobStride's own overload table (`motor_temp_burst`). The two-node model with
+  the plate value of R_th reproduces that table within a factor 2 at the high-torque rows (RS03 60 N·m: 13 s vendor,
+  15–18 s model). The first-order model cannot match both the 13 s and the 393 s rows; with the nominal
+  (no-plate) values it trips earlier than the vendor at low torque, which is the conservative side. Short bursts
+  (sprint, push recovery) are judged on the two-node value; long duty (endurance) on the first-order value.
+- `MotorBank(..., band="worst")` runs the high-R, high-R_th, low-τ corner for sensitivity checks.
 - **Metrics** (`metrics.py`) read only the log:
   - torso tilt from vertical, plate angle, push force;
   - pelvis height along −g, foot slip;
@@ -118,6 +149,6 @@ during the pushes (before failure). Each 60 N·m group is compared with both RS0
 - The tilt and push limits come from the simple stand controller. A controller that uses the ankles, hips and
   arms better will hold more.
 - Collision geometry is crude, so ranges are not checked for self-collision.
-- No pack model: there is no voltage sag and no regen clamp, and copper loss is not modelled.
-- No thermal model: the 70 %-of-rated rule from SPEC 6 is the only thermal check.
+- No pack model: there is no voltage sag and no regen clamp (bus runs are repeated at 44.4 V and 36 V instead).
+- The thermal parameters are estimates from peer motors until the SPEC Open Q14 bench test exists.
 - The ankle linkage is a linear map, not the RSU closed loop.

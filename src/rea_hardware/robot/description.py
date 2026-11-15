@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from ..machine.actuator import ActuatorSpec
+from ..machine.actuator import ActuatorSpec, ElectroThermal
 from ..machine.mass import Item, box_inertia, capsule_inertia, combine, cylinder_inertia, rollup
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -237,6 +237,23 @@ def _actuator_specs(raw: dict) -> dict[str, ActuatorSpec]:
                   "armature": "U"},
             source="humanoid-oss reference/research/actuators.md section 1.1 (RobStride)")
         out[k].armature = float(d.get("armature_kgm2", 0.0))  # type: ignore[attr-defined]
+    et = raw.get("electro_thermal", {})
+    dflt = et.get("defaults", {})
+    for k, spec in out.items():
+        e = et.get(k)
+        if not e:
+            continue
+        kw = {**dflt, **e}
+        for b in ("r_phase_band", "rth_band", "tau_th_band"):
+            if b in kw:
+                kw[b] = tuple(float(x) for x in kw[b])
+        kw["overload_s"] = {float(t): float(s) for t, s in kw.get("overload_s", {}).items()}
+        spec.thermal = ElectroThermal(**kw, tags={"r_phase_ohm": "C (line R / 2: I)", "kt_peak_fraction": "I",
+                                                  "rth_k_per_w": "I", "tau_th_s": "I", "t_trip_c": "C",
+                                                  "t_derate_c": "Prop", "t_ambient_c": "Prop", "standby_w": "C",
+                                                  "gear_efficiency": "I", "driver_efficiency": "I"},
+                                      sources={"all": "humanoid_oss.yaml electro_thermal block"})
+        spec.phase_resistance_ohm = spec.thermal.r_phase_ohm
     return out
 
 

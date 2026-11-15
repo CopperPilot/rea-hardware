@@ -356,9 +356,9 @@ def _ramp_test(desc: RobotDescription, sc: Scenario, opt: Options, kind: str) ->
     if kind == "tilt":
         notes.append("plate tilt = rotated gravity vector.")
     else:
-        notes.append("bus current = sum of motor mechanical power / bus voltage, a lower bound: copper loss is not "
-                     "modelled (RobStride phase resistance unpublished, SPEC Open Q15), and a static push draws "
-                     "almost no mechanical power. The SPEC 5.1 check becomes meaningful with T0.3 / T1.7 dynamics.")
+        notes.append("bus current = (mechanical power through gear / driver efficiency + copper loss + drag + standby "
+                     "+ electronics) / bus voltage (machine/actuator.py MotorBank, estimated parameters). A static "
+                     "push draws little power; the SPEC 5.1 check that matters is the dynamic one (Tier 1 card).")
     return TestResult(sc.id, sc.name, sc.tier, TestResult.status_from(crit), metrics, crit, stats, n, notes=notes)
 
 
