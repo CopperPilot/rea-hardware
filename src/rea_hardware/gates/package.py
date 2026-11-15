@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from .. import kicad
@@ -208,6 +209,17 @@ def film_motion_gate(ctx: Context, res: GateResult) -> None:
         res.warn(w)
 
 
+_CABLE = re.compile(r"\b(cable|cables|wire|wires|flex|ffc|fpc|ribbon|harness)\b", re.I)
+_ESCAPE = re.compile(r"\b(outside|through|clip|clips|clipping|pokes?|sticks? out|visible|shows?|showing|exposed)\b", re.I)
+
+
+def _cable_escapes(f: dict) -> bool:
+    """v151 (owner, 15 Nov): the flip phone's film passed with the hinge flex running outside the case and lid cables
+    showing through the display; the critic had called it a P1. A cable seen outside the product fails the film."""
+    text = f"{f.get('shot', '')} {f.get('issue', '')}"
+    return f.get("severity") in ("P0", "P1") and bool(_CABLE.search(text)) and bool(_ESCAPE.search(text))
+
+
 @gate("film.review", "release", "Film critic: a viewer understands the product from the build film")
 def film_review_gate(ctx: Context, res: GateResult) -> None:
     from .. import film
@@ -222,7 +234,7 @@ def film_review_gate(ctx: Context, res: GateResult) -> None:
     res.metrics.update(verdict=data.get("verdict"), findings=len(findings), rounds=data.get("round"))
     for f in findings:
         msg = f"{f.get('time_s', '?')} s ({f.get('shot', '')}): {f.get('issue', '')}"
-        if f.get("severity") == "P0":
+        if f.get("severity") == "P0" or _cable_escapes(f):
             res.error(msg, fix=f.get("fix", ""))
         elif f.get("severity") == "P1":
             res.warn(msg, fix=f.get("fix", ""))

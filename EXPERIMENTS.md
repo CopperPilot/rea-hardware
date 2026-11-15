@@ -3856,3 +3856,14 @@ although it mounts bare in the sealed pack.
 - New gate `board.fit` (release): the board outline must fit the envelope the vehicle model gives it.
 - The board's owner list tells the agents: bare board, conformal coat, standoffs, no enclosure.
 - Visible boards (dash, switches, lights) keep the look-alike judge.
+
+## v151: a cable seen outside the product fails the film (15 Nov)
+
+Owner (15 Nov, flip phone film): the hinge flex runs out over the hinge and base at 33-36 s, and lid cable segments
+show through the display in the assembled shots at 42-45 s. The film critic had seen it ("small segments of the lid
+internal cable", 34 s) but rated it P1, so `film.review` only warned and the film passed.
+
+- The critic prompt now lists any cable, flex or internal part showing outside the case or through a screen or shell
+  as a P0 with `cause: design`, so the film stage's design-fix round sends it to the mechanical agent.
+- `film.review` fails on a P0 or P1 finding that names a cable/flex/wire/ribbon/harness together with
+  outside/through/clipping/visible/showing (`_cable_escapes`). Test: `test_cable_outside_the_product_fails_the_film`.

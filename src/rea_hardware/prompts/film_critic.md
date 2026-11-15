@@ -60,7 +60,8 @@ edit the design: report it with `cause: design`. If the film's own code is at fa
 it with `cause: renderer`.
 
 Severity: `P0` = a viewer is misled or the film looks broken (parts through parts, wrong way up, face hidden,
-flicker, camera inside a part); `P1` = it works but a viewer has to work to follow it; `P2` = polish.
+flicker, camera inside a part, any cable, flex or internal part showing outside the case or through a screen or
+shell, even for a few frames: that comes from the design, so `cause` is `design`); `P1` = it works but a viewer has to work to follow it; `P2` = polish.
 
 Write ONLY this JSON to `rea/film_review.json` (and change nothing else except `rea/film.yaml`):
 {"round": $round, "verdict": "pass|revise",

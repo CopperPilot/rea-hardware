@@ -2826,3 +2826,11 @@ def test_internal_mount_file_round_trip(tmp_path):
     assert read_mount(tmp_path) == {"mount": "internal", "envelope_mm": [160.0, 67.6]}
     write_mount(tmp_path, "product", [])  # an ordinary product clears it
     assert read_mount(tmp_path) == {}
+
+
+def test_cable_outside_the_product_fails_the_film():
+    from rea_hardware.gates.package import _cable_escapes
+    assert _cable_escapes({"severity": "P1", "shot": "wire", "issue": "small segments of the lid internal cable show "
+                                                                      "through the display"})
+    assert not _cable_escapes({"severity": "P1", "shot": "wire", "issue": "the cable draws on too fast"})
+    assert not _cable_escapes({"severity": "P2", "shot": "finale", "issue": "flex visible for one frame"})
