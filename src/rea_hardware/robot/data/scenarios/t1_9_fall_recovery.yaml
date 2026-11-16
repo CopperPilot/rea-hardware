@@ -1,0 +1,16 @@
+id: T1.9
+name: Fall and recovery
+tier: 1
+kind: fall_recovery
+description: >
+  Fall detection, damage, get-up time and success rate. Needs a fall detector (the run-log metric exists:
+  metrics.fell), a protective fall behaviour, a get-up controller, self-collision geometry from CAD (the sim has no
+  self-collision yet) and impact-load limits for the frame and actuators.
+runs_on: [sim, hardware]
+status: stub
+needs: [get-up controller, protective fall behaviour, CAD self-collision geometry, impact load limits]
+trials: 5
+spec: ["TASK 3 T1.9"]
+params: {}
+criteria: []
+metrics: [detect_ms, peak_impact_n, get_up_s, success_rate]

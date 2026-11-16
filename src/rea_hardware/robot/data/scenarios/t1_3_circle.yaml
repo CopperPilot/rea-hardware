@@ -1,0 +1,25 @@
+id: T1.3
+name: Circle and figure-8
+tier: 1
+kind: circle
+description: >
+  Walk one lap of a circle at speed_m_s and yaw rate wz in both directions, for each turn rate in
+  turn_rates_rad_s (radius = speed / rate), then a figure-8 (one lap left, one lap right) at figure8_rate_rad_s.
+  The ideal circle is centred at the start pose offset by the radius to the inside. Metrics: maximum sustained
+  turn rate (largest rate completed in both directions without a fall), radial tracking error RMS / max, achieved
+  mean yaw rate, figure-8 completion and tracking error.
+runs_on: [sim, hardware]
+status: ready
+trials: 2
+spec: ["TASK 3 T1.3"]
+params:
+  speed_m_s: 0.5
+  turn_rates_rad_s: [0.33, 0.5, 0.8]
+  figure8_rate_rad_s: 0.5
+  settle_s: 1.0
+  ramp_s: 1.0
+  randomize: {friction: [0.7, 0.9], mass_scale: [0.97, 1.03]}
+criteria:
+  - {metric: figure8_completed, op: ">=", limit: 1, tag: Prop, note: "figure-8 at 0.5 m/s, R = 1 m, no fall"}
+  - {metric: figure8_radial_err_rms_m, op: "<=", limit: 0.25, tag: Prop}
+metrics: [max_turn_rate_rad_s, figure8_completed, figure8_radial_err_rms_m]

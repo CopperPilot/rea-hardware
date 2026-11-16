@@ -1,0 +1,16 @@
+id: T2.2
+name: Joint bandwidth
+tier: 2
+kind: bandwidth
+description: >
+  Step response and tracking per joint. The sim can run the step on the fixed-base model with the MIT PD law, but
+  its result is set by the chosen gains and the placeholder rotor inertia (armature, U) — not meaningful until the
+  RobStride current-loop bandwidth and rotor inertia are measured or published.
+runs_on: [sim, hardware]
+status: stub
+needs: [rotor inertia (armature) per actuator, drive current-loop bandwidth, hardware step tests]
+trials: 3
+spec: ["TASK 3 T2.2"]
+params: {}
+criteria: []
+metrics: [rise_time_ms, overshoot_pct, bandwidth_hz]

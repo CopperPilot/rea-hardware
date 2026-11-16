@@ -2,11 +2,23 @@
 and records the humanoid-oss run log. Import needs ``mujoco`` (optional extra ``robot``).
 
 Per control tick (1 kHz, the physics step):
-  1. state()                         -> RobotState (what a hardware state estimator would give)
+  1. state()                         -> RobotState (what a hardware state estimator would give), with the
+                                        commanded velocity in ``extra['cmd_vel']`` and the e-stop flag
   2. controller(state)                -> JointCommand
   3. tau_cmd = MIT law (joint space)  -> motor_tau_cmd (ankle pitch / roll -> motors A / B)
-  4. clamp each motor to its torque-speed envelope at the bus voltage -> motor_tau -> MuJoCo ctrl
-  5. mj_step; log a sample every ``record_every`` ticks
+  4. clamp each motor to its torque-speed envelope at the bus voltage, derated by its winding temperature
+     -> motor_tau -> MuJoCo ctrl
+  5. mj_step; advance the actuator temperatures (machine/actuator.py MotorBank); log a sample every
+     ``record_every`` ticks
+
+E-stop (owner decision: damp, then cut): at the trigger the drives switch to damping (kp = 0, tau_ff = 0,
+kd = ``estop_kd_scale`` x the stand-controller kd of each joint group) after ``estop_damp_latency_s``; the
+controller's command is ignored from then on. After
+``estop_cut_delay_s`` the main contactor opens: every motor torque is zero and the bus capacitance discharges
+through the drives' standby load (time constant ``bus_bleed_tau_s``).
+
+Bus power = actuator mechanical power + copper loss + drag, through gear and driver efficiency, plus actuator
+standby and the electronics load (``electronics_w``). The bus is a fixed voltage source (no pack sag).
 
 Platform tilt is applied by rotating the gravity vector. For a rigid plate under rigid feet with Coulomb
 friction this is the same as tilting the plate. External pushes are forces at the torso ``push`` site.
@@ -20,6 +32,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..machine.actuator import MotorBank
 from ..machine.runlog import LogRecorder, RunLog
 from .controller import Controller, JointCommand, RobotState
 from .description import RobotDescription
@@ -52,6 +65,22 @@ def tilted_gravity(pitch_deg: float = 0.0, roll_deg: float = 0.0) -> np.ndarray:
     return G * g / np.linalg.norm(g)
 
 
+def add_point_mass(mj, m, d, body: str, kg: float, pos_local=(0.0, 0.0, 0.0)) -> None:
+    """Add a point mass to ``body`` of model ``m`` at ``pos_local`` (body frame): COM shift + parallel-axis inertia
+    (diagonal approximation in the body's inertial frame)."""
+    b = mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, body)
+    m0, c0 = float(m.body_mass[b]), m.body_ipos[b].copy()
+    p = np.asarray(pos_local, float)
+    m1 = m0 + kg
+    c1 = (m0 * c0 + kg * p) / m1
+    d0, d1 = c0 - c1, p - c1
+    add = m0 * (d0 @ d0) - m0 * d0 ** 2 + kg * (d1 @ d1) - kg * d1 ** 2
+    m.body_mass[b] = m1
+    m.body_ipos[b] = c1
+    m.body_inertia[b] += np.abs(add)
+    mj.mj_setConst(m, mj.MjData(m))  # scratch data: mj_setConst overwrites the state it is given
+
+
 @dataclass
 class SimConfig:
     timestep: float = 0.001
@@ -60,6 +89,15 @@ class SimConfig:
     floating: bool = True
     record_every: int = 4  # log at 250 Hz
     base_height: float | None = None  # pelvis start height (fixed base: where it is welded)
+    thermal_model: str = "first_order"  # logged motor_temp; motor_temp_burst always uses the two-node model
+    initial_temp_c: float | None = None  # None: ambient
+    electronics_w: float | None = None  # None: description value
+    estop_damp_latency_s: float = 0.002  # Prop: one 1 kHz cycle + CAN frame to every drive
+    estop_cut_delay_s: float = 0.5  # Prop: fixed delay before the contactor opens (owner decision: damp then cut)
+    estop_kd_scale: float = 4.0  # Prop: damping kd = 4 x the stand kd (legs 20-24, arms 8, wrist 4 N m s/rad); T0.3
+    contactor_open_s: float = 0.015  # P: typical DC contactor drop-out time
+    bus_bleed_tau_s: float = 0.3  # U: bus capacitance x standby load (capacitance not in the research)
+    bus_safe_v: float = 24.0  # Prop: "bus below a safe level"
 
 
 class MujocoRobot:
@@ -84,6 +122,14 @@ class MujocoRobot:
         self.mnames = [mo.name for mo in self.motors]
         self.aid = np.array([mj.mj_name2id(self.m, mj.mjtObj.mjOBJ_ACTUATOR, n) for n in self.mnames])
         self.mspec = [desc.actuators[mo.actuator] for mo in self.motors]
+        self.peak = np.array([a.peak_torque for a in self.mspec])
+        self.w0_per_v = np.array([a.no_load_speed(1.0) for a in self.mspec])
+        self.knee = np.array([a.knee_fraction for a in self.mspec])
+        self.bank = MotorBank(self.mspec, model=self.cfg.thermal_model)
+        self.bank_burst = MotorBank(self.mspec, model="two_node")
+        self.estop_kd = self.cfg.estop_kd_scale * np.array([desc.gains[j.group][1] for j in desc.joints], float)
+        self.electronics_w = (desc.raw.get("electronics_w", 0.0) if self.cfg.electronics_w is None
+                              else self.cfg.electronics_w)
         self.B = desc.ankle_matrix()
         self.Binv = np.linalg.inv(self.B)
         # ankle slots: joint indices of (pitch, roll) == motor indices of (A, B), per side
@@ -96,8 +142,12 @@ class MujocoRobot:
         self.push_site = mj.mj_name2id(self.m, mj.mjtObj.mjOBJ_SITE, "push")
         self.total_mass = float(self.m.body_subtreemass[0])
         self.ext_force = np.zeros(3)
+        self.cmd_vel = np.zeros(3)
+        self.payload_kg = 0.0
+        self.payload: dict = {}  # body -> (kg, pos): what the task layer tells the controller it carries
         self.schema = schema(self.jnames, self.mnames)
         self._last = None
+        self._clear_estop()
 
     # ------------------------------------------------------------------ pose
     def pose_vector(self, pose: dict | None) -> np.ndarray:
@@ -120,7 +170,17 @@ class MujocoRobot:
             self.d.qpos[2] -= zmin - clearance
         mj.mj_forward(self.m, self.d)
         self.ext_force[:] = 0
+        self.cmd_vel[:] = 0
         self._last = None
+        self.bank.reset(self.cfg.initial_temp_c)
+        self.bank_burst.reset(self.cfg.initial_temp_c)
+        self._clear_estop()
+
+    def _clear_estop(self):
+        self.estop_t: float | None = None
+        self.bus_live = True
+        self.v_bus = self.cfg.bus_v
+        self.estop_events: list[tuple[float, str]] = []
 
     def set_gravity(self, g: np.ndarray):
         self.m.opt.gravity[:] = g
@@ -131,6 +191,35 @@ class MujocoRobot:
         if site_pos is not None:
             self.m.site_pos[self.push_site] = site_pos
         self.ext_force = np.asarray(force, float).copy()
+
+    def set_command(self, vx: float = 0.0, vy: float = 0.0, wz: float = 0.0):
+        """Commanded walking velocity (heading frame: vx forward, vy left, wz yaw rate) for the controller."""
+        self.cmd_vel[:] = (vx, vy, wz)
+
+    def add_payload(self, body: str, kg: float, pos_local=(0.0, 0.0, 0.0)):
+        """Add a point mass to ``body`` at ``pos_local`` (body frame): COM shift + parallel-axis inertia (diagonal
+        approximation in the body's inertial frame). Used for the 2 kg-per-arm carry (owner decision)."""
+        add_point_mass(self.mj, self.m, self.d, body, kg, pos_local)
+        self.payload_kg += kg
+        self.payload[body] = (self.payload.get(body, (0.0, None))[0] + kg, tuple(pos_local))
+        self.total_mass = float(self.m.body_subtreemass[0])
+
+    def trigger_estop(self):
+        if self.estop_t is None:
+            self.estop_t = float(self.d.time)
+            self.estop_events.append((self.estop_t, "estop_trigger"))
+
+    @property
+    def estop_phase(self) -> str:
+        """'run', 'pending' (triggered, drives not yet damping), 'damp' or 'cut'."""
+        if self.estop_t is None:
+            return "run"
+        dt = self.d.time - self.estop_t
+        if dt < self.cfg.estop_damp_latency_s:
+            return "pending"
+        if dt < self.cfg.estop_cut_delay_s + self.cfg.contactor_open_s:
+            return "damp"
+        return "cut"
 
     def _apply_push(self):
         self.d.xfrc_applied[:] = 0
@@ -174,7 +263,9 @@ class MujocoRobot:
             base = (d.xpos[self.pelvis].copy(), np.array([1.0, 0, 0, 0]), np.zeros(3), np.zeros(3))
         ff, cop = self.foot_contacts()
         return RobotState(float(d.time), q, qd, *base, gravity=self.m.opt.gravity.copy(),
-                          foot_force=ff, bus_v=self.cfg.bus_v, extra={"cop": cop})
+                          foot_force=ff, bus_v=self.v_bus,
+                          extra={"cop": cop, "cmd_vel": self.cmd_vel.copy(), "estop": self.estop_t is not None,
+                                 "motor_temp": self.bank.temp.copy(), "payload": dict(self.payload)})
 
     # ------------------------------------------------------------------ actuation
     def joint_to_motor(self, tau_joint: np.ndarray) -> np.ndarray:
@@ -196,11 +287,26 @@ class MujocoRobot:
             wm[[ip, ir]] = self.B.T @ qd[[ip, ir]]
         return wm
 
+    def motor_limits(self, tm_cmd: np.ndarray, wm: np.ndarray, bus_v: float) -> np.ndarray:
+        """Per-motor |tau| limit: torque-speed envelope (machine/actuator.py) x temperature derating."""
+        w0 = self.w0_per_v * bus_v
+        wk = self.knee * w0
+        aw = np.abs(wm)
+        lim = np.where(aw <= wk, self.peak, self.peak * (w0 - aw) / np.maximum(w0 - wk, 1e-9))
+        lim = np.clip(lim, 0.0, self.peak)
+        lim = np.where(tm_cmd * wm < 0, self.peak, lim)
+        return lim * self.bank.derate()
+
     def apply(self, cmd: JointCommand, st: RobotState) -> dict:
-        tau_cmd = cmd.torque(st.q, st.qd)
+        phase = self.estop_phase
+        if phase in ("damp", "cut"):
+            tau_cmd = -self.estop_kd * st.qd if phase == "damp" else np.zeros(self.n)
+        else:
+            tau_cmd = cmd.torque(st.q, st.qd)
         tm_cmd = self.joint_to_motor(tau_cmd)
         wm = self.motor_velocity(st.qd)
-        tm = np.array([a.clamp(t, w, st.bus_v) for a, t, w in zip(self.mspec, tm_cmd, wm, strict=True)])
+        lim = self.motor_limits(tm_cmd, wm, st.bus_v)
+        tm = np.clip(tm_cmd, -lim, lim) if self.bus_live else np.zeros(self.n)
         self.d.ctrl[self.aid] = tm
         self._last = {"tau_cmd": tau_cmd, "motor_tau_cmd": tm_cmd, "motor_tau": tm, "motor_vel": wm,
                       "tau": self.motor_to_joint(tm)}
@@ -209,32 +315,60 @@ class MujocoRobot:
     def step(self):
         self._apply_push()
         self.mj.mj_step(self.m, self.d)
+        dt = self.m.opt.timestep
+        if self._last is not None:
+            self.bank.step(self._last["motor_tau"], self._last["motor_vel"], dt)
+            self.bank_burst.step(self._last["motor_tau"], self._last["motor_vel"], dt)
+        if self.estop_t is not None:
+            t = self.d.time - self.estop_t
+            names = [e[1] for e in self.estop_events]
+            if t >= self.cfg.estop_damp_latency_s and "damping_active" not in names:
+                self.estop_events.append((self.estop_t + self.cfg.estop_damp_latency_s, "damping_active"))
+            if t >= self.cfg.estop_cut_delay_s and "contactor_command" not in names:
+                self.estop_events.append((self.estop_t + self.cfg.estop_cut_delay_s, "contactor_command"))
+            t_open = self.cfg.estop_cut_delay_s + self.cfg.contactor_open_s
+            if t >= t_open:
+                if self.bus_live:
+                    self.bus_live = False
+                    self.estop_events.append((self.estop_t + t_open, "contactor_open"))
+                self.v_bus = self.cfg.bus_v * math.exp(-(t - t_open) / self.cfg.bus_bleed_tau_s)
+                if self.v_bus <= self.cfg.bus_safe_v and "bus_safe" not in names:
+                    self.estop_events.append((float(self.d.time), "bus_safe"))
 
     # ------------------------------------------------------------------ logging
     def sample(self, st: RobotState) -> dict:
         a = self._last
-        cur = np.array([sp.phase_current(t) if sp.kt_nm_per_arms else np.nan
-                        for sp, t in zip(self.mspec, a["motor_tau"], strict=True)])
-        p_mech = float(np.sum(a["motor_tau"] * a["motor_vel"]))
-        p_bus = p_mech  # copper loss not modelled: RobStride phase resistance unpublished (SPEC Open Q15)
+        if self.bus_live:
+            pw = self.bank.power(a["motor_tau"], a["motor_vel"], st.bus_v)
+            p_bus = pw["bus_power"] + self.electronics_w
+            cur = pw["current"]
+        else:
+            p_bus, cur = 0.0, np.zeros(self.n)
+            pw = {"p_cu": np.zeros(self.n)}
         sol = np.concatenate([self.d.site_xpos[s] for s in self.soles])
         return {"q": st.q, "qd": st.qd, "tau_cmd": a["tau_cmd"], "tau": a["tau"], "motor_tau_cmd": a["motor_tau_cmd"],
                 "motor_tau": a["motor_tau"], "motor_vel": a["motor_vel"], "motor_current": cur,
+                "motor_temp": self.bank.temp.copy(), "motor_temp_burst": self.bank_burst.temp.copy(),
+                "motor_loss": pw["p_cu"],
                 "base_pos": st.base_pos, "base_quat": st.base_quat, "base_linvel": st.base_linvel,
                 "base_angvel": st.base_angvel, "com": self.d.subtree_com[self.pelvis].copy(),
                 "foot_force": st.foot_force, "foot_pos": sol, "cop": st.extra["cop"], "gravity": st.gravity,
-                "ext_force": self.ext_force,
-                "bus_voltage": st.bus_v, "bus_current": p_bus / st.bus_v, "bus_power": p_bus}
+                "ext_force": self.ext_force, "cmd_vel": self.cmd_vel.copy(),
+                "bus_voltage": self.v_bus, "bus_current": p_bus / max(self.v_bus, 1e-6) if self.bus_live else 0.0,
+                "bus_power": p_bus}
 
 
 def run(robot: MujocoRobot, controller: Controller, duration: float, params: dict | None = None,
         hook: Callable[[float, MujocoRobot], None] | None = None, meta: dict | None = None,
         abort: Callable[[RobotState], bool] | None = None) -> RunLog:
-    """Run ``controller`` for ``duration`` s. ``hook(t, robot)`` sets the scenario inputs (tilt, push) before each
-    tick. ``abort(state)`` ends the run early (an obvious fall); the metrics are computed from the log either way."""
+    """Run ``controller`` for ``duration`` s. ``hook(t, robot)`` sets the scenario inputs (tilt, push, command,
+    e-stop) before each tick. ``abort(state)`` ends the run early (an obvious fall); the metrics are computed from
+    the log either way."""
     rec = LogRecorder(robot.schema, {"source": "sim", "simulator": "mujoco", "controller": controller.name,
                                      "robot": robot.desc.name, "variant": robot.desc.variant,
-                                     "bus_v": robot.cfg.bus_v, "timestep": robot.cfg.timestep, **(meta or {})})
+                                     "bus_v": robot.cfg.bus_v, "timestep": robot.cfg.timestep,
+                                     "thermal_model": robot.cfg.thermal_model, "payload_kg": robot.payload_kg,
+                                     "electronics_w": robot.electronics_w, **(meta or {})})
     st = robot.state()
     controller.reset(st, params or {})
     n = int(round(duration / robot.cfg.timestep))
@@ -251,4 +385,6 @@ def run(robot: MujocoRobot, controller: Controller, duration: float, params: dic
             rec.event(st.t, "abort")
             break
         robot.step()
+    for t, kind in robot.estop_events:
+        rec.event(t, kind)
     return rec.to_log()

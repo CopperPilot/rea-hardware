@@ -1,0 +1,27 @@
+id: T1.7
+name: Disturbance rejection
+tier: 1
+kind: disturbance
+description: >
+  Walk straight at walk_speed_m_s; after push_at_s apply a horizontal force at the chest for push_duration_s from
+  each direction (the side the push comes from). The impulse is found by bisection between 0 and max_impulse_n_s
+  (bisection_steps runs per direction): the run survives when the robot does not fall within recover_s after the
+  push. Result: the largest impulse survived per direction and the worst direction; the recovery's peak bus
+  current and torque demand go to the actuator report.
+runs_on: [sim, hardware]
+status: ready
+trials: 1
+spec: ["TASK 3 T1.7", "SPEC 10 Push (recovers from a calibrated impulse)", "SPEC 5.1 peak bus current"]
+params:
+  walk_speed_m_s: 1.0
+  directions: [front, back, left, right]
+  push_at_s: 4.0
+  push_duration_s: 0.1
+  max_impulse_n_s: 60.0
+  bisection_steps: 5
+  recover_s: 3.0
+  push_point_torso_m: [0.07, 0.0, 0.12]
+  randomize: {friction: [0.7, 0.9], mass_scale: [0.97, 1.03]}
+criteria:
+  - {metric: min_impulse_n_s, op: ">=", limit: 8.0, tag: Prop, note: "worst direction; 8 N s = 0.27 m/s on 30 kg"}
+metrics: [min_impulse_n_s, impulse_front_n_s, impulse_back_n_s, impulse_left_n_s, impulse_right_n_s]

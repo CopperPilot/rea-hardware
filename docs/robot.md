@@ -1,13 +1,16 @@
 # humanoid-oss in rea-hardware (`src/rea_hardware/robot/`)
 
-This is the first slice of the humanoid capability. It covers the robot model from the humanoid-oss SPEC, a
+The humanoid capability: the robot model from the humanoid-oss SPEC, a
 MuJoCo simulation with actuator envelopes, one scenario and log format for sim and hardware, and the Tier 0 gates
-in simulation. It builds on the shared machine core (`docs/machine-core.md`).
+in simulation, an actuator electro-thermal model, two walking controllers (MPC + whole-body QP, and an RL policy)
+and the Tier 1 events per controller. It builds on the shared machine core (`docs/machine-core.md`).
 
 ```
-pip install -e '.[robot]'          # mujoco
+pip install -e '.[robot]'          # mujoco, quadprog   (+ '.[robot-rl]' for RL training: jax, mujoco-mjx, brax)
 rea-hw robot tier0 [--variant rs03|rs04] [--trials N] [--quick] [--logs]   -> build/robot/scorecard.json + .md
 rea-hw robot mjcf  [--variant rs03|rs04] [--out FILE] [--fixed-base]       -> the generated MJCF
+rea-hw robot tier1 --controller mpc|rl [--variant rs03|rs04]               -> build/robot/<controller>/scorecard.json + .md
+rea-hw robot compare                                                       -> build/robot/comparison.md
 ```
 
 `--variant rs03` is SPEC Option A (RS03 at every 60 N·m joint). `--variant rs04` is Option A+ (RS04 at knees and
@@ -77,8 +80,68 @@ Two controllers exist so far:
   It does not step. Its gains are proposals. Tier 0 tilt and push numbers are what this controller achieves:
   a lower bound for a better one.
 
-The walking controllers (MPC + whole-body QP, and the RL policy) are **not** started. They implement the same
-protocol and are scored on the same scenarios.
+Two walking controllers implement the same protocol and are scored on the same scenarios (Tier 1 below). Both
+read the commanded velocity (vx, vy, wz in the heading frame) from `state.extra['cmd_vel']`.
+
+### Controller A: footstep MPC + whole-body QP (`mpc.py`, `wbc.py`, `walk_mpc.py`)
+
+- **Planner** (`mpc.py`): linear inverted pendulum MPC after Herdt et al. 2010. Decision variables: COM jerk
+  over 24 samples of 50 ms (1.2 s) and the next footsteps. Cost: jerk, velocity tracking, ZMP centring, footsteps
+  near nominal. Constraints: ZMP inside the (shrunk) stance foot, each footstep inside a kinematic box relative to
+  the previous foot, and the COM within `reach_x` = 0.28 m (along the foot) of its support foot, which keeps the
+  plan inside the 0.6 m leg. Solved with quadprog every 10 ms from the measured COM state. When a push makes it
+  infeasible, the ZMP / reach rows are dropped first; the footstep kinematics stay hard.
+- **Gait** (`walk_mpc.py`): stand, start (0.35 s double support), steps of 0.38 → 0.26 s single support (faster
+  with speed) + 0.06 s double support, stop back to stand. The COM height drops from 0.66 to 0.60 m with speed.
+  Footstep yaws follow the planned heading at touchdown; the heading may lead the feet by 0.6 rad. Swing feet follow
+  a re-planned minimum-jerk path to the latest footstep (frozen at 75 % of the swing) plus a 7 cm height bump, then
+  descend until the per-foot sensor reads > 40 N. The command is rate-limited (0.8 m/s², 1.5 rad/s²).
+- **Whole-body QP** (`wbc.py`): ddq (32) and 3-D forces at the four sole corners of each stance foot. Exact
+  floating-base dynamics; friction pyramids (μ 0.6); every motor inside its torque–speed envelope at the present
+  speed and bus voltage (ankle pitch / roll mapped to motors A / B). Tasks: COM (MPC reference + PD, weight 300),
+  pelvis and torso orientation, stance feet fixed, swing foot, posture. The drives get the QP torque as tau_ff with
+  kd 0.5 (kp 0). Solved every 1 ms; about 0.6× real time in Python.
+- **What it does** (sim, rs03 card): stands, starts, walks and stops. Highest speed held over the 20 m sprint
+  1.13 m/s at 44.4 V and 0.93 m/s at 36 V (1.30 m/s with the rs04 variant); every 1.5–2.5 m/s sprint falls after
+  1.3–1.6 m/s peaks. It turns in place, but 0.5 m/s circle laps mostly fall or under-turn (yaw tracking ~70 %),
+  so T1.3 fails. Pushes while walking at 1.0 m/s: 18.8 N·s front, 22.5 back, only 3.75 N·s from either side.
+  The failure mode is lateral: the 72 mm foot leaves ±24 mm of ZMP room and crossing steps are not allowed, so a
+  sideways push or a hard turn needs two steps it cannot plan in time.
+
+### Controller B: RL policy trained in MJX (`rl/env.py`, `rl/train.py`, `rl/policy.py`)
+
+- **Env** (`pip install -e '.[robot,robot-rl]'`): the reduced training MJCF (only the feet collide), 4 ms
+  physics steps, policy at 50 Hz. Each physics step runs the MIT PD law to the policy's leg targets
+  (q_default + 0.25 a; waist, arms and head hold the default pose), maps the ankles to motors A / B, clamps every
+  motor to its torque–speed envelope at the episode's bus voltage and scales by the motor-strength factor. A test
+  checks this map against `sim.py`.
+- **Randomisation** (owner decision): floor friction 0.4–1.0; every body ×0.9–1.1 plus −1..+2 kg torso payload;
+  motor strength ×0.85–1.10; latency 0–20 ms; bus 36–50.4 V; observation noise; velocity kicks up to 0.4 m/s every
+  5–10 s. Commands vx −0.5..2.6 m/s, vy ±0.4, wz ±1.2 rad/s.
+- **Observations** (52): gyro, gravity, estimated base velocity, command, leg joint angles / rates, last action,
+  gait clock, per-foot contact. **Reward**: alive, velocity / yaw-rate tracking, gait-clock foot height, upright;
+  costs on torque, power, action rate, slip, hip roll / yaw posture, envelope saturation, falls.
+- **Training**: brax PPO, 4096 envs on one RTX 3060, about 40 k env steps/s. Checkpoints and logs stay outside the
+  repo (`/media/NG/rea-hardware/scratch/humanoid-rl/run*`). The packaged policy is
+  `data/policies/rl_policy_rs03.npz` + `.json` (full training config, the run history and the selected
+  checkpoint). It runs with numpy only; the export check against brax's own inference gives max |Δa| = 3e-3.
+
+**Status: the policy does not walk.** Four bounded runs took 113 min of GPU time in total:
+
+| Run | Steps | Outcome |
+|---|---|---|
+| 1 | 33 M, stopped | the default pose was not passively stable (ankle kp 60 < m g h / 2 ≈ 100 N·m/rad); episodes ended at ~1.7 s with zero action. Gains raised (ankle 200, hip / knee 200) |
+| 2 | 33 M, stopped | penalties (torque, power, roll / pitch rate) outweighed the tracking terms; the policy learned to end episodes early |
+| 3 | 22 M, stopped | rebalanced, alive bonus; the exploration noise × kp 200 shook the robot (Σ τ² ≈ 11 000 per step) |
+| 4 | 80 M, done | action scale 0.25, entropy 1e-3: survives 93–96 % of 20 s episodes with pushes and randomisation, but **stands still** in a balanced crouch for any command, in the MJX env and in the CPU sim alike (not a sim-to-sim gap) |
+
+Run 4 found the standing optimum (alive + upright + partial foot-clock reward) and never left it. What it does
+hold: on its own Tier 1 card it fails every walking event, by design of the gates (a lap or a duty cycle only
+counts when the robot covers it, a push only counts when it was walking). Before those gates were added, the same
+standing policy survived chest pushes of 28 / 26 / 15 / 17 N·s from front / back / left / right, about 4× the
+lateral impulse the MPC survives while walking, at 110 W idle. Next steps for B: drop the alive bonus, widen the
+velocity-tracking kernel (σ² 0.25 → 1) or add a command curriculum starting at 0–0.5 m/s, a feet-air-time term,
+and about 200–300 M steps (one to two hours more on this GPU).
 
 ## Scenarios, log and metrics
 
@@ -89,8 +152,39 @@ protocol and are scored on the same scenarios.
   - Channels: joint q / q̇ / demand / delivered torque; motor demand / delivered / velocity / phase current;
     base pose and twist; COM; foot forces and positions; CoP; gravity (plate tilt); external force; bus
     voltage / current / power.
-  - In sim the bus is a fixed voltage source and power is Σ τω. Copper loss is not modelled because the RobStride
-    phase resistance is unpublished (SPEC Open Q15), so the logged bus power is a lower bound.
+  - Schema version 2 adds `motor_temp` (first-order winding model), `motor_temp_burst` (two-node model),
+    `motor_loss` (copper loss) and `cmd_vel` (commanded velocity).
+  - In sim the bus is a fixed voltage source. Bus power comes from the actuator electro-thermal model below.
+
+## Actuator electro-thermal model (`machine/actuator.py`, `electro_thermal` in the YAML)
+
+The owner asked for estimates of the RobStride data that is not in the research, each with a band and a source.
+Reading the RobStride CN spec overview (2026-10-09) showed that more is published than the SPEC assumed:
+
+| Item | RS03 | RS04 | RS06 | RS05 | Tag / source |
+|---|---|---|---|---|---|
+| Phase resistance, per phase at 25 °C (Ω) | 0.195 (0.175–0.215) | 0.080 (0.072–0.088) | 0.115 (0.104–0.127) | 1.36 (1.22–1.50) | C: line R ±10 % in the CN overview p19/23/31/27; per phase = line / 2 (I: checked against Synapticon ACTILINK-JD, which uses motors with the same Kt) |
+| Kt, output (N·m/A rms) | 2.36 | 2.1 | 1.09 | 0.94 | C, EN manuals (RS05 Kt was thought unpublished; it is in its manual p11) |
+| Rated / peak current | 13 / 43 A pk | 27 / 90 A pk | 14.3 / 57 A pk | 2.4 / 11 A pk | C. **Amplitudes**, not rms (the SPEC 5.1 bound treated them as amplitudes too) |
+| Kt at peak / linear Kt | 0.84 | 0.90 | 0.82 | 0.75 | I: vendor peak torque ÷ (Kt × peak A rms). Peers at peak: DAMIAO J10010L 0.74, ENCOS EC-A8116 0.81 (P) |
+| R_th winding–ambient, one node (K/W) | 2.5 (1.65–3.5) | 1.6 (0.93–2.8) | 3.2 (2.3–4.7) | 7.5 (4–12) | I: low = RobStride's plate rating; nominal / high = no plate, scaled from ENCOS EC-A8116 and MyActuator X8/X10/X6/X4 temperature-rise tables by housing area |
+| τ_th, one node (s) | 300 (140–1200) | 400 (110–1250) | 250 (110–550) | 150 (75–500) | I, same sources |
+| Trip temperature (°C) | 145 | 145 | 135 (manual says 145 and 135) | 135 | C, EN manuals. No derating point is published: derate from 120 °C (Prop) |
+| Standby | ≤ 1.9 W | ≤ 1.9 W | ≤ 0.86 W | ≤ 0.86 W | C (≤ 40 / 18 mA at 48 V) |
+
+Model, per motor and every physics step:
+- phase current from torque with the Kt saturation above rated current (`tau = Kt I − k (I − I_r)²`, k puts the
+  vendor peak torque at the vendor peak current);
+- copper loss `3 R(T) I²` with R rising 0.393 %/K; drag `I_no-load × Kt × |ω|`;
+- bus power = mechanical power through the gear (0.92, I) and driver (0.97, I) efficiencies, plus losses, actuator
+  standby and a 30 W electronics load (U: motion computer, IMUs, camera; not in the research). Braking returns power;
+- winding temperature, first-order (owner decision; logged as `motor_temp`, drives the derating), and a two-node
+  winding / housing model fitted to RobStride's own overload table (`motor_temp_burst`). The two-node model with
+  the plate value of R_th reproduces that table within a factor 2 at the high-torque rows (RS03 60 N·m: 13 s vendor,
+  15–18 s model). The first-order model cannot match both the 13 s and the 393 s rows; with the nominal
+  (no-plate) values it trips earlier than the vendor at low torque, which is the conservative side. Short bursts
+  (sprint, push recovery) are judged on the two-node value; long duty (endurance) on the first-order value.
+- `MotorBank(..., band="worst")` runs the high-R, high-R_th, low-τ corner for sensitivity checks.
 - **Metrics** (`metrics.py`) read only the log:
   - torso tilt from vertical, plate angle, push force;
   - pelvis height along −g, foot slip;
@@ -113,11 +207,82 @@ The scorecard also gives, for every motor group, the maximum torque demand while
 during the pushes (before failure). Each 60 N·m group is compared with both RS03 (60 / 20.5 N·m) and RS04
 (120 / 37.5 N·m), whatever the variant.
 
+T0.3 (e-stop) is now runnable and runs with the MPC controller in the Tier 0 card, and with each controller in
+its Tier 1 card.
+
+## Tier 1 in simulation (`tier1.py`)
+
+```
+rea-hw robot tier1 --controller mpc|rl [--variant rs03|rs04] [--trials N] [--quick] [--events T1.1,T1.7] [--logs]
+        -> build/robot/<controller>[_<variant>]/scorecard.json + .md
+rea-hw robot compare [cards ...]        -> build/robot/comparison.md (side by side + actuator sizing tables)
+rea-hw robot rl-train [--steps 100e6]   -> trains controller B in MJX (robot-rl extra, GPU)
+```
+
+Each run is one MuJoCo simulation with the electro-thermal actuator model, executed in a process pool. Metrics
+come from the logs. Trial 1 is nominal; later trials sample friction 0.7–0.9 and mass ×0.97–1.03. A fall is a
+torso tilt above 50° or the pelvis below 0.38 m. The last 0.5 s before a fall is kept out of the demand
+statistics: it is the fall, not the task.
+
+| Test | What the sim does | Pass mark |
+|---|---|---|
+| T0.3 E-stop | Trigger at 3 s while standing, walking 1.0 m/s and holding 2 kg per hand. Drives switch to damping (kd = 4 × the stand kd: legs 20–24 N·m·s/rad) 2 ms later; contactor opens 0.5 s + 15 ms later; the bus bleeds with τ 0.3 s (U) | trigger→damping ≤ 100 ms, bus safe ≤ 1 s (Prop) |
+| T1.1 Sprint | 20 m from standstill, command ramp 0.8 m/s², top speeds 1.0 / 1.5 / 2.0 / 2.5 m/s; trial 1 repeated at 36 V | highest stable speed ≥ 1.5 m/s (O) |
+| T1.3 Circle, figure-8 | One lap each way at 0.5 m/s and 0.33 / 0.5 / 0.8 rad/s; figure-8 at 0.5 rad/s (R = 1 m). Radial error about the ideal circle | figure-8 completed, error RMS ≤ 0.25 m (Prop) |
+| T1.4 Endurance | One 55 s duty cycle (stand, walk 1.0 m/s, turn, stop, pick up 1 kg per hand, carry at 0.5 m/s, stand), **extrapolated**: battery = 266 Wh × 0.9 / mean bus power; thermal = the cycle's torque / speed repeated through both winding models until a motor reaches 120 °C | runtime ≥ 1 h (Prop) |
+| T1.5 Efficiency | Idle standing power, then CoT over the last 5 s of a 10 s walk at 1.0 and 1.5 m/s | CoT measured at ≥ 1.5 m/s (O) |
+| T1.7 Disturbance | Walking 1.0 m/s, 0.1 s chest push from front / back / left / right, impulse by bisection (5 runs) in 0–60 N·s; survive = no fall for 3 s | worst ≥ 8 N·s (Prop) |
+
+T1.2, T1.6, T1.8–T1.10 and T2.1–T2.7 are stubs; each lists what it needs.
+
+The card's meta has the **actuator report**: per motor group, peak / RMS torque demand, peak / RMS speed,
+saturation, peak temperatures, the share of samples outside the RS03 and RS04 envelopes at 44.4 V and 36 V, and
+the peak bus current with the SPEC 5.1 simultaneity factor it implies. Read the peaks with care. The MPC's QP
+keeps every motor inside the fitted actuator's envelope, so its peak demand is capped at that limit; the RMS and
+the temperatures are the telling numbers. The RL policy's PD demand is not capped (the drive clamps it).
+
+## RS03 or RS04 at the knees and hip pitch (SPEC Open Q1)
+
+From the Tier 1 runs (cards in `build/robot/`, `rea-hw robot compare`). The demand comes from the controller that
+actually walks (controller A); see the controller B section for why the RL policy adds no high-speed data yet.
+
+**Torque and speed envelope.** In every dynamic event up to the speed the MPC holds (1.1–1.3 m/s), fewer than 1 % of
+hip-pitch / knee samples sit outside the RS03 envelope at 44.4 V and at most 3–4 % at 36 V. Hip pitch and knee speed
+demand grows about 8 rad/s per m/s of walking speed (8 rad/s at 0.93 m/s, 11 rad/s p99 at 1.35–1.45 m/s, peaks
+15–19 rad/s in the steps before a fall). The RS03 delivers full torque only up to half its no-load speed
+(knee_fraction 0.5, I): 9.7 rad/s at 44.4 V, 7.85 rad/s at 36 V. So the envelope starts to bind at about
+1.2 m/s on a full bus and 0.95 m/s on an empty one (I, extrapolated from the trend), and no-load speed is reached
+around 2.3 m/s (44.4 V) / 1.9 m/s (36 V). This matches the sprint: 1.13 m/s held at 44.4 V, 0.93 m/s at 36 V.
+**RS04 has the same 200 rpm no-load speed, so it does not move this limit.** Only a faster ratio, a higher bus or a
+straighter-legged gait does.
+
+**Thermal (the binding constraint for RS03).** Controller A walks crouched (LIPM, COM 0.60–0.66 m). RMS torque in
+the dynamic events: hip pitch 33.7 N·m and knee 29.0 N·m, i.e. 1.6× and 1.4× the RS03 rated 20.5 N·m (0.9× and
+0.8× the RS04 rated 37.5 N·m). Repeating the 55 s duty cycle (knee RMS 23.8 N·m) through the winding models:
+
+| Actuator at hip pitch + knee | First-order, nominal | First-order, worst corner | Two-node, nominal |
+|---|---|---|---|
+| RS03 | knee reaches 120 °C after 2.8 min | 0.9 min | 8.4 min |
+| RS04 | steady 97 °C knee, 70 °C hip, never derates | derates after 2.8 min | steady 95 °C |
+
+**Verdict.** RS03 does **not** suffice at the knees for sustained walking with this controller: it is torque-capable
+(the QP stays inside the envelope) but overheats within minutes. RS04 at the knees runs at about 95 °C steady on the
+nominal thermal estimate; hip pitch on RS03 stays at about 80 °C steady and passes. So: **RS04 at the knees, RS03 at
+hip pitch** (SPEC Open Q1 option b, +1.1 kg), conditional on the thermal estimates (Open Q14 bench test) and on a
+straighter-legged gait not removing the knee load. For speed, both run out at the same point: about 1.2 m/s (full
+bus) / 0.95 m/s (empty) before the envelope binds, about 2.3 / 1.9 m/s at no-load.
+
+**Peak bus current.** 89.5 A in the Tier 1 events with controller A (rs03), 85 A (rs04), always below 100 A; the
+most negative (regen) value is about −20 A. That is k_leg ≈ 0.07 in the SPEC 5.1 formula against the assumed 0.30
+(210 A). The simulated peaks are at walking speeds ≤ 1.4 m/s; jumps, falls arrested by the controller and running
+are not in the suite, so keep the 210 A contactor / fuse design value until those exist, but size cells and bus
+capacitance from 90–150 A short peaks (up to 149 A appears in the last half second before a fall, which the card excludes).
+
 ## Known gaps
 
 - The tilt and push limits come from the simple stand controller. A controller that uses the ankles, hips and
   arms better will hold more.
 - Collision geometry is crude, so ranges are not checked for self-collision.
-- No pack model: there is no voltage sag and no regen clamp, and copper loss is not modelled.
-- No thermal model: the 70 %-of-rated rule from SPEC 6 is the only thermal check.
+- No pack model: there is no voltage sag and no regen clamp (bus runs are repeated at 44.4 V and 36 V instead).
+- The thermal parameters are estimates from peer motors until the SPEC Open Q14 bench test exists.
 - The ankle linkage is a linear map, not the RSU closed loop.

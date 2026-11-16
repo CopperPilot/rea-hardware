@@ -1,0 +1,26 @@
+id: T1.1
+name: Sprint
+tier: 1
+kind: sprint
+description: >
+  From standstill, run 20 m straight. The command ramps at accel_m_s2 to each top speed in top_speeds_m_s (the
+  owner's design point is 1.5 m/s; the event is pushed toward 2.5 m/s in sim to find the limit). A run counts as
+  completed when the pelvis passes distance_m without a fall. Reported per top speed: time to distance, peak and
+  mean speed (0.5 s average), peak acceleration, peak torso tilt, foot slip while loaded, and per-motor demand
+  (torque, speed, temperature) and peak bus current. The result is the highest stable speed: the largest 0.5 s
+  peak speed over the completed runs. Each top speed is also run at the empty-battery bus (36 V).
+runs_on: [sim, hardware]
+status: ready
+trials: 2
+spec: ["Owner decision: 1.5 m/s design point, sprint pushed toward 2.5 m/s", "SPEC 2 walking speed", "SPEC Open Q2 / Q4"]
+params:
+  distance_m: 20.0
+  top_speeds_m_s: [1.0, 1.5, 2.0, 2.5]
+  accel_m_s2: 0.8              # Prop: command ramp from standstill
+  settle_s: 1.0                # stand before the start
+  extra_s: 6.0                 # time allowed beyond distance / top speed
+  empty_bus_v: 36.0
+  randomize: {friction: [0.7, 0.9], mass_scale: [0.97, 1.03]}
+criteria:
+  - {metric: max_stable_speed_m_s, op: ">=", limit: 1.5, tag: O, note: "design point (owner decision, 15 Nov)"}
+metrics: [max_stable_speed_m_s, time_20m_s, peak_speed_m_s, peak_accel_m_s2, peak_tilt_deg, slip_m, bus_current_peak_a]

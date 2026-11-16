@@ -5,15 +5,23 @@ kind: estop
 description: >
   Time from the trigger to damping and then to zero torque / contactor open, while standing, walking and
   carrying a load. Owner decision: damp every joint at once, then open the main contactor after a fixed delay.
-  T0.3 measures both times.
+  T0.3 measures both times. In sim the drives switch to damping (kp = 0, kd = estop_kd_scale x the stand kd) one control cycle after
+  the trigger; the contactor opens cut_delay_s later (+ the contactor drop-out time); the bus then discharges
+  through the drives' standby load. The outcome after the cut (the robot sinks or falls) is reported too: the
+  pelvis drop while damping and the pelvis speed when the bus is cut.
 runs_on: [sim, hardware]
-status: stub
-needs: [walking controller, e-stop and contactor model, hardware]
-trials: 5
+status: ready
+trials: 2
 spec: ["SPEC 5 e-stop path", "SPEC 10 E-stop", "Owner decision: damp then cut"]
 params:
   conditions: [standing, walking_1.0_m_s, carrying_2_kg_per_arm]
+  trigger_at_s: 3.0
+  after_s: 2.0
+  cut_delay_s: 0.5            # Prop: the fixed delay (owner decision: damp, then cut after a fixed delay)
+  estop_kd_scale: 4.0         # Prop: legs ~20 N m s/rad. A flat kd 4 lets a standing robot sink 0.33 m while damping; 20 holds it to ~0.05 m
+  payload_kg_per_hand: 2.0    # owner decision: 2 kg per arm
+  randomize: {friction: [0.7, 0.9], mass_scale: [0.97, 1.03]}
 criteria:
   - {metric: t_damp_ms, op: "<=", limit: 100, tag: Prop}
   - {metric: t_bus_safe_s, op: "<=", limit: 1.0, tag: Prop}
-metrics: [t_damp_ms, t_contactor_open_ms, t_bus_safe_s]
+metrics: [t_damp_ms, t_contactor_open_ms, t_bus_safe_s, pelvis_drop_damp_m, pelvis_speed_at_cut_m_s]

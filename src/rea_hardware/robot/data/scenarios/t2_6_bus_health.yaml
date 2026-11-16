@@ -1,0 +1,16 @@
+id: T2.6
+name: Bus health
+tier: 2
+kind: bus_health
+description: >
+  Voltage sag at peak power and peak current per joint. The sim logs bus current and per-motor phase current; the
+  sag needs a pack model (cell choice, internal resistance, SPEC Open Q5), the bus capacitance (not in the research)
+  and the regen clamp (Open Q6).
+runs_on: [sim, hardware]
+status: stub
+needs: [pack model with internal resistance (Open Q5), bus capacitance, regen clamp model (Open Q6)]
+trials: 3
+spec: ["TASK 3 T2.6", "SPEC 5.1"]
+params: {}
+criteria: []
+metrics: [sag_v_at_peak, peak_phase_current_a]

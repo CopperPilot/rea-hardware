@@ -1,0 +1,16 @@
+id: T1.10
+name: Manipulation reach
+tier: 1
+kind: manipulation
+description: >
+  Standardised reach-and-place tasks adapted from the NIST humanoid baseline benchmark. Needs the task set written
+  down (targets, tolerances), an end-effector (SPEC Open Q18: the 26-DOF set ends at wrist roll), an arm / whole-body
+  reaching controller, and object models in the sim.
+runs_on: [sim, hardware]
+status: stub
+needs: [NIST-derived task definitions, end-effector (Open Q18), reaching controller, object models]
+trials: 5
+spec: ["TASK 3 T1.10"]
+params: {}
+criteria: []
+metrics: [reach_success_rate, placement_error_mm, task_time_s]

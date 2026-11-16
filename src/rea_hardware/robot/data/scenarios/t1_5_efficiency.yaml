@@ -1,0 +1,27 @@
+id: T1.5
+name: Efficiency
+tier: 1
+kind: efficiency
+description: >
+  Idle standing power (bus, over the last stand_measure_s of standing), then cost of transport over a steady
+  window while walking straight at each speed in speeds_m_s. The required minimum speed is the 1.5 m/s design
+  point (owner decision). CoT = bus energy / (m g distance), electrical, including actuator standby and the
+  electronics load; the positive mechanical work version is reported next to it. A controller that cannot hold
+  the required speed is scored at the fastest speed it holds, and the speed criterion fails.
+runs_on: [sim, hardware]
+status: ready
+trials: 2
+spec: ["TASK 3 T1.5", "SPEC 2 runtime", "SPEC 5 capacity working (200-266 W average)"]
+params:
+  stand_s: 3.0
+  stand_measure_s: 2.0
+  speeds_m_s: [1.0, 1.5]
+  required_speed_m_s: 1.5
+  ramp_s: 1.5
+  walk_s: 10.0
+  measure_s: 5.0               # last measure_s of the walk
+  speed_tolerance: 0.85        # the speed counts as held when the measured mean >= 0.85 x command
+  randomize: {friction: [0.7, 0.9], mass_scale: [0.97, 1.03]}
+criteria:
+  - {metric: cot_speed_m_s, op: ">=", limit: 1.5, tag: O, note: "CoT measured at >= the design speed"}
+metrics: [idle_power_w, cot_electrical, cot_mech_positive, cot_speed_m_s, mean_bus_w]
