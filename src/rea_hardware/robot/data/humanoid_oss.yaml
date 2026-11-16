@@ -33,6 +33,8 @@ variants:
   rs03: {label: "Option A: 14 RS03 + 11 RS06 + RS05", actuators: {}}
   rs04: {label: "Option A+: 10 RS03 + 4 RS04 (knees, hip pitch) + 11 RS06 + RS05",
          actuators: {hip_pitch: RS04, knee: RS04}}
+  rs04k: {label: "Option B (rev 2): 12 RS03 + 2 RS04 (knees only) + 11 RS06 + RS05",
+          actuators: {knee: RS04}}
 
 # Actuators: RobStride, [A] section 1.1 (C unless noted). Nominal mass = midpoint of the manual/overview spread.
 actuators:

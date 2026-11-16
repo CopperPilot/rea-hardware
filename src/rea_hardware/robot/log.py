@@ -20,8 +20,9 @@
 | gravity | m/s^2 | xyz | gravity in the platform frame (tilt plate angle; sim: the tilted gravity vector) |
 | ext_force | N | xyz | push rig load cell |
 | bus_voltage, bus_current, bus_power | V, A, W | - | BMS / power board |
+| pack_soc, clamp_power | -, W | - | BMS state of charge; regen clamp dissipation (power board) |
 
-Bus model in sim: the bus is a fixed voltage source (no pack sag yet). Power = actuator mechanical power through the
+Bus model in sim: with SimConfig.battery (rev 2, default) a 12S pack with sag and a regen clamp; otherwise a fixed voltage source. Power = actuator mechanical power through the
 gear and driver efficiencies + copper loss (RobStride line resistance, C) + drag + standby + the electronics load
 (machine/actuator.py MotorBank; estimated parameters and bands in humanoid_oss.yaml electro_thermal).
 """
@@ -56,5 +57,6 @@ def schema(joint_names: list[str], motor_names: list[str]) -> LogSchema:
         ChannelSpec("gravity", "m/s^2", xyz),
         ChannelSpec("ext_force", "N", xyz),
         ChannelSpec("bus_voltage", "V"), ChannelSpec("bus_current", "A"), ChannelSpec("bus_power", "W"),
+        ChannelSpec("pack_soc", "-"), ChannelSpec("clamp_power", "W"),
     ]
     return LogSchema(SCHEMA_NAME, SCHEMA_VERSION, ch)

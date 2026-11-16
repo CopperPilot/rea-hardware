@@ -18,7 +18,9 @@ controller's command is ignored from then on. After
 through the drives' standby load (time constant ``bus_bleed_tau_s``).
 
 Bus power = actuator mechanical power + copper loss + drag, through gear and driver efficiency, plus actuator
-standby and the electronics load (``electronics_w``). The bus is a fixed voltage source (no pack sag).
+standby and the electronics load (``electronics_w``). With ``SimConfig.battery`` (rev 2) the bus is a 12S pack:
+open-circuit voltage from the state of charge, sag over the pack resistance, and a regen clamp that caps the bus at
+``regen_clamp_v`` (the excess goes to the brake resistor and is logged); without it, a fixed voltage source.
 
 Platform tilt is applied by rotating the gravity vector. For a rigid plate under rigid feet with Coulomb
 friction this is the same as tilting the plate. External pushes are forces at the torso ``push`` site.
@@ -81,6 +83,19 @@ def add_point_mass(mj, m, d, body: str, kg: float, pos_local=(0.0, 0.0, 0.0)) ->
     mj.mj_setConst(m, mj.MjData(m))  # scratch data: mj_setConst overwrites the state it is given
 
 
+# 12S Li-ion open-circuit voltage per cell vs state of charge (typical NMC curve, U; 3.0 V empty, 4.2 V full)
+_OCV_SOC = np.array([0.0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+_OCV_V = np.array([3.00, 3.30, 3.45, 3.55, 3.62, 3.68, 3.74, 3.82, 3.90, 3.98, 4.08, 4.20])
+
+
+def ocv_cell(soc: float) -> float:
+    return float(np.interp(soc, _OCV_SOC, _OCV_V))
+
+
+def soc_from_ocv(v_cell: float) -> float:
+    return float(np.interp(v_cell, _OCV_V, _OCV_SOC))
+
+
 @dataclass
 class SimConfig:
     timestep: float = 0.001
@@ -98,6 +113,13 @@ class SimConfig:
     contactor_open_s: float = 0.015  # P: typical DC contactor drop-out time
     bus_bleed_tau_s: float = 0.3  # U: bus capacitance x standby load (capacitance not in the research)
     bus_safe_v: float = 24.0  # Prop: "bus below a safe level"
+    # rev 2 battery model (SPEC §5): 12S Li-ion, 6 Ah proposal. Pack resistance and the OCV curve are typical
+    # high-rate Li-ion values, not measured (U); the clamp onset is the SPEC proposal.
+    battery: bool = True
+    pack_ah: float = 6.0  # Prop: SPEC §5
+    pack_r_ohm: float = 0.06  # U: ~12S2P of 25 mOhm-class high-rate cells plus wiring
+    initial_soc: float | None = None  # None: from bus_v on the OCV curve
+    regen_clamp_v: float = 52.0  # Prop: SPEC §5
 
 
 class MujocoRobot:
@@ -180,6 +202,8 @@ class MujocoRobot:
         self.estop_t: float | None = None
         self.bus_live = True
         self.v_bus = self.cfg.bus_v
+        self.soc = self.cfg.initial_soc if self.cfg.initial_soc is not None else soc_from_ocv(self.cfg.bus_v / 12.0)
+        self.clamp_w = 0.0
         self.estop_events: list[tuple[float, str]] = []
 
     def set_gravity(self, g: np.ndarray):
@@ -319,6 +343,8 @@ class MujocoRobot:
         if self._last is not None:
             self.bank.step(self._last["motor_tau"], self._last["motor_vel"], dt)
             self.bank_burst.step(self._last["motor_tau"], self._last["motor_vel"], dt)
+            if self.cfg.battery and self.bus_live:
+                self._battery_step(dt)
         if self.estop_t is not None:
             t = self.d.time - self.estop_t
             names = [e[1] for e in self.estop_events]
@@ -334,6 +360,25 @@ class MujocoRobot:
                 self.v_bus = self.cfg.bus_v * math.exp(-(t - t_open) / self.cfg.bus_bleed_tau_s)
                 if self.v_bus <= self.cfg.bus_safe_v and "bus_safe" not in names:
                     self.estop_events.append((float(self.d.time), "bus_safe"))
+
+    def _battery_step(self, dt: float):
+        """Pack sag and regen clamp (rev 2). Bus power from the last command at the present bus voltage; the pack
+        current follows from P = V I with V = OCV - I R; regen above the clamp is burnt in the brake resistor."""
+        a = self._last
+        p = float(self.bank.power(a["motor_tau"], a["motor_vel"], self.v_bus)["bus_power"]) + self.electronics_w
+        ocv = 12.0 * ocv_cell(self.soc)
+        r = self.cfg.pack_r_ohm
+        disc = ocv * ocv - 4.0 * r * p
+        i = (ocv - math.sqrt(disc)) / (2.0 * r) if disc > 0 else ocv / (2.0 * r)  # brown-out: max-power point
+        v = ocv - i * r
+        self.clamp_w = 0.0
+        if v > self.cfg.regen_clamp_v:  # regen: the clamp holds the bus and takes what the pack can't
+            v = self.cfg.regen_clamp_v
+            i_pack = (ocv - v) / r
+            self.clamp_w = max(0.0, -p - v * (-i_pack))
+            i = i_pack
+        self.v_bus = v
+        self.soc = min(1.0, max(0.0, self.soc - i * dt / (3600.0 * self.cfg.pack_ah)))
 
     # ------------------------------------------------------------------ logging
     def sample(self, st: RobotState) -> dict:
@@ -355,7 +400,7 @@ class MujocoRobot:
                 "foot_force": st.foot_force, "foot_pos": sol, "cop": st.extra["cop"], "gravity": st.gravity,
                 "ext_force": self.ext_force, "cmd_vel": self.cmd_vel.copy(),
                 "bus_voltage": self.v_bus, "bus_current": p_bus / max(self.v_bus, 1e-6) if self.bus_live else 0.0,
-                "bus_power": p_bus}
+                "bus_power": p_bus, "pack_soc": self.soc, "clamp_power": self.clamp_w}
 
 
 def run(robot: MujocoRobot, controller: Controller, duration: float, params: dict | None = None,
