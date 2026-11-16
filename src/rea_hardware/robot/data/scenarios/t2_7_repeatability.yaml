@@ -1,0 +1,16 @@
+id: T2.7
+name: Repeatability
+tier: 2
+kind: repeatability
+description: >
+  n repeated trials per event, reported as success rate with variance. Every Tier 1 runner already records
+  n / mean / worst / variance per metric (machine/scorecard.py TrialStats); this test needs a larger n per event
+  (Prop: 10) and the hardware runs. In sim it is a matter of compute: rea-hw robot tier1 --trials 10.
+runs_on: [sim, hardware]
+status: stub
+needs: [compute budget for n = 10 per event (sim), hardware runs]
+trials: 10
+spec: ["TASK 3 T2.7"]
+params: {}
+criteria: []
+metrics: [success_rate, variance]

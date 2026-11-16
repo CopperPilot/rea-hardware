@@ -1,0 +1,31 @@
+id: T1.4
+name: Endurance (extrapolated)
+tier: 1
+kind: endurance
+description: >
+  One shortened duty cycle is simulated: stand, walk, turn, stop, walk with a light carry (payload in each
+  hand), stand. Its energy, distance and per-motor losses are then EXTRAPOLATED, not simulated, to (a) battery
+  cutoff: usable pack energy / mean bus power, and (b) thermal limits: the logged motor torque / speed profile is
+  repeated through the first-order and two-node temperature models until a motor reaches its derating
+  temperature or the cycle reaches a periodic steady state. The duration is the smaller of the two, the limiting
+  factor is named, and per-joint temperature curves over the extrapolated run are stored. Falls in the simulated
+  cycle end the run (duration = time of the fall).
+runs_on: [sim, hardware]
+status: ready
+trials: 1
+spec: ["TASK 3 T1.4", "SPEC 2 runtime >= 1 h (Prop)", "SPEC 5 pack 12S 6 Ah 266 Wh (Prop)", "SPEC 6 thermal"]
+params:
+  cycle:                      # [segment, seconds, vx, wz]
+    - [stand, 5.0, 0.0, 0.0]
+    - [walk, 20.0, 1.0, 0.0]
+    - [turn, 10.0, 0.5, 0.33]
+    - [stop, 5.0, 0.0, 0.0]
+    - [carry, 10.0, 0.5, 0.0]
+    - [stand, 5.0, 0.0, 0.0]
+  carry_kg_per_hand: 1.0      # Prop: "light carry" (the 2 kg-per-arm owner figure is the static hold, T1.6)
+  pack_wh: 266.0              # Prop, SPEC 5
+  usable_fraction: 0.90       # Prop: 50.4 V -> 36 V cutoff, ageing margin
+  max_extrapolate_h: 4.0
+criteria:
+  - {metric: runtime_h, op: ">=", limit: 1.0, tag: Prop, note: "SPEC 2: >= 1 h on the standard walking duty cycle"}
+metrics: [runtime_h, distance_km, limiting_factor, mean_bus_w, hottest_motor, hottest_temp_c]

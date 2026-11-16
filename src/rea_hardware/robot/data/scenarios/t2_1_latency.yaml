@@ -1,0 +1,16 @@
+id: T2.1
+name: Latency chain
+tier: 2
+kind: latency
+description: >
+  Sensor -> compute -> command -> actuator, end to end. Hardware measurement (IMU timestamp to motor current
+  response). In sim the chain is an input, not a result: the RL training already randomises 0-20 ms actuation
+  latency; a sim latency sweep needs a delay line in robot/sim.py between controller output and the drives.
+runs_on: [hardware, sim]
+status: stub
+needs: [hardware timestamps, delay line in the sim backend for the latency-tolerance sweep]
+trials: 10
+spec: ["TASK 3 T2.1", "SPEC 7 comms, Open Q13 / Q16"]
+params: {}
+criteria: []
+metrics: [latency_ms_p50, latency_ms_p99, max_tolerated_latency_ms]

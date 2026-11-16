@@ -1,0 +1,16 @@
+id: T2.3
+name: Control-loop jitter and dropout
+tier: 2
+kind: jitter
+description: >
+  Loop jitter and tolerance to dropped CAN frames / missed control ticks. Hardware measures jitter; the sim needs a
+  tick-scheduling model in robot/sim.py (hold last command on a dropped tick, random period jitter) to find the
+  dropout rate each controller tolerates.
+runs_on: [sim, hardware]
+status: stub
+needs: [tick scheduling / dropout model in the sim backend, hardware loop timing]
+trials: 5
+spec: ["TASK 3 T2.3", "SPEC 7 1 kHz joint loop"]
+params: {}
+criteria: []
+metrics: [jitter_us_p99, max_tolerated_dropout_pct]

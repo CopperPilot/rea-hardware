@@ -1,0 +1,16 @@
+id: T2.4
+name: Reaction time
+tier: 2
+kind: reaction
+description: >
+  Command or visual stimulus to first motion. Command-to-motion can be read from any Tier 1 sim log (cmd_vel step
+  to base velocity change) once a step-command scenario is defined; the visual path needs the camera and perception
+  stack.
+runs_on: [sim, hardware]
+status: stub
+needs: [step-command scenario definition, perception stack for the visual stimulus, hardware]
+trials: 10
+spec: ["TASK 3 T2.4"]
+params: {}
+criteria: []
+metrics: [command_to_motion_ms, visual_to_motion_ms]

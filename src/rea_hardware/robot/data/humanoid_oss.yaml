@@ -33,6 +33,8 @@ variants:
   rs03: {label: "Option A: 14 RS03 + 11 RS06 + RS05", actuators: {}}
   rs04: {label: "Option A+: 10 RS03 + 4 RS04 (knees, hip pitch) + 11 RS06 + RS05",
          actuators: {hip_pitch: RS04, knee: RS04}}
+  rs04k: {label: "Option B (rev 2): 12 RS03 + 2 RS04 (knees only) + 11 RS06 + RS05",
+          actuators: {knee: RS04}}
 
 # Actuators: RobStride, [A] section 1.1 (C unless noted). Nominal mass = midpoint of the manual/overview spread.
 actuators:
@@ -46,12 +48,56 @@ actuators:
          diameter_mm: 82, length_mm: 49, ratio: 9, kt_nm_per_arms: 1.09, peak_a: 57, rated_a: 14.3,
          armature_kgm2: 0.005}  # U, as above
   RS05: {peak_nm: 5.5, rated_nm: [1.6, 1.8], no_load_rpm: 480, rated_v: 48, mass_kg: [0.191, 0.243],
-         diameter_mm: 46, length_mm: 44, ratio: 7.75, kt_nm_per_arms: null, peak_a: null, rated_a: null,
-         armature_kgm2: 0.001}  # U, as above; RS05 Kt and currents not in the research
+         diameter_mm: 46, length_mm: 44, ratio: 7.75, kt_nm_per_arms: 0.94, peak_a: 11, rated_a: 2.4,
+         armature_kgm2: 0.001}  # U, as above; RS05 Kt and currents: RS05 EN manual p11 (C)
   # I: fraction of no-load speed up to which peak torque holds (torque-speed curves are not published, SPEC 3)
   knee_fraction: 0.5
   # Prop (SPEC 6): sustained torque above this fraction of rated is a thermal violation until a bench test exists
   thermal_rated_fraction: 0.7
+
+# Electrical and thermal data per actuator (machine/actuator.py ElectroThermal). [low, high] bands where estimated.
+# [RS-CN] = RobStride RS series spec overview CN 2026-10-09 (reference/datasheets/actuators/), page = PDF page;
+# [RS03m] etc. = the RobStride EN manuals. Peers used for the estimates: Synapticon ACTILINK-JD datasheet (same Kt
+# as RS02/03/04/06; per-phase R = half RobStride's line R), DAMIAO 2026 selection manual (J8009P, J10010L),
+# MyActuator X8-P20-150 / X10-P20-200 / X6-50-L / X4-36-L parameter sheets (temperature-rise tables p12),
+# ENCOS EC-A8116 / EC-A10020 datasheets.
+# - r_phase: RobStride publishes LINE (phase-to-phase) resistance +-10 % (C, [RS-CN] p19/23/27/31); per phase = /2
+#   (I: checked against the Synapticon per-phase values). Band = the +-10 % tolerance.
+# - currents: RobStride rated / peak currents are amplitudes (A pk; C, EN manuals); the model uses A rms = /sqrt 2.
+# - kt_peak_fraction: vendor peak torque / (Kt x peak A rms): RS03 0.84, RS04 0.90, RS06 0.82, RS05 0.75 (I, from
+#   C numbers); 0.95-1.0 at rated current. DAMIAO J10010L 0.74 and ENCOS EC-A8116 0.81 at peak (P, peers).
+# - rth / tau_th: winding to ambient, one node. Low = what RobStride's own overload table implies on its aluminium
+#   test plate; nominal / high = a joint without a heatsink plate, scaled from ENCOS EC-A8116 (2.6 K/W, 300 s,
+#   same size as RS03) and MyActuator X8-150 / X10-200 / X6-50-L / X4-36-L (1.4-4.0 K/W, 490-1230 s) by housing
+#   surface area (I). These are estimates: SPEC Open Q14 (bench test) replaces them.
+# - two-node (r_wh, c_w, c_h): fit to RobStride's rotating overload table (cold start to the 145 C trip, on the
+#   plate); fast winding time constant ~15-20 s. Used as the burst check next to the first-order model.
+# - t_trip_c: winding / thermistor fault 145 C (C, RS03m p12/p30, RS04m p12/p32; RS05 135 C; RS06 manual says
+#   145 on p31 and 135 on p47: 135 used). No derating point is published: derating from 120 C (Prop).
+# - standby: <= 40 mA (RS03/04), <= 18 mA (RS05/06) at 48 V (C, EN manuals). no_load_current: [RS-CN] (C).
+# - gear / driver efficiency: 0.92 / 0.97 (I: single-stage planetary + bearings; FOC driver). MyActuator quotes a
+#   75-80 % system efficiency at rated load (P, peer).
+electro_thermal:
+  RS03: {r_phase_ohm: 0.195, r_phase_band: [0.175, 0.215], kt_peak_fraction: 0.84, no_load_current_arms: 0.6,
+         rth_k_per_w: 2.5, rth_band: [1.65, 3.5], tau_th_s: 300, tau_th_band: [140, 1200],
+         r_wh_k_per_w: 0.33, c_winding_j_per_k: 60, c_housing_j_per_k: 540, t_trip_c: 145, standby_w: 1.9,
+         overload_s: {30: 393, 40: 67, 50: 34, 60: 13}}       # [RS-CN] p21 rotating overload, plate (C)
+  RS04: {r_phase_ohm: 0.080, r_phase_band: [0.072, 0.088], kt_peak_fraction: 0.90, no_load_current_arms: 0.7,
+         rth_k_per_w: 1.6, rth_band: [0.93, 2.8], tau_th_s: 400, tau_th_band: [110, 1250],
+         r_wh_k_per_w: 0.23, c_winding_j_per_k: 60, c_housing_j_per_k: 870, t_trip_c: 145, standby_w: 1.9,
+         overload_s: {50: 290, 70: 55, 90: 24, 120: 5}}       # [RS-CN] p25 (C)
+  RS06: {r_phase_ohm: 0.115, r_phase_band: [0.104, 0.127], kt_peak_fraction: 0.82, no_load_current_arms: 0.98,
+         rth_k_per_w: 3.2, rth_band: [2.3, 4.7], tau_th_s: 250, tau_th_band: [110, 550],
+         r_wh_k_per_w: 0.58, c_winding_j_per_k: 25, c_housing_j_per_k: 370, t_trip_c: 135, standby_w: 0.86}
+  RS05: {r_phase_ohm: 1.36, r_phase_band: [1.22, 1.50], kt_peak_fraction: 0.75, no_load_current_arms: 0.14,
+         rth_k_per_w: 7.5, rth_band: [4.0, 12.0], tau_th_s: 150, tau_th_band: [75, 500],
+         r_wh_k_per_w: 2.8, c_winding_j_per_k: 10, c_housing_j_per_k: 130, t_trip_c: 135, standby_w: 0.86,
+         overload_s: {2: 438, 3: 42, 4: 13}}                  # [RS-CN] p29 (C)
+  defaults: {t_derate_c: 120, t_ambient_c: 30, gear_efficiency: 0.92, driver_efficiency: 0.97}
+
+# Electronics load on the bus besides the actuators (motion computer, IMUs, camera, switch, DC-DC losses).
+# U: not in the research (SPEC 5 lists the rails, not their loads). Placeholder until the parts are chosen.
+electronics_w: 30.0
 
 # Ankle: two RS06 per ankle through an RSU parallel linkage (SPEC 3.1). Modelled as an equivalent linear map
 # (small-angle, neutral pose): rod forces F_A, F_B at crank radius r drive the foot at lever d_p (pitch) and

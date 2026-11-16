@@ -13,8 +13,13 @@ Model choices (all documented in docs/robot.md):
   simulator each step (robot/sim.py).
 * Joint armature = reflected rotor inertia, a placeholder (U); the ankle joints get the two RS06 rotors through
   the linkage ratio.
-* Sites: ``imu`` on the pelvis (SPEC 8 location), ``{side}_sole`` at the sole centre of each foot, ``push`` on
-  the torso (external push point, moved per scenario).
+* Sites: ``imu`` on the pelvis (SPEC 8 location), ``{side}_sole`` at the sole centre of each foot,
+  ``{side}_sole_{fl,fr,bl,br}`` at the four sole corners (where corner load cells sit; the whole-body QP puts its
+  contact forces there), ``push`` on the torso (external push point, moved per scenario).
+* ``training=True`` writes the reduced model the RL trainer runs in MJX: only the feet collide (pyramidal cones,
+  cheaper on the GPU), and the ankle pitch / roll joints get direct joint motors. The trainer maps joint torque to
+  the two ankle motors and back through the same linear linkage map and clamps the motors itself
+  (robot/rl/env.py), so the actuator limits are the same as in the full model.
 """
 
 from __future__ import annotations
@@ -34,8 +39,9 @@ def _f(x, n=6) -> str:
     return " ".join(f"{float(v):.{n}g}" for v in np.atleast_1d(x))
 
 
-def _geom(name: str, s: dict, rgba: str) -> str:
-    common = f'name={quoteattr(name)} rgba="{rgba}" contype="2" conaffinity="1"'
+def _geom(name: str, s: dict, rgba: str, collide: bool = True) -> str:
+    common = (f'name={quoteattr(name)} rgba="{rgba}" contype="{2 if collide else 0}" '
+              f'conaffinity="{1 if collide else 0}"')
     if s["type"] == "box":
         return f'<geom {common} type="box" pos="{_f(s["center"])}" size="{_f(np.asarray(s["size"]) / 2)}"/>'
     if s["type"] == "capsule":
@@ -58,10 +64,19 @@ def _armature(desc: RobotDescription, joint) -> float:
     return a * float(B[row, 0] ** 2 + B[row, 1] ** 2)
 
 
+def sole_corners(desc: RobotDescription) -> dict[str, list[float]]:
+    """Sole corner points in the foot frame (m): front / back x left / right of the foot box's bottom face."""
+    p = desc.params
+    cx, L, W, z = p["foot_center_x_m"], p["foot_length_m"], p["foot_width_m"], -p["ankle_to_sole_m"]
+    return {"fl": [cx + L / 2, W / 2, z], "fr": [cx + L / 2, -W / 2, z],
+            "bl": [cx - L / 2, W / 2, z], "br": [cx - L / 2, -W / 2, z]}
+
+
 def build_mjcf(desc: RobotDescription, floating: bool = True, timestep: float = 0.001,
-               floor_friction=FLOOR_FRICTION, base_height: float | None = None) -> str:
+               floor_friction=FLOOR_FRICTION, base_height: float | None = None, training: bool = False) -> str:
     """MJCF text. ``floating``: free-floating pelvis (else the pelvis is fixed in the world at its zero-pose
-    height, for joint sweeps). ``base_height`` overrides the pelvis start height."""
+    height, for joint sweeps). ``base_height`` overrides the pelvis start height. ``training``: the reduced MJX
+    model for RL training (see the module docstring)."""
     p = desc.params
     children: dict[str, list] = {}
     for j in desc.joints:
@@ -85,7 +100,7 @@ def build_mjcf(desc: RobotDescription, floating: bool = True, timestep: float = 
         colour = COLOURS["foot"] if lk.foot else COLOURS.get(link_name, COLOURS["structure"])
         if link_name == "head":
             colour = COLOURS["head"]
-        out.append(f"{pad}  " + _geom(f"{link_name}_geom", lk.shape, colour))
+        out.append(f"{pad}  " + _geom(f"{link_name}_geom", lk.shape, colour, collide=lk.foot or not training))
         if link_name == "pelvis":
             out.append(f'{pad}  <site name="imu" pos="0.0762 0 -0.0884" size="0.01"/>')  # SPEC 8 (C location)
         if link_name == "torso":
@@ -94,6 +109,8 @@ def build_mjcf(desc: RobotDescription, floating: bool = True, timestep: float = 
             side = lk.side
             out.append(f'{pad}  <site name="{side}_sole" pos="{_f([p["foot_center_x_m"], 0, -p["ankle_to_sole_m"]])}" '
                        f'size="0.01"/>')
+            for k, c in sole_corners(desc).items():
+                out.append(f'{pad}  <site name="{side}_sole_{k}" pos="{_f(c)}" size="0.005"/>')
         for cj in children.get(link_name, []):
             out += body(cj.child, cj.pos, cj, indent + 2)
         out.append(f"{pad}</body>")
@@ -101,7 +118,10 @@ def build_mjcf(desc: RobotDescription, floating: bool = True, timestep: float = 
 
     lines = [f'<mujoco model={quoteattr(desc.name + "-" + desc.variant)}>',
              '  <compiler angle="radian" inertiafromgeom="false" autolimits="true"/>',
-             f'  <option timestep="{timestep}" integrator="implicitfast" gravity="0 0 -9.81" cone="elliptic" impratio="10"/>',
+             (f'  <option timestep="{timestep}" integrator="implicitfast" gravity="0 0 -9.81" cone="elliptic" '
+              'impratio="10"/>' if not training else
+              f'  <option timestep="{timestep}" integrator="Euler" gravity="0 0 -9.81" cone="pyramidal" '
+              'iterations="4" ls_iterations="8"/>'),
              '  <size memory="20M"/>',
              # MuJoCo takes the larger friction of the two geoms in a contact: give the robot the floor's value
              f'  <default><geom friction="{_f(floor_friction)}"/></default>',
@@ -123,6 +143,10 @@ def build_mjcf(desc: RobotDescription, floating: bool = True, timestep: float = 
     for mo in desc.motors:
         a = desc.actuators[mo.actuator]
         rng = f'ctrlrange="{-a.peak_torque:g} {a.peak_torque:g}"'
+        if training and len(mo.joints) > 1:  # ankle: a joint motor per ankle joint (A slot -> pitch, B -> roll)
+            jn = mo.joints[0] if mo.name.endswith("_A") else mo.joints[1]
+            acts.append(f'    <motor name="{mo.name}" joint="{jn}" gear="1" ctrlrange="-250 250"/>')
+            continue
         if len(mo.joints) == 1:
             acts.append(f'    <motor name="{mo.name}" joint="{mo.joints[0]}" gear="1" {rng}/>')
         else:

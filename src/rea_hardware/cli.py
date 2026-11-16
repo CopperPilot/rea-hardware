@@ -513,6 +513,54 @@ def cmd_robot_tier0(a) -> int:
     return 0 if card.passed else 1
 
 
+def cmd_robot_tier1(a) -> int:
+    try:
+        from .robot.tier1 import Options, run_tier1
+    except ImportError as e:  # pragma: no cover
+        print(f"rea-hw robot: {e}", file=sys.stderr)
+        return 2
+    out = Path(a.out or f"build/robot/{a.controller}" + ("" if a.variant == "rs03" else f"_{a.variant}"))
+    opt = Options(trials=a.trials, quick=a.quick, policy=a.policy, workers=a.workers,
+                  events=a.events.split(",") if a.events else None, save_logs=(out / "logs") if a.logs else None)
+    card = run_tier1(a.controller, a.variant, out=out, options=opt)
+    print(f"\n{card.title}: {'PASS' if card.passed else 'FAIL'} {card.counts()}")
+    print(f"wrote {out / 'scorecard.json'} and {out / 'scorecard.md'}")
+    return 0 if card.passed else 1
+
+
+def cmd_robot_compare(a) -> int:
+    import json
+
+    from .robot.tier1 import compare
+
+    cards = {}
+    for p in a.cards or ["build/robot/mpc/scorecard.json", "build/robot/rl/scorecard.json"]:
+        path = Path(p)
+        if path.exists():
+            card = json.loads(path.read_text())
+            cards[f"{card['meta'].get('controller', path.parent.name)} ({card['meta'].get('variant', '')})"] = card
+    if not cards:
+        print("rea-hw robot compare: no scorecards found (run rea-hw robot tier1 first)", file=sys.stderr)
+        return 2
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(compare(cards))
+    print(f"wrote {out} ({len(cards)} scorecards)")
+    return 0
+
+
+def cmd_robot_rl_train(a) -> int:
+    try:
+        from .robot.rl.train import PPO, train
+    except ImportError as e:  # pragma: no cover
+        print(f"rea-hw robot rl-train needs the robot-rl extra (jax, mujoco-mjx, brax): {e}", file=sys.stderr)
+        return 2
+    PPO["num_evals"] = a.evals
+    path = train(a.out, variant=a.variant, steps=a.steps, num_envs=a.envs, seed=a.seed)
+    print(f"wrote {path} (+ policy.json); copy both into src/rea_hardware/robot/data/policies/ to make it the default")
+    return 0
+
+
 def cmd_robot_mjcf(a) -> int:
     from .robot.description import load
     from .robot.mjcf import build_mjcf
@@ -734,7 +782,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("robot", help="humanoid-oss: MuJoCo model and Tier 0 test gates (needs the 'robot' extra)")
     rsub = s.add_subparsers(dest="robot_cmd", required=True)
     r = rsub.add_parser("tier0", help="build the model, run Tier 0 in sim, write scorecard.json + scorecard.md")
-    r.add_argument("--variant", choices=["rs03", "rs04"], default="rs03",
+    r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03",
                    help="rs03: RS03 at every 60 N m joint (SPEC Option A); rs04: RS04 at knees + hip pitch (A+)")
     r.add_argument("--out", default="build/robot", help="output folder (default build/robot)")
     r.add_argument("--trials", type=int, help="override every scenario's trial count")
@@ -742,8 +790,32 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--logs", action="store_true", help="also save the trial-1 run logs (.npz) under OUT/logs")
     r.add_argument("--description", help="robot description YAML (default: the packaged humanoid_oss.yaml)")
     r.set_defaults(fn=cmd_robot_tier0)
+    r = rsub.add_parser("tier1", help="run T0.3 + Tier 1 events with a walking controller, write scorecard.json + .md")
+    r.add_argument("--controller", choices=["mpc", "rl"], default="mpc",
+                   help="mpc: footstep MPC + whole-body QP; rl: PPO policy trained in MJX")
+    r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03")
+    r.add_argument("--out", help="output folder (default build/robot/<controller>[_<variant>])")
+    r.add_argument("--trials", type=int, help="override every scenario's trial count")
+    r.add_argument("--quick", action="store_true", help="1 trial, fewer speeds / rates (smoke run)")
+    r.add_argument("--events", help="comma-separated scenario ids to run (e.g. T1.1,T1.7)")
+    r.add_argument("--policy", help="RL policy .npz (default: the packaged policy)")
+    r.add_argument("--workers", type=int, help="parallel simulation processes")
+    r.add_argument("--logs", action="store_true", help="save the trial-1 run logs (.npz) under OUT/logs")
+    r.set_defaults(fn=cmd_robot_tier1)
+    r = rsub.add_parser("compare", help="comparison table of Tier 1 scorecards (default: build/robot/{mpc,rl})")
+    r.add_argument("cards", nargs="*", help="scorecard.json files")
+    r.add_argument("--out", default="build/robot/comparison.md")
+    r.set_defaults(fn=cmd_robot_compare)
+    r = rsub.add_parser("rl-train", help="train the RL locomotion policy in MJX (needs the robot-rl extra and a GPU)")
+    r.add_argument("--out", default="/media/NG/rea-hardware/scratch/humanoid-rl/run")
+    r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03")
+    r.add_argument("--steps", type=float, default=100e6)
+    r.add_argument("--envs", type=int, default=4096)
+    r.add_argument("--evals", type=int, default=10)
+    r.add_argument("--seed", type=int, default=0)
+    r.set_defaults(fn=cmd_robot_rl_train)
     r = rsub.add_parser("mjcf", help="write the MJCF (MuJoCo XML) generated from the robot description")
-    r.add_argument("--variant", choices=["rs03", "rs04"], default="rs03")
+    r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03")
     r.add_argument("--out", default="build/robot/humanoid_oss.xml")
     r.add_argument("--fixed-base", action="store_true")
     r.add_argument("--description")

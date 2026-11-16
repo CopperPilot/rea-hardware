@@ -1,0 +1,187 @@
+{
+  "variant": "rs03",
+  "ppo": {
+    "num_timesteps": 80000000,
+    "num_evals": 8,
+    "episode_length": 1000,
+    "normalize_observations": true,
+    "unroll_length": 20,
+    "num_minibatches": 32,
+    "num_updates_per_batch": 4,
+    "discounting": 0.97,
+    "learning_rate": 0.0003,
+    "entropy_cost": 0.001,
+    "num_envs": 4096,
+    "batch_size": 256,
+    "max_grad_norm": 1.0,
+    "clipping_epsilon": 0.2,
+    "reward_scaling": 1.0,
+    "num_eval_envs": 256,
+    "seed": 0
+  },
+  "network": {
+    "policy_hidden_layer_sizes": [
+      256,
+      256,
+      128
+    ],
+    "value_hidden_layer_sizes": [
+      256,
+      256,
+      256,
+      256
+    ],
+    "activation": "swish"
+  },
+  "env": {
+    "sim_dt": 0.004,
+    "n_substeps": 5,
+    "episode_s": 20.0,
+    "vx": [
+      -0.5,
+      2.6
+    ],
+    "vy": [
+      -0.4,
+      0.4
+    ],
+    "wz": [
+      -1.2,
+      1.2
+    ],
+    "zero_cmd_p": 0.15,
+    "cmd_s": [
+      4.0,
+      8.0
+    ],
+    "push_s": [
+      5.0,
+      10.0
+    ],
+    "push_mps": 0.4,
+    "friction": [
+      0.4,
+      1.0
+    ],
+    "mass_scale": [
+      0.9,
+      1.1
+    ],
+    "payload_kg": [
+      -1.0,
+      2.0
+    ],
+    "strength": [
+      0.85,
+      1.1
+    ],
+    "latency_steps": [
+      0,
+      5
+    ],
+    "bus_v": [
+      36.0,
+      50.4
+    ],
+    "swing_height_m": 0.08,
+    "obs_noise": 1.0
+  },
+  "reward": {
+    "track_lin": 2.0,
+    "track_ang": 1.0,
+    "feet_phase": 1.0,
+    "upright": 0.5,
+    "alive": 0.5,
+    "lin_vel_z": -0.5,
+    "ang_vel_xy": -0.02,
+    "torque": -1e-05,
+    "power": -5e-05,
+    "action_rate": -0.01,
+    "slip": -0.2,
+    "pose": -0.5,
+    "saturation": -0.2,
+    "stand_still": -0.5,
+    "termination": -100.0
+  },
+  "obs_size": 52,
+  "act_size": 12,
+  "action_scale": 0.25,
+  "policy_dt": 0.02,
+  "gains": {
+    "hip_pitch": [
+      200,
+      4.0
+    ],
+    "hip_roll": [
+      150,
+      3.0
+    ],
+    "hip_yaw": [
+      100,
+      2.5
+    ],
+    "knee": [
+      200,
+      5.0
+    ],
+    "ankle_pitch": [
+      200,
+      4.0
+    ],
+    "ankle_roll": [
+      80,
+      2.0
+    ],
+    "waist_roll": [
+      200,
+      4.0
+    ],
+    "waist_yaw": [
+      200,
+      4.0
+    ],
+    "shoulder_pitch": [
+      60,
+      2.0
+    ],
+    "shoulder_roll": [
+      60,
+      2.0
+    ],
+    "shoulder_yaw": [
+      40,
+      1.0
+    ],
+    "elbow": [
+      40,
+      1.0
+    ],
+    "wrist_roll": [
+      20,
+      0.5
+    ],
+    "head_pitch": [
+      20,
+      0.5
+    ],
+    "head_yaw": [
+      5,
+      0.2
+    ]
+  },
+  "jax": "0.8.3",
+  "devices": [
+    "cuda:0"
+  ],
+  "export_check_max_abs_err": 0.0031922775131425843,
+  "train_wall_s": 2078.4,
+  "selected_checkpoint": "ckpt_0034406400.npz (highest eval reward, 48.95, episode length 960 / 1000)",
+  "status": "Does NOT walk: stands and balances (survives the training pushes) but does not track velocity commands in MJX or in the CPU sim. Standing local optimum; see docs/robot.md controller B.",
+  "training_runs": {
+    "run1": "killed at 33M: zero-action pose not passively stable (ankle kp 60 < m g h / 2)",
+    "run2": "killed at 33M: penalties dominated, episodes shortened",
+    "run3": "killed at 22M: exploration noise x kp 200 too violent",
+    "run4": "80M steps, 2078 s on one RTX 3060; this policy"
+  },
+  "gpu_wall_total_min": 113
+}

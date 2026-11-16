@@ -7,7 +7,11 @@
 | tau | N m | 26 joints | delivered joint torque (sim: after the envelope clamp; hw: from motor current) |
 | motor_tau_cmd, motor_tau | N m | 26 motors | per-motor demand / delivered (ankle A / B instead of pitch / roll) |
 | motor_vel | rad/s | 26 motors | encoders |
-| motor_current | A | 26 motors | |tau| / Kt (NaN where Kt is unpublished: RS05); hw: driver telemetry |
+| motor_current | A rms | 26 motors | phase current from torque (Kt with saturation above rated current, machine/actuator.py); hw: driver telemetry |
+| motor_temp | degC | 26 motors | first-order winding temperature model (owner decision); hw: actuator thermistor |
+| motor_temp_burst | degC | 26 motors | two-node winding model fitted to the vendor overload table (burst check); sim only |
+| motor_loss | W | 26 motors | copper loss 3 R(T) I^2 |
+| cmd_vel | m/s, rad/s | vx vy wz | commanded walking velocity (joystick / task layer) |
 | base_pos, base_quat, base_linvel, base_angvel | m, -, m/s, rad/s | xyz / wxyz | state estimator (IMU + kinematics) |
 | com | m | xyz | model COM at the measured joint angles |
 | foot_force | N | left, right | per-foot contact sensors (owner decision: FSR / load cells) |
@@ -16,10 +20,11 @@
 | gravity | m/s^2 | xyz | gravity in the platform frame (tilt plate angle; sim: the tilted gravity vector) |
 | ext_force | N | xyz | push rig load cell |
 | bus_voltage, bus_current, bus_power | V, A, W | - | BMS / power board |
+| pack_soc, clamp_power | -, W | - | BMS state of charge; regen clamp dissipation (power board) |
 
-Bus model in sim: the bus is a fixed voltage source (no pack sag yet). Power = sum of motor mechanical power
-tau * w. Copper loss is added only where the phase resistance is published, and RobStride does not publish it
-(SPEC Open Q15). So the logged bus power is a lower bound.
+Bus model in sim: with SimConfig.battery (rev 2, default) a 12S pack with sag and a regen clamp; otherwise a fixed voltage source. Power = actuator mechanical power through the
+gear and driver efficiencies + copper loss (RobStride line resistance, C) + drag + standby + the electronics load
+(machine/actuator.py MotorBank; estimated parameters and bands in humanoid_oss.yaml electro_thermal).
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ from __future__ import annotations
 from ..machine.runlog import ChannelSpec, LogSchema
 
 SCHEMA_NAME = "humanoid-oss-run"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: motor_temp, motor_temp_burst, motor_loss, cmd_vel; electro-thermal bus power
 
 
 def schema(joint_names: list[str], motor_names: list[str]) -> LogSchema:
@@ -38,7 +43,11 @@ def schema(joint_names: list[str], motor_names: list[str]) -> LogSchema:
         ChannelSpec("tau_cmd", "N m", J, doc="controller demand, joint space"),
         ChannelSpec("tau", "N m", J, doc="delivered, joint space"),
         ChannelSpec("motor_tau_cmd", "N m", M), ChannelSpec("motor_tau", "N m", M),
-        ChannelSpec("motor_vel", "rad/s", M), ChannelSpec("motor_current", "A", M, required=False),
+        ChannelSpec("motor_vel", "rad/s", M), ChannelSpec("motor_current", "A rms", M, required=False),
+        ChannelSpec("motor_temp", "degC", M, required=False, doc="first-order winding temperature (sim) / thermistor (hw)"),
+        ChannelSpec("motor_temp_burst", "degC", M, required=False, doc="two-node winding model (sim only)"),
+        ChannelSpec("motor_loss", "W", M, required=False, doc="copper loss"),
+        ChannelSpec("cmd_vel", "m/s, rad/s", ["vx", "vy", "wz"], required=False, doc="commanded velocity"),
         ChannelSpec("base_pos", "m", xyz), ChannelSpec("base_quat", "-", ["w", "x", "y", "z"]),
         ChannelSpec("base_linvel", "m/s", xyz), ChannelSpec("base_angvel", "rad/s", xyz),
         ChannelSpec("com", "m", xyz),
@@ -48,5 +57,6 @@ def schema(joint_names: list[str], motor_names: list[str]) -> LogSchema:
         ChannelSpec("gravity", "m/s^2", xyz),
         ChannelSpec("ext_force", "N", xyz),
         ChannelSpec("bus_voltage", "V"), ChannelSpec("bus_current", "A"), ChannelSpec("bus_power", "W"),
+        ChannelSpec("pack_soc", "-"), ChannelSpec("clamp_power", "W"),
     ]
     return LogSchema(SCHEMA_NAME, SCHEMA_VERSION, ch)
