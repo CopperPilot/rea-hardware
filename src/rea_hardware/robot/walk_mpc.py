@@ -50,17 +50,17 @@ def wrap(a: float) -> float:
 @dataclass
 class GaitParams:
     t_start: float = 0.35
-    t_ds: float = 0.06
+    t_ds: float = 0.02  # rev 2: 0.06 -> 0.02 (more of the period in single support: slower swing, cooler hips)
     t_ss_slow: float = 0.38  # single support at 0 m/s
     t_ss_fast: float = 0.26  # at v_fast
     v_fast: float = 2.0
-    t_ss_table: tuple | None = None  # ((speed, single support), ...) interpolated; overrides slow / fast when set
+    t_ss_table: tuple | None = ((0.0, 0.50), (1.0, 0.45), (1.5, 0.34), (2.0, 0.26))  # ((speed, single support), ...) interpolated; overrides slow / fast when set
     swing_height: float = 0.07
     h_com: float = 0.66  # COM height above the soles at 0 m/s
     h_com_fast: float = 0.60  # at v_fast (lower COM: more knee bend, longer reach)
     step_width: float = 0.18
-    step_x: tuple = (-0.35, 0.60)
-    step_y: tuple = (0.14, 0.34)
+    step_x: tuple = (-0.35, 0.66)
+    step_y: tuple = (0.08, 0.45)  # rev 2 (was 0.14-0.34): lateral corrections and side-push recovery steps
     replan_dt: float = 0.01
     cmd_eps: float = 0.03
     max_yaw_step: float = 0.35
@@ -88,8 +88,8 @@ class GaitParams:
     descend_mps: float = 0.3  # then the foot moves down until the foot sensor sees contact
     touch_n: float = 40.0  # contact threshold (per-foot sensor)
     k_angmom: float = 10.0
-    angmom_w: tuple = (0.0, 0.0, 0.0)  # per-axis weight of centroidal angular momentum damping (x, y, z)
-    post_w_upper: float = 2.0  # posture weight of the waist, arms and head
+    angmom_w: tuple = (0.0, 0.0, 20.0)  # per-axis weight of centroidal angular momentum damping (x, y, z)
+    post_w_upper: float = 0.2  # posture weight of the waist, arms and head
     yaw_r: float = 0.0  # torsional friction of a stance foot, m (|M_z| <= yaw_r F_z); 0 = corner pyramids only
     track_path: bool = True  # heading and lateral path feedback
     heading_filter_s: float = 0.3  # low-pass on the pelvis yaw (it rocks +-2 deg every step)
@@ -103,8 +103,8 @@ class GaitParams:
     path_reanchor_m: float = 0.5
     step_frame_heading: bool = True  # first footstep box in the heading frame (rev 2) instead of the stance foot's
     k_yaw_i: float = 0.3  # landing-yaw integral gain per step (0 = off)
-    k_limb: float = 1.0  # multi-body ZMP: share of the predicted swing-leg momentum rate given to the planner (0 = LIPM)
-    swing_profile: str = "quintic"  # xy path of the swing foot: "quintic" (minimum jerk) or "cubic" (minimum RMS
+    k_limb: float = 0.0  # multi-body ZMP: share of the predicted swing-leg momentum rate given to the planner (0 = LIPM)
+    swing_profile: str = "cubic"  # xy path of the swing foot: "quintic" (minimum jerk) or "cubic" (minimum RMS
     # acceleration, i.e. the least swing-hip torque squared for a given step)
     freeze_phase: float = 0.75  # the swing target stops following the planner after this share of single support
 
@@ -117,7 +117,7 @@ class MPCController:
         self.desc = desc
         self.gp = gait or GaitParams()
         self.wbc = WholeBodyQP(desc, yaw_r=self.gp.yaw_r)
-        self.mpc = LIPMMPC(mpc or MPCParams(h=self.gp.h_com))
+        self.mpc = LIPMMPC(mpc or MPCParams(h=self.gp.h_com, reach_x=0.33))
         self.q0 = default_pose(desc)
         self.n = len(desc.joints)
         p = desc.params
