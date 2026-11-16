@@ -36,6 +36,7 @@ dependencies = [
 [project.optional-dependencies]
 video = ["pyvista>=0.44", "imageio>=2.34", "imageio-ffmpeg>=0.5"]
 cad = ["cadquery-ocp>=7.7"]  # STEP export of CNC / sheet-metal parts
+robot = ["mujoco>=3.2"]  # humanoid-oss simulation and Tier 0 gates (rea-hw robot)
 dev = ["ruff>=0.6", "pytest-asyncio>=0.24"]
 
 [project.scripts]

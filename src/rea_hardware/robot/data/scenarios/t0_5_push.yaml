@@ -1,0 +1,27 @@
+id: T0.5
+name: Static push
+tier: 0
+kind: push
+description: >
+  Stand on level ground under the stand controller. Apply a horizontal force at the chest that rises slowly
+  (from the front, back, left and right) until the robot slips, lifts a foot or falls. Result: the largest
+  force held for hold_s. The robot may lean into the push but may not step. Logged bus current must stay under
+  the SPEC 5.1 design value.
+runs_on: [sim, hardware]
+status: ready
+trials: 3
+spec: ["SPEC 5.1 peak bus current", "SPEC 10 Push"]
+params:
+  directions: [front, back, left, right]   # side the push comes FROM
+  settle_s: 1.0
+  rate_n_s: 2.0              # Prop: quasi-static ramp
+  max_n: 150.0
+  hold_s: 0.5
+  push_point_torso_m: [0.07, 0.0, 0.12]    # chest, torso frame (about 0.93 m above the floor standing)
+  failure: {tilt_deg: 20.0, height_drop_m: 0.10, slip_m: 0.02, lift_n: 5.0, lift_s: 0.05}
+  randomize: {friction: [0.7, 0.9], mass_scale: [0.97, 1.03]}
+  bus_current_design_a: {rs03: 210.0, rs04: 255.0}   # SPEC 5.1 (Prop)
+criteria:
+  - {metric: min_push_n, op: ">=", limit: 25.0, tag: Prop, note: "worst direction, worst trial (~8 % of body weight)"}
+  - {metric: bus_current_max_a, op: "<=", limit: 210.0, tag: Prop, note: "SPEC 5.1 design value (A+: 255 A)"}
+metrics: [min_push_n, push_front_n, push_back_n, push_left_n, push_right_n, bus_current_max_a]

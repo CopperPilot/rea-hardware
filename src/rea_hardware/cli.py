@@ -499,6 +499,32 @@ def cmd_agents(a) -> int:
     return 0
 
 
+def cmd_robot_tier0(a) -> int:
+    try:
+        from .robot.tier0 import Options, run_tier0
+    except ImportError as e:  # pragma: no cover
+        print(f"rea-hw robot: {e}", file=sys.stderr)
+        return 2
+    out = Path(a.out)
+    opt = Options(trials=a.trials, quick=a.quick, save_logs=(out / "logs") if a.logs else None)
+    card = run_tier0(a.variant, out=out, options=opt, description=a.description)
+    print(f"\n{card.title}: {'PASS' if card.passed else 'FAIL'} {card.counts()}")
+    print(f"wrote {out / 'scorecard.json'} and {out / 'scorecard.md'}")
+    return 0 if card.passed else 1
+
+
+def cmd_robot_mjcf(a) -> int:
+    from .robot.description import load
+    from .robot.mjcf import build_mjcf
+
+    desc = load(a.description, variant=a.variant)
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(build_mjcf(desc, floating=not a.fixed_base))
+    print(f"wrote {out} ({len(desc.joints)} joints, {desc.total_mass():.2f} kg)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="rea-hw", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -704,6 +730,24 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("agents", help="list ACP agents")
     s.set_defaults(fn=cmd_agents)
+
+    s = sub.add_parser("robot", help="humanoid-oss: MuJoCo model and Tier 0 test gates (needs the 'robot' extra)")
+    rsub = s.add_subparsers(dest="robot_cmd", required=True)
+    r = rsub.add_parser("tier0", help="build the model, run Tier 0 in sim, write scorecard.json + scorecard.md")
+    r.add_argument("--variant", choices=["rs03", "rs04"], default="rs03",
+                   help="rs03: RS03 at every 60 N m joint (SPEC Option A); rs04: RS04 at knees + hip pitch (A+)")
+    r.add_argument("--out", default="build/robot", help="output folder (default build/robot)")
+    r.add_argument("--trials", type=int, help="override every scenario's trial count")
+    r.add_argument("--quick", action="store_true", help="4x faster ramps and 1 trial (smoke run)")
+    r.add_argument("--logs", action="store_true", help="also save the trial-1 run logs (.npz) under OUT/logs")
+    r.add_argument("--description", help="robot description YAML (default: the packaged humanoid_oss.yaml)")
+    r.set_defaults(fn=cmd_robot_tier0)
+    r = rsub.add_parser("mjcf", help="write the MJCF (MuJoCo XML) generated from the robot description")
+    r.add_argument("--variant", choices=["rs03", "rs04"], default="rs03")
+    r.add_argument("--out", default="build/robot/humanoid_oss.xml")
+    r.add_argument("--fixed-base", action="store_true")
+    r.add_argument("--description")
+    r.set_defaults(fn=cmd_robot_mjcf)
 
     a = p.parse_args(argv)
     return a.fn(a)

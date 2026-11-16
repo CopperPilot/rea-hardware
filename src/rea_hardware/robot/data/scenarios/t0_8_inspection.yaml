@@ -1,0 +1,16 @@
+id: T0.8
+name: Post-event inspection
+tier: 0
+kind: inspection
+description: >
+  After every fall, push or brake test: fastener witness marks, rod-end and ankle-cross play, harness chafe,
+  encoder zero shift <= 0.5 deg, actuator temperatures logged below the limit (limit: SPEC Open Q14).
+runs_on: [hardware]
+status: stub
+needs: [hardware, actuator temperature telemetry]
+trials: 1
+spec: ["SPEC 3.1 rod loads", "SPEC 6 thermal", "SPEC 10 Post-event inspection"]
+params: {}
+criteria:
+  - {metric: encoder_zero_shift_deg, op: "<=", limit: 0.5, tag: Prop}
+metrics: [encoder_zero_shift_deg, max_temp_c]

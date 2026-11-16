@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -45,52 +44,9 @@ SEAT_HPOINT = np.array([450.0, 0.0, 862.0])  # rough_scooter.yaml seat_point (us
 RAKE_DEG = 26.0
 
 
-@dataclass
-class Item:
-    name: str
-    subsystem: str
-    body: str
-    kg: float
-    lo: float
-    hi: float
-    com: np.ndarray  # mm
-    inertia: np.ndarray = field(default_factory=lambda: np.zeros((3, 3)))  # kg m^2 about own CoM
-    basis: str = "estimate"
-    source: str = ""
-
-    def row(self) -> dict:
-        return {"name": self.name, "subsystem": self.subsystem, "body": self.body, "kg": round(self.kg, 3),
-                "range_kg": [round(self.lo, 3), round(self.hi, 3)], "com_mm": np.round(self.com, 1).tolist(),
-                "basis": self.basis, "source": self.source}
-
-
-def box_inertia(m: float, box_mm) -> np.ndarray:
-    a, b, c = (np.asarray(box_mm, float) * 1e-3)
-    return m / 12.0 * np.diag([b * b + c * c, a * a + c * c, a * a + b * b])
-
-
-def rod_inertia(m: float, p0, p1) -> np.ndarray:
-    """Slender rod between p0 and p1 (mm) about its centre."""
-    d = (np.asarray(p1, float) - np.asarray(p0, float)) * 1e-3
-    L2 = float(d @ d)
-    if L2 == 0:
-        return np.zeros((3, 3))
-    t = d / math.sqrt(L2)
-    return m * L2 / 12.0 * (np.eye(3) - np.outer(t, t))
-
-
-def combine(items) -> tuple[float, np.ndarray, np.ndarray]:
-    """(mass kg, CoM mm, inertia about the CoM kg m^2)."""
-    items = list(items)
-    m = sum(i.kg for i in items)
-    if m <= 0:
-        return 0.0, np.zeros(3), np.zeros((3, 3))
-    c = sum(i.kg * i.com for i in items) / m
-    J = np.zeros((3, 3))
-    for i in items:
-        d = (i.com - c) * 1e-3
-        J += i.inertia + i.kg * (float(d @ d) * np.eye(3) - np.outer(d, d))
-    return m, c, J
+# Item, the inertia helpers and combine() are shared with the robot (machine/mass.py); re-exported here.
+from ...machine.mass import Item, box_inertia, body_rows, combine, rod_inertia, sigma_kg, subsystem_rows  # noqa: E402,F401
+from ...machine.mass import item_from_yaml as _from_yaml  # noqa: E402,F401
 
 
 # ------------------------------------------------------------------------------------------------ frame
@@ -260,14 +216,6 @@ def subsystem_items(fallback: dict) -> tuple[list[Item], dict]:
     return out, used
 
 
-def _from_yaml(d: dict) -> Item:
-    com = np.asarray(d["at"], float)
-    J = box_inertia(d["kg"], d["box"]) if "box" in d else np.zeros((3, 3))
-    lo, hi = d.get("range", [d["kg"], d["kg"]])
-    return Item(d["name"], d["subsystem"], d["body"], float(d["kg"]), float(lo), float(hi), com, J,
-                d.get("basis", "estimate"), " ".join(str(d.get("source", "")).split()))
-
-
 def estimate_items(doc: dict) -> list[Item]:
     return [_from_yaml(d) for d in doc["items"]]
 
@@ -347,25 +295,9 @@ def _r(a, n=4):
 def budget(items: list[Item]) -> dict:
     tot_m, tot_c, tot_J = combine(items)
     lo, hi = sum(i.lo for i in items), sum(i.hi for i in items)
-    # independent-error band: each item uniform on [lo, hi] -> sigma = (hi - lo) / sqrt(12)
-    sig = math.sqrt(sum(((i.hi - i.lo) / math.sqrt(12)) ** 2 for i in items))
-    subs = {}
-    for i in items:
-        subs.setdefault(i.subsystem, []).append(i)
-    sub_rows = []
-    for s, its in subs.items():
-        m, c, _ = combine(its)
-        sub_rows.append({"subsystem": s, "kg": round(m, 3), "range_kg": [round(sum(i.lo for i in its), 3),
-                                                                         round(sum(i.hi for i in its), 3)],
-                         "com_mm": _r(c, 1), "share": round(m / tot_m, 4),
-                         "basis": sorted({i.basis for i in its})})
-    sub_rows.sort(key=lambda r: -r["kg"])
-    bodies = {}
-    for b in BODIES:
-        its = [i for i in items if i.body == b]
-        m, c, J = combine(its)
-        bodies[b] = {"mass": round(m, 3), "com_mm": _r(c, 1), "inertia_kgm2": _r(J, 4),
-                     "range_kg": [round(sum(i.lo for i in its), 3), round(sum(i.hi for i in its), 3)]}
+    sig = sigma_kg(items)  # independent-error band (machine/mass.py)
+    sub_rows = subsystem_rows(items, tot_m)
+    bodies = body_rows(items, BODIES)
     for b, wc in (("fwheel", FRONT_AXLE), ("rwheel", REAR_AXLE)):
         its = [i for i in items if i.body == b]
         m, c, J = combine(its)

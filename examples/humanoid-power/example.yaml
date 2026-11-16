@@ -1,0 +1,7 @@
+name: humanoid-power
+description: 12S power distribution board for the humanoid-oss robot (main fuse, contactor drive with precharge, regen bus clamp, four per-limb eFuses, hardwired e-stop sequencing, 24/12/5 V rails, BMS telemetry), JLCPCB fab and assembly.
+images_dir: ~/Projects/humanoid-oss/reference/images/r1
+brand_denylist: [unitree, "unitree r1", "unitree g1"]
+video_style: cinema
+mount: internal  # v150: bare board inside the torso; judged on fit
+envelope_mm: [120, 90]  # proposal: torso bay beside the 12S pack (SPEC §5); revisit when the frame CAD exists

@@ -22,10 +22,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
+
+from ...machine.scorecard import ScoreRow
 
 REPO = Path(__file__).resolve().parents[4]
 EVENTS = {f"D{i}" for i in range(1, 13)}
@@ -34,22 +35,9 @@ EVENT_NAMES = {"D1": "acceleration", "D2": "braking", "D3": "skidpad", "D4": "au
                "D10": "stability (steer pulse)", "D11": "gradeability / park assist", "D12": "top speed"}
 
 
-@dataclass
-class SimRow:
-    area: str
-    check: str
-    status: str  # PASS / FAIL / MISSING / REPORTED
-    value: str = ""
-    limit: str = ""
-    source: str = ""
-    stale: str = ""  # non-empty: why this result does not describe the rendered model
-
-    def as_dict(self):
-        return asdict(self)
-
-    @property
-    def ok(self) -> bool:
-        return self.status in ("PASS", "REPORTED") and not self.stale
+# One scorecard line (area, check, PASS / FAIL / MISSING / REPORTED, value, limit, source, stale): shared with the
+# robot test suite in machine/scorecard.py.
+SimRow = ScoreRow
 
 
 def _load(p: Path):

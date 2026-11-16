@@ -1,0 +1,204 @@
+# humanoid-oss robot description (v1, draft): the input of robot/mjcf.py.
+#
+# Built from humanoid-oss SPEC.md draft 0 (2026-11-15) and its research files, NOT from any Unitree model file:
+# no meshes, no URDF/MJCF copied. Published R1 numbers are used as targets only, as the SPEC allows.
+#
+# Tags (as in the SPEC): C confirmed, P probable, I inferred, O owner decision, Prop proposal, U unknown
+# (not in the research: a named placeholder so the model runs; change it when CAD or a measurement exists).
+# [S] = reference/research/r1-specs.md, [J] = joint-internals.md, [A] = actuators.md, SPEC = SPEC.md.
+#
+# Frames: x forward, y left, z up, metres. Zero pose: legs straight, upper arms hanging, forearms pointing
+# forward (I: from the R1 link CoM directions in [S] section 3, elbow and wrist links extend along +x).
+# Every `side: left` entry is mirrored to the right: y -> -y, frame rolls flip sign, and the range of an X
+# (roll) or Z (yaw) joint becomes [-upper, -lower] (SPEC section 3: right hip roll -100..+60, shoulder roll -142..+13).
+
+name: humanoid-oss
+spec: "humanoid-oss SPEC.md draft 0, 2026-11-15"
+
+bus:                       # SPEC section 5 (O)
+  nominal_v: 44.4          # 12S nominal
+  full_v: 50.4
+  empty_v: 36.0
+  clamp_v: 52.0            # Prop: regen clamp onset
+
+targets:                   # SPEC section 2 / 10
+  mass_max_kg: 31.0        # O: <= 31 kg with battery
+  height_m: 1.230          # C
+  com_height_tol_m: 0.010  # Prop: standing COM height within +-10 mm of the model (SPEC 10)
+  limb_mass_tol: 0.05      # Prop: each limb assembly within +-5 % of the model (SPEC 10)
+  arm_payload_kg: 2.0      # O: 2 kg per arm (owner decisions, 15 Nov)
+
+# Variants: SPEC section 4 Option A (RS03 at every 60 N m joint) and A+ (RS04 at knees and hip pitch).
+variants:
+  rs03: {label: "Option A: 14 RS03 + 11 RS06 + RS05", actuators: {}}
+  rs04: {label: "Option A+: 10 RS03 + 4 RS04 (knees, hip pitch) + 11 RS06 + RS05",
+         actuators: {hip_pitch: RS04, knee: RS04}}
+
+# Actuators: RobStride, [A] section 1.1 (C unless noted). Nominal mass = midpoint of the manual/overview spread.
+actuators:
+  RS03: {peak_nm: 60, rated_nm: [20, 21], no_load_rpm: 200, rated_v: 48, mass_kg: [0.880, 0.928],
+         diameter_mm: 98, length_mm: 54.1, ratio: 9, kt_nm_per_arms: 2.36, peak_a: 43, rated_a: 13,
+         armature_kgm2: 0.01}   # armature U: rotor inertia not published; placeholder for the integrator
+  RS04: {peak_nm: 120, rated_nm: [35, 40], no_load_rpm: 200, rated_v: 48, mass_kg: [1.420, 1.510],
+         diameter_mm: 120, length_mm: 42.2, ratio: 9, kt_nm_per_arms: 2.1, peak_a: 90, rated_a: 27,
+         armature_kgm2: 0.02}   # U, as above
+  RS06: {peak_nm: 36, rated_nm: [11, 11], no_load_rpm: 480, rated_v: 48, mass_kg: [0.615, 0.621],
+         diameter_mm: 82, length_mm: 49, ratio: 9, kt_nm_per_arms: 1.09, peak_a: 57, rated_a: 14.3,
+         armature_kgm2: 0.005}  # U, as above
+  RS05: {peak_nm: 5.5, rated_nm: [1.6, 1.8], no_load_rpm: 480, rated_v: 48, mass_kg: [0.191, 0.243],
+         diameter_mm: 46, length_mm: 44, ratio: 7.75, kt_nm_per_arms: null, peak_a: null, rated_a: null,
+         armature_kgm2: 0.001}  # U, as above; RS05 Kt and currents not in the research
+  # I: fraction of no-load speed up to which peak torque holds (torque-speed curves are not published, SPEC 3)
+  knee_fraction: 0.5
+  # Prop (SPEC 6): sustained torque above this fraction of rated is a thermal violation until a bench test exists
+  thermal_rated_fraction: 0.7
+
+# Ankle: two RS06 per ankle through an RSU parallel linkage (SPEC 3.1). Modelled as an equivalent linear map
+# (small-angle, neutral pose): rod forces F_A, F_B at crank radius r drive the foot at lever d_p (pitch) and
+# +-d_r (roll):  tau_pitch = (d_p / r)(tau_A + tau_B),  tau_roll = (d_r / r)(tau_A - tau_B).
+# In MuJoCo each motor is a fixed tendon over (ankle_pitch, ankle_roll) with coefficients (d_p / r, +-d_r / r).
+ankle_linkage:
+  crank_radius_m: 0.0136      # I: [J] 3.1, from R1 visual geoms; SPEC proposes choosing our own (Open Q8)
+  pitch_lever_m: 0.021        # I: foot ball joints 21 mm forward of the ankle cross
+  roll_lever_m: 0.014         # I: +-14 mm lateral
+  motor_a_below_knee_m: 0.0965   # C (R1 MJCF positions, SPEC 3.1)
+  motor_b_below_knee_m: 0.1628   # C
+  crank_range_deg: [-80.2, 80.8]  # C envelope of the R1 A/B crank limits ([S] 3); reported, not enforced
+
+params:
+  pelvis_height_m: 0.741      # I: sole 0.741 m below the pelvis origin at zero pose ([S] 2)
+  hip_pitch_y_m: 0.0705       # I: 141 mm hip spacing (SPEC 2)
+  hip_pitch_z_m: -0.0866      # I: ankle 0.6876 below pelvis minus thigh 0.291 and shank 0.310 ([S] 2)
+  hip_roll_dy_m: 0.0158       # I: foot centres at +-0.0863 m (173 mm, SPEC 2) minus the hip spacing
+  hip_roll_dz_m: -0.040       # U: split of the 291 mm thigh between the hip pitch, roll and yaw origins
+  hip_yaw_dz_m: -0.060        # U: as above
+  thigh_m: 0.291              # C/I: hip-pitch axis to knee (SPEC 2); knee_dz = -(thigh - |roll dz| - |yaw dz|)
+  shank_m: 0.310              # C/I: knee to ankle (SPEC 2)
+  ankle_to_sole_m: 0.0534     # I: ([S] 2) ankle 0.6876, sole 0.741 below the pelvis
+  foot_length_m: 0.189        # I: foot L x W ([S] 2, ankle-roll link bounding box)
+  foot_width_m: 0.072         # I
+  foot_center_x_m: 0.025      # I: foot centre ahead of the ankle axis (R1 foot CoM x = 0.030, [S] 3)
+  sole_plate_m: 0.030         # U: thickness of the foot collision box
+  waist_roll_dz_m: 0.040      # U: waist joint heights above the pelvis origin are not in the research
+  waist_yaw_dz_m: 0.040       # U
+  shoulder_pitch_z_m: 0.260   # U: above the pelvis origin; not in the research (about 0.81 x stature to the floor)
+  shoulder_pitch_y_m: 0.086   # I: [S] 2 arm-span working
+  shoulder_roll_y_m: 0.1379   # I: [S] 2 shoulder-roll origin y (shoulder width 359 mm)
+  shoulder_yaw_dz_m: -0.080   # U: split of the 221 mm upper arm
+  upper_arm_m: 0.221          # I: shoulder pitch to elbow (SPEC 2, URDF joint spacing, Prop)
+  forearm_m: 0.117            # I: elbow to wrist roll
+  hand_m: 0.143               # I: wrist link beyond the wrist-roll origin ([S] 2)
+  head_pitch_z_m: 0.304       # C: above the pelvis origin ([S] 2)
+  head_yaw_z_m: 0.4205        # C
+  head_top_m: 0.069           # I: head bounding box above the head-yaw origin
+  hip_pitch_axis_roll_deg: 25 # C: hip-pitch frame rolled 25 deg ([J] 3.2); sign for the left side is I
+  shoulder_pitch_axis_roll_deg: 15  # C: shoulder-pitch frame rolled 15 deg; sign I
+
+# Mass lines that are not actuators (SPEC 4, all I). `structure` per link = its share of frame (4-6 kg) + covers
+# (1-2 kg): 6.5 kg nominal, 5-8 kg range. The split between links is U (not in the research; set from CAD).
+mass_lines:
+  structure_range_scale: [0.769, 1.231]   # 5.0 / 6.5 and 8.0 / 6.5
+  battery: {kg: 1.735, range: [1.57, 1.90], link: torso, at: [-0.045, 0.0, 0.110], box: [0.060, 0.150, 0.110],
+            note: "12S 6 Ah 266 Wh at 140-170 Wh/kg (Prop, SPEC 5); position U (back of the torso)"}
+  electronics:  # compute + IMU + cameras + power distribution + CAN + harness, 1.5-2.5 kg lumped (SPEC 4)
+    - {kg: 1.70, range: [1.25, 2.15], link: torso, at: [0.020, 0.0, 0.140], box: [0.080, 0.180, 0.180],
+       note: "power board, motion computer, IMU, harness; split U"}
+    - {kg: 0.30, range: [0.25, 0.35], link: head, at: [0.050, 0.0, 0.000], box: [0.050, 0.120, 0.060],
+       note: "head camera + mics; split U"}
+
+# Links: parent tree. `shape` is the structural geometry: it carries the link's `structure_kg` (uniform) and is
+# the collision / visual primitive. Sizes U unless tagged (no CAD yet). Positions are in the link frame.
+links:
+  - {name: pelvis, structure_kg: 0.60, shape: {type: box, center: [0.0, 0.0, -0.030], size: [0.120, 0.180, 0.100]}}
+  - {name: left_hip_pitch_link, side: left, structure_kg: 0.10,
+     shape: {type: capsule, from: [0.0, 0.0, 0.0], to: [0.0, hip_roll_dy_m, hip_roll_dz_m], radius: 0.035}}
+  - {name: left_hip_roll_link, side: left, structure_kg: 0.10,
+     shape: {type: capsule, from: [0.0, 0.0, 0.0], to: [0.0, 0.0, hip_yaw_dz_m], radius: 0.035}}
+  - {name: left_thigh, side: left, structure_kg: 0.45,
+     shape: {type: capsule, from: [0.0, 0.0, 0.0], to: [0.0, 0.0, knee_dz_m], radius: 0.040}}
+  - {name: left_shank, side: left, structure_kg: 0.45,
+     shape: {type: capsule, from: [0.0, 0.0, -0.030], to: [0.0, 0.0, -0.290], radius: 0.035}}
+  - {name: left_ankle_cross, side: left, structure_kg: 0.05,
+     shape: {type: sphere, center: [0.0, 0.0, 0.0], radius: 0.020}}
+  - {name: left_foot, side: left, structure_kg: 0.35, foot: true,
+     shape: {type: box, center: [foot_center_x_m, 0.0, foot_box_z_m], size: [foot_length_m, foot_width_m, sole_plate_m]}}
+  - {name: waist_roll_link, structure_kg: 0.15, shape: {type: sphere, center: [0.0, 0.0, 0.0], radius: 0.045}}
+  - {name: torso, structure_kg: 1.20, shape: {type: box, center: [0.0, 0.0, 0.120], size: [0.140, 0.220, 0.240]}}
+  - {name: left_shoulder_pitch_link, side: left, structure_kg: 0.05,
+     shape: {type: capsule, from: [0.0, 0.0, 0.0], to: [0.0, shoulder_roll_dy_m, 0.0], radius: 0.030}}
+  - {name: left_shoulder_roll_link, side: left, structure_kg: 0.10,
+     shape: {type: capsule, from: [0.0, 0.0, 0.0], to: [0.0, 0.0, shoulder_yaw_dz_m], radius: 0.030}}
+  - {name: left_upper_arm, side: left, structure_kg: 0.15,
+     shape: {type: capsule, from: [0.0, 0.0, 0.0], to: [0.0, 0.0, elbow_dz_m], radius: 0.030}}
+  - {name: left_forearm, side: left, structure_kg: 0.15,
+     shape: {type: capsule, from: [0.0, 0.0, 0.0], to: [forearm_m, 0.0, 0.0], radius: 0.028}}
+  - {name: left_hand, side: left, structure_kg: 0.15,
+     shape: {type: capsule, from: [0.0, 0.0, 0.0], to: [hand_m, 0.0, 0.0], radius: 0.025}}
+  - {name: head_pitch_link, structure_kg: 0.05, shape: {type: sphere, center: [0.0, 0.0, 0.050], radius: 0.030}}
+  - {name: head, structure_kg: 0.30, shape: {type: sphere, center: [0.020, 0.0, 0.0], radius: 0.070}}
+
+# Joints in SPEC section 3 order (index = motor slot). `pos` = child-link origin in the parent frame at zero pose.
+# Range, effort and velocity: R1 URDF limits (C, [S] 3), the SPEC's ceilings. `actuator` per SPEC section 3; the
+# ankle pitch/roll joints are driven through the linkage (no own motor).
+joints:
+  - {index: 0, name: left_hip_pitch, side: left, group: hip_pitch, parent: pelvis, child: left_hip_pitch_link,
+     pos: [0.0, hip_pitch_y_m, hip_pitch_z_m], axis: y, axis_roll_deg: hip_pitch_axis_roll_deg,
+     range_deg: [-168, 146], effort: 60, velocity: 18.8, actuator: RS03}
+  - {index: 1, name: left_hip_roll, side: left, group: hip_roll, parent: left_hip_pitch_link,
+     child: left_hip_roll_link, pos: [0.0, hip_roll_dy_m, hip_roll_dz_m], axis: x,
+     range_deg: [-60, 100], effort: 60, velocity: 18.8, actuator: RS03}
+  - {index: 2, name: left_hip_yaw, side: left, group: hip_yaw, parent: left_hip_roll_link, child: left_thigh,
+     pos: [0.0, 0.0, hip_yaw_dz_m], axis: z, range_deg: [-157, 157], effort: 60, velocity: 18.8, actuator: RS03}
+  - {index: 3, name: left_knee, side: left, group: knee, parent: left_thigh, child: left_shank,
+     pos: [0.0, 0.0, knee_dz_m], axis: y, range_deg: [-10, 139], effort: 60, velocity: 18.8, actuator: RS03}
+  - {index: 4, name: left_ankle_pitch, side: left, group: ankle_pitch, parent: left_shank, child: left_ankle_cross,
+     pos: [0.0, 0.0, ankle_dz_m], axis: y, range_deg: [-50, 33], effort: 50, velocity: 30, actuator: linkage}
+  - {index: 5, name: left_ankle_roll, side: left, group: ankle_roll, parent: left_ankle_cross, child: left_foot,
+     pos: [0.0, 0.0, 0.0], axis: x, range_deg: [-15, 15], effort: 50, velocity: 30, actuator: linkage}
+  - {index: 12, name: waist_roll, group: waist_roll, parent: pelvis, child: waist_roll_link,
+     pos: [0.0, 0.0, waist_roll_dz_m], axis: x, range_deg: [-30, 30], effort: 60, velocity: 18.8, actuator: RS03}
+  - {index: 13, name: waist_yaw, group: waist_yaw, parent: waist_roll_link, child: torso,
+     pos: [0.0, 0.0, waist_yaw_dz_m], axis: z, range_deg: [-150, 150], effort: 60, velocity: 18.7, actuator: RS03}
+  - {index: 14, name: left_shoulder_pitch, side: left, group: shoulder_pitch, parent: torso,
+     child: left_shoulder_pitch_link, pos: [0.0, shoulder_pitch_y_m, shoulder_pitch_dz_m], axis: y,
+     axis_roll_deg: shoulder_pitch_axis_roll_deg, range_deg: [-180, 120], effort: 60, velocity: 18.7, actuator: RS03}
+  - {index: 15, name: left_shoulder_roll, side: left, group: shoulder_roll, parent: left_shoulder_pitch_link,
+     child: left_shoulder_roll_link, pos: [0.0, shoulder_roll_dy_m, 0.0], axis: x, range_deg: [-13, 142],
+     effort: 60, velocity: 18.7, actuator: RS03}
+  - {index: 16, name: left_shoulder_yaw, side: left, group: shoulder_yaw, parent: left_shoulder_roll_link,
+     child: left_upper_arm, pos: [0.0, 0.0, shoulder_yaw_dz_m], axis: z, range_deg: [-110, 110], effort: 33,
+     velocity: 33.4, actuator: RS06}
+  - {index: 17, name: left_elbow, side: left, group: elbow, parent: left_upper_arm, child: left_forearm,
+     pos: [0.0, 0.0, elbow_dz_m], axis: y, range_deg: [-55.9, 125.2], effort: 33, velocity: 33.4, actuator: RS06}
+  - {index: 18, name: left_wrist_roll, side: left, group: wrist_roll, parent: left_forearm, child: left_hand,
+     pos: [forearm_m, 0.0, 0.0], axis: x, range_deg: [-110, 110], effort: 33, velocity: 33.4, actuator: RS06}
+  - {index: 24, name: head_pitch, group: head_pitch, parent: torso, child: head_pitch_link,
+     pos: [0.0, 0.0, head_pitch_dz_m], axis: y, range_deg: [-36, 36], effort: 33, velocity: 33.4, actuator: RS06}
+  - {index: 25, name: head_yaw, group: head_yaw, parent: head_pitch_link, child: head,
+     pos: [0.0, 0.0, head_yaw_dz_m], axis: z, range_deg: [-115, 115], effort: 0.86, velocity: 11, actuator: RS05}
+
+# Right-side indices (SPEC 3): legs 6-11, arms 19-23.
+mirror_index_offset: {leg: 6, arm: 5}
+
+# Standing pose for the stand controller (rad; unlisted joints 0). Slightly bent knees, feet flat (I/Prop).
+poses:
+  stand: {hip_pitch: -0.20, knee: 0.40, ankle_pitch: -0.20, elbow: 0.0}
+
+# PD gains of the stand controller. Starting point: the R1 SDK example gains (C as example values only, [J] 2:
+# legs 200/3, waist 300/5, arms 100/2, head 50/2 and 10/0.1); damping raised for the 1 kHz sim (Prop).
+gains:
+  hip_pitch: [200, 5]
+  hip_roll: [200, 5]
+  hip_yaw: [200, 5]
+  knee: [200, 5]
+  ankle_pitch: [300, 6]
+  ankle_roll: [300, 6]
+  waist_roll: [300, 6]
+  waist_yaw: [300, 6]
+  shoulder_pitch: [100, 2]
+  shoulder_roll: [100, 2]
+  shoulder_yaw: [100, 2]
+  elbow: [100, 2]
+  wrist_roll: [50, 1]
+  head_pitch: [50, 2]
+  head_yaw: [10, 0.1]
