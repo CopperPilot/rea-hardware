@@ -1,13 +1,16 @@
 # humanoid-oss in rea-hardware (`src/rea_hardware/robot/`)
 
-This is the first slice of the humanoid capability. It covers the robot model from the humanoid-oss SPEC, a
+The humanoid capability: the robot model from the humanoid-oss SPEC, a
 MuJoCo simulation with actuator envelopes, one scenario and log format for sim and hardware, and the Tier 0 gates
-in simulation. It builds on the shared machine core (`docs/machine-core.md`).
+in simulation, an actuator electro-thermal model, two walking controllers (MPC + whole-body QP, and an RL policy)
+and the Tier 1 events per controller. It builds on the shared machine core (`docs/machine-core.md`).
 
 ```
-pip install -e '.[robot]'          # mujoco
+pip install -e '.[robot]'          # mujoco, quadprog   (+ '.[robot-rl]' for RL training: jax, mujoco-mjx, brax)
 rea-hw robot tier0 [--variant rs03|rs04] [--trials N] [--quick] [--logs]   -> build/robot/scorecard.json + .md
 rea-hw robot mjcf  [--variant rs03|rs04] [--out FILE] [--fixed-base]       -> the generated MJCF
+rea-hw robot tier1 --controller mpc|rl [--variant rs03|rs04]               -> build/robot/<controller>/scorecard.json + .md
+rea-hw robot compare                                                       -> build/robot/comparison.md
 ```
 
 `--variant rs03` is SPEC Option A (RS03 at every 60 N·m joint). `--variant rs04` is Option A+ (RS04 at knees and
@@ -98,9 +101,47 @@ read the commanded velocity (vx, vy, wz in the heading frame) from `state.extra[
   speed and bus voltage (ankle pitch / roll mapped to motors A / B). Tasks: COM (MPC reference + PD, weight 300),
   pelvis and torso orientation, stance feet fixed, swing foot, posture. The drives get the QP torque as tau_ff with
   kd 0.5 (kp 0). Solved every 1 ms; about 0.6× real time in Python.
-- **What it does** (sim, rs03): walks straight up to about 1.25–1.3 m/s held (1.5 m/s commanded is not held;
-  above that it falls); turns in place and on 1 m circles at 0.5 m/s. Lateral pushes while walking are its weak
-  point. Numbers per event are in the Tier 1 cards.
+- **What it does** (sim, rs03 card): stands, starts, walks and stops. Highest speed held over the 20 m sprint
+  1.13 m/s at 44.4 V and 0.93 m/s at 36 V (1.30 m/s with the rs04 variant); every 1.5–2.5 m/s sprint falls after
+  1.3–1.6 m/s peaks. It turns in place, but 0.5 m/s circle laps mostly fall or under-turn (yaw tracking ~70 %),
+  so T1.3 fails. Pushes while walking at 1.0 m/s: 18.8 N·s front, 22.5 back, only 3.75 N·s from either side.
+  The failure mode is lateral: the 72 mm foot leaves ±24 mm of ZMP room and crossing steps are not allowed, so a
+  sideways push or a hard turn needs two steps it cannot plan in time.
+
+### Controller B: RL policy trained in MJX (`rl/env.py`, `rl/train.py`, `rl/policy.py`)
+
+- **Env** (`pip install -e '.[robot,robot-rl]'`): the reduced training MJCF (only the feet collide), 4 ms
+  physics steps, policy at 50 Hz. Each physics step runs the MIT PD law to the policy's leg targets
+  (q_default + 0.25 a; waist, arms and head hold the default pose), maps the ankles to motors A / B, clamps every
+  motor to its torque–speed envelope at the episode's bus voltage and scales by the motor-strength factor. A test
+  checks this map against `sim.py`.
+- **Randomisation** (owner decision): floor friction 0.4–1.0; every body ×0.9–1.1 plus −1..+2 kg torso payload;
+  motor strength ×0.85–1.10; latency 0–20 ms; bus 36–50.4 V; observation noise; velocity kicks up to 0.4 m/s every
+  5–10 s. Commands vx −0.5..2.6 m/s, vy ±0.4, wz ±1.2 rad/s.
+- **Observations** (52): gyro, gravity, estimated base velocity, command, leg joint angles / rates, last action,
+  gait clock, per-foot contact. **Reward**: alive, velocity / yaw-rate tracking, gait-clock foot height, upright;
+  costs on torque, power, action rate, slip, hip roll / yaw posture, envelope saturation, falls.
+- **Training**: brax PPO, 4096 envs on one RTX 3060, about 40 k env steps/s. Checkpoints and logs stay outside the
+  repo (`/media/NG/rea-hardware/scratch/humanoid-rl/run*`). The packaged policy is
+  `data/policies/rl_policy_rs03.npz` + `.json` (full training config, the run history and the selected
+  checkpoint). It runs with numpy only; the export check against brax's own inference gives max |Δa| = 3e-3.
+
+**Status: the policy does not walk.** Four bounded runs took 113 min of GPU time in total:
+
+| Run | Steps | Outcome |
+|---|---|---|
+| 1 | 33 M, stopped | the default pose was not passively stable (ankle kp 60 < m g h / 2 ≈ 100 N·m/rad); episodes ended at ~1.7 s with zero action. Gains raised (ankle 200, hip / knee 200) |
+| 2 | 33 M, stopped | penalties (torque, power, roll / pitch rate) outweighed the tracking terms; the policy learned to end episodes early |
+| 3 | 22 M, stopped | rebalanced, alive bonus; the exploration noise × kp 200 shook the robot (Σ τ² ≈ 11 000 per step) |
+| 4 | 80 M, done | action scale 0.25, entropy 1e-3: survives 93–96 % of 20 s episodes with pushes and randomisation, but **stands still** in a balanced crouch for any command, in the MJX env and in the CPU sim alike (not a sim-to-sim gap) |
+
+Run 4 found the standing optimum (alive + upright + partial foot-clock reward) and never left it. What it does
+hold: on its own Tier 1 card it fails every walking event, by design of the gates (a lap or a duty cycle only
+counts when the robot covers it, a push only counts when it was walking). Before those gates were added, the same
+standing policy survived chest pushes of 28 / 26 / 15 / 17 N·s from front / back / left / right, about 4× the
+lateral impulse the MPC survives while walking, at 110 W idle. Next steps for B: drop the alive bonus, widen the
+velocity-tracking kernel (σ² 0.25 → 1) or add a command curriculum starting at 0–0.5 m/s, a feet-air-time term,
+and about 200–300 M steps (one to two hours more on this GPU).
 
 ## Scenarios, log and metrics
 
@@ -165,6 +206,77 @@ Model, per motor and every physics step:
 The scorecard also gives, for every motor group, the maximum torque demand while standing, during the tilts and
 during the pushes (before failure). Each 60 N·m group is compared with both RS03 (60 / 20.5 N·m) and RS04
 (120 / 37.5 N·m), whatever the variant.
+
+T0.3 (e-stop) is now runnable and runs with the MPC controller in the Tier 0 card, and with each controller in
+its Tier 1 card.
+
+## Tier 1 in simulation (`tier1.py`)
+
+```
+rea-hw robot tier1 --controller mpc|rl [--variant rs03|rs04] [--trials N] [--quick] [--events T1.1,T1.7] [--logs]
+        -> build/robot/<controller>[_<variant>]/scorecard.json + .md
+rea-hw robot compare [cards ...]        -> build/robot/comparison.md (side by side + actuator sizing tables)
+rea-hw robot rl-train [--steps 100e6]   -> trains controller B in MJX (robot-rl extra, GPU)
+```
+
+Each run is one MuJoCo simulation with the electro-thermal actuator model, executed in a process pool. Metrics
+come from the logs. Trial 1 is nominal; later trials sample friction 0.7–0.9 and mass ×0.97–1.03. A fall is a
+torso tilt above 50° or the pelvis below 0.38 m. The last 0.5 s before a fall is kept out of the demand
+statistics: it is the fall, not the task.
+
+| Test | What the sim does | Pass mark |
+|---|---|---|
+| T0.3 E-stop | Trigger at 3 s while standing, walking 1.0 m/s and holding 2 kg per hand. Drives switch to damping (kd = 4 × the stand kd: legs 20–24 N·m·s/rad) 2 ms later; contactor opens 0.5 s + 15 ms later; the bus bleeds with τ 0.3 s (U) | trigger→damping ≤ 100 ms, bus safe ≤ 1 s (Prop) |
+| T1.1 Sprint | 20 m from standstill, command ramp 0.8 m/s², top speeds 1.0 / 1.5 / 2.0 / 2.5 m/s; trial 1 repeated at 36 V | highest stable speed ≥ 1.5 m/s (O) |
+| T1.3 Circle, figure-8 | One lap each way at 0.5 m/s and 0.33 / 0.5 / 0.8 rad/s; figure-8 at 0.5 rad/s (R = 1 m). Radial error about the ideal circle | figure-8 completed, error RMS ≤ 0.25 m (Prop) |
+| T1.4 Endurance | One 55 s duty cycle (stand, walk 1.0 m/s, turn, stop, pick up 1 kg per hand, carry at 0.5 m/s, stand), **extrapolated**: battery = 266 Wh × 0.9 / mean bus power; thermal = the cycle's torque / speed repeated through both winding models until a motor reaches 120 °C | runtime ≥ 1 h (Prop) |
+| T1.5 Efficiency | Idle standing power, then CoT over the last 5 s of a 10 s walk at 1.0 and 1.5 m/s | CoT measured at ≥ 1.5 m/s (O) |
+| T1.7 Disturbance | Walking 1.0 m/s, 0.1 s chest push from front / back / left / right, impulse by bisection (5 runs) in 0–60 N·s; survive = no fall for 3 s | worst ≥ 8 N·s (Prop) |
+
+T1.2, T1.6, T1.8–T1.10 and T2.1–T2.7 are stubs; each lists what it needs.
+
+The card's meta has the **actuator report**: per motor group, peak / RMS torque demand, peak / RMS speed,
+saturation, peak temperatures, the share of samples outside the RS03 and RS04 envelopes at 44.4 V and 36 V, and
+the peak bus current with the SPEC 5.1 simultaneity factor it implies. Read the peaks with care. The MPC's QP
+keeps every motor inside the fitted actuator's envelope, so its peak demand is capped at that limit; the RMS and
+the temperatures are the telling numbers. The RL policy's PD demand is not capped (the drive clamps it).
+
+## RS03 or RS04 at the knees and hip pitch (SPEC Open Q1)
+
+From the Tier 1 runs (cards in `build/robot/`, `rea-hw robot compare`). The demand comes from the controller that
+actually walks (controller A); see the controller B section for why the RL policy adds no high-speed data yet.
+
+**Torque and speed envelope.** In every dynamic event up to the speed the MPC holds (1.1–1.3 m/s), fewer than 1 % of
+hip-pitch / knee samples sit outside the RS03 envelope at 44.4 V and at most 3–4 % at 36 V. Hip pitch and knee speed
+demand grows about 8 rad/s per m/s of walking speed (8 rad/s at 0.93 m/s, 11 rad/s p99 at 1.35–1.45 m/s, peaks
+15–19 rad/s in the steps before a fall). The RS03 delivers full torque only up to half its no-load speed
+(knee_fraction 0.5, I): 9.7 rad/s at 44.4 V, 7.85 rad/s at 36 V. So the envelope starts to bind at about
+1.2 m/s on a full bus and 0.95 m/s on an empty one (I, extrapolated from the trend), and no-load speed is reached
+around 2.3 m/s (44.4 V) / 1.9 m/s (36 V). This matches the sprint: 1.13 m/s held at 44.4 V, 0.93 m/s at 36 V.
+**RS04 has the same 200 rpm no-load speed, so it does not move this limit.** Only a faster ratio, a higher bus or a
+straighter-legged gait does.
+
+**Thermal (the binding constraint for RS03).** Controller A walks crouched (LIPM, COM 0.60–0.66 m). RMS torque in
+the dynamic events: hip pitch 33.7 N·m and knee 29.0 N·m, i.e. 1.6× and 1.4× the RS03 rated 20.5 N·m (0.9× and
+0.8× the RS04 rated 37.5 N·m). Repeating the 55 s duty cycle (knee RMS 23.8 N·m) through the winding models:
+
+| Actuator at hip pitch + knee | First-order, nominal | First-order, worst corner | Two-node, nominal |
+|---|---|---|---|
+| RS03 | knee reaches 120 °C after 2.8 min | 0.9 min | 8.4 min |
+| RS04 | steady 97 °C knee, 70 °C hip, never derates | derates after 2.8 min | steady 95 °C |
+
+**Verdict.** RS03 does **not** suffice at the knees for sustained walking with this controller: it is torque-capable
+(the QP stays inside the envelope) but overheats within minutes. RS04 at the knees runs at about 95 °C steady on the
+nominal thermal estimate; hip pitch on RS03 stays at about 80 °C steady and passes. So: **RS04 at the knees, RS03 at
+hip pitch** (SPEC Open Q1 option b, +1.1 kg), conditional on the thermal estimates (Open Q14 bench test) and on a
+straighter-legged gait not removing the knee load. For speed, both run out at the same point: about 1.2 m/s (full
+bus) / 0.95 m/s (empty) before the envelope binds, about 2.3 / 1.9 m/s at no-load.
+
+**Peak bus current.** 89.5 A in the Tier 1 events with controller A (rs03), 85 A (rs04), always below 100 A; the
+most negative (regen) value is about −20 A. That is k_leg ≈ 0.07 in the SPEC 5.1 formula against the assumed 0.30
+(210 A). The simulated peaks are at walking speeds ≤ 1.4 m/s; jumps, falls arrested by the controller and running
+are not in the suite, so keep the 210 A contactor / fuse design value until those exist, but size cells and bus
+capacitance from 90–150 A short peaks (up to 149 A appears in the last half second before a fall, which the card excludes).
 
 ## Known gaps
 
