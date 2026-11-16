@@ -67,6 +67,9 @@ Requirements:
   rot_deg)`: export its `.solid` as the purchased model and copy `.purchased_fields()` (box, connector with mouth,
   long axis, contact face and pin 1, lens) into the spec; use `.holes`, `.socket_rect` and `.outline_rect` for the
   spacers, keepouts and height zones. Do not draw your own.
+- Nothing internal crosses the outer skin (`integration.containment`): a bought part with no `model` is its square
+  `dims_mm` box, and its corners poke out through rounded case corners. Model it to follow the corner radius, or
+  shrink/move it. Only keys, windows, lenses, actuator parts and parts tied to a feature (or `exposed: true`) show.
 - A bought band (`role: strap`, `process: purchased`) is modelled as the real product from its listing: two straps
   with their connector bars, buckle and keeper loop - not a closed ring. Each lug has a channel that captures the
   band's connector bar (a slot with an undercut, open only along the slide axis): `mech.assembly` nudges the band
