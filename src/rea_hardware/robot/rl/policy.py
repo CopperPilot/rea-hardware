@@ -71,6 +71,7 @@ class RLController:
         self.policy = NumpyPolicy(path)
         meta = path.with_suffix(".json")
         self.meta = json.loads(meta.read_text()) if meta.exists() else {}
+        self.action_scale = float(self.meta.get("action_scale", C.ACTION_SCALE))  # the scale it was trained with
         self.desc = desc
         self.leg = C.leg_index(desc)
         self.q0 = C.default_pose(desc)
@@ -109,7 +110,7 @@ class RLController:
             a = self.policy.act(self.observation(s, cmd))
             self.last_act = a
             q = self.q0.copy()
-            q[self.leg] += C.ACTION_SCALE * a
+            q[self.leg] += self.action_scale * a
             self.q_des = np.clip(q, self.lo, self.hi)
             self.t_next = s.t + self.dt
         n = len(self.q0)
