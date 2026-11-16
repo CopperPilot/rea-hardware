@@ -784,7 +784,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("robot", help="humanoid-oss: MuJoCo model and Tier 0 test gates (needs the 'robot' extra)")
     rsub = s.add_subparsers(dest="robot_cmd", required=True)
     r = rsub.add_parser("tier0", help="build the model, run Tier 0 in sim, write scorecard.json + scorecard.md")
-    r.add_argument("--variant", choices=["rs03", "rs04"], default="rs03",
+    r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03",
                    help="rs03: RS03 at every 60 N m joint (SPEC Option A); rs04: RS04 at knees + hip pitch (A+)")
     r.add_argument("--out", default="build/robot", help="output folder (default build/robot)")
     r.add_argument("--trials", type=int, help="override every scenario's trial count")
@@ -795,7 +795,7 @@ def main(argv: list[str] | None = None) -> int:
     r = rsub.add_parser("tier1", help="run T0.3 + Tier 1 events with a walking controller, write scorecard.json + .md")
     r.add_argument("--controller", choices=["mpc", "rl"], default="mpc",
                    help="mpc: footstep MPC + whole-body QP; rl: PPO policy trained in MJX")
-    r.add_argument("--variant", choices=["rs03", "rs04"], default="rs03")
+    r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03")
     r.add_argument("--out", help="output folder (default build/robot/<controller>[_<variant>])")
     r.add_argument("--trials", type=int, help="override every scenario's trial count")
     r.add_argument("--quick", action="store_true", help="1 trial, fewer speeds / rates (smoke run)")
@@ -810,7 +810,7 @@ def main(argv: list[str] | None = None) -> int:
     r.set_defaults(fn=cmd_robot_compare)
     r = rsub.add_parser("rl-train", help="train the RL locomotion policy in MJX (needs the robot-rl extra and a GPU)")
     r.add_argument("--out", default="/media/NG/rea-hardware/scratch/humanoid-rl/run")
-    r.add_argument("--variant", choices=["rs03", "rs04"], default="rs03")
+    r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03")
     r.add_argument("--steps", type=float, default=100e6)
     r.add_argument("--envs", type=int, default=4096)
     r.add_argument("--evals", type=int, default=10)
@@ -819,7 +819,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--level0", type=float, help="starting command-curriculum level 0..1 (e.g. 1 when continuing)")
     r.set_defaults(fn=cmd_robot_rl_train)
     r = rsub.add_parser("mjcf", help="write the MJCF (MuJoCo XML) generated from the robot description")
-    r.add_argument("--variant", choices=["rs03", "rs04"], default="rs03")
+    r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03")
     r.add_argument("--out", default="build/robot/humanoid_oss.xml")
     r.add_argument("--fixed-base", action="store_true")
     r.add_argument("--description")
