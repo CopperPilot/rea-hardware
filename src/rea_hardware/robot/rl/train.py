@@ -21,7 +21,7 @@ from . import common as C
 
 PPO = {"num_timesteps": 150_000_000, "num_evals": 16, "episode_length": 1000, "normalize_observations": True,
        "unroll_length": 20, "num_minibatches": 32, "num_updates_per_batch": 4, "discounting": 0.97,
-       "learning_rate": 3e-4, "entropy_cost": 5e-3, "num_envs": 4096, "batch_size": 256, "max_grad_norm": 1.0,
+       "learning_rate": 3e-4, "entropy_cost": 1e-3, "num_envs": 4096, "batch_size": 256, "max_grad_norm": 1.0,
        "clipping_epsilon": 0.2, "reward_scaling": 1.0, "num_eval_envs": 256, "seed": 0}
 NET = {"policy_hidden_layer_sizes": [256, 256, 128], "value_hidden_layer_sizes": [256, 256, 256, 256],
        "activation": "swish"}

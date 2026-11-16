@@ -22,7 +22,7 @@ from ..description import RobotDescription
 from . import common as C
 
 POLICY_DIR = Path(__file__).resolve().parents[1] / "data" / "policies"
-DEFAULT_POLICY = POLICY_DIR / "rl_walk_rs03.npz"
+DEFAULT_POLICY = POLICY_DIR / "rl_policy_rs03.npz"
 
 
 def _swish(x):

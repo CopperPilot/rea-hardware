@@ -170,6 +170,11 @@ def bisect_job(job: dict) -> dict:
         lg = simulate(j)
         t_f = RM.fell(lg)
         ok = t_f is None  # a fall before the push (the walk itself failed) also counts as not survived
+        # "while walking": the 1 s before the push must average at least half the commanded speed
+        w = lg.window(job["push_at"] - 1.0, job["push_at"])
+        v_pre = float(np.mean(RM.heading_speed(w, 0.5))) if len(w.t) > 2 else 0.0
+        if v_pre < 0.5 * job["walk_speed"]:
+            ok = False
         tried.append((float(imp), bool(ok), t_f))
         if ok:
             lo = imp
@@ -230,6 +235,11 @@ def _collect(opt: Options, desc, event: str, label: str, lg, bus_v: float, t1: f
     if lg is None or len(lg.t) < 2:
         return
     end = t1 if t1 is not None else RM.fell(lg)
+    t_f = RM.fell(lg)
+    if t_f is not None:  # the last 0.5 s before a fall is the fall, not the task: keep it out of the demand
+        end = min(end if end is not None else t_f, t_f - 0.5)
+        if end <= lg.t[0] + 1.0:
+            return
     dem = RM.motor_demand(lg, None, end)
     env = envelope_check(lg, desc, end)
     opt.demand.append({"event": event, "label": label, "bus_v": bus_v, "demand": dem, "envelope": env})
@@ -363,6 +373,14 @@ def t13_circle(kind, desc, sc, opt):
         c1 = p0 + side * R * np.array([-math.sin(yaw0), math.cos(yaw0)])
         t_end = lg.t[-1] if t_f is None else t_f
         r = {"kind": j["meta"]["kind"], "wz": wz, "trial": j["meta"]["trial"], "completed": t_f is None}
+        # a lap counts only when the robot covered it: >= 70 % of the commanded path length (standing still on the
+        # start point would otherwise have zero radial error)
+        laps = 1 if j["meta"]["kind"] == "circle" else 2
+        d_cmd = laps * 2 * math.pi * R
+        d_done = RM.path_length_m(lg.window(t0, t_end))
+        r["path_fraction"] = round(d_done / d_cmd, 3)
+        if d_done < 0.7 * d_cmd:
+            r["completed"] = False
         if j["meta"]["kind"] == "circle":
             r.update(RM.path_error_circle(lg, c1, R, t0 + ramp, t_end))
         else:
@@ -391,7 +409,8 @@ def t13_circle(kind, desc, sc, opt):
     f8 = [r for r in rows if r["kind"] == "figure8"]
     metrics = {"max_turn_rate_rad_s": max(ok_rates, default=0.0),
                "figure8_completed": int(all(r["completed"] for r in f8)),
-               "figure8_radial_err_rms_m": round(max(r.get("radial_err_rms_m") or 9.9 for r in f8), 4),
+               "figure8_radial_err_rms_m": (round(max(r.get("radial_err_rms_m") or 9.9 for r in f8), 4)
+                                            if all(r["completed"] for r in f8) else None),
                "runs": rows}
     stats = {}
     for w in rates:
@@ -475,7 +494,7 @@ def t17_disturbance(kind, desc, sc, opt):
             b["meta"].update(direction=name)
             jobs.append({"base": b, "dir": dvec, "name": name, "trial": trial + 1, "steps": steps,
                          "max_impulse": P["max_impulse_n_s"], "push_at": P["push_at_s"],
-                         "push_dur": P["push_duration_s"]})
+                         "push_dur": P["push_duration_s"], "walk_speed": P["walk_speed_m_s"]})
     res = _pool_map(bisect_job, jobs, opt)
     per_dir: dict[str, list[float]] = {}
     for r in res:
@@ -527,6 +546,15 @@ def t14_endurance(kind, desc, sc, opt):
     metrics: dict = {"cycle_s": round(T, 2), "cycle_energy_j": round(e, 1), "cycle_distance_m": round(d, 2),
                      "mean_bus_w": round(p_mean, 1), "fell_in_cycle_at_s": t_f, "extrapolated": True}
     _collect(opt, desc, "T1.4", "duty cycle", lg, 44.4, t_f)
+    d_cmd = sum(dur * vx for _, dur, vx, _ in P["cycle"])
+    metrics["commanded_distance_m"] = round(d_cmd, 2)
+    if t_f is None and d < 0.5 * d_cmd:
+        metrics.update({"runtime_h": 0.0, "limiting_factor": f"did not follow the duty cycle (walked {d:.1f} of "
+                        f"{d_cmd:.0f} m)", "distance_km": 0.0})
+        crit = _evaluate(sc, metrics)
+        return TestResult(sc.id, sc.name, sc.tier, TestResult.status_from(crit), metrics, crit, {}, 1,
+                          notes=["the robot did not walk the duty cycle; an extrapolated runtime would be the "
+                                 "standing runtime, not the endurance asked for."])
     if t_f is not None:
         metrics.update({"runtime_h": round(t_f / 3600, 5), "limiting_factor": "fall in the simulated cycle",
                         "distance_km": round(d / 1000, 4)})
@@ -863,6 +891,34 @@ def compare(cards: dict[str, dict]) -> str:
         _f(cards[lab]["meta"].get("actuator_report", {}).get("equivalent_k_leg"), 3) for lab in labels) + " |")
     lines.append("| Card status | " + " | ".join(
         ("PASS" if cards[lab]["pass"] else "FAIL") + f" {cards[lab]['counts']}" for lab in labels) + " |")
+    lines += ["", "## Actuator sizing: the 60 N·m joint groups over the dynamic events", "",
+              "Peak / RMS torque demand (N·m), peak speed (rad/s), share of samples outside the RS03 and RS04 "
+              "torque–speed envelopes at 44.4 V and 36 V, and peak winding temperature (first-order / two-node, °C). "
+              "RS03: 60 N·m peak, 20.5 rated, 19.4 / 15.7 rad/s no-load at 44.4 / 36 V. RS04: 120 / 37.5 N·m, same "
+              "no-load speed.", ""]
+    for lab in labels:
+        ar = cards[lab]["meta"].get("actuator_report") or {}
+        res = {r["id"]: r for r in cards[lab]["results"]}
+        steady = res.get("T1.4", {}).get("metrics", {}).get("steady_temp_c") or {}
+        lines += [f"### {lab}", "",
+                  "| Group | Fitted | Peak τ | RMS τ | RMS / RS03 rated | RMS / RS04 rated | Peak ω | RS03 out 44.4 / 36 V | "
+                  "RS04 out 44.4 / 36 V | T peak 1st / 2-node | T1.4 steady (extrap.) |", "|---|" + "---|" * 10]
+        for r in ar.get("groups", []):
+            if r["group"] not in SIXTY_NM_GROUPS or r.get("tau_peak_nm") is None:
+                continue
+            st = [v for k, v in steady.items() if k.endswith(r["group"])]
+            lines.append(
+                f"| {r['group']} | {r['actuator']} | {_f(r.get('tau_peak_nm'), 1)} | {_f(r.get('tau_rms_nm'), 1)} | "
+                f"{_f(r.get('rms_vs_RS03_rated'))} | {_f(r.get('rms_vs_RS04_rated'))} | {_f(r.get('vel_peak_rad_s'), 1)} | "
+                f"{_f(r.get('RS03_44.4V_outside_frac_max'), 3)} / {_f(r.get('RS03_36V_outside_frac_max'), 3)} | "
+                f"{_f(r.get('RS04_44.4V_outside_frac_max'), 3)} / {_f(r.get('RS04_36V_outside_frac_max'), 3)} | "
+                f"{_f(r.get('temp_peak_c'), 0)} / {_f(r.get('temp_burst_peak_c'), 0)} | {_f(max(st) if st else None, 0)} |")
+        if ar.get("sprint_rs03_envelope"):
+            lines.append("")
+            lines.append("Sprint, by top speed: " + "; ".join(
+                f"{r['top_speed']} m/s @{r['bus_v']:g} V: RS03 outside {r['rs03_outside_frac']}, sat {r['knee_hip_sat_frac']}"
+                for r in ar["sprint_rs03_envelope"]))
+        lines.append("")
     return "\n".join(lines) + "\n"
 
 
