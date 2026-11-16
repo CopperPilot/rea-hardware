@@ -107,9 +107,11 @@ class LIPMMPC:
         self.Pzu = self.Pu - h / G * self.Pau
 
     def solve(self, x0: np.ndarray, y0: np.ndarray, regions: list[Region], limits: list[StepLimit],
-              vref: np.ndarray) -> MPCResult:
+              vref: np.ndarray, zmp_offset: np.ndarray | None = None) -> MPCResult:
         """x0, y0: COM state per axis [c, c', c'']; regions cover the horizon in order; limits[j] for footstep j;
-        vref (N, 2) world velocity reference."""
+        vref (N, 2) world velocity reference. ``zmp_offset`` (N, 2): known shift of the centre of pressure from the
+        point-mass ZMP at each sample (multi-body term, -dL_y / (m g), +dL_x / (m g), from the planned limb motion):
+        the constraints and the centring cost then hold for the true centre of pressure."""
         import quadprog
 
         p = self.p
@@ -153,13 +155,15 @@ class LIPMMPC:
         # jerk
         H[ix_u, ix_u] += p.alpha
         H[iy_u, iy_u] += p.alpha
+        d = np.zeros((N, 2)) if zmp_offset is None else np.asarray(zmp_offset, float).reshape(N, 2)
+        zx_s, zy_s = self.Pzs @ x0 + d[:, 0], self.Pzs @ y0 + d[:, 1]
         # velocity
         add_ls(ix_u, self.Pvu, iy_u, self.Pvu, vref[:, 0] - self.Pvs @ x0, vref[:, 1] - self.Pvs @ y0, p.beta)
         # ZMP centring: Pzu U - Sel F = zc_const - Pzs x0
         Ax = np.hstack([self.Pzu, -sel])
         idx_x = np.r_[ix_u, ix_f]
         idx_y = np.r_[iy_u, iy_f]
-        add_ls(idx_x, Ax, idx_y, Ax, zc_const[:, 0] - self.Pzs @ x0, zc_const[:, 1] - self.Pzs @ y0, p.gamma)
+        add_ls(idx_x, Ax, idx_y, Ax, zc_const[:, 0] - zx_s, zc_const[:, 1] - zy_s, p.gamma)
         # footstep regularisation
         for j, L in enumerate(limits):
             if L.nominal is not None:
@@ -171,7 +175,6 @@ class LIPMMPC:
 
         # ---------------------------------------------------------------- constraints  C v >= b
         rows, rhs = [], []
-        zx_s, zy_s = self.Pzs @ x0, self.Pzs @ y0
         for k in range(N):
             R = regions[reg_of[k]]
             c, s = np.cos(R.yaw), np.sin(R.yaw)
