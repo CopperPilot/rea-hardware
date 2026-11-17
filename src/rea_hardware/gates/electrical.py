@@ -724,6 +724,15 @@ def review_gate(ctx: Context, res: GateResult) -> None:
 
 
 _DDR_PART = re.compile(r"LPDDR|DDR[2-5]|MT53|MT40|K4U|K4F|CXDB|NT6AN", re.I)
+# A module or SoM names its built-in memory in its MPN ("SC200E-NA (3 GB LPDDR4X + 32 GB eMMC variant)", a CM5's
+# "4 GB LPDDR4X"), but that bus is routed inside the module, not on this board. pocket-companion i1 got RK3588
+# LPDDR rules applied to its camera and display clocks because of that MPN.
+_MODULE_PART = re.compile(r"\brea_refs:|\bmodule\b|\bSoM\b|\bCM[345]\b|\bQuectel\b", re.I)
+
+
+def is_dram_part(text: str) -> bool:
+    """True for a DRAM chip on the board (value/MPN/footprint text), not for a module that carries its own."""
+    return bool(_DDR_PART.search(text)) and not _MODULE_PART.search(text)
 
 
 @gate("board.stackup", "electrical", "The board's layer count, thickness and stackup match the spec and the fab")
@@ -773,7 +782,7 @@ def _high_speed(res, bid: str, proj, groups) -> None:
     from .. import hispeed
 
     if not groups:
-        if proj.sch.exists() and any(_DDR_PART.search(" ".join([s.value or "", s.fields.get("MPN", "")]))
+        if proj.sch.exists() and any(is_dram_part(" ".join([s.value or "", s.lib_id or "", s.fields.get("MPN", "")]))
                                      for s in kicad.load_schematic_symbols(proj.sch)):
             res.error("the board carries DDR memory but `electrical.high_speed` declares no groups for it: declare "
                       "each byte lane and the CA group (nets, length tolerance, impedance) from the SoC's hardware "

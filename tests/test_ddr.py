@@ -155,6 +155,23 @@ def test_no_dram_is_not_applicable(tmp_path):
     assert _run(pcb, [])[1] is False
 
 
+def test_module_naming_its_memory_is_not_a_dram(tmp_path):
+    """pocket-companion i1: an LTE module's MPN names its built-in LPDDR4X; its CSI/DSI clocks are not DDR nets."""
+    from rea_hardware.gates.electrical import is_dram_part
+    assert is_dram_part("MT53E1G32D2FW-046 Package_BGA:LPDDR4X_200ball")
+    assert not is_dram_part("SC200E-NA rea_refs:Quectel_SC200E_LCC-LGA-274_40.5x40.5mm "
+                            "SC200E-NA (3 GB LPDDR4X + 32 GB eMMC variant)")
+    assert not is_dram_part("CM5 Raspberry Pi Compute Module 5, 4 GB LPDDR4X")
+    pcb = tmp_path / "m.kicad_pcb"
+    pcb.write_text(f'(kicad_pcb (net 1 "CSI0_CLK_P") (net 2 "DSI_CLK_N") (setup {_stack()}) '
+                   '(footprint "rea_refs:Quectel_SC200E_LCC-LGA-274_40.5x40.5mm" (layer "F.Cu") (at 20 20) '
+                   '(property "Reference" "U1") (property "Value" "SC200E-NA") '
+                   '(property "MPN" "SC200E-NA (3 GB LPDDR4X + 32 GB eMMC variant)") '
+                   '(pad "1" smd rect (at 0 0) (size 0.3 0.3) (layers "F.Cu") (net 1 "CSI0_CLK_P")) '
+                   '(pad "2" smd rect (at 1 0) (size 0.3 0.3) (layers "F.Cu") (net 2 "DSI_CLK_N"))))')
+    assert _run(pcb, [])[1] is False
+
+
 def test_uncovered_net_is_named(tmp_path):
     res, _ = _run(_board(tmp_path), _groups(drop=(DQ[7],)))
     errs = _errors(res)
