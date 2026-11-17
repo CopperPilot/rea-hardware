@@ -250,6 +250,8 @@ class Purchased(_M):
     decor_color: str = "#f2f2f2"
     connectors: list[PartConnector] = Field(default_factory=list)
     lens: Lens | None = None
+    # Meant to show through or stand out of the case (a label, a grip pad): `integration.containment` skips it.
+    exposed: bool = False
     color: str = "#20242a"
 
 

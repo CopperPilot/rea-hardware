@@ -2899,3 +2899,81 @@ def test_cable_outside_the_product_fails_the_film():
                                                                       "through the display"})
     assert not _cable_escapes({"severity": "P1", "shot": "wire", "issue": "the cable draws on too fast"})
     assert not _cable_escapes({"severity": "P2", "shot": "finale", "issue": "flex visible for one frame"})
+
+
+def _rounded_case(port: bool = False):
+    """A 60 x 80 x 10 mm tray with 8 mm corner radii and 1.5 mm walls, optionally a 9 mm port cut in the +X wall."""
+    from shapely.geometry import box as sbox
+
+    outer = sbox(-22, -32, 22, 32).buffer(8, quad_segs=32)
+    wall = trimesh.creation.extrude_polygon(outer.difference(outer.buffer(-1.5)), 10)
+    floor = trimesh.creation.extrude_polygon(outer, 1.5)
+    case = trimesh.util.concatenate([wall, floor])
+    if port:
+        cut = trimesh.creation.box(extents=[6, 9, 4])
+        cut.apply_translation([29, 0, 5])
+        case = case.difference(cut)
+    return mech.ScenePart("rear_shell", "enclosure", case, "shell")
+
+
+def _containment_spec(**kw):
+    N = SimpleNamespace
+    return N(enclosure=N(parts=[N(id="rear_shell", role="shell"), N(id="key", role="button")]), actuators=[],
+             fidelity=N(must_match=[]), purchased=[N(id="psa_kit", model=None, **kw)])
+
+
+def test_containment_finds_a_box_corner_through_a_rounded_case():
+    """Pocket-companion i1: a PSA sheet with no model (its dims box) stuck 2.7 mm out of the case's rounded corners;
+    integration.assembly let it through because it may touch the shells."""
+    from shapely.geometry import box as sbox
+
+    sharp = trimesh.creation.box(extents=[58, 78, 0.1])
+    sharp.apply_translation([0, 0, 6])
+    parts = {"rear_shell": _rounded_case(), "psa_kit": mech.ScenePart("psa_kit", "purchased", sharp, "purchased")}
+    found = mech.containment(_containment_spec(), parts)
+    assert [f["part"] for f in found] == ["psa_kit"]
+    assert 1.6 < found[0]["depth_mm"] < 2.2  # corner (29, 39) is 9.9 mm from the 8 mm arc's centre (22, 32)
+    assert abs(abs(found[0]["at_mm"][0]) - 28) < 2 and abs(found[0]["at_mm"][2] - 6) < 0.1
+    # The same sheet cut to follow the corners (6 mm radius, inside the 8 mm skin) passes.
+    rounded = trimesh.creation.extrude_polygon(sbox(-23, -33, 23, 33).buffer(6, quad_segs=32), 0.1)
+    rounded.apply_translation([0, 0, 6])
+    parts["psa_kit"] = mech.ScenePart("psa_kit", "purchased", rounded, "purchased")
+    assert mech.containment(_containment_spec(), parts) == []
+    # So does the sharp sheet when it is declared to show.
+    parts["psa_kit"] = mech.ScenePart("psa_kit", "purchased", sharp, "purchased")
+    assert mech.containment(_containment_spec(exposed=True), parts) == []
+
+
+def test_containment_exempts_a_key_through_its_opening_and_sees_past_ports():
+    case = _rounded_case(port=True)
+    key = trimesh.creation.box(extents=[6, 8, 3])
+    key.apply_translation([29, 0, 5])  # x 26..32: 2 mm proud of the 30 mm wall, through the port-sized opening
+    inner = trimesh.creation.box(extents=[50, 70, 3])
+    inner.apply_translation([0, 0, 5])  # right behind the opening, inside the skin
+    parts = {"rear_shell": case, "key": mech.ScenePart("key", "enclosure", key, "button"),
+             "pcba": mech.ScenePart("pcba", "pcba", inner, "pcba")}
+    assert mech.containment(_containment_spec(), parts) == []  # the opening does not make the inside "outside"
+    # The same protrusion on a bought part that is not a key fails.
+    parts["key"] = mech.ScenePart("key", "purchased", key, "purchased")
+    spec = _containment_spec()
+    spec.enclosure.parts = spec.enclosure.parts[:1]
+    found = mech.containment(spec, parts)
+    # 2 mm proud of the wall, plus the ~1 mm notch the bridged 9 mm opening leaves in the outline
+    assert [f["part"] for f in found] == ["key"] and 1.8 < found[0]["depth_mm"] < 3.3
+
+
+def test_containment_gate_reports_the_part_and_a_fix(monkeypatch, tmp_path):
+    from rea_hardware.gates import Context, mechanical, run_gate  # noqa: F401 - registers the gates
+
+    sharp = trimesh.creation.box(extents=[58, 78, 0.1])
+    sharp.apply_translation([0, 0, 6])
+    parts = {"rear_shell": _rounded_case(), "psa_kit": mech.ScenePart("psa_kit", "purchased", sharp, "purchased")}
+    monkeypatch.setattr(mech, "load_scene", lambda *a, **k: (parts, []))
+    spec = _containment_spec()
+    spec.board, spec.sub_boards = SimpleNamespace(placement=[]), []
+    ctx = Context(tmp_path)
+    ctx._spec, ctx._spec_problems = spec, []
+    res = run_gate(ctx, "integration.containment")
+    assert res.status == "FAIL", res.findings
+    err = next(f for f in res.findings if f.severity == "error")
+    assert "psa_kit sticks" in err.message and "no `model`" in err.message and "corner radius" in err.fix
