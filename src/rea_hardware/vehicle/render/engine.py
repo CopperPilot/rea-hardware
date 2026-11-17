@@ -20,11 +20,12 @@ from . import assets, scene as SC, vehicle_geom as VG
 from .config import RenderConfig
 from .dummy import Dummy
 from .replay import Replay
+from ..paths import font
 from .telemetry import Panel
 
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-FONT_M = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+FONT = font("DejaVuSans.ttf")
+FONT_B = font("DejaVuSans-Bold.ttf")
+FONT_M = font("DejaVuSansMono.ttf")
 # rider ankle (chassis coordinates): heel on the floorboard, behind the phase-1 frame down tubes (x > 0.85)
 RIDER_ANKLE = np.array([0.765, 0.125, 0.495])
 GHOST_SKIP = {"tyre_f", "tyre_r", "rim_f", "rim_r", "front_wheel", "rear_wheel", "disc", "front_disc", "calliper",
