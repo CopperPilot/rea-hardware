@@ -2529,6 +2529,71 @@ def test_unpromoted_staging_names_staged_work_newer_than_hardware(tmp_path):
     assert _unpromoted_staging(tmp_path) == []
 
 
+def _staged_ws(tmp_path, live_text, staged_text, name="x"):
+    import os
+
+    live = tmp_path / "hardware" / f"{name}.kicad_sch"
+    live.parent.mkdir(parents=True, exist_ok=True)
+    live.write_text(live_text)
+    os.utime(live, (1000, 1000))
+    staged = tmp_path / ".copperpilot" / "tmp" / "staging" / "s1" / "candidate" / "hardware" / f"{name}.kicad_sch"
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_text(staged_text)
+    return live, staged
+
+
+def _sch(n):
+    return "(kicad_sch " + " ".join(f'(symbol (lib_id "a:r{i}"))' for i in range(n)) + ")"
+
+
+def test_a_staged_schematic_is_copied_into_empty_hardware(tmp_path, monkeypatch):
+    """quantum-linux-kit-oss: 294 KB staged next to a 273-byte sheet in hardware/ for seven hours."""
+    from rea_hardware import pipeline
+
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: (_ for _ in ()).throw(RuntimeError("no spec")))
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a, **k: None)
+    live, staged = _staged_ws(tmp_path, "(kicad_sch)", _sch(30))
+    out = pipeline._promote_staged(tmp_path)
+    assert [o["file"] for o in out] == ["hardware/x.kicad_sch"] and out[0]["items"] == 30 and out[0]["was"] == 0
+    assert live.read_text() == staged.read_text()
+    assert next((tmp_path / ".copperpilot-archive").glob("promoted-*/x.kicad_sch")).read_text() == "(kicad_sch)"
+    assert pipeline._unpromoted_staging(tmp_path) == []  # nothing left to nag about
+    assert pipeline._promote_staged(tmp_path) == []  # and it does not repeat
+
+
+def test_staged_work_never_replaces_a_live_design_or_a_broken_file(tmp_path, monkeypatch):
+    from rea_hardware import pipeline
+
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: (_ for _ in ()).throw(RuntimeError("no spec")))
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a, **k: None)
+    live, staged = _staged_ws(tmp_path, _sch(25), _sch(30))  # live is already most of it
+    assert pipeline._promote_staged(tmp_path) == [] and live.read_text() == _sch(25)
+    staged.write_text(_sch(60)[:-1])  # cut off mid-write
+    live.write_text("(kicad_sch)")
+    assert pipeline._promote_staged(tmp_path) == [] and live.read_text() == "(kicad_sch)"
+    staged.write_text(_sch(3))  # a few symbols is a sketch, not a design
+    assert pipeline._promote_staged(tmp_path) == []
+
+
+def test_boards_with_an_empty_schematic_stop_the_build_before_integration(tmp_path, monkeypatch):
+    from types import SimpleNamespace as N
+
+    from rea_hardware import kicad, pipeline
+
+    pr = N(sch=tmp_path / "a.kicad_sch", pcb=tmp_path / "a.kicad_pcb")
+    pr.sch.write_text("(kicad_sch)")
+    full = N(sch=tmp_path / "b.kicad_sch", pcb=tmp_path / "b.kicad_pcb")
+    full.sch.write_text(_sch(6))
+    spec = N(product=N(slug="p"), sub_boards=[N(id="quark_n")])
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: spec)
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: {"main": full, "quark_n": pr})
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws = tmp_path
+    assert p._empty_boards() == ["quark_n"]
+    pr.sch.write_text(_sch(2))
+    assert p._empty_boards() == []
+
+
 def test_mouth_never_faces_into_its_own_board(monkeypatch):
     """RK3588 i1: LCSC HDMI/RJ45/USB-A models have no bottom face; rays from below entered them and every port read
     'mouth faces into the PCB'. The side towards the board is excluded when the board direction is known."""
@@ -2834,3 +2899,81 @@ def test_cable_outside_the_product_fails_the_film():
                                                                       "through the display"})
     assert not _cable_escapes({"severity": "P1", "shot": "wire", "issue": "the cable draws on too fast"})
     assert not _cable_escapes({"severity": "P2", "shot": "finale", "issue": "flex visible for one frame"})
+
+
+def _rounded_case(port: bool = False):
+    """A 60 x 80 x 10 mm tray with 8 mm corner radii and 1.5 mm walls, optionally a 9 mm port cut in the +X wall."""
+    from shapely.geometry import box as sbox
+
+    outer = sbox(-22, -32, 22, 32).buffer(8, quad_segs=32)
+    wall = trimesh.creation.extrude_polygon(outer.difference(outer.buffer(-1.5)), 10)
+    floor = trimesh.creation.extrude_polygon(outer, 1.5)
+    case = trimesh.util.concatenate([wall, floor])
+    if port:
+        cut = trimesh.creation.box(extents=[6, 9, 4])
+        cut.apply_translation([29, 0, 5])
+        case = case.difference(cut)
+    return mech.ScenePart("rear_shell", "enclosure", case, "shell")
+
+
+def _containment_spec(**kw):
+    N = SimpleNamespace
+    return N(enclosure=N(parts=[N(id="rear_shell", role="shell"), N(id="key", role="button")]), actuators=[],
+             fidelity=N(must_match=[]), purchased=[N(id="psa_kit", model=None, **kw)])
+
+
+def test_containment_finds_a_box_corner_through_a_rounded_case():
+    """Pocket-companion i1: a PSA sheet with no model (its dims box) stuck 2.7 mm out of the case's rounded corners;
+    integration.assembly let it through because it may touch the shells."""
+    from shapely.geometry import box as sbox
+
+    sharp = trimesh.creation.box(extents=[58, 78, 0.1])
+    sharp.apply_translation([0, 0, 6])
+    parts = {"rear_shell": _rounded_case(), "psa_kit": mech.ScenePart("psa_kit", "purchased", sharp, "purchased")}
+    found = mech.containment(_containment_spec(), parts)
+    assert [f["part"] for f in found] == ["psa_kit"]
+    assert 1.6 < found[0]["depth_mm"] < 2.2  # corner (29, 39) is 9.9 mm from the 8 mm arc's centre (22, 32)
+    assert abs(abs(found[0]["at_mm"][0]) - 28) < 2 and abs(found[0]["at_mm"][2] - 6) < 0.1
+    # The same sheet cut to follow the corners (6 mm radius, inside the 8 mm skin) passes.
+    rounded = trimesh.creation.extrude_polygon(sbox(-23, -33, 23, 33).buffer(6, quad_segs=32), 0.1)
+    rounded.apply_translation([0, 0, 6])
+    parts["psa_kit"] = mech.ScenePart("psa_kit", "purchased", rounded, "purchased")
+    assert mech.containment(_containment_spec(), parts) == []
+    # So does the sharp sheet when it is declared to show.
+    parts["psa_kit"] = mech.ScenePart("psa_kit", "purchased", sharp, "purchased")
+    assert mech.containment(_containment_spec(exposed=True), parts) == []
+
+
+def test_containment_exempts_a_key_through_its_opening_and_sees_past_ports():
+    case = _rounded_case(port=True)
+    key = trimesh.creation.box(extents=[6, 8, 3])
+    key.apply_translation([29, 0, 5])  # x 26..32: 2 mm proud of the 30 mm wall, through the port-sized opening
+    inner = trimesh.creation.box(extents=[50, 70, 3])
+    inner.apply_translation([0, 0, 5])  # right behind the opening, inside the skin
+    parts = {"rear_shell": case, "key": mech.ScenePart("key", "enclosure", key, "button"),
+             "pcba": mech.ScenePart("pcba", "pcba", inner, "pcba")}
+    assert mech.containment(_containment_spec(), parts) == []  # the opening does not make the inside "outside"
+    # The same protrusion on a bought part that is not a key fails.
+    parts["key"] = mech.ScenePart("key", "purchased", key, "purchased")
+    spec = _containment_spec()
+    spec.enclosure.parts = spec.enclosure.parts[:1]
+    found = mech.containment(spec, parts)
+    # 2 mm proud of the wall, plus the ~1 mm notch the bridged 9 mm opening leaves in the outline
+    assert [f["part"] for f in found] == ["key"] and 1.8 < found[0]["depth_mm"] < 3.3
+
+
+def test_containment_gate_reports_the_part_and_a_fix(monkeypatch, tmp_path):
+    from rea_hardware.gates import Context, mechanical, run_gate  # noqa: F401 - registers the gates
+
+    sharp = trimesh.creation.box(extents=[58, 78, 0.1])
+    sharp.apply_translation([0, 0, 6])
+    parts = {"rear_shell": _rounded_case(), "psa_kit": mech.ScenePart("psa_kit", "purchased", sharp, "purchased")}
+    monkeypatch.setattr(mech, "load_scene", lambda *a, **k: (parts, []))
+    spec = _containment_spec()
+    spec.board, spec.sub_boards = SimpleNamespace(placement=[]), []
+    ctx = Context(tmp_path)
+    ctx._spec, ctx._spec_problems = spec, []
+    res = run_gate(ctx, "integration.containment")
+    assert res.status == "FAIL", res.findings
+    err = next(f for f in res.findings if f.severity == "error")
+    assert "psa_kit sticks" in err.message and "no `model`" in err.message and "corner radius" in err.fix

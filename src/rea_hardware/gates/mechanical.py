@@ -1488,3 +1488,43 @@ def camera_view_gate(ctx: Context, res: GateResult) -> None:
                       "the picture", pp.id,
                       "open the lens window into a cone (or a rectangle aligned with the image) that clears the field "
                       "of view from the lens front, or bring the lens up to the window")
+
+
+@gate("integration.containment", "integration",
+      "Nothing internal crosses the outer skin (only keys, windows, lenses and port parts show through)")
+def containment_gate(ctx: Context, res: GateResult) -> None:
+    """Owner, pocket-companion i1: dark triangles stood out of the case corners in every render. A PSA sheet with no
+    model was its 66 x 74 mm dims box and stuck 2.2-2.7 mm out through the rounded corners of the front frame and
+    rear shell; integration.assembly let it through because the shells were in its may_touch."""
+    spec = ctx.spec()
+    parts = _scene(ctx, res, require_pcba=True)
+    if not any(p.kind == "enclosure" and p.role in mech.SKIN_ROLES for p in parts.values()):
+        raise NotApplicable("no shell, door or window parts form an outer skin")
+    exempt = mech.containment_exempt(spec)
+    found = mech.containment(spec, parts, exempt)
+    boards = [pid for pid in {f["part"] for f in found} if pid.startswith("pcba")]
+    if boards:
+        # A board may show its feature parts (a port's receptacle, an LED, a side key) through their openings.
+        allowed: dict[str, list] = {}
+        for pid in boards:
+            bspec = spec.board if pid == "pcba" else next((b for b in spec.sub_boards if f"pcba:{b.id}" == pid), None)
+            for pl in getattr(bspec, "placement", []) if bspec else []:
+                if pl.feature:
+                    m = mech.component_mesh(ctx.workspace, spec, pid, pl.ref, ctx.build)
+                    if m is not None:
+                        allowed.setdefault(pid, []).append(m)
+        if allowed:
+            found = mech.containment(spec, parts, exempt, allowed)
+    res.metrics.update(checked=sum(1 for pid, p in parts.items() if pid not in exempt and not (
+        p.kind == "enclosure" and p.role in mech.SKIN_ROLES + ("button", "strap"))), exempt=sorted(exempt & set(parts)),
+        protrusions=found)
+    for f in sorted(found, key=lambda f: -f["depth_mm"]):
+        pp = next((q for q in spec.purchased if q.id == f["part"]), None)
+        box = " (it has no `model`: it is its dims_mm box)" if pp is not None and not pp.model else ""
+        res.error(f"{f['part']} sticks {f['depth_mm']} mm out through the outer skin at {f['at_mm']} "
+                  f"({f['area_mm2']} mm2 of that slice is outside){box}", f["part"],
+                  "give the part a `model` that follows the enclosure's corner radius, or shrink/move it inside the "
+                  "skin; if it is meant to show (a key, a lens, a label), tie it to its feature or actuator, or set "
+                  "`exposed: true` on the bought part")
+    if not found:
+        res.info(f"{res.metrics['checked']} internal parts stay inside the skin")

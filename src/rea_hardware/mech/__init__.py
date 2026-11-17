@@ -1418,3 +1418,124 @@ def differs_from_reference(model: Path, reference: Path | None, tol_mm: float = 
     if best > tol_mm:
         return f"its surface is up to {best:.2f} mm (95th percentile) from the real module's"
     return None
+
+
+SKIN_ROLES = ("shell", "door", "window")  # enclosure parts that form the product's outer skin
+CONTAIN_DEPTH_MM = 0.05  # protrusion through the skin worth reporting
+CONTAIN_AREA_MM2 = 0.5  # ... over at least this much of one slice
+CONTAIN_SEAM_MM = 0.4  # skin slices this far above/below join across a parting-line gap
+CONTAIN_CLOSE_MM = 10.0  # side-wall openings narrower than twice this (ports, keys) count as skin
+
+
+def containment_exempt(spec) -> set[str]:
+    """Parts meant to show through or stand out of the skin: keys, straps, windows, actuator parts, lenses, parts
+    that are a feature or are marked `exposed: true`."""
+    out = {ep.id for ep in spec.enclosure.parts if ep.role in ("button", "strap", "window")}
+    for a in getattr(spec, "actuators", []) or []:
+        out.add(a.case_part)
+        if not a.target.part.startswith("pcba"):
+            out.add(a.target.part)
+    feats = {f.id for f in spec.fidelity.must_match}
+    for pp in spec.purchased:
+        if getattr(pp, "lens", None) is not None or getattr(pp, "exposed", False) or pp.id in feats \
+                or getattr(pp, "feature", None):
+            out.add(pp.id)
+    return out
+
+
+def _slice_xy(mesh: trimesh.Trimesh, zs: list[float]) -> list:
+    """World-XY shapely polygons of the mesh at each height (empty where the plane misses it)."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    try:
+        paths = mesh.section_multiplane(plane_origin=[0, 0, 0], plane_normal=[0, 0, 1], heights=list(zs))
+    except Exception:  # noqa: BLE001 - a degenerate slice is no geometry
+        paths = [None] * len(zs)
+    out = []
+    for p in paths:
+        polys = list(p.polygons_full) if p is not None else []
+        out.append(unary_union(polys) if polys else Polygon())
+    return out
+
+
+def containment(spec, parts: dict[str, ScenePart], exempt: set[str] | None = None,
+                allowed: dict[str, list[trimesh.Trimesh]] | None = None) -> list[dict]:
+    """Internal parts (bought parts, PCBAs, case parts that are not skin) that cross the outer skin formed by the
+    shells, doors and windows. Each internal part is sliced across its height; at each slice the skin outline is the
+    filled outside of the skin sections (side openings narrower than 2 x CONTAIN_CLOSE_MM closed). Returns one
+    record per offending part: {part, depth_mm, area_mm2, at_mm}. `allowed` maps a part to sub-meshes that may stand
+    out (a board's connectors behind their ports). Pocket-companion i1: a 66 x 74 mm PSA sheet with no
+    model (its dims box) stuck 2.7 mm out through the case's rounded corners; every collision gate let it pass because
+    it may touch the shells."""
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+
+    skin = [p.mesh for p in parts.values() if p.kind == "enclosure" and p.role in SKIN_ROLES and len(p.mesh.faces)]
+    if not skin:
+        return []
+    skin_lo = min(m.bounds[0][2] for m in skin)
+    skin_hi = max(m.bounds[1][2] for m in skin)
+    exempt = containment_exempt(spec) if exempt is None else exempt
+    cache: dict[float, object] = {}
+
+    def outline(z: float):
+        key = round(z, 3)
+        if key not in cache:
+            zs = [z - CONTAIN_SEAM_MM, z, z + CONTAIN_SEAM_MM]
+            secs = [g for m in skin for g in _slice_xy(m, zs) if not g.is_empty]
+            filled = []
+            for g in secs:
+                for poly in getattr(g, "geoms", [g]):
+                    filled.append(Polygon(poly.exterior))
+            u = unary_union(filled) if filled else Polygon()
+            if not u.is_empty:
+                # Dilate, fill the cavity, erode: bridges side-wall openings (a thin wall's gap does not survive a
+                # plain closing) and keeps the convex, rounded outside exact.
+                u = u.buffer(CONTAIN_CLOSE_MM, quad_segs=32)
+                u = unary_union([Polygon(poly.exterior) for poly in getattr(u, "geoms", [u])])
+                u = u.buffer(-CONTAIN_CLOSE_MM, quad_segs=32)
+            cache[key] = u
+        return cache[key]
+
+    found = []
+    for pid, p in parts.items():
+        if pid in exempt or p.kind == "enclosure" and p.role in SKIN_ROLES or len(p.mesh.faces) == 0:
+            continue
+        if p.kind == "enclosure" and p.role in ("button", "strap"):
+            continue
+        lo, hi = float(p.mesh.bounds[0][2]), float(p.mesh.bounds[1][2])
+        t = hi - lo
+        e = min(0.05, t / 4)
+        n = int(min(9, max(1 if t < 0.2 else 2, math.ceil(t / 2) + 1)))
+        zs = [0.5 * (lo + hi)] if n == 1 else list(np.linspace(lo + e, hi - e, n))
+        worst = None
+        let = [_slice_xy(m, zs) for m in (allowed or {}).get(pid, [])]
+        for i, (z, sec) in enumerate(zip(zs, _slice_xy(p.mesh, zs))):
+            for k in let:
+                if not k[i].is_empty:
+                    sec = sec.difference(k[i].buffer(0.3))
+            if sec.is_empty:
+                continue
+            out = outline(z)
+            if out.is_empty:
+                if skin_lo <= z <= skin_hi:
+                    continue  # inside the skin's height but no section here (a seam gap): inconclusive
+                outside, depth = sec, (skin_lo - z if z < skin_lo else z - skin_hi)
+            else:
+                outside = sec.difference(out)
+                if outside.area < CONTAIN_AREA_MM2:
+                    continue
+                pts = [c for g in getattr(outside, "geoms", [outside]) if hasattr(g, "exterior")
+                       for c in g.exterior.coords]
+                depth = max((out.distance(Point(c)) for c in pts), default=0.0)
+            if depth < CONTAIN_DEPTH_MM or outside.area < CONTAIN_AREA_MM2:
+                continue
+            if worst is None or depth > worst["depth_mm"]:
+                biggest = max(getattr(outside, "geoms", [outside]), key=lambda g: g.area)
+                c = biggest.representative_point()
+                worst = {"part": pid, "depth_mm": round(float(depth), 2), "area_mm2": round(float(outside.area), 1),
+                         "at_mm": [round(c.x, 1), round(c.y, 1), round(float(z), 1)]}
+        if worst:
+            found.append(worst)
+    return found

@@ -56,6 +56,7 @@ DONE = {
     "integration.ports": "Every port opening has its connector right behind it",
     "integration.actuators": "Every button and control physically reaches the switch it works",
     "integration.camera_view": "Every camera's whole field of view clears the case",
+    "integration.containment": "Nothing internal sticks out through the outer skin",
     "integration.retention": "Every part is held by something real (screw, snap, clip, adhesive, press fit)",
     "fab.package": "Gerbers, drill, BOM and CPL exist and agree with the PCB",
     "film.motion": "Build film: no part passes through another, the camera stays outside, the product stays in frame "

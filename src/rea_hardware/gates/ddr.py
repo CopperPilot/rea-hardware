@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from .. import hispeed
 from .. import sexpr as sx
 from . import Context, GateResult, NotApplicable, gate
-from .electrical import _DDR_PART, per_board
+from .electrical import is_dram_part, per_board
 
 C_MM_PER_PS = 0.299792458
 MIL = 0.0254
@@ -179,7 +179,7 @@ def load(pcb) -> BoardDDR:
         props = {str(p[1]): str(p[2]) for p in sx.children(fp, "property") if len(p) > 2}
         text = " ".join([props.get("Value", ""), str(sx.value(fp, 1, ""))] +
                         [v for k, v in props.items() if k.lower() in ("mpn", "manufacturer part number", "part")])
-        is_dram = bool(_DDR_PART.search(text))
+        is_dram = is_dram_part(text)
         if is_dram:
             dram.append((props.get("Reference", "?"), text))
         if re.search(r"RK35\d\d", text, re.I):

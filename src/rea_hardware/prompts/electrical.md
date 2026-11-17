@@ -117,4 +117,8 @@ Deliver, in this order:
    and reports per net what it added or why there was no room.
    Check: `$rhw gates . --stage electrical,sourcing$board_flag` until every gate passes (ERC 0 errors, DRC with schematic
    parity 0/0/0, rules, board contract, 3D models, sourcing).
+   Turns are cut at 90 minutes (the first) and 45 minutes (each fix), and only `hardware/` counts. Save the schematic into
+   `hardware/` as soon as a block is captured, even if ERC still has errors, instead of finishing it in a staging copy
+   first. If `.copperpilot/tmp/**/candidate/` already holds work from an earlier turn, continue from it: do not delete it
+   and start again, and do not re-read every reference to rebuild what the files already contain.
 3. Reply with a summary and the final gate output.
