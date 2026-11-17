@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from ..paths import RUNS as _RUNS_LATEST, RUNS_P1, first_existing
+from ..paths import RUNS as _RUNS_LATEST, RUNS_P1, first_existing, relocate
 
 # Phase 1b (rev-6 EL frame) by default; a subsystem not re-run in 1b (gearbox) falls back to phase 1.
 RUNS = Path(os.environ.get("REA_VEHICLE_RUNS", str(_RUNS_LATEST)))
@@ -166,7 +166,7 @@ def gather(src: Sources | None = None, with_static: bool = True) -> dict:
                                "file": geo.get("frame")}
     if fh.get("source"):
         try:
-            facts["dynamics_members"], _ = frame_members(Path(fh["source"]))
+            facts["dynamics_members"], _ = frame_members(relocate(fh["source"]))
         except Exception as e:  # noqa: BLE001
             notes.append(f"dynamics frame members unreadable ({e})")
 

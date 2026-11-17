@@ -13,9 +13,10 @@ from rea_hardware.vehicle.dynamics.multibody import IX, NQ, Vehicle
 from rea_hardware.vehicle.events import decay
 from rea_hardware.vehicle.events.stability import classify
 from rea_hardware.vehicle.model.hardpoints import ShockGeometry, frame_points
+from rea_hardware.vehicle.paths import RUNS
 from rea_hardware.vehicle.structure import frame as FR
 
-EXPORT = Path("/media/NG/rea-hardware/runs/mushak-phase1b/structure/export")  # frame in geometry.frame (rev 6)
+EXPORT = RUNS / "structure" / "export"  # frame in geometry.frame (rev 6)
 
 
 @pytest.fixture(scope="module")

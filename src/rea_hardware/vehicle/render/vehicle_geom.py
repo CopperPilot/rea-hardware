@@ -29,6 +29,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ..paths import RUNS as _RUNS_DIR
+
 REPO_VEHICLE = Path(__file__).resolve().parent.parent
 PARTS_DIR = REPO_VEHICLE / "data" / "parts"
 
@@ -291,7 +293,7 @@ def find_frame_export(hint_dirs=()):
         if hits:
             return Path(sorted(hits, key=lambda p: rank[os.path.splitext(p)[1]])[0])
     pats = []
-    for d in list(hint_dirs) + [REPO_VEHICLE / "structure", Path("/media/NG/rea-hardware/runs/mushak-phase1b/structure")]:
+    for d in list(hint_dirs) + [REPO_VEHICLE / "structure", _RUNS_DIR / "structure"]:
         d = Path(d)
         for ext in ("glb", "stl", "vtp", "ply", "obj"):
             pats += glob.glob(str(d / "**" / f"*frame*.{ext}"), recursive=True)
@@ -316,7 +318,7 @@ def load_mesh(path, scale=None):
 
 
 # ------------------------------------------------------------------------------------------- parts catalogue
-PARTS_EXPORT = Path(os.environ.get("REA_PARTS_EXPORT", "/media/NG/rea-hardware/runs/mushak-phase1b/parts"))
+PARTS_EXPORT = Path(os.environ.get("REA_PARTS_EXPORT") or _RUNS_DIR / "parts")
 # bodies that ride the fork lowers (the rest of the fork rides the steered upper assembly); hidden internals
 FORK_LOWER = ("slider", "dust_seal", "axle", "spacer")
 HIDDEN = ("oil", "spring_left", "spring_right", "piston_fluid", "internals", "damper_oil",

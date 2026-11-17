@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +44,8 @@ class Reference:
 
 def load(path: Path | None = None, root: Path | None = None) -> list[Reference]:
     d = yaml.safe_load(Path(path or MANIFEST).read_text())
-    base = Path(root or d["root"])
+    # the photos live outside the repo; the manifest's own `root` is where they are on the build server
+    base = Path(root or os.environ.get("REA_VEHICLE_REFERENCES") or d["root"]).expanduser()
     out = []
     for e in d["references"]:
         out.append(Reference(

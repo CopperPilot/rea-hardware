@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..paths import RUNS_P1
 from . import design as D
 from . import iso6336 as I
 from .geometry import gear_mesh_arrays
@@ -18,7 +19,7 @@ from .geometry import gear_mesh_arrays
 W, H = 1920, 1080
 FPS = 30
 BG = "#f4f1ea"
-PARTS_EXPORT = Path("/media/NG/rea-hardware/runs/mushak-phase1/parts")
+PARTS_EXPORT = RUNS_P1 / "parts"
 
 
 def _pv():

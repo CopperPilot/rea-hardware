@@ -1,7 +1,9 @@
 """Optional CalculiX (ccx) cross-check of the beam FEM.
 
 CalculiX is installed user-space (no sudo) with micromamba:
-    micromamba create -p /media/NG/rea-hardware/envs/ccx -c conda-forge calculix
+    micromamba create -p /media/NG/rea-hardware/envs/ccx -c conda-forge calculix      (the build server)
+    sudo apt-get install calculix-ccx                                                 (any Debian/Ubuntu; `ccx` on PATH)
+    or point REA_CCX at the binary
 The binary is found from $REA_CCX, then that env, then $PATH.
 
 The cross-check writes a tube portal frame as quadratic B32R beams (PIPE section), runs a static step and a

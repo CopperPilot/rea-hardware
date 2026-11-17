@@ -353,3 +353,29 @@ def test_shock_on_the_gear_case_side_fails():
     f = stub_facts(shock_dynamics={"top": [-0.03, 0.115, 0.64], "lower": [-0.04, 0.115, 0.30], "source": "stub"})
     cs = _by_id(K.run_checks(f))
     assert cs["rear_shock_side_dynamics"].status == "FAIL" and cs["rear_shock_side_dynamics"].value == "left"
+
+
+def test_run_folders_follow_the_environment(tmp_path, monkeypatch):
+    """The vehicle code is not tied to the build server's disk: REA_RUNS_ROOT moves every phase folder, and paths
+    recorded in result files on the build server are read from the same place under it."""
+    import importlib
+
+    from rea_hardware.vehicle import paths
+
+    monkeypatch.setenv("REA_RUNS_ROOT", str(tmp_path))
+    monkeypatch.delenv("MUSHAK_RUNS", raising=False)
+    p = importlib.reload(paths)
+    try:
+        assert p.RUNS == tmp_path / "mushak-phase1b" and p.RUNS_P1 == tmp_path / "mushak-phase1" and p.RUNS_P0 == tmp_path / "mushak-phase0"
+        assert p.relocate("/media/NG/rea-hardware/runs/mushak-phase1b/structure/export/stiffness.json") == \
+            tmp_path / "mushak-phase1b" / "structure" / "export" / "stiffness.json"
+        assert p.relocate("/media/NG/rea-hardware/runs/mushak-phase1/parts/x.json") == tmp_path / "mushak-phase1" / "parts" / "x.json"
+        assert p.relocate("/somewhere/else.json") == p.Path("/somewhere/else.json")
+        monkeypatch.setenv("MUSHAK_RUNS", str(tmp_path / "current"))
+        p = importlib.reload(paths)
+        assert p.RUNS == tmp_path / "current"
+        assert p.relocate("/media/NG/rea-hardware/runs/mushak-phase1b/mass/mass_budget.json") == tmp_path / "current" / "mass" / "mass_budget.json"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(paths)
+    assert paths.relocate("/media/NG/rea-hardware/runs/mushak-phase1b/x") == paths.Path("/media/NG/rea-hardware/runs/mushak-phase1b/x")
