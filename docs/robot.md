@@ -108,6 +108,56 @@ read the commanded velocity (vx, vy, wz in the heading frame) from `state.extra[
   The failure mode is lateral: the 72 mm foot leaves ±24 mm of ZMP room and crossing steps are not allowed, so a
   sideways push or a hard turn needs two steps it cannot plan in time.
 
+### Controller A, rev 2: RS04 knees (`rs04k`)
+
+**Why rev 1 fell with RS04 knees.** With the owner's rev 2 choice (RS04 at the knees, +0.56 kg per knee and twice
+the knee rotor inertia), rev 1 walked 1.0 m/s for about 18 s, drifted sideways and then twisted and fell. The logs
+(controller internals at 250 Hz, scripts in `/media/NG/rea-hardware/scratch/humanoid-rev2/mpc/`) show:
+
+- **Yaw momentum of the swinging leg.** Each swing gives the robot ±1.0–1.3 N·m·s of yaw angular momentum
+  (rs03: ±0.8). The arms were held at the default pose (posture weight 2), so the only thing that could cancel it
+  was the stance foot: the stance hip yaw ran at up to 27 N·m and the 72 mm foot crept 0.2–0.5° in yaw every step.
+  The swing foot also landed toed-in by a few degrees more each step (left −4.8° → −8°, right +4.8° → +8°), and
+  rev 1 drew the first footstep's kinematic box in the stance foot's own frame, so the toe-in skewed long steps
+  sideways by ~5 cm. Result: a slow lateral drift (0.3–0.8 m in 15 m), growing step-width asymmetry, then a stance
+  foot that spun out (−155° in 0.15 s). rs03 has the same pattern with less momentum and stays on a stable cycle.
+- **Pitch momentum of the swinging leg (measured, not the trigger).** The centre of pressure that the swing leg's
+  angular momentum rate demands is up to ±0.2 m from the point-mass ZMP, twice the foot half-length. A multi-body
+  ZMP term (the swing-leg momentum map A_leg J_leg⁻¹ times the planned foot acceleration, `GaitParams.k_limb`,
+  `mpc.solve(zmp_offset=...)`) predicts it with correlation 0.93, but giving it to the planner made every walk
+  *worse* (fell at 8–14 s): the plan then has to slosh the COM by ±3 m/s² every step and runs into the reach and
+  step limits. It is kept in the code, off by default (k_limb = 0).
+- **Speed and heading had no feedback.** Rev 1 walked 0.84–0.9 m/s on a 1.0 m/s command and the heading
+  followed the feet.
+
+**What changed (`walk_mpc.py`, `wbc.py`, `mpc.py`).**
+
+| Change | Effect |
+|---|---|
+| Centroidal yaw-momentum damping task (`angmom_w = (0, 0, 20)`), arm / waist posture weight 2 → 0.2 | the arms and waist swing against the legs; rs04k walks with no foot spin-out (40 s → no fall, drift 5 cm) |
+| Heading and path feedback: reference heading from ∫wz, reference point follows the robot along the path; PI on cross-track error, P on heading, slow integral on forward speed | straight walks stay within 0.05–0.15 m of the line over 300 m; speed 1.00 m/s on a 1.0 command |
+| First footstep box in the heading frame; per-foot landing-yaw integral (`k_yaw_i`) | no toe-in growth (feet stay within ±2° of the heading) |
+| Cubic (minimum RMS acceleration) swing path instead of minimum jerk; single support 0.45 s at 1.0 m/s, 0.34 s at 1.5 m/s (`t_ss_table`), double support 0.06 → 0.02 s; reach 0.28 → 0.33 m, step x up to 0.66 m | hip pitch RMS at 1.0 m/s 33 → 22 N·m (the swing hip accelerates the leg, and the stance hip cancels the reaction, so both scale with the swing acceleration) |
+| Lateral step range 0.14–0.34 → 0.08–0.45 m | side push held while walking 1.0 m/s: 3.75 → 6 N·s (fails at 8–10 N·s) |
+| Optional torsional friction limit in the QP (`yaw_r`), separate swing yaw / height weights | available; not needed with the yaw-momentum task, off by default |
+
+Foot width: 95 mm instead of 72 mm made no measurable difference to the side push (same 8–10 N·s failure), so the
+foot stays at 72 mm.
+
+**What it does now (sim, battery model on).**
+
+| Run | rs04k | rs03 | rs04 (reference) |
+|---|---|---|---|
+| 1.0 m/s straight, 5 min | walks 249 s (247 m at 1.00 m/s); falls when both **RS03 hip pitch** motors derate (134 °C); knees 76 °C | falls at 100 s on knee derate (130 °C), as rev 1 (96 s); drift ≤ 0.06 m | **300 s, no fall**: knees 84 °C, hips 56 °C, drift ≤ 0.05 m |
+| 1.5 m/s straight | 1.53 m/s mean for 62.6 s, then falls on hip pitch derate (131 °C) | 65 s survived at 1.42 m/s (hip 120 °C, knee 117 °C) | – |
+| Hip pitch RMS at 1.0 m/s | 21.9 N·m | 18.3 N·m | 21.5 N·m |
+
+**The new limit is the RS03 hip pitch, not balance.** The heavier RS04 knee raises the swing leg's inertia about
+the hip; at the same speed the hip pitch RMS is 23 % higher than with RS03 knees. For 5 min from 25 °C on the
+first-order model the RS03 hip pitch must stay below about 18 N·m RMS; at 1.0 m/s it needs 22. Options: RS04 at the
+hip pitch too (the `rs04` variant walks the full 5 min), a straighter-legged gait (planned for later), or walking
+at ≤ 0.9 m/s.
+
 ### Controller B: RL policy trained in MJX (`rl/env.py`, `rl/train.py`, `rl/policy.py`)
 
 - **Env** (`pip install -e '.[robot,robot-rl]'`): the reduced training MJCF (only the feet collide), 4 ms
@@ -283,6 +333,6 @@ capacitance from 90–150 A short peaks (up to 149 A appears in the last half se
 - The tilt and push limits come from the simple stand controller. A controller that uses the ankles, hips and
   arms better will hold more.
 - Collision geometry is crude, so ranges are not checked for self-collision.
-- No pack model: there is no voltage sag and no regen clamp (bus runs are repeated at 44.4 V and 36 V instead).
+- The 12S pack model (rev 2) has estimated resistance and OCV; no ageing or temperature dependence.
 - The thermal parameters are estimates from peer motors until the SPEC Open Q14 bench test exists.
 - The ankle linkage is a linear map, not the RSU closed loop.
