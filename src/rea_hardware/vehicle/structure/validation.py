@@ -75,6 +75,9 @@ def modes():
         sel = []
         for c in range(phi.shape[1]):
             t = np.array([np.sum(phi[k::6, c] ** 2) for k in range(3)])
+            r = sum(np.sum(phi[k::6, c] ** 2) for k in range(3, 6))
+            if t.sum() <= 1e-9 * (t.sum() + r):
+                continue  # torsion: its translations are roundoff, and their "direction" depends on the BLAS build
             if t.argmax() == 2 and t[2] > 0.9 * t.sum():
                 sel.append(f[c])
         return np.array(sel[:3])
