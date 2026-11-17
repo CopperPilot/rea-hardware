@@ -762,9 +762,9 @@ def run_tier1(controller: str = "mpc", variant: str = "rs03", out: Path | str | 
             "controller": controller, "mass_kg": round(desc.total_mass(), 3), "bus_v": desc.bus["nominal_v"],
             "quick": opt.quick, "simulator": "mujoco", "electronics_w": desc.raw.get("electronics_w")}
     if controller == "rl":
-        from .rl.policy import DEFAULT_POLICY
+        from .rl.policy import default_policy
 
-        p = Path(opt.policy) if opt.policy else DEFAULT_POLICY
+        p = Path(opt.policy) if opt.policy else default_policy(variant)
         meta["policy"] = str(p)
     card = Scorecard(f"humanoid-oss Tier 1 (simulation), controller {controller}, variant {variant}", meta=meta)
     t0 = time.time()
