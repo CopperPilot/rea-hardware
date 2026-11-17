@@ -121,9 +121,26 @@ def _bending_freqs(m, phi, f, comp):
     out = []
     for c in range(phi.shape[1]):
         t = np.array([np.sum(phi[k::6, c] ** 2) for k in range(3)])
+        r = sum(np.sum(phi[k::6, c] ** 2) for k in range(3, 6))
+        # A torsion or other pure-rotation mode has no translation, only roundoff (1e-30 against a rotation of
+        # 1e4): its "dominant direction" is noise, and which axis wins depends on the BLAS build and thread count.
+        if t.sum() <= 1e-9 * (t.sum() + r):
+            continue
         if t.argmax() == comp and t[comp] > 0.9 * t.sum():
             out.append(f[c])
     return np.array(out)
+
+
+def test_bending_filter_ignores_modes_without_translation():
+    """A torsion mode whose translations are roundoff must not be read as bending along whichever axis the noise
+    favours (it was, on a machine with a different OpenBLAS: 645.5 Hz reported as the third z mode)."""
+    phi = np.zeros((12, 3))
+    phi[2::6, 0] = 1.0  # z bending
+    phi[3::6, 1] = 190.0  # torsion: rotation about x ...
+    phi[2::6, 1] = 1e-15  # ... with roundoff in z
+    phi[1::6, 2] = 1.0  # y bending
+    assert _bending_freqs(None, phi, np.array([10.0, 20.0, 30.0]), 2).tolist() == [10.0]
+    assert _bending_freqs(None, phi, np.array([10.0, 20.0, 30.0]), 1).tolist() == [30.0]
 
 
 @pytest.mark.parametrize("shear,tol,L", [(False, 0.01, 1.0), (True, 0.02, 2.0)])
