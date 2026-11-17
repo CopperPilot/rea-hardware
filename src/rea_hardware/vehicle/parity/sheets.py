@@ -15,10 +15,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from ..paths import font
 from .camera import Camera, tyre_circle
 
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+FONT = font("DejaVuSans.ttf")
+FONT_B = font("DejaVuSans-Bold.ttf")
 BARE_DROP = {"seat", "mirror", "mirror_left", "mirror_right", "headlamp", "dash", "floor", "taillamp", "grab_rail",
              "fender", "peg"}
 PALETTE = ["#ffd400", "#ff4081", "#00e5ff", "#76ff03", "#ff9100", "#b388ff", "#ffffff", "#ff5252"]

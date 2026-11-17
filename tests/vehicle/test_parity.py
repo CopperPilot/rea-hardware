@@ -3,6 +3,7 @@ stub model, DESIGN.md section 12 parsing, judge plumbing with a stub judge, and 
 
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -375,7 +376,19 @@ def test_run_folders_follow_the_environment(tmp_path, monkeypatch):
         p = importlib.reload(paths)
         assert p.RUNS == tmp_path / "current"
         assert p.relocate("/media/NG/rea-hardware/runs/mushak-phase1b/mass/mass_budget.json") == tmp_path / "current" / "mass" / "mass_budget.json"
+        # with neither set (the build server), nothing is moved; this must hold on a machine that does set them
+        monkeypatch.delenv("REA_RUNS_ROOT")
+        monkeypatch.delenv("MUSHAK_RUNS")
+        p = importlib.reload(paths)
+        assert p.RUNS_ROOT == p.LEGACY_ROOT
+        assert p.relocate("/media/NG/rea-hardware/runs/mushak-phase1b/x") == p.Path("/media/NG/rea-hardware/runs/mushak-phase1b/x")
     finally:
         monkeypatch.undo()
         importlib.reload(paths)
-    assert paths.relocate("/media/NG/rea-hardware/runs/mushak-phase1b/x") == paths.Path("/media/NG/rea-hardware/runs/mushak-phase1b/x")
+
+
+def test_overlay_fonts_are_found_without_system_fonts():
+    from rea_hardware.vehicle.paths import font
+
+    for name in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSansMono.ttf"):
+        assert Path(font(name)).is_file(), name

@@ -42,6 +42,23 @@ def relocate(path: str | Path) -> Path:
     return p
 
 
+def font(name: str) -> str:
+    """A DejaVu font file for the overlays and sheets: the system's if it is installed (Debian/Ubuntu
+    `fonts-dejavu-core`), otherwise the copy matplotlib ships, so a machine without system fonts still renders."""
+    system = Path("/usr/share/fonts/truetype/dejavu") / name
+    if system.exists():
+        return str(system)
+    try:
+        import matplotlib
+
+        bundled = Path(matplotlib.get_data_path()) / "fonts" / "ttf" / name
+        if bundled.exists():
+            return str(bundled)
+    except ImportError:
+        pass
+    return str(system)
+
+
 def first_existing(*paths: Path) -> Path | None:
     for p in paths:
         if p and Path(p).exists():
