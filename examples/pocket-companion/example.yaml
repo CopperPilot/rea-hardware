@@ -1,0 +1,6 @@
+name: pocket-companion
+description: Pocket LTE companion device (68 x 76 x 13.5 mm near-square slab, 3 in square touch display, Quectel SC200E-NA Android LTE module with US bands, 13 MP rear camera + selfie mirror + flash, NFC, nano-SIM + microSD, 1500 mAh, USB-C), JLCPCB board, JLC3DP SLA resin enclosure.
+# Reference plates and the public-source spec live in the private CopperPilot/meadow-oss repo (reference/plates, docs/).
+images_dir: ~/Projects/rea-hardware-inputs/pocket-companion
+brand_denylist: [meadow, "meadow so", "meadow sf", "meadow companion", spotify, uber, "apple music", strava, t-mobile, mapbox]
+video_style: cinema
