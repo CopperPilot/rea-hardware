@@ -25,6 +25,12 @@ POLICY_DIR = Path(__file__).resolve().parents[1] / "data" / "policies"
 DEFAULT_POLICY = POLICY_DIR / "rl_policy_rs03.npz"
 
 
+def default_policy(variant: str | None = None) -> Path:
+    """The packaged policy trained for ``variant`` (rl_policy_<variant>.npz) when there is one, else the rs03 one."""
+    p = POLICY_DIR / f"rl_policy_{variant}.npz"
+    return p if variant and p.exists() else DEFAULT_POLICY
+
+
 def _swish(x):
     return x / (1.0 + np.exp(-x))
 
@@ -65,12 +71,13 @@ class RLController:
     name = "rl-ppo-mjx"
 
     def __init__(self, desc: RobotDescription, policy: Path | str | None = None, contact_n: float = 20.0):
-        path = Path(policy) if policy else DEFAULT_POLICY
+        path = Path(policy) if policy else default_policy(desc.variant)
         if not path.exists():
             raise FileNotFoundError(f"RL policy {path} not found: train one with `rea-hw robot rl-train`")
         self.policy = NumpyPolicy(path)
         meta = path.with_suffix(".json")
         self.meta = json.loads(meta.read_text()) if meta.exists() else {}
+        self.action_scale = float(self.meta.get("action_scale", C.ACTION_SCALE))  # the scale it was trained with
         self.desc = desc
         self.leg = C.leg_index(desc)
         self.q0 = C.default_pose(desc)
@@ -109,7 +116,7 @@ class RLController:
             a = self.policy.act(self.observation(s, cmd))
             self.last_act = a
             q = self.q0.copy()
-            q[self.leg] += C.ACTION_SCALE * a
+            q[self.leg] += self.action_scale * a
             self.q_des = np.clip(q, self.lo, self.hi)
             self.t_next = s.t + self.dt
         n = len(self.q0)

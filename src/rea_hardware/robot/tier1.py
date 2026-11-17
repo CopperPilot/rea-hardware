@@ -726,13 +726,14 @@ def actuator_report(desc: RobotDescription, demand: list) -> dict:
     out = {"groups": rows}
     if bus:
         pk, lab, dur = max(bus)
-        legs_bound = {"rs03": 495.0, "rs04": 658.0}[desc.variant]  # SPEC 5.1 DC bound, legs
+        # SPEC 5.1 DC bound, legs; rs04k (RS04 at the 2 knees only) = rs03 + half the rs03 -> rs04 step (4 slots)
+        legs_bound = {"rs03": 495.0, "rs04": 658.0, "rs04k": 576.5}[desc.variant]
         rest_bound = 445.0 + 124.0
         out.update({"bus_current_peak_a": round(pk, 1), "bus_current_peak_event": lab,
                     "bus_over_100a_longest_s": round(max(b[2] for b in bus), 3),
                     "bus_current_peak_by_event": {lab_: round(v, 1) for v, lab_, _ in sorted(bus, reverse=True)[:8]},
                     "equivalent_k_leg": round(max(pk - 0.1 * rest_bound, 0.0) / legs_bound, 3),
-                    "spec_design_a": {"rs03": 210.0, "rs04": 255.0}[desc.variant],
+                    "spec_design_a": {"rs03": 210.0, "rs04": 255.0, "rs04k": 232.5}[desc.variant],
                     "regen_current_min_a": round(min(d["demand"]["bus_current_min_a"] for d in dyn), 1)})
     sprints = {}
     for d in dyn:
@@ -762,9 +763,9 @@ def run_tier1(controller: str = "mpc", variant: str = "rs03", out: Path | str | 
             "controller": controller, "mass_kg": round(desc.total_mass(), 3), "bus_v": desc.bus["nominal_v"],
             "quick": opt.quick, "simulator": "mujoco", "electronics_w": desc.raw.get("electronics_w")}
     if controller == "rl":
-        from .rl.policy import DEFAULT_POLICY
+        from .rl.policy import default_policy
 
-        p = Path(opt.policy) if opt.policy else DEFAULT_POLICY
+        p = Path(opt.policy) if opt.policy else default_policy(variant)
         meta["policy"] = str(p)
     card = Scorecard(f"humanoid-oss Tier 1 (simulation), controller {controller}, variant {variant}", meta=meta)
     t0 = time.time()

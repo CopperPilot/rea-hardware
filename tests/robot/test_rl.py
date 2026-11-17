@@ -92,3 +92,38 @@ def test_training_env_actuator_map_matches_the_sim(desc):
     assert np.allclose(np.asarray(wm), wm_ref, atol=1e-5)
     assert np.allclose(np.asarray(tm), np.clip(tm_ref, -lim, lim), atol=1e-3)
     assert np.allclose(np.asarray(tau), sim.motor_to_joint(np.clip(tm_ref, -lim, lim)), atol=1e-3)
+
+
+def test_rev2_reward_and_command_curriculum(desc):
+    """Rev 2: no survival bonus; the command curriculum starts at 0-0.5 m/s forward and widens to 0-1.5 m/s with
+    turning; one env step runs and reports the stepping terms."""
+    pytest.importorskip("mujoco")
+    os.environ.setdefault("JAX_PLATFORMS", "cpu")
+    pytest.importorskip("jax")
+    pytest.importorskip("brax")
+    pytest.importorskip("mujoco.mjx")
+    import jax
+
+    from rea_hardware.robot.rl.env import REWARD, HumanoidJoystick
+
+    assert "alive" not in REWARD and "upright" not in REWARD
+    assert REWARD["air_time"] > 0 and REWARD["stand_still"] < 0 and REWARD["both_air"] < 0
+    env = HumanoidJoystick(desc)
+    assert np.allclose([float(x) for x in env.cmd_ranges(0.0)], [0.0, 0.5, 0.0, 0.0])
+    lo, hi, vy, wz = (float(x) for x in env.cmd_ranges(1.0))
+    assert lo <= 0.0 and hi == pytest.approx(1.5) and wz > 0.5
+    cmds = np.array([np.asarray(env._sample_cmd(k, 0.0)) for k in jax.random.split(jax.random.PRNGKey(0), 64)])
+    assert np.all(cmds[:, 0] >= 0) and np.all(cmds[:, 0] <= 0.5) and np.all(cmds[:, 1:] == 0)
+    s = env.reset(jax.random.PRNGKey(0))
+    s = env.step(s, np.zeros(C.ACT_SIZE))
+    for k in ("r_air_time", "r_single_support", "r_stand_still", "level"):
+        assert np.isfinite(float(s.metrics[k]))
+
+
+def test_runner_uses_the_trained_action_scale(desc, tmp_path):
+    from rea_hardware.robot.rl.policy import RLController
+
+    path = tmp_path / "p.npz"
+    np.savez(path, **_random_policy(sizes=(C.OBS_SIZE, 16, 2 * C.ACT_SIZE)))
+    path.with_suffix(".json").write_text('{"action_scale": 0.25}')
+    assert RLController(desc, path).action_scale == 0.25

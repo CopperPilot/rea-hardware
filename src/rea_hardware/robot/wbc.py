@@ -42,7 +42,8 @@ def rot_err(R: np.ndarray, Rd: np.ndarray) -> np.ndarray:
 
 
 class WholeBodyQP:
-    def __init__(self, desc: RobotDescription, mu: float = 0.6, f_min: float = 2.0, eps_fd: float = 1e-4):
+    def __init__(self, desc: RobotDescription, mu: float = 0.6, f_min: float = 2.0, eps_fd: float = 1e-4,
+                 yaw_r: float = 0.0):
         mj = _mj()
         self.mj = mj
         self.desc = desc
@@ -62,6 +63,10 @@ class WholeBodyQP:
         self.corners = [[mj.mj_name2id(m, mj.mjtObj.mjOBJ_SITE, f"{s}_sole_{c}") for c in CORNERS]
                         for s in ("left", "right")]
         self.mu, self.f_min, self.eps = mu, f_min, eps_fd
+        # torsional friction: |M_z| of each foot's corner forces about its sole <= yaw_r * (its normal load). The
+        # corner pyramids alone allow about mu * 0.1 m * sqrt(2) per newton, about twice what a sole pressed evenly
+        # on the floor holds (mu * mean radius, ~0.05 m for 189 x 72 mm). 0 = off.
+        self.yaw_r = yaw_r
         self.mass = float(m.body_subtreemass[self.pelvis])
         # motor map (joint torque -> motor torque) and envelope data
         self.Tm = np.eye(self.n)
@@ -198,6 +203,21 @@ class WholeBodyQP:
                 r[b:b + 3] = vec
                 rows.append(r)
                 rhs.append(self.f_min if vec == (0, 0, 1) else 0.0)
+        if self.yaw_r > 0:
+            for k in stance:
+                idx = [i for i, (kk, _) in enumerate(corners) if kk == k]
+                o = self.d.site_xpos[self.soles[k]]
+                mz = np.zeros(nx)
+                fzs = np.zeros(nx)
+                for i in idx:
+                    r = self.d.site_xpos[self.corners[k][corners[i][1]]] - o
+                    b = nv + 3 * i
+                    mz[b] -= r[1]
+                    mz[b + 1] += r[0]
+                    fzs[b + 2] = 1.0
+                for sg in (1.0, -1.0):  # yaw_r sum fz -+ M_z >= 0
+                    rows.append(self.yaw_r * fzs - sg * mz)
+                    rhs.append(0.0)
         # motor torque limits: tau_j = M_a ddq + h_a - Jc_a^T f, motor = Tm tau_j
         Ma = self.M[self.dadr]
         Ja = Jc[:, self.dadr].T  # (n, nf)
@@ -229,7 +249,7 @@ class WholeBodyQP:
         except ValueError:
             ok = False
             # drop the torque limits (keep dynamics + friction): saturation then happens at the drives
-            nfr = 5 * len(corners)
+            nfr = 5 * len(corners) + (2 * len(stance) if self.yaw_r > 0 else 0)
             C2 = np.vstack([Aeq] + ([np.array(rows[:nfr])] if nfr else [])).T
             b2 = np.r_[beq, np.array(rhs[:nfr])]
             try:

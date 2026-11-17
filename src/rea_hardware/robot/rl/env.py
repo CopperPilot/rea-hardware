@@ -11,10 +11,18 @@ Needs the optional ``robot-rl`` extra (jax, mujoco-mjx, brax).
   x0.85-1.10; actuation latency 0-20 ms (0-5 physics steps holding the previous target); bus voltage 36-50.4 V
   (empty to full: the envelope shrinks with it); observation noise; random pushes (velocity kicks up to 0.4 m/s
   every 5-10 s).
-* Commands vx -0.5..2.6 m/s, vy +-0.4 m/s, wz +-1.2 rad/s (15 % zero), resampled every 4-8 s.
-* Reward (per 20 ms step): alive bonus, velocity tracking, yaw-rate tracking, gait-clock foot-height tracking, upright, small
-  costs on vertical / roll-pitch rates, torque, mechanical power, action rate, foot slip, hip roll / yaw posture,
-  envelope saturation; -100 x dt on a fall. Weights in ``REWARD``.
+* Commands (rev 2): a per-environment curriculum. Each environment carries a level L in [0, 1], kept across its
+  episodes. Commands are drawn from vx 0..0.5 m/s at L = 0, widening linearly to vx -0.3..1.5 m/s, vy +-0.2 m/s
+  and wz +-1.0 rad/s at L = 1 (10 % zero; |cmd| < 0.1 snaps to zero), resampled every 4-8 s. At each resample the
+  level steps up when the tracking score of the last command (mean of exp(-|v_err|^2 / 0.1)) was above 0.6
+  and down when it was below 0.3; a fall steps it down.
+* Reward (per 20 ms step; rev 2): no alive or upright bonus. Velocity tracking exp(-|v_err|^2 / 0.25) and yaw-rate
+  tracking exp(-wz_err^2 / 0.25); gait-clock foot-height tracking and foot contact pattern; while the command is
+  non-zero: single support with the swing foot up < 0.5 s, foot air time paid on touchdown
+  (min(t_air, 0.4 s) - 0.2 s, so 0.2-0.4 s steps pay), and a standing-still penalty (both feet down for more than
+  0.3 s); both feet in the air is penalised. Costs on tilt, vertical / roll-pitch rates, torque, mechanical power,
+  action rate, foot slip, hip roll / yaw posture, envelope saturation, leaving the default pose under a zero
+  command; -100 x dt on a fall. Weights in ``REWARD``.
 """
 
 from __future__ import annotations
@@ -32,14 +40,19 @@ from ..description import RobotDescription
 from ..mjcf import build_mjcf
 from . import common as C
 
-REWARD = {"track_lin": 2.0, "track_ang": 1.0, "feet_phase": 1.0, "upright": 0.5, "alive": 0.5, "lin_vel_z": -0.5,
-          "ang_vel_xy": -0.02, "torque": -1e-5, "power": -5e-5, "action_rate": -0.01, "slip": -0.2,
-          "pose": -0.5, "saturation": -0.2, "stand_still": -0.5, "termination": -100.0}
+REWARD = {"track_lin": 2.0, "track_ang": 2.5, "feet_phase": 1.0, "feet_contact": 1.0, "single_support": 1.0,
+          "air_time": 5.0, "both_air": -1.0, "stand_still": -1.0, "orientation": -5.0, "lin_vel_z": -0.5,
+          "ang_vel_xy": -0.05, "torque": -1e-5, "power": -5e-5, "action_rate": -0.01, "slip": -0.2,
+          "pose": -0.5, "saturation": -0.2, "still_pose": -0.5, "termination": -100.0}
 
-DEFAULTS = {"sim_dt": 0.004, "n_substeps": 5, "episode_s": 20.0, "vx": (-0.5, 2.6), "vy": (-0.4, 0.4),
-            "wz": (-1.2, 1.2), "zero_cmd_p": 0.15, "cmd_s": (4.0, 8.0), "push_s": (5.0, 10.0), "push_mps": 0.4,
+DEFAULTS = {"sim_dt": 0.004, "n_substeps": 5, "episode_s": 20.0,
+            # command curriculum: ranges at level 0 and at level 1, linear in between
+            "vx_start": (0.0, 0.5), "vx_end": (-0.3, 1.5), "vy_end": 0.2, "wz_end": 1.0, "level0": 0.0,
+            "level_step": 0.1, "level_up": 0.6, "level_down": 0.3, "level_sigma2": 0.1, "level_fall": 0.05, "min_cmd": 0.1,
+            "zero_cmd_p": 0.10, "cmd_s": (4.0, 8.0), "push_s": (5.0, 10.0), "push_mps": 0.4,
             "friction": (0.4, 1.0), "mass_scale": (0.9, 1.1), "payload_kg": (-1.0, 2.0), "strength": (0.85, 1.10),
-            "latency_steps": (0, 5), "bus_v": (36.0, 50.4), "swing_height_m": 0.08, "obs_noise": 1.0}
+            "latency_steps": (0, 5), "bus_v": (36.0, 50.4), "swing_height_m": 0.08, "obs_noise": 1.0,
+            "air_min_s": 0.2, "air_max_s": 0.4, "stand_still_s": 0.3}
 
 
 def _quat_rot_T(q, v):
@@ -133,13 +146,22 @@ class HumanoidJoystick(Env):
         return tau, tmc, wm, sat
 
     # ------------------------------------------------------------------ helpers
-    def _sample_cmd(self, rng):
+    def cmd_ranges(self, level):
+        """Command ranges (vx_lo, vx_hi, |vy|, |wz|) at curriculum level 0..1."""
+        c = self.cfg
+        vx_lo = c["vx_start"][0] + level * (c["vx_end"][0] - c["vx_start"][0])
+        vx_hi = c["vx_start"][1] + level * (c["vx_end"][1] - c["vx_start"][1])
+        return vx_lo, vx_hi, level * c["vy_end"], level * c["wz_end"]
+
+    def _sample_cmd(self, rng, level):
         k1, k2, k3, k4 = jax.random.split(rng, 4)
         c = self.cfg
-        cmd = jnp.array([jax.random.uniform(k1, minval=c["vx"][0], maxval=c["vx"][1]),
-                         jax.random.uniform(k2, minval=c["vy"][0], maxval=c["vy"][1]),
-                         jax.random.uniform(k3, minval=c["wz"][0], maxval=c["wz"][1])])
-        return jnp.where(jax.random.uniform(k4) < c["zero_cmd_p"], jnp.zeros(3), cmd)
+        vx_lo, vx_hi, vy, wz = self.cmd_ranges(level)
+        cmd = jnp.array([jax.random.uniform(k1, minval=vx_lo, maxval=vx_hi),
+                         jax.random.uniform(k2, minval=-vy, maxval=vy),
+                         jax.random.uniform(k3, minval=-wz, maxval=wz)])
+        zero = (jax.random.uniform(k4) < c["zero_cmd_p"]) | (jnp.linalg.norm(cmd) < c["min_cmd"])
+        return jnp.where(zero, jnp.zeros(3), cmd)
 
     def _feet(self, data):
         corners = data.site_xpos[self.corner_sites]  # (2, 4, 3)
@@ -173,8 +195,11 @@ class HumanoidJoystick(Env):
         qpos = qpos.at[self.qadr].set(qj)
         data = mjx.make_data(self.sys).replace(qpos=qpos, qvel=jnp.zeros(self.sys.nv))
         data = mjx.forward(self.sys, data)
+        level = jnp.asarray(c["level0"], jnp.float32)
         info = {
-            "rng": rng, "cmd": self._sample_cmd(k3), "last_act": jnp.zeros(C.ACT_SIZE),
+            "rng": rng, "cmd": self._sample_cmd(k3, level), "last_act": jnp.zeros(C.ACT_SIZE), "level": level,
+            "trk_sum": jnp.zeros(()), "trk_n": jnp.zeros(()), "air": jnp.zeros(2), "ds_t": jnp.zeros(()),
+            "contact_prev": jnp.ones(2, dtype=bool),
             "q_des_prev": self.q0, "phase": jax.random.uniform(k4, minval=0.0, maxval=2 * math.pi),
             "cmd_timer": jax.random.uniform(k5, minval=c["cmd_s"][0], maxval=c["cmd_s"][1]),
             "push_timer": jax.random.uniform(k6, minval=c["push_s"][0], maxval=c["push_s"][1]),
@@ -185,12 +210,22 @@ class HumanoidJoystick(Env):
         }
         obs = self._obs(data, info, k5)
         metrics = {f"r_{k}": jnp.zeros(()) for k in REWARD}
+        metrics.update({k: jnp.zeros(()) for k in ("level", "cmd_speed", "speed", "touchdowns")})
         return State(data, obs, jnp.zeros(()), jnp.zeros(()), metrics, info)
 
     def step(self, state: State, action: jax.Array) -> State:
         c = self.cfg
         info = dict(state.info)
         rng, k_cmd, k_push, k_obs, k_t1, k_t2 = jax.random.split(info["rng"], 6)
+        # First step of an episode (brax's AutoResetWrapper zeroes info['steps'] after a done). The auto-reset restores
+        # the physics state and observation but not info, which persists across episodes (the curriculum level
+        # relies on that), so clear the per-episode memory here.
+        first = info["steps"] == 0 if "steps" in info else jnp.asarray(False)
+        info["last_act"] = jnp.where(first, 0.0, info["last_act"])
+        info["q_des_prev"] = jnp.where(first, self.q0, info["q_des_prev"])
+        info["air"] = jnp.where(first, 0.0, info["air"])
+        info["ds_t"] = jnp.where(first, 0.0, info["ds_t"])
+        info["contact_prev"] = jnp.where(first, True, info["contact_prev"])
         a = jnp.clip(action, -1.0, 1.0)
         q_des = jnp.clip(self.q0.at[self.leg].add(C.ACTION_SCALE * a), self.lo, self.hi)
         q_prev = info["q_des_prev"]
@@ -227,40 +262,64 @@ class HumanoidJoystick(Env):
         cmd = info["cmd"]
         q = data.qpos[self.qadr]
         h, sole = self._feet(data)
-        foot_v = (sole - info["feet_prev"]) / self.dt
-        contact = h < 0.01
+        foot_v = jnp.where(first, 0.0, (sole - info["feet_prev"]) / self.dt)
+        touch = h < 0.01
+        contact = touch | info["contact_prev"]  # filtered (one step of memory) for the air-time bookkeeping
         # gait clock: left foot swings in the first half of the cycle, right in the second; target height a sine bump
         ph = info["phase"]
         sw_l = jnp.where(ph < math.pi, jnp.sin(ph), 0.0)
         sw_r = jnp.where(ph >= math.pi, -jnp.sin(ph), 0.0)
-        moving = (jnp.linalg.norm(cmd) > 0.05).astype(jnp.float32)
+        moving = (jnp.linalg.norm(cmd) > 0.5 * c["min_cmd"]).astype(jnp.float32)
         h_tgt = c["swing_height_m"] * jnp.array([sw_l, sw_r]) * moving
+        stance_exp = jnp.where(moving > 0, jnp.stack([ph >= math.pi, ph < math.pi]), jnp.ones(2, dtype=bool))
+        # foot air time: counted while a foot is off the floor, paid on touchdown
+        air = info["air"] + self.dt
+        first_contact = (info["air"] > 0) & contact
+        air_paid = jnp.sum(first_contact * (jnp.minimum(air, c["air_max_s"]) - c["air_min_s"]))
+        info["air"] = jnp.where(contact, 0.0, air)
+        n_contact = jnp.sum(contact)
+        info["ds_t"] = jnp.where(n_contact == 2, info["ds_t"] + self.dt, 0.0)
+        single = (n_contact == 1) & (jnp.max(info["air"]) < 0.5)
+        err_v = jnp.sum(jnp.square(cmd[:2] - vel[:2]))
         r = {
-            "alive": jnp.ones(()),
-            "track_lin": jnp.exp(-jnp.sum(jnp.square(cmd[:2] - vel[:2])) / 0.25),
+            "track_lin": jnp.exp(-err_v / 0.25),
             "track_ang": jnp.exp(-jnp.square(cmd[2] - gyro[2]) / 0.25),
             "feet_phase": jnp.exp(-jnp.sum(jnp.square(h - h_tgt)) / 0.002),
-            "upright": jnp.exp(-jnp.sum(jnp.square(grav[:2])) / 0.02),
+            "feet_contact": jnp.mean((touch == stance_exp).astype(jnp.float32)),
+            "single_support": moving * single.astype(jnp.float32),
+            "air_time": moving * air_paid,
+            "both_air": (jnp.sum(touch) == 0).astype(jnp.float32),
+            "stand_still": moving * (info["ds_t"] > c["stand_still_s"]).astype(jnp.float32),
+            "orientation": jnp.sum(jnp.square(grav[:2])),
             "lin_vel_z": jnp.square(vel[2]),
             "ang_vel_xy": jnp.sum(jnp.square(gyro[:2])),
             "torque": tq,
             "power": pw,
-            "action_rate": jnp.sum(jnp.square(a - info["last_act"])),
-            "slip": jnp.sum(contact * jnp.sum(jnp.square(foot_v[:, :2]), axis=1)),
+            "action_rate": jnp.where(first, 0.0, jnp.sum(jnp.square(a - info["last_act"]))),
+            "slip": jnp.sum(touch * jnp.sum(jnp.square(foot_v[:, :2]), axis=1)),
             "pose": jnp.sum(self.pose_w * jnp.square(q - self.q0)),
             "saturation": sat,
-            "stand_still": (1.0 - moving) * jnp.sum(jnp.abs(q - self.q0)[self.leg]),
+            "still_pose": (1.0 - moving) * jnp.sum(jnp.abs(q - self.q0)[self.leg]),
         }
         fall = (grav[2] > -0.6) | (data.qpos[2] < 0.45)
         r["termination"] = fall.astype(jnp.float32)
         reward = sum(REWARD[k] * v for k, v in r.items()) * self.dt
         reward = jnp.where(jnp.isfinite(reward), reward, 0.0)
         done = (fall | ~jnp.all(jnp.isfinite(data.qpos))).astype(jnp.float32)
+        info["contact_prev"] = touch
 
-        # ---------------------------------------------------------------- commands
+        # ---------------------------------------------------------------- curriculum and commands
+        info["trk_sum"] = info["trk_sum"] + moving * jnp.exp(-err_v / c["level_sigma2"])
+        info["trk_n"] = info["trk_n"] + moving
+        info["level"] = jnp.clip(info["level"] - c["level_fall"] * done, 0.0, 1.0)
         info["cmd_timer"] = info["cmd_timer"] - self.dt
         new_cmd = info["cmd_timer"] <= 0
-        info["cmd"] = jnp.where(new_cmd, self._sample_cmd(k_cmd), info["cmd"])
+        score = info["trk_sum"] / jnp.maximum(info["trk_n"], 1.0)
+        dl = jnp.where(score > c["level_up"], c["level_step"], jnp.where(score < c["level_down"], -c["level_step"], 0.0))
+        info["level"] = jnp.clip(info["level"] + jnp.where(new_cmd & (info["trk_n"] > 50), dl, 0.0), 0.0, 1.0)
+        info["trk_sum"] = jnp.where(new_cmd, 0.0, info["trk_sum"])
+        info["trk_n"] = jnp.where(new_cmd, 0.0, info["trk_n"])
+        info["cmd"] = jnp.where(new_cmd, self._sample_cmd(k_cmd, info["level"]), info["cmd"])
         info["cmd_timer"] = jnp.where(new_cmd, jax.random.uniform(k_t1, minval=c["cmd_s"][0],
                                                                   maxval=c["cmd_s"][1]), info["cmd_timer"])
         info["last_act"] = a
@@ -270,6 +329,8 @@ class HumanoidJoystick(Env):
         obs = self._obs(data, info, k_obs)
         metrics = dict(state.metrics)
         metrics.update({f"r_{k}": v for k, v in r.items()})
+        metrics.update({"level": info["level"], "cmd_speed": jnp.linalg.norm(cmd[:2]),
+                        "speed": jnp.linalg.norm(vel[:2]), "touchdowns": jnp.sum(first_contact).astype(jnp.float32)})
         return state.replace(pipeline_state=data, obs=obs, reward=reward, done=done, metrics=metrics, info=info)
 
 
