@@ -556,7 +556,9 @@ def cmd_robot_rl_train(a) -> int:
         print(f"rea-hw robot rl-train needs the robot-rl extra (jax, mujoco-mjx, brax): {e}", file=sys.stderr)
         return 2
     PPO["num_evals"] = a.evals
-    path = train(a.out, variant=a.variant, steps=a.steps, num_envs=a.envs, seed=a.seed)
+    env_config = {"level0": a.level0} if a.level0 is not None else None
+    path = train(a.out, variant=a.variant, steps=a.steps, num_envs=a.envs, seed=a.seed, restore=a.restore,
+                 env_config=env_config)
     print(f"wrote {path} (+ policy.json); copy both into src/rea_hardware/robot/data/policies/ to make it the default")
     return 0
 
@@ -813,6 +815,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--envs", type=int, default=4096)
     r.add_argument("--evals", type=int, default=10)
     r.add_argument("--seed", type=int, default=0)
+    r.add_argument("--restore", help="state_<steps>.pkl of an earlier run to continue from")
+    r.add_argument("--level0", type=float, help="starting command-curriculum level 0..1 (e.g. 1 when continuing)")
     r.set_defaults(fn=cmd_robot_rl_train)
     r = rsub.add_parser("mjcf", help="write the MJCF (MuJoCo XML) generated from the robot description")
     r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03")

@@ -162,21 +162,62 @@ at ≤ 0.9 m/s.
 
 - **Env** (`pip install -e '.[robot,robot-rl]'`): the reduced training MJCF (only the feet collide), 4 ms
   physics steps, policy at 50 Hz. Each physics step runs the MIT PD law to the policy's leg targets
-  (q_default + 0.25 a; waist, arms and head hold the default pose), maps the ankles to motors A / B, clamps every
-  motor to its torque–speed envelope at the episode's bus voltage and scales by the motor-strength factor. A test
-  checks this map against `sim.py`.
-- **Randomisation** (owner decision): floor friction 0.4–1.0; every body ×0.9–1.1 plus −1..+2 kg torso payload;
-  motor strength ×0.85–1.10; latency 0–20 ms; bus 36–50.4 V; observation noise; velocity kicks up to 0.4 m/s every
-  5–10 s. Commands vx −0.5..2.6 m/s, vy ±0.4, wz ±1.2 rad/s.
-- **Observations** (52): gyro, gravity, estimated base velocity, command, leg joint angles / rates, last action,
-  gait clock, per-foot contact. **Reward**: alive, velocity / yaw-rate tracking, gait-clock foot height, upright;
-  costs on torque, power, action rate, slip, hip roll / yaw posture, envelope saturation, falls.
-- **Training**: brax PPO, 4096 envs on one RTX 3060, about 40 k env steps/s. Checkpoints and logs stay outside the
-  repo (`/media/NG/rea-hardware/scratch/humanoid-rl/run*`). The packaged policy is
-  `data/policies/rl_policy_rs03.npz` + `.json` (full training config, the run history and the selected
-  checkpoint). It runs with numpy only; the export check against brax's own inference gives max |Δa| = 3e-3.
+  (q_default + 0.5 a since rev 2; waist, arms and head hold the default pose), maps the ankles to motors A / B,
+  clamps every motor to its torque–speed envelope at the episode's bus voltage and scales by the motor-strength
+  factor. A test checks this map against `sim.py`.
+- **Randomisation** (owner decision, unchanged in rev 2): floor friction 0.4–1.0; every body ×0.9–1.1 plus
+  −1..+2 kg torso payload; motor strength ×0.85–1.10; latency 0–20 ms; bus 36–50.4 V; observation noise; velocity
+  kicks up to 0.4 m/s every 5–10 s.
+- **Commands (rev 2): a curriculum.** Each training environment keeps a level L in [0, 1] across its episodes.
+  At L = 0 the commands are vx 0–0.5 m/s, no turning; at L = 1, vx −0.3..1.5 m/s, vy ±0.2 m/s, wz ±1.0 rad/s
+  (10 % zero). At every command change L steps up 0.1 when the mean of exp(−|v_err|² / 0.1) over the last command
+  was above 0.6, down 0.1 below 0.3, and down 0.05 on a fall.
+- **Observations** (52, unchanged): gyro, gravity, estimated base velocity, command, leg joint angles / rates, last
+  action, gait clock, per-foot contact.
+- **Reward (rev 2, `env.REWARD`)**: no alive and no upright bonus. Velocity tracking exp(−|v_err|² / 0.25) and
+  yaw-rate tracking exp(−wz_err² / 0.25); gait-clock foot height and foot-contact pattern; while the command is
+  non-zero, single support with the swing foot up < 0.5 s, foot air time paid on touchdown (min(t_air, 0.4 s) −
+  0.2 s), and a standing-still penalty (both feet down > 0.3 s); both feet in the air is penalised. Costs on tilt,
+  torque, power, action rate, slip, hip roll / yaw posture, envelope saturation, falls.
+- **Training**: brax PPO (entropy 5e-3), 4096 envs on one RTX 3060, about 40 k env steps/s on a free GPU.
+  `rea-hw robot rl-train --restore state_<steps>.pkl` continues a run; `--level0` sets the starting curriculum
+  level. Checkpoints and logs stay outside the repo (`/media/NG/rea-hardware/scratch/humanoid-rl/`). The packaged
+  policies are `data/policies/rl_policy_<variant>.npz` + `.json` (full training config, the run history and the
+  selected checkpoint); the runner takes the one for the robot's variant and falls back to rs03. They run with numpy
+  only; the export check against brax's own inference gives max |Δa| = 5–7e-3.
 
-**Status: the policy does not walk.** Four bounded runs took 113 min of GPU time in total:
+**Rev 2: the policy walks.** Three runs, 136 min of GPU time in total (one RTX 3060):
+
+| Run | Steps | Outcome |
+|---|---|---|
+| pilot, rs03 | 40.6 M from scratch, 20 min | steps from the first evaluation (2.5–2.9 touchdowns/s); in the CPU sim 0.69 m/s at a 1.0 m/s command. The curriculum barely moved (level 0.06): the level-up score exp(−e² / 0.04) was too strict, so it was widened to / 0.1 |
+| main, rs03 | 151 M, continued from the pilot, 62 min | level 1.0 by about 70 M steps; holds 1.0 and 1.5 m/s. The 68 M checkpoint walked in circles (0.2–0.5 rad/s yaw drift on a straight command, in MJX too); the final one holds heading. Packaged as `rl_policy_rs03` |
+| fine-tune, rs04k | 55 M, continued from main on the RS04-knee model, yaw-rate weight 1.0 → 2.5, level starting at 1.0, 54 min (GPU shared, slower) | packaged as `rl_policy_rs04k` |
+
+Tier 1 (sim, rs04k), against controller A rev 2 (`humanoid-mpc-rev2`) on the same suite and variant:
+
+| Event | RL rev 2 | MPC rev 2 | Pass mark |
+|---|---|---|---|
+| T0.3 E-stop | PASS (2 ms / 0.7 s) | PASS | ≤ 100 ms, ≤ 1 s |
+| T1.1 Sprint | PASS. All trials hold 1.0 and 1.5 m/s (1.50–1.51 m/s, tilt 8°). At a 2.0 m/s command it overshoots to 2.7–2.8 m/s and 2 of 3 trials fall; 2.5 m/s all fall. The card's 2.72 m/s comes from the one 2.0 trial that finished, at 38° tilt; read 1.5 m/s as the stable speed | PASS, 1.83 m/s held; every top speed to 2.5 completes | ≥ 1.5 m/s |
+| T1.3 Circle, figure-8 | PASS, figure-8 radial error 0.18 m RMS | PASS, 0.20 m | ≤ 0.25 m |
+| T1.4 Endurance (extrap.) | FAIL, 0.14 h: an **RS06 ankle motor B** derates (first-order model); battery 0.88 h; knees 43–45 °C, hip pitch 38–45 °C | FAIL, 0.25 h: RS03 hip pitch derates; battery 0.84 h; knees 80 °C | ≥ 1 h |
+| T1.5 Efficiency | PASS, CoT 1.07 at 1.5 m/s, idle 99 W | PASS, CoT 1.81, idle 83 W | CoT at ≥ 1.5 m/s |
+| T1.7 Push while walking 1.0 m/s | PASS, 39 / 28 / 28 / 24 N·s front / back / left / right | FAIL, 9.4 / 20.6 / 5.6 / 7.5 N·s | ≥ 8 N·s |
+| Peak bus current | 122 A (2.5 m/s sprint, falling), k_leg 0.11 | 71 A | design 232.5 A |
+
+The RL rs03 card (`rl_policy_rs03` on rs03): T1.1 PASS 1.51 m/s, T1.3 FAIL (figure-8 error 0.61 m: it under-turns),
+T1.4 FAIL 0.12 h (ankle B), T1.5 PASS CoT 1.17, T1.7 PASS 24 N·s minimum, peak bus 154 A.
+
+What the RL gait does differently: it walks taller and with a lighter hip (hip pitch RMS 15.7 N·m in the dynamic
+events against 43.6 for the MPC, knee 26.9 against 35.0) and loads the ankles instead (ankle motor RMS 10.4 against
+5.9 N·m). That moves the thermal limit from the RS03 hip pitch (MPC) to the RS06 ankle motors (RL). Its lateral push
+tolerance is 4× the MPC's. Known weaknesses: it does not stay inside the training range (2 m/s commands give 2.7 m/s
+and falls; vx was trained only to 1.5 m/s), the feet slip more (2.3–2.6 m over the 20 m sprint against 1.4 for the
+MPC). Next for B: train vx to 2.0–2.5 m/s, add an ankle-torque / ankle-power cost so the ankle motors do not set the
+endurance limit, and a slip cost on the stance foot.
+
+Rev 1 (four runs, 113 min of GPU time) did not walk:
 
 | Run | Steps | Outcome |
 |---|---|---|
@@ -189,9 +230,8 @@ Run 4 found the standing optimum (alive + upright + partial foot-clock reward) a
 hold: on its own Tier 1 card it fails every walking event, by design of the gates (a lap or a duty cycle only
 counts when the robot covers it, a push only counts when it was walking). Before those gates were added, the same
 standing policy survived chest pushes of 28 / 26 / 15 / 17 N·s from front / back / left / right, about 4× the
-lateral impulse the MPC survives while walking, at 110 W idle. Next steps for B: drop the alive bonus, widen the
-velocity-tracking kernel (σ² 0.25 → 1) or add a command curriculum starting at 0–0.5 m/s, a feet-air-time term,
-and about 200–300 M steps (one to two hours more on this GPU).
+lateral impulse the MPC survives while walking, at 110 W idle. Rev 2 (above) removed the alive bonus and added
+the curriculum and the stepping terms.
 
 ## Scenarios, log and metrics
 
@@ -294,7 +334,8 @@ the temperatures are the telling numbers. The RL policy's PD demand is not cappe
 ## RS03 or RS04 at the knees and hip pitch (SPEC Open Q1)
 
 From the Tier 1 runs (cards in `build/robot/`, `rea-hw robot compare`). The demand comes from the controller that
-actually walks (controller A); see the controller B section for why the RL policy adds no high-speed data yet.
+walked in rev 1 (controller A). The rev 2 RL policy walks too, with a different load split (lighter hip pitch,
+heavier ankles); see the controller B section.
 
 **Torque and speed envelope.** In every dynamic event up to the speed the MPC holds (1.1–1.3 m/s), fewer than 1 % of
 hip-pitch / knee samples sit outside the RS03 envelope at 44.4 V and at most 3–4 % at 36 V. Hip pitch and knee speed

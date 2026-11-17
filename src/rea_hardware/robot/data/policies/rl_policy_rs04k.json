@@ -1,0 +1,200 @@
+{
+  "variant": "rs04k",
+  "ppo": {
+    "num_timesteps": 55000000,
+    "num_evals": 5,
+    "episode_length": 1000,
+    "normalize_observations": true,
+    "unroll_length": 20,
+    "num_minibatches": 32,
+    "num_updates_per_batch": 4,
+    "discounting": 0.97,
+    "learning_rate": 0.0003,
+    "entropy_cost": 0.005,
+    "num_envs": 4096,
+    "batch_size": 256,
+    "max_grad_norm": 1.0,
+    "clipping_epsilon": 0.2,
+    "reward_scaling": 1.0,
+    "num_eval_envs": 256,
+    "seed": 2
+  },
+  "network": {
+    "policy_hidden_layer_sizes": [
+      256,
+      256,
+      128
+    ],
+    "value_hidden_layer_sizes": [
+      256,
+      256,
+      256,
+      256
+    ],
+    "activation": "swish"
+  },
+  "env": {
+    "sim_dt": 0.004,
+    "n_substeps": 5,
+    "episode_s": 20.0,
+    "vx_start": [
+      0.0,
+      0.5
+    ],
+    "vx_end": [
+      -0.3,
+      1.5
+    ],
+    "vy_end": 0.2,
+    "wz_end": 1.0,
+    "level0": 1.0,
+    "level_step": 0.1,
+    "level_up": 0.6,
+    "level_down": 0.3,
+    "level_sigma2": 0.1,
+    "level_fall": 0.05,
+    "min_cmd": 0.1,
+    "zero_cmd_p": 0.1,
+    "cmd_s": [
+      4.0,
+      8.0
+    ],
+    "push_s": [
+      5.0,
+      10.0
+    ],
+    "push_mps": 0.4,
+    "friction": [
+      0.4,
+      1.0
+    ],
+    "mass_scale": [
+      0.9,
+      1.1
+    ],
+    "payload_kg": [
+      -1.0,
+      2.0
+    ],
+    "strength": [
+      0.85,
+      1.1
+    ],
+    "latency_steps": [
+      0,
+      5
+    ],
+    "bus_v": [
+      36.0,
+      50.4
+    ],
+    "swing_height_m": 0.08,
+    "obs_noise": 1.0,
+    "air_min_s": 0.2,
+    "air_max_s": 0.4,
+    "stand_still_s": 0.3
+  },
+  "reward": {
+    "track_lin": 2.0,
+    "track_ang": 2.5,
+    "feet_phase": 1.0,
+    "feet_contact": 1.0,
+    "single_support": 1.0,
+    "air_time": 5.0,
+    "both_air": -1.0,
+    "stand_still": -1.0,
+    "orientation": -5.0,
+    "lin_vel_z": -0.5,
+    "ang_vel_xy": -0.05,
+    "torque": -1e-05,
+    "power": -5e-05,
+    "action_rate": -0.01,
+    "slip": -0.2,
+    "pose": -0.5,
+    "saturation": -0.2,
+    "still_pose": -0.5,
+    "termination": -100.0
+  },
+  "obs_size": 52,
+  "act_size": 12,
+  "action_scale": 0.5,
+  "policy_dt": 0.02,
+  "gains": {
+    "hip_pitch": [
+      200,
+      4.0
+    ],
+    "hip_roll": [
+      150,
+      3.0
+    ],
+    "hip_yaw": [
+      100,
+      2.5
+    ],
+    "knee": [
+      200,
+      5.0
+    ],
+    "ankle_pitch": [
+      200,
+      4.0
+    ],
+    "ankle_roll": [
+      80,
+      2.0
+    ],
+    "waist_roll": [
+      200,
+      4.0
+    ],
+    "waist_yaw": [
+      200,
+      4.0
+    ],
+    "shoulder_pitch": [
+      60,
+      2.0
+    ],
+    "shoulder_roll": [
+      60,
+      2.0
+    ],
+    "shoulder_yaw": [
+      40,
+      1.0
+    ],
+    "elbow": [
+      40,
+      1.0
+    ],
+    "wrist_roll": [
+      20,
+      0.5
+    ],
+    "head_pitch": [
+      20,
+      0.5
+    ],
+    "head_yaw": [
+      5,
+      0.2
+    ]
+  },
+  "jax": "0.8.3",
+  "devices": [
+    "cuda:0"
+  ],
+  "restored_from": "/media/NG/rea-hardware/scratch/humanoid-rl/rev2/main/state_0151388160.pkl",
+  "export_check_max_abs_err": 0.00726076896357572,
+  "train_wall_s": 3253.3,
+  "selected_checkpoint": "rev2/ft_rs04k/policy.npz (final)",
+  "status": "rev 2: walks (docs/robot.md controller B; Tier 1 card build/robot/rl_<variant>)",
+  "training_runs": {
+    "rev1": "4 runs, 113 min GPU: stood still for any command (alive-bonus optimum); replaced",
+    "rev2_pilot": "rs03, 40.6 M steps from scratch, 1179 s on one RTX 3060: steps at 2.5-2.9 touchdowns/s, 0.69 m/s at a 1.0 m/s command in the CPU sim; curriculum level stuck at 0.06 (score kernel exp(-e^2/0.04) too strict) -> kernel widened to 0.1, down-threshold 0.3",
+    "rev2_main": "rs03, restored from the pilot, 151.4 M steps, 3746 s: curriculum level 1.0 by ~68 M; eval reward 99.0, episode length 1000/1000. The 68 M checkpoint walked in circles (yaw drift 0.2-0.47 rad/s); the final one holds heading (|yaw rate| <= 0.07 rad/s straight)",
+    "rev2_ft_rs04k": "rs04k (RS04 knees), restored from rev2_main, track_ang weight 1.0 -> 2.5, curriculum level starts at 1.0, 55.1 M steps, 3253 s; eval reward 123.9, length 998/1000"
+  },
+  "gpu_wall_total_min_rev2": 136
+}

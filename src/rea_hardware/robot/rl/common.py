@@ -21,7 +21,7 @@ from ..description import LEG_GROUPS, RobotDescription
 
 OBS_SIZE = 52
 ACT_SIZE = 12
-ACTION_SCALE = 0.25
+ACTION_SCALE = 0.5  # rev 2 (rev 1: 0.25 allowed only +-0.25 rad about the default pose: too little stride)
 POLICY_DT = 0.02  # 50 Hz policy (SPEC Open Q16: rates chosen per controller in sim)
 
 # PD gains used by the RL policy (Prop). Stiff enough that the default pose stands passively (ankle pitch kp >
