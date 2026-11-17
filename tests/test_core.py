@@ -2529,6 +2529,71 @@ def test_unpromoted_staging_names_staged_work_newer_than_hardware(tmp_path):
     assert _unpromoted_staging(tmp_path) == []
 
 
+def _staged_ws(tmp_path, live_text, staged_text, name="x"):
+    import os
+
+    live = tmp_path / "hardware" / f"{name}.kicad_sch"
+    live.parent.mkdir(parents=True, exist_ok=True)
+    live.write_text(live_text)
+    os.utime(live, (1000, 1000))
+    staged = tmp_path / ".copperpilot" / "tmp" / "staging" / "s1" / "candidate" / "hardware" / f"{name}.kicad_sch"
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_text(staged_text)
+    return live, staged
+
+
+def _sch(n):
+    return "(kicad_sch " + " ".join(f'(symbol (lib_id "a:r{i}"))' for i in range(n)) + ")"
+
+
+def test_a_staged_schematic_is_copied_into_empty_hardware(tmp_path, monkeypatch):
+    """quantum-linux-kit-oss: 294 KB staged next to a 273-byte sheet in hardware/ for seven hours."""
+    from rea_hardware import pipeline
+
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: (_ for _ in ()).throw(RuntimeError("no spec")))
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a, **k: None)
+    live, staged = _staged_ws(tmp_path, "(kicad_sch)", _sch(30))
+    out = pipeline._promote_staged(tmp_path)
+    assert [o["file"] for o in out] == ["hardware/x.kicad_sch"] and out[0]["items"] == 30 and out[0]["was"] == 0
+    assert live.read_text() == staged.read_text()
+    assert next((tmp_path / ".copperpilot-archive").glob("promoted-*/x.kicad_sch")).read_text() == "(kicad_sch)"
+    assert pipeline._unpromoted_staging(tmp_path) == []  # nothing left to nag about
+    assert pipeline._promote_staged(tmp_path) == []  # and it does not repeat
+
+
+def test_staged_work_never_replaces_a_live_design_or_a_broken_file(tmp_path, monkeypatch):
+    from rea_hardware import pipeline
+
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: (_ for _ in ()).throw(RuntimeError("no spec")))
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a, **k: None)
+    live, staged = _staged_ws(tmp_path, _sch(25), _sch(30))  # live is already most of it
+    assert pipeline._promote_staged(tmp_path) == [] and live.read_text() == _sch(25)
+    staged.write_text(_sch(60)[:-1])  # cut off mid-write
+    live.write_text("(kicad_sch)")
+    assert pipeline._promote_staged(tmp_path) == [] and live.read_text() == "(kicad_sch)"
+    staged.write_text(_sch(3))  # a few symbols is a sketch, not a design
+    assert pipeline._promote_staged(tmp_path) == []
+
+
+def test_boards_with_an_empty_schematic_stop_the_build_before_integration(tmp_path, monkeypatch):
+    from types import SimpleNamespace as N
+
+    from rea_hardware import kicad, pipeline
+
+    pr = N(sch=tmp_path / "a.kicad_sch", pcb=tmp_path / "a.kicad_pcb")
+    pr.sch.write_text("(kicad_sch)")
+    full = N(sch=tmp_path / "b.kicad_sch", pcb=tmp_path / "b.kicad_pcb")
+    full.sch.write_text(_sch(6))
+    spec = N(product=N(slug="p"), sub_boards=[N(id="quark_n")])
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: spec)
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: {"main": full, "quark_n": pr})
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws = tmp_path
+    assert p._empty_boards() == ["quark_n"]
+    pr.sch.write_text(_sch(2))
+    assert p._empty_boards() == []
+
+
 def test_mouth_never_faces_into_its_own_board(monkeypatch):
     """RK3588 i1: LCSC HDMI/RJ45/USB-A models have no bottom face; rays from below entered them and every port read
     'mouth faces into the PCB'. The side towards the board is excluded when the board direction is known."""

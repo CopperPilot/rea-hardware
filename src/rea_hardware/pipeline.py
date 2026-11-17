@@ -279,6 +279,78 @@ def _unpromoted_staging(ws: Path) -> list[str]:
         out.append(f"{f.relative_to(ws)} ({n} {what}) is newer than {rel} ({n_live} {what})")
     return out
 
+def _kicad_items(path: Path) -> int:
+    """Symbols in a schematic, footprints in a board: how much a KiCad file holds."""
+    import re
+
+    try:
+        text = path.read_text(errors="ignore")
+    except OSError:
+        return 0
+    return len(re.findall(r"\(lib_id ", text)) if path.suffix == ".kicad_sch" else len(re.findall(r"\n\s*\(footprint ", text))
+
+
+def _balanced(path: Path) -> bool:
+    """A file the agent was cut off in the middle of writing has unbalanced parentheses; KiCad refuses it."""
+    try:
+        text = path.read_text(errors="ignore")
+    except OSError:
+        return False
+    return text.count("(") == text.count(")") and text.strip().endswith(")")
+
+
+def _promote_staged(ws: Path, board: str | None = None) -> list[dict]:
+    """Copy a staged schematic or board into hardware/ when it holds far more than the live one. Call it between turns.
+
+    quantum-linux-kit-oss (16 Nov): after 4.5 h the electrical agents' schematics (214 KB and 294 KB) sat in
+    .copperpilot/tmp/staging/*/candidate/ while hardware/ still held the empty 273-byte sheets. Every gate reads
+    hardware/ only, so each round reported the same 15 and 19 errors, the stall check ended the stage, and the build went
+    on to integration with two empty boards. The agent's own flow is stage, check, promote; the turn cap (90 / 45 min)
+    ends it before the promote. Only the file at the same path in the board's own project is copied, only when the
+    live file is empty or less than two thirds of it (so a hand-fixed live file is never overwritten by an older stage),
+    the replaced file is kept in .copperpilot-archive/ and the copy is a git commit."""
+    tmp = ws / ".copperpilot" / "tmp"
+    if not tmp.exists():
+        return []
+    allowed: set[Path] | None = None
+    try:
+        from . import kicad
+
+        spec = load_spec(ws)
+        projects = kicad.find_projects(ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        if board:
+            projects = {k: v for k, v in projects.items() if k == board}
+        allowed = {f for pr in projects.values() for f in (pr.sch, pr.pcb)}
+    except Exception:  # noqa: BLE001 - without the spec, only a named board is unknowable: promote nothing then
+        if board:
+            return []
+    best: dict[Path, tuple[int, Path]] = {}
+    for f in tmp.rglob("candidate/hardware/**/*.kicad_*"):
+        if f.suffix not in (".kicad_sch", ".kicad_pcb") or not f.is_file():
+            continue
+        live = ws / Path(*f.parts[f.parts.index("candidate") + 1:])
+        if allowed is not None and live not in allowed:
+            continue
+        n = _kicad_items(f)
+        if n > best.get(live, (0, f))[0]:
+            best[live] = (n, f)
+    out = []
+    for live, (n, staged) in best.items():
+        n_live = _kicad_items(live) if live.exists() else 0
+        if n < 5 or n_live * 3 > n * 2 or not _balanced(staged):
+            continue
+        archive = ws / ".copperpilot-archive" / ("promoted-" + time.strftime("%Y%m%d-%H%M%S"))
+        if live.exists():
+            archive.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(live, archive / live.name)
+        live.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(staged, live)
+        out.append({"file": str(live.relative_to(ws)), "staged": str(staged.relative_to(ws)), "items": n, "was": n_live})
+    if out:
+        _git_commit(ws, "rea: staged " + ", ".join(f"{o['file']} ({o['items']} items)" for o in out) + " copied into hardware/")
+    return out
+
+
 def _board_digest(ws: Path, board: str | None) -> str:
     """What a fix turn on one board can change: that board's KiCad project, or all work when no board is named.
 
@@ -500,6 +572,8 @@ class Pipeline:
                          board: str | None = None, first_timeout_s: float = DESIGN_TURN_S) -> dict:
         r = await sess.prompt(first_prompt, images=images, timeout_s=first_timeout_s)
         self.rec.agent_result(stage, r)
+        if stage.startswith("electrical"):
+            self._promote_event(stage, board)
         if stage == "scope" and (self.ws / "rea" / "system.yaml").exists():
             # The scope agent decided this product is a system of separately built modules.
             stages, only = None, ["system.valid", "inputs.present"]
@@ -555,6 +629,8 @@ class Pipeline:
             before = _board_digest(self.ws, board)
             r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
+            if stage.startswith("electrical"):
+                self._promote_event(stage, board)
             report = await self.gates(stages, only, board)
             self.rec.gate_round(stage, report)
             if _board_digest(self.ws, board) == before and not (r.error and "usage" in r.error.lower()):
@@ -579,6 +655,10 @@ class Pipeline:
                 unchanged = 0
         self.rec.stage(stage)["verdict"] = report["verdict"]
         return report
+
+    def _promote_event(self, stage: str, board: str | None) -> None:
+        for x in _promote_staged(self.ws, board):
+            self.rec.event(stage, "staged_promoted", **x)
 
     async def _autoroute(self, stage: str, board: str | None, report: dict) -> str:
         """v141: route a board with FreeRouting before its agent's fix turn, when the DRC shows many unconnected
@@ -749,6 +829,8 @@ class Pipeline:
             return
         spec = load_spec(self.ws)
         with self.rec.timed(stage):
+            if self.cfg.resume:
+                self._promote_event(stage, None)
             if not spec.sub_boards:
                 sess = await self.session(self.cfg.agent, "electrical")
                 self.sessions["electrical"] = sess
@@ -792,6 +874,17 @@ class Pipeline:
             rep = await self.gates(["electrical", "sourcing"])
             self.rec.gate_round(stage, rep)
             self.rec.stage(stage)["verdict"] = rep["verdict"]
+
+    def _empty_boards(self) -> list[str]:
+        """Boards whose schematic in hardware/ has no symbol at all after the electrical stage."""
+        try:
+            from . import kicad
+
+            spec = load_spec(self.ws)
+            projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        except Exception:  # noqa: BLE001 - not knowing the boards is not a reason to stop the build
+            return []
+        return [bid for bid, pr in projects.items() if not pr.sch.exists() or _kicad_items(pr.sch) == 0]
 
     async def _review_board(self, stage: str, sess: AgentSession, bid: str, rep: dict, spec) -> None:
         """Datasheet-level review of a board that already passes its gates; P0/P1 findings go back to its agent."""
@@ -1420,6 +1513,13 @@ class Pipeline:
                     await self.mechanical()
                 if cfg.stop_after == "parallel":
                     return self._finish("stopped_after_parallel")
+                empty = self._empty_boards()
+                if empty:
+                    # quantum-linux-kit-oss: integration, package and the judge ran against two boards that held only
+                    # mounting holes; the integration agent wrote that down and the electrical agent was sent back for
+                    # another 90-minute turn. Resume (`--resume`) picks the electrical work up where it is.
+                    self.rec.event("electrical", "boards_empty", boards=empty)
+                    return self._finish("electrical_failed")
                 await self.integrate()
                 await self.package()
                 if cfg.judge:
