@@ -364,3 +364,28 @@ next to the simulation results and videos, with before/after numbers for each ch
 on the LEFT. This follows the real photos: chassis_internal and walk-around frames 01-16 show the right side, with the
 shock beside a plain wheel face. The owner's EL render (left side, shock beside the gear case) is treated as a
 different variant for this one feature. This supersedes "on the gear-case side" above.
+
+## Running the vehicle code on another machine
+
+Nothing in `rea_hardware.vehicle` is tied to the build server's disk. Install with the `vehicle` extra (it carries
+everything the modules import: sympy, numba, h5py, rainflow, matplotlib, pyvista, imageio, cadquery-ocp) and say
+where things are:
+
+| Variable | What | Default (the build server) |
+|---|---|---|
+| `REA_RUNS_ROOT` | folder holding `mushak-phase0`, `mushak-phase1`, `mushak-phase1b` | `/media/NG/rea-hardware/runs` |
+| `MUSHAK_RUNS` | the current phase's folder, if it is not `$REA_RUNS_ROOT/mushak-phase1b` | |
+| `REA_VEHICLE_REFERENCES` | reference photos for the parity gate (`parity/references.yaml` `root`) | `~/Projects/rea-hardware-inputs/e-scooter` on the build server |
+| `REA_ASSETS` | HDRIs and textures for the films (`render/assets.py`) | `/media/NG/rea-hardware/assets` |
+| `REA_CCX` | CalculiX binary; otherwise `ccx` on `PATH` (`apt install calculix-ccx`) | `/media/NG/rea-hardware/envs/ccx/bin/ccx` |
+| `REA_PARTS_EXPORT` | bought-part meshes for the renders | `$MUSHAK_RUNS/parts` |
+| `REA_SCRATCH` | `rea-hw robot rl-train` checkpoints | `/media/NG/rea-hardware/scratch` |
+
+```bash
+uv run --extra vehicle python -m rea_hardware.vehicle.mass        # any of the vehicle modules
+REA_RUNS_ROOT=/data/results uv run --extra vehicle pytest tests/vehicle
+```
+
+Result files record absolute paths to other results (the stiffness export a model reads, the frame a simulation
+used). They were written on the build server; `vehicle/paths.py: relocate()` maps them into the current
+`REA_RUNS_ROOT`, so a copied results folder works without editing the files.

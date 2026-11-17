@@ -14,10 +14,11 @@ from typing import Any
 import numpy as np
 import yaml
 
+from ..paths import RUNS
 from . import catalogue as C
 from .model import PartModel
 
-DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase1b/parts")
+DEFAULT_OUT = RUNS / "parts"
 
 
 def builders() -> dict[str, Callable[[str, dict], PartModel]]:

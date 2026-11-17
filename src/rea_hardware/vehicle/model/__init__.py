@@ -11,6 +11,7 @@ import numpy as np
 import yaml
 
 from ..dynamics.codegen import BODY_NAMES, P_NAMES
+from ..paths import relocate
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
@@ -142,6 +143,7 @@ def build(raw: dict) -> VehicleModel:
     }
     fc = raw.get("frame_compliance") or {}
     sf = fc.get("stiffness_from")
+    sf = relocate(sf) if sf else None  # recorded as a path on the build server
     if sf and Path(sf).exists() and not fc.get("hinges"):  # the structure export of the frame (kept in sync)
         import json
 

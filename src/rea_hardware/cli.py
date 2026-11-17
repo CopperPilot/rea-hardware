@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -809,7 +810,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out", default="build/robot/comparison.md")
     r.set_defaults(fn=cmd_robot_compare)
     r = rsub.add_parser("rl-train", help="train the RL locomotion policy in MJX (needs the robot-rl extra and a GPU)")
-    r.add_argument("--out", default="/media/NG/rea-hardware/scratch/humanoid-rl/run")
+    r.add_argument("--out", default=os.path.join(os.environ.get("REA_SCRATCH") or "/media/NG/rea-hardware/scratch", "humanoid-rl", "run"),
+                   help="checkpoints and logs (default: $REA_SCRATCH/humanoid-rl/run)")
     r.add_argument("--variant", choices=["rs03", "rs04", "rs04k"], default="rs03")
     r.add_argument("--steps", type=float, default=100e6)
     r.add_argument("--envs", type=int, default=4096)

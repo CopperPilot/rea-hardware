@@ -6,9 +6,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from rea_hardware.vehicle.paths import RUNS
 from rea_hardware.vehicle.render.config import RenderConfig, preset
 
-RUN = Path("/media/NG/rea-hardware/runs/mushak-phase1b/dynamics")
+RUN = RUNS / "dynamics"
 
 
 def test_config_yaml_round_trip():
@@ -62,7 +63,7 @@ def test_smoke_render_and_quality_gate(tmp_path):
         assert rep[q]["pass"], rep[q]
 
 
-@pytest.mark.skipif(not Path("/media/NG/rea-hardware/runs/mushak-phase1b/parts/front_tyre.json").exists(),
+@pytest.mark.skipif(not (RUNS / "parts" / "front_tyre.json").exists(),
                     reason="no parts export")
 def test_catalogue_parts_mounted_at_interfaces():
     from rea_hardware.vehicle import model as vm
@@ -98,7 +99,7 @@ def test_pillion_does_not_overlap_rider():
     assert Jp["MIDH"][0] < Jr["MIDH"][0] - 0.25  # seated on the rear half of the seat
 
 
-@pytest.mark.skipif(not Path("/media/NG/rea-hardware/runs/mushak-phase1b/structure/export/hardpoints.json").exists(),
+@pytest.mark.skipif(not (RUNS / "structure" / "export" / "hardpoints.json").exists(),
                     reason="no phase-1b structure export")
 def test_rev6_layout_drawn_from_the_exports():
     """Rev 6: floorboard on the floor-rail tops, the flat pack under it, drive + shock on the left (gear-case) side,
@@ -107,7 +108,7 @@ def test_rev6_layout_drawn_from_the_exports():
     from rea_hardware.vehicle.render import vehicle_geom as VG
 
     m = vm.load("rough_scooter")
-    g = VG.build(m.raw, m.hardpoints, run_dir=Path("/media/NG/rea-hardware/runs/mushak-phase1b/dynamics/x"))
+    g = VG.build(m.raw, m.hardpoints, run_dir=RUNS / "dynamics" / "x")
     fh = g.sources["frame_hardpoints"]
     assert "phase1b" in g.sources["frame"]
     assert abs(g.points["floor_z"] - fh["floor_z_mm"] * 1e-3) < 0.02

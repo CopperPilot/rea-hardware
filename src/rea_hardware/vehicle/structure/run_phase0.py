@@ -3,7 +3,7 @@
     python -m rea_hardware.vehicle.structure.run_phase0 [--out DIR] [--no-video] [--frame YAML]
 
 Writes results.json, summary.txt, results.h5 (nodes, elements, displacements, stresses, modes) and MP4s
-(+ a PNG still per film for review) into DIR (default /media/NG/rea-hardware/runs/mushak-phase0/structure).
+(+ a PNG still per film for review) into DIR (default $REA_RUNS_ROOT/mushak-phase0/structure; see vehicle/paths.py).
 """
 
 from __future__ import annotations
@@ -15,13 +15,14 @@ from pathlib import Path
 
 import numpy as np
 
+from ..paths import RUNS_P0
 from . import ccx as CCX
 from . import fatigue as FT
 from . import frame as FR
 from . import loadcases as LC
 from . import validation as VAL
 
-DEFAULT_OUT = Path("/media/NG/rea-hardware/runs/mushak-phase0/structure")
+DEFAULT_OUT = RUNS_P0 / "structure"
 GAMMA = 1.5  # S11: stress <= yield / 1.5
 FATIGUE_TARGET_KM = 100_000
 

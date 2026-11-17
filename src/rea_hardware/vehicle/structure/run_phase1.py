@@ -4,7 +4,7 @@ motor-order forced response, weld fatigue on the agreed mission, fab definition,
     python -m rea_hardware.vehicle.structure.run_phase1 [--out DIR] [--no-video] [--frame YAML] [--no-before]
 
 The phase-0 frame (rough_frame.yaml rev 3) is re-run on the same inputs as the "before" column.
-Outputs (default /media/NG/rea-hardware/runs/mushak-phase1/structure): results.json, summary.txt, report.md,
+Outputs (default: the current phase's structure folder; see vehicle/paths.py): results.json, summary.txt, report.md,
 fab/ (frame_fab.yaml, frame_fab.md, frame_plates.dxf), export/ (hardpoints.json, frame.glb, frame.stl,
 frame_geometry.json, stiffness.json, frame_modes.h5), films + stills/.
 """
