@@ -149,7 +149,7 @@ def cmd_build(a) -> int:
     cfg = BuildConfig(workspace=Path(a.workspace), images=images, prompt=prompt, agent=a.agent,
                       mech_agent=a.mech_agent, judge_agent=a.judge_agent, fab=a.fab, effort=a.effort,
                       parallel=not a.sequential, judge=not a.no_judge, video=not a.no_video, echo=a.echo,
-                      stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds, resume=a.resume, review=not a.no_review,
+                      stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds, resume=a.resume, review=not a.no_review, quote=not a.no_quote,
                       brand_denylist=denylist, video_style=video_style, mount=mount, envelope_mm=envelope_mm,
                       owner_feedback=Path(a.owner_feedback).read_text() if a.owner_feedback else "")
     try:
@@ -194,6 +194,42 @@ def cmd_turn_connector(a) -> int:
           "Run `rea-hw mating-zones` if needed, then the gates (DRC with zone refill) and finish any unconnected "
           "items by hand")
     return 0
+
+
+def cmd_quote(a) -> int:
+    """Price the finished design for 5 units at JLC (fab/quote.json, fab/QUOTE.md)."""
+    from . import quote as Q
+
+    ws = Path(a.workspace).resolve()
+    q = Q.build(ws, lookup=None if a.offline else Q.catalogue_lookup)
+    print(f"${q['total']:,.2f} for {q['quantity']} units (${q['per_unit']:,.2f} each); a real quote is likely "
+          f"${q['likely_range'][0]:,.0f} to ${q['likely_range'][1]:,.0f}  [{q['basis']}]")
+    for c in q["categories"]:
+        print(f"  {c['label']:<22} ${c['total']:>10,.2f}")
+        for i in c["items"]:
+            print(f"      {i['label'][:64]:<64} ${i['total']:>9,.2f}  {i['confidence']}")
+    print("  from: " + ", ".join(f"${v:,.2f} {k}" for k, v in q["by_basis"].items()))
+    for w in q["warnings"][:20]:
+        print(f"  ! {w}")
+    for p in q.get("review_problems") or []:
+        print(f"  review dropped: {p}")
+    print(f"written: {Q.OUT_JSON}, {Q.OUT_MD}")
+    return 0
+
+
+def cmd_quote_benchmark(a) -> int:
+    """Price one case for every JLC service subtype and say which fall outside their expected range."""
+    from . import quote as Q
+
+    r = Q.benchmark()
+    for c in r["cases"]:
+        mark = "ok  " if c["ok"] else "FAIL"
+        extra = "".join([f" errors={c['errors'][:1]}" if c["errors"] else "", f" missing={c['missing']}" if c["missing"] else "",
+                         "" if c["warned"] else " (expected warning missing)"])
+        print(f"{mark} {c['id']:<34} ${c['value']:>9,.2f}  expect ${c['expect'][0]:,.2f} to ${c['expect'][1]:,.2f}{extra}")
+    print(f"{r['passed']} of {r['total']} cases pass; {len(r['covered'])} subtypes covered"
+          + (f"; NOT covered: {', '.join(r['uncovered'])}" if r["uncovered"] else "; every priced subtype is covered"))
+    return 0 if r["passed"] == r["total"] and not r["uncovered"] else 1
 
 
 def cmd_schematic_shots(a) -> int:
@@ -634,6 +670,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--stop-after", choices=["scope", "parallel"])
     s.add_argument("--fix-rounds", type=int, default=5)
     s.add_argument("--resume", action="store_true", help="skip agent phases whose gates already pass")
+    s.add_argument("--no-quote", action="store_true", help="skip the manufacturing estimate at the end")
     s.add_argument("--no-review", action="store_true", help="skip the CopperPilot validate design review per board")
     s.add_argument("--owner-feedback", help="markdown list of owner changes for a resumed build: amends the spec, "
                    "then the board and enclosure agents bring the design in line")
@@ -690,6 +727,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("refs", nargs="+")
     s.add_argument("--deg", type=float, default=180.0)
     s.set_defaults(fn=cmd_turn_connector)
+    s = sub.add_parser("quote", help="what 5 units cost to make at JLC, line by line (fab/quote.json, fab/QUOTE.md)")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--offline", action="store_true", help="do not read part prices from the catalogue")
+    s.set_defaults(fn=cmd_quote)
+    s = sub.add_parser("quote-benchmark", help="price a case for every JLC service subtype (data/jlc/quote_benchmark.yaml)")
+    s.set_defaults(fn=cmd_quote_benchmark)
     s = sub.add_parser("schematic-shots", help="pictures of every schematic sheet and block (build/rea/schematic-shots/), "
                                                "with what the drawing checks measure")
     s.add_argument("workspace", nargs="?", default=".")

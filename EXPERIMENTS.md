@@ -3943,3 +3943,48 @@ Tests: `test_a_schematic_of_labels_is_measured_as_parts_drawn_alone`,
 `test_schematic_review_gate_blocks_on_p0_p1_and_on_a_drawing_changed_since`,
 `test_schematic_phase_plans_draws_and_sends_review_findings_back`,
 `test_the_schematic_drawing_skill_is_installed_with_the_build_command`.
+
+## v154: a line-by-line manufacturing estimate for five units, reviewed against the web (18 Nov)
+
+Owner (18 Nov): the estimate at the start of a build is a guess from the brief. At the end, before the design is
+offered for manufacturing, it should be worked out from the real files: how each item will be made, what each costs,
+with a breakdown. Five units, no volume options. "Make sure we have a detailed benchmark showing that we are able to
+cover the entirety of what JLC is capable of."
+
+What JLC publishes (read 18 Nov 2026 from the llms.txt index of jlcpcb.com, jlc3dp.com and jlccnc.com and the pages
+they link): capabilities and limits in detail; a full price table for board assembly (Oct 22, 2026); "from" prices
+for some boards; per-gram prices for MJF PA12 and SLM 316L. It does **not** publish prices for bare boards beyond
+those offers, for flex, HDI, CNC, sheet metal, most printing materials, finishing or shipping: those come only from
+its quote tools.
+
+- `data/jlc/capabilities.yaml`: 11 service families, 42 subtypes (FR-4 by layer count, HDI, flex, aluminium and
+  copper core, high-frequency; Economic, Standard and flex assembly; SLA, MJF, SLS, FDM, WJP, SLM, binder jetting;
+  3- and 5-axis milling, turning, EDM; laser-cut, bent and welded sheet metal; stencils, layout, heaters, hardware,
+  shipping), each with its limits and prices. Every price says `basis: published` with its URL, or
+  `basis: assumption` with what it was fitted to. Eleven things JLC does not do (final assembly, injection moulding,
+  cable harnesses, rigid-flex, ...) with who does.
+- `quote.py`: `facts()` reads the finished design (boards, BOM, enclosure parts with process, material, volume and
+  size, bought parts, cables); `estimate()` picks the service and subtype for each item, checks it against that
+  service's limits (a board too large, a part bigger than the build volume, a finish not offered on that material)
+  and prices it line by line; each line carries its basis. Part prices are read live from the parts catalogue with
+  their quantity breaks. The total comes with a likely range from the share of each basis (published 15 %, live
+  10 %, agent 20 %, assumption 50 %).
+- A `quote` stage after the film: the model's estimate, then a fresh agent session (`prompts/quote.md`) reviews it
+  against the design files and the web and writes `rea/quote-review.yaml`: how each part should really be made, real
+  prices for parts and bought items with the URL it read, what JLC cannot do, the risks. `apply_review` folds it in
+  (a price without a source URL, or a part the design does not have, is dropped and reported) and the estimate runs
+  again. Output: `fab/quote.json`, `fab/QUOTE.md`. It never changes the build's verdict. `--no-quote` skips it.
+- `data/jlc/quote_benchmark.yaml`: 35 cases, at least one for each of the 28 subtypes a quote can price. Where JLC
+  publishes the price the expected range is the arithmetic ($2 for 5 two-layer boards; $20.36 for an Economic
+  assembly; $27.78 for five 20 cm3 MJF parts); elsewhere it bounds the order of magnitude. `rea-hw quote-benchmark`
+  prints it and fails if a case is out of range or a subtype has no case. Its first run found three model errors
+  (a quantity discount taking a part below JLC3DP's minimum per part; a thickness check denying the published
+  high-frequency price; an invented discount on a published per-gram price).
+- `rea-hw quote .` prices a workspace from the command line.
+
+Checked on a finished design (Builder's switch-pod sample: 52 x 36 mm 2-layer board, parts both sides, five printed
+parts): $195.31 for 5 without the catalogue, of which $101.16 is published prices.
+
+Not yet done: a comparison with a real JLC order. The assumption lines are guesses until then.
+
+Tests: `tests/test_quote.py` (11).

@@ -1,0 +1,439 @@
+# What JLC (JLCPCB, JLC3DP, JLCCNC, JLCMC, LCSC) can make, within which limits, and what it costs.
+#
+# Read from JLC's own pages on 2026-11-18 (the llms.txt index of each site and the pages it links). Every number
+# carries where it came from:
+#   basis: published    a number printed on a JLC page (source is the URL)
+#   basis: assumption   JLC gives this price only in its quote tool; the number here is ours, to be replaced by a
+#                       real quote (source says what it was fitted to)
+# JLC publishes capabilities and limits in detail and a full price table for board assembly. It does NOT publish
+# prices for bare boards beyond "from" offers, for flex, HDI, CNC, sheet metal, most printing materials, finishing
+# or shipping. A quote built from this file says so line by line.
+#
+# `rea-hw quote` prices a design from this file; `rea-hw quote-benchmark` checks that every subtype below can be
+# priced (tests/quote_benchmark.yaml). Change a price: edit it here with its source and date, run the benchmark.
+version: 1
+retrieved: "2026-11-18"
+currency: USD
+order_quantity: 5          # the quantity a quote is made for (JLCPCB's minimum board order)
+
+services:
+  # ------------------------------------------------------------------------------------------------ bare boards
+  pcb:
+    label: Circuit boards (JLCPCB)
+    vendor: JLCPCB
+    min_order_quantity: 5
+    subtypes:
+      fr4_1_2_layer:
+        label: FR-4, 1 or 2 layers
+        layers: [1, 2]
+        limits: {min_mm: [3, 3], max_mm: [670, 600], thickness_mm: [0.4, 0.6, 0.8, 1.0, 1.2, 1.6, 2.0],
+                 min_track_space_mm: 0.10, min_hole_mm: 0.15, copper_oz: [1, 2, 2.5, 3.5, 4.5],
+                 finishes: [hasl, hasl_lead_free, enig, osp], colours: [green, purple, red, yellow, blue, white, black]}
+        source: https://jlcpcb.com/capabilities/pcb-capabilities
+        price:
+          prototype: {value: 2.00, for_quantity: 5, max_mm: [100, 100], basis: published, confidence: medium,
+                      source: "https://jlcpcb.com/blog/free-assembly-for-1-6-layer-pcbs-and-discounts-on-8-20-layer-pcba",
+                      note: "5 boards up to 100 x 100 mm, 1.6 mm, HASL, green"}
+          engineering_fee: {value: 4.00, basis: assumption, confidence: low, source: "fitted to calculator quotes for 100 x 100 mm boards"}
+          per_m2: {value: 38.0, basis: assumption, confidence: low, source: "fitted to calculator quotes for 100 x 100 mm boards"}
+      fr4_4_layer:
+        label: FR-4, 4 layers
+        layers: [4]
+        limits: {min_mm: [3, 3], max_mm: [663, 593], thickness_mm: [0.4, 0.6, 0.8, 1.0, 1.2, 1.6, 2.0],
+                 min_track_space_mm: 0.09, min_hole_mm: 0.15, copper_oz: [1, 2], impedance_control: true,
+                 finishes: [hasl, hasl_lead_free, enig, osp]}
+        source: https://jlcpcb.com/capabilities/pcb-capabilities
+        price:
+          prototype: {value: 2.00, for_quantity: 5, max_mm: [50, 50], basis: published, confidence: medium,
+                      source: "https://jlcpcb.com/blog/42-special-offer-for-6-8-layer-high-precision-pcbs",
+                      note: "special offer, one per order, not guaranteed"}
+          engineering_fee: {value: 35.70, basis: published, confidence: medium,
+                            source: "https://jlcpcb.com/blog/special-discount-on-quality-4-layers-pcbs",
+                            note: "March 2024: 100 boards of 100 x 100 mm = $106.30 at $70.6 per m2; the fee is the remainder"}
+          per_m2: {value: 70.6, basis: published, confidence: medium, source: "https://jlcpcb.com/blog/special-discount-on-quality-4-layers-pcbs"}
+      fr4_6_layer:
+        label: FR-4, 6 layers
+        layers: [6]
+        limits: {min_mm: [3, 3], max_mm: [656, 586], thickness_mm: [0.8, 1.0, 1.2, 1.6, 2.0], min_track_space_mm: 0.09,
+                 min_hole_mm: 0.15, impedance_control: true, finishes: [enig, osp], via_in_pad: "epoxy filled and capped by default"}
+        source: https://jlcpcb.com/capabilities/pcb-capabilities
+        price:
+          prototype: {value: 2.00, for_quantity: 5, max_mm: [50, 50], basis: published, confidence: medium,
+                      source: "https://jlcpcb.com/blog/42-special-offer-for-6-8-layer-high-precision-pcbs", note: "special offer, not guaranteed"}
+          engineering_fee: {value: 60.00, basis: published, confidence: medium, source: "https://jlcpcb.com/blog/42-special-offer-for-6-8-layer-high-precision-pcbs"}
+          per_m2: {value: 130.0, basis: assumption, confidence: low, source: "our estimate between the 4 and 8 layer rates"}
+      fr4_8_layer:
+        label: FR-4, 8 layers
+        layers: [8]
+        limits: {min_mm: [3, 3], max_mm: [656, 586], thickness_mm: [1.0, 1.2, 1.6, 2.0], min_track_space_mm: 0.09, min_hole_mm: 0.15,
+                 impedance_control: true, finishes: [enig, osp]}
+        source: https://jlcpcb.com/capabilities/pcb-capabilities
+        price:
+          engineering_fee: {value: 100.00, basis: assumption, confidence: low, source: "no published price"}
+          per_m2: {value: 250.0, basis: assumption, confidence: low, source: "no published price"}
+      fr4_10_plus_layer:
+        label: FR-4, 10 to 32 layers
+        layers: [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32]
+        limits: {min_mm: [3, 3], max_mm: [656, 586], thickness_mm: [1.2, 1.6, 2.0, 2.5, 3.2], min_track_space_mm: 0.09,
+                 impedance_control: true, finishes: [enig, osp]}
+        source: https://jlcpcb.com/capabilities/pcb-capabilities
+        price:
+          engineering_fee: {value: 150.00, basis: assumption, confidence: low, source: "no published price"}
+          per_m2: {value: 400.0, basis: assumption, confidence: low, source: "no published price; rises with layer count"}
+          per_extra_layer_pair: {value: 0.18, basis: assumption, confidence: low, source: "each layer pair above 10 adds this share of the area price"}
+      hdi:
+        label: HDI (laser microvias, blind and buried vias), 4 to 24 layers
+        layers: [4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]
+        limits: {min_mm: [5, 5], max_mm: [576, 469], thickness_mm: [0.5, 0.8, 1.0, 1.2, 1.6, 2.0, 3.0], min_track_space_mm: 0.076,
+                 laser_via_mm: [0.075, 0.15], buried_via_mm: [0.15, 0.55], orders: [1, 2, 3], min_order_quantity: 3}
+        source: https://jlcpcb.com/pcb-fabrication/hdi-pcb
+        engineering_review: true      # JLCPCB quotes HDI only after its engineers review the files
+        price:
+          engineering_fee: {value: 220.00, basis: assumption, confidence: low, source: "no published price; JLCPCB quotes HDI after review"}
+          per_m2: {value: 900.0, basis: assumption, confidence: low, source: "no published price"}
+      flex:
+        label: Flex PCB (polyimide), 1, 2 or 4 layers
+        layers: [1, 2, 4]
+        limits: {min_mm: [5, 5], max_mm: [234, 490], thickness_mm: [0.07, 0.11, 0.12, 0.2, 0.45], min_track_space_mm: 0.076,
+                 min_hole_mm: 0.1, finishes: [enig], stiffeners: [polyimide, fr4, stainless_steel], coverlay: [yellow, black, white, transparent],
+                 impedance_control: false, rigid_flex: false}
+        source: https://jlcpcb.com/capabilities/flex-pcb-capabilities
+        price:
+          engineering_fee: {value: 22.00, basis: assumption, confidence: low, source: "no published price"}
+          per_m2: {value: 420.0, basis: assumption, confidence: low, source: "no published price; 2 layers"}
+          layer_factor: {1: 0.75, 2: 1.0, 4: 2.4}
+          stiffener_each: {value: 0.06, basis: assumption, confidence: low, source: "no published price; per stiffener per board"}
+      aluminum_core:
+        label: Aluminium-core board (LED and power), 1 layer
+        layers: [1]
+        limits: {min_mm: [5, 5], max_mm: [602, 506], thickness_mm: [0.8, 1.0, 1.2, 1.6], min_hole_mm: 0.65, finishes: [hasl], colours: [white, black]}
+        source: https://jlcpcb.com/pcb-fabrication/metal-core-pcb
+        price:
+          prototype: {value: 4.00, for_quantity: 5, max_mm: [100, 100], basis: published, confidence: medium,
+                      source: "https://jlcpcb.com/pcb-fabrication/metal-core-pcb", note: "\"Prices start at $4 for Aluminum\""}
+          engineering_fee: {value: 4.00, basis: assumption, confidence: low, source: "no published price"}
+          per_m2: {value: 95.0, basis: assumption, confidence: low, source: "no published price"}
+      copper_core:
+        label: Copper-core board (direct heatsink), 1 layer
+        layers: [1]
+        limits: {min_mm: [5, 5], max_mm: [480, 286], thickness_mm: [1.0, 1.2, 1.6], min_hole_mm: 1.0, finishes: [osp], colours: [white, black]}
+        source: https://jlcpcb.com/pcb-fabrication/metal-core-pcb
+        price:
+          prototype: {value: 47.00, for_quantity: 5, max_mm: [100, 100], basis: published, confidence: medium,
+                      source: "https://jlcpcb.com/pcb-fabrication/metal-core-pcb", note: "\"$47 for Copper core\""}
+          engineering_fee: {value: 40.00, basis: assumption, confidence: low, source: "no published price"}
+          per_m2: {value: 600.0, basis: assumption, confidence: low, source: "no published price"}
+      high_frequency:
+        label: High-frequency board (Rogers RO4350B or PTFE), 2 layers
+        layers: [2]
+        limits: {min_mm: [3, 3], max_mm: [590, 438], thickness_mm: [0.65, 0.9, 1.65], min_track_space_mm: 0.10, min_hole_mm: 0.2, finishes: [enig]}
+        source: https://jlcpcb.com/pcb-fabrication/high-frequency-pcb
+        price:
+          prototype: {value: 47.00, for_quantity: 5, max_mm: [100, 100], basis: published, confidence: medium,
+                      source: "https://jlcpcb.com/pcb-fabrication/high-frequency-pcb", note: "\"Prices start at $47\", default quote 100 x 100 mm, 5 boards"}
+          engineering_fee: {value: 40.00, basis: assumption, confidence: low, source: "no published price"}
+          per_m2: {value: 700.0, basis: assumption, confidence: low, source: "no published price"}
+    surcharges:
+      enig: {flat: 16.0, per_m2: 25.0, applies_to: [fr4_1_2_layer, fr4_4_layer], basis: assumption, confidence: low,
+             source: "no published flat price; ENIG is included on 6+ layers, flex and high-frequency boards"}
+      enig_large_area: {per_m2_per_percent_over_30: 0.8992, basis: published, confidence: high,
+                        source: "https://jlcpcb.com/help/article/in-what-cases-will-there-be-charged-extra"}
+      thickness_not_1_6mm: {factor: 1.15, basis: assumption, confidence: low, source: "no published price"}
+      colour_not_green: {flat: 0.0, basis: assumption, confidence: low, source: "usually free on prototypes; longer lead time"}
+      impedance_control: {flat: 0.0, basis: assumption, confidence: low, source: "free with JLCPCB's standard stackups"}
+      fine_track_3_to_3_5_mil: {factor_4_to_8_layers: 1.20, factor_10_plus_layers: 1.30, basis: published, confidence: high,
+                                source: "https://jlcpcb.com/help/article/in-what-cases-will-there-be-charged-extra"}
+      castellated_holes: {flat: 20.0, basis: assumption, confidence: low, source: "no published price; needs board at least 10 x 10 mm, 0.6 mm thick"}
+      small_board_under_15mm: {per_board: 0.05, basis: published, confidence: medium,
+                               source: "https://jlcpcb.com/help/article/in-what-cases-will-there-be-charged-extra", note: "corner removal on boards under 1.5 cm"}
+      long_board_over_600mm: {flat: 31.43, basis: published, confidence: high, source: "https://jlcpcb.com/help/article/in-what-cases-will-there-be-charged-extra"}
+      routing_batch: {per_m2: 7.5, from_quantity: 31, basis: published, confidence: medium,
+                      source: "https://jlcpcb.com/help/article/in-what-cases-will-there-be-charged-extra"}
+
+  # ------------------------------------------------------------------------------------------- board assembly
+  pcba:
+    label: Board assembly (JLCPCB PCBA)
+    vendor: JLCPCB
+    source: https://jlcpcb.com/help/article/pcb-assembly-price     # "Last updated on Oct 22, 2026"
+    subtypes:
+      economic:
+        label: Economic PCBA, one side
+        limits: {sides: 1, quantity: [2, 50], layers: [2, 4, 6], thickness_mm: [0.8, 1.6], board_mm: {min: [10, 10], max: [470, 500]},
+                 min_package: "0402", min_ic_pitch_mm: 0.4, min_bga_pitch_mm: 0.5,
+                 not_supported: [gold_fingers, castellated_holes, edge_plating, flex, v_cut_panel]}
+        source: https://jlcpcb.com/capabilities/pcb-assembly-capabilities
+        price:
+          setup: {value: 8.18, basis: published, confidence: high}
+          stencil: {value: 1.53, basis: published, confidence: high}
+          smt_joint: {value: 0.0016, basis: published, confidence: high}
+          feeder_extended: {value: 3.07, basis: published, confidence: high, note: "per extended part type; basic and preferred parts are free"}
+      standard:
+        label: Standard PCBA, one or both sides
+        limits: {sides: 2, quantity: [2, 80000], layers: [1, 32], board_mm: {min: [70, 70], max: [460, 500]},
+                 small_boards: "boards under 70 x 70 mm are assembled as a panel with rails",
+                 min_package: "01005", min_ic_pitch_mm: 0.35, min_bga_pitch_mm: 0.3}
+        source: https://jlcpcb.com/capabilities/pcb-assembly-capabilities
+        price:
+          setup_one_side: {value: 25.56, basis: published, confidence: high}
+          setup_two_sides: {value: 51.12, basis: published, confidence: high}
+          stencil_one_side: {value: 8.21, basis: published, confidence: high}
+          stencil_two_sides: {value: 16.42, basis: published, confidence: high}
+          smt_joint: {value: 0.0016, basis: published, confidence: high, note: "$0.0013 above 50,000 joints, $0.0012 above 100,000"}
+          feeder: {value: 1.53, basis: published, confidence: high, note: "per part type, basic and extended alike"}
+          fixture_each: {value: 8.21, basis: published, confidence: high, note: "2 fixtures for 1 to 29 boards"}
+          fixtures_for_small_order: 2
+          packing: {value: 0.50, basis: published, confidence: high}
+          handling_min: {value: 14.93, basis: published, confidence: medium}
+      flex_assembly:
+        label: Assembly on a flex board (Standard PCBA with a carrier)
+        limits: {sides: 2, needs: "a flexible-board fixture"}
+        source: https://jlcpcb.com/help/article/pcb-assembly-price
+        price:
+          fixture_each: {value: 24.63, basis: published, confidence: high, note: "2 fixtures ($49.25) for 1 to 29 boards"}
+          fixtures_for_small_order: 2
+    extras:
+      through_hole_joint: {value: 0.0164, basis: published, confidence: high, note: "manual or wave soldering, per joint"}
+      hand_solder_labour: {value: 3.58, basis: published, confidence: high, note: "per order, when any part is hand soldered"}
+      pre_reflow_joint: {value: 0.016, basis: published, confidence: high}
+      xray_per_part_type: {value: 1.64, basis: published, confidence: high, note: "per BGA/QFN/LGA component for 1 to 10 boards; automatic"}
+      confirm_placement: {value: 0.45, basis: published, confidence: high}
+      large_board: {value: 57.46, over_cm2: 650, basis: published, confidence: high}
+      mcu_programming: {value: 0.0, basis: assumption, confidence: low, source: "Standard PCBA only, quoted per order; needs HEX/BIN"}
+      wire_soldering: {value: 0.50, basis: assumption, confidence: low, source: "\"a small additional charge\", no number published; per wire end"}
+      conformal_coating: {offered: false, source: "not on any JLCPCB page read"}
+      functional_test: {offered: quote_only, source: "no published price"}
+
+  # --------------------------------------------------------------------------------------------- electronic parts
+  parts:
+    label: Electronic parts (LCSC / JLCPCB parts library)
+    vendor: LCSC
+    source: https://jlcpcb.com/parts
+    subtypes:
+      basic: {label: "Basic part (698 kinds): no loading fee"}
+      preferred_extended: {label: "Preferred extended part: no loading fee on Economic PCBA"}
+      extended: {label: "Extended part (300k+ kinds): loading fee per type"}
+      consigned: {label: "Part you supply yourself (accepted; you ship it to JLCPCB)"}
+      not_stocked: {label: "Part not in the library: pre-order through JLCPCB or fit by hand afterwards"}
+    price:
+      basis: live           # unit prices are read from the parts catalogue when the quote is made
+      attrition: {value: 0.0, basis: assumption, confidence: low, source: "JLCPCB charges for whole reels' minimums on some parts; not modelled"}
+      minimum_order_per_line: {note: "many parts have a minimum of 5, 10 or 20 pieces; the quote buys at least that"}
+
+  stencil:
+    label: SMT stencil (bought separately, for hand assembly)
+    vendor: JLCPCB
+    source: https://jlcpcb.com/capabilities/pcb-stencil-manufacturing
+    subtypes:
+      frameless: {label: "Frameless stencil", limits: {max_mm: [650, 580]}, price: {value: 7.00, basis: assumption, confidence: low, source: "no published price for this size"}}
+      framed: {label: "Framed stencil 370 x 470 mm", limits: {max_valid_mm: [240, 140]},
+               price: {value: 8.86, basis: published, confidence: high, source: "https://jlcpcb.com/help/article/in-what-cases-will-there-be-charged-extra"}}
+
+  pcb_layout:
+    label: PCB layout service (placement and routing from your schematic)
+    vendor: JLCPCB
+    source: https://design.jlcpcb.com/capabilities
+    subtypes:
+      layout: {label: "Layout from a schematic; schematic design is not included", price: {offered: quote_only}}
+
+  flex_heater:
+    label: Flexible heaters (polyimide or silicone)
+    vendor: JLCPCB
+    source: https://flexheater.jlcpcb.com/capabilities
+    subtypes:
+      polyimide: {label: "Polyimide heater", limits: {min_mm: [10, 10], max_mm: [1200, 490], max_c: 150},
+                  price: {flat: 12.0, per_cm2: 0.08, basis: assumption, confidence: low, source: "no published price"}}
+      silicone: {label: "Silicone heater", limits: {min_mm: [10, 10], max_mm: [1200, 490]},
+                 price: {flat: 18.0, per_cm2: 0.12, basis: assumption, confidence: low, source: "no published price"}}
+
+  # ------------------------------------------------------------------------------------------------ 3D printing
+  printing:
+    label: 3D printed parts (JLC3DP)
+    vendor: JLC3DP
+    source: https://jlc3dp.com/capabilities/3d-printing-service
+    min_per_part: {value: 0.30, basis: published, confidence: medium, source: "https://jlc3dp.com/help/article/threaded-insert-service", note: "\"Starting From $0.3 per part\", no minimum quantity"}
+    subtypes:
+      sla:
+        label: SLA resin (smooth, detailed; appearance parts)
+        materials: [9600 Resin, 8001 Resin, Black Resin, JLC Black Resin, Imagine Black Resin, 8228 Resin, LEDO 6060 Resin, CBY Resin, Grey Resin, X Resin, JLC Temp Resin]
+        limits: {max_mm: [780, 780, 530], min_wall_mm: 0.8, min_hole_mm: 1.0, tolerance: "0.2 mm up to 100 mm, then 0.3%", lead_days: 2}
+        source: https://jlc3dp.com/3d-printing/stereolithography
+        density_g_cm3: 1.18
+        price: {per_gram: 0.15, basis: assumption, confidence: low, source: "no per-gram price published; JLC3DP's guide gives $100 to 300 per kg for resin service prints"}
+      mjf:
+        label: MJF nylon (strong functional parts)
+        materials: [PA12-HP Nylon, PA11-HP Nylon, PAC-HP Nylon]
+        limits: {max_mm: [370, 276, 360], min_wall_mm: 1.0, min_hole_mm: 1.5, tolerance: "0.3 mm up to 100 mm, then 0.4%", lead_days: 3, colours: [natural grey]}
+        source: https://jlc3dp.com/3d-printing/multi-jet-fusion
+        density_g_cm3: 1.01
+        price: {per_gram: 0.275, min_per_part: 1.00, basis: published, confidence: medium,
+                source: "https://jlc3dp.com/blog/drastic-material-price-cuts-and-adjusted-post-processing-service-fees",
+                note: "MJF PA12 $0.35 to $0.275 per gram (Aug 2025); PA12-HP \"From $1.00\" a part"}
+      sls:
+        label: SLS nylon (functional parts, slightly grainy)
+        materials: [3201PA-F Nylon, 3301PA Nylon, 1172 Pro Nylon, 3401GB glass-filled]
+        limits: {max_mm: [350, 350, 400], min_wall_mm: 1.0, min_hole_mm: 1.5, tolerance: "0.3 mm or 0.4%", lead_days: 2}
+        source: https://jlc3dp.com/3d-printing/selective-laser-sintering
+        density_g_cm3: 0.95
+        price: {per_gram: 0.24, min_per_part: 1.00, basis: assumption, confidence: low, source: "no published price; a little under MJF"}
+      fdm:
+        label: FDM plastic (thick-walled functional parts, visible layers)
+        materials: [ABS, ASA, PLA-P, PA12-CF, PEBA, TPU, ABS-ESD, PEEK]
+        limits: {max_mm: [580, 480, 480], min_mm: [30, 30, 10], min_wall_mm: 1.2, min_hole_mm: 1.5, tolerance: "0.3 mm or 0.4%", lead_days: 3}
+        source: https://jlc3dp.com/3d-printing/fused-deposition-modeling
+        density_g_cm3: 1.10
+        price: {per_gram: 0.10, min_per_part: 1.50, basis: assumption, confidence: low,
+                source: "no per-gram price published; JLC3DP's guide gives $70 to 150 per kg for ABS-class prints",
+                material_factor: {TPU: 1.4, PA12-CF: 1.8, PEEK: 9.0, ABS-ESD: 1.6}}
+      wjp:
+        label: WJP full-colour resin (appearance models)
+        materials: [Full-Color Resin, Full-Color Tough Resin]
+        limits: {max_mm: [380, 330, 230], min_wall_mm: 1.0, tolerance: "0.2 mm up to 100 mm, then 0.3%", lead_days: 3}
+        source: https://jlc3dp.com/3d-printing/white-jet-process
+        density_g_cm3: 1.18
+        price: {per_gram: 0.55, min_per_part: 3.00, basis: assumption, confidence: low, source: "no published price"}
+      slm:
+        label: SLM metal (316L stainless steel, titanium TC4)
+        materials: [316L Stainless Steel, Titanium TC4]
+        limits: {max_mm: [390, 290, 390], min_wall_mm: 1.5, min_hole_mm: 1.5, tolerance: "0.3 mm or 0.4%", lead_days: 3}
+        source: https://jlc3dp.com/3d-printing/selective-laser-melting
+        density_g_cm3: 7.98
+        price: {per_gram: 0.21, min_per_part: 8.00, basis: published, confidence: medium,
+                source: "https://jlc3dp.com/blog/drastic-material-price-cuts-and-adjusted-post-processing-service-fees",
+                note: "SLM 316L $0.24 to $0.21 per gram (Aug 2025)", material_factor: {Titanium TC4: 2.6}, material_density: {Titanium TC4: 4.43}}
+      binder_jetting:
+        label: Binder-jet 316L stainless steel (small metal parts)
+        materials: [BJ-316L Stainless Steel]
+        limits: {max_mm: [100, 100, 100], min_wall_mm: 1.5, min_hole_mm: 1.5, tolerance: "0.3 mm up to 50 mm, 1.3% above", lead_days: 5}
+        source: https://jlc3dp.com/3d-printing/binder-jetting
+        density_g_cm3: 7.7
+        price: {per_gram: 0.16, min_per_part: 5.00, basis: assumption, confidence: low, source: "no published price"}
+    finishes:
+      sanding: {factor: 1.15, basis: assumption, confidence: low, source: "no published fee; black resin sanding rose 15 to 20% in Aug 2025"}
+      sandblasting: {factor: 1.10, basis: assumption, confidence: low, source: "no published fee"}
+      spray_painting: {per_part: 4.00, basis: assumption, confidence: low, source: "no published fee; rose 16.67% on 24 Jul 2026"}
+      dyeing: {per_part: 1.00, basis: assumption, confidence: low, source: "no published fee"}
+      polishing: {per_part: 5.00, basis: assumption, confidence: low, source: "no published fee; metal polishing for BJ-316L only"}
+      threaded_insert: {each: 0.40, sizes: [M3, M4, M5], basis: assumption, confidence: low,
+                        source: "https://jlc3dp.com/help/article/threaded-insert-service", note: "8 insert types, wall around the hole at least 3 mm; no fee published"}
+    quantity_discount_exponent: 0.0      # none at 5 units: the published per-gram prices are charged as they are
+
+  # ------------------------------------------------------------------------------------------------------- CNC
+  cnc:
+    label: CNC machined parts (JLCCNC)
+    vendor: JLCCNC
+    source: https://jlccnc.com/capabilities/cnc-machining-service
+    note: "JLCCNC publishes no prices: every number below is our assumption until the part is quoted"
+    subtypes:
+      milling_3_axis:
+        label: 3-axis milling
+        limits: {max_mm: [800, 600, 400], min_mm: [5, 5, 1], tolerance: "ISO 2768-m; +/-0.05 mm recommended, +/-0.02 mm best", min_wall_metal_mm: 0.8, min_wall_plastic_mm: 1.5, lead_days: 3}
+        price: {setup: 25.0, machine_rate_per_cm3_removed: 0.10, basis: assumption, confidence: low, source: "no published price"}
+      milling_5_axis:
+        label: 5-axis milling (undercuts, features on many faces)
+        limits: {max_mm: [270, 260, 230], min_mm: [5, 5, 1], lead_days: 5}
+        price: {setup: 60.0, machine_rate_per_cm3_removed: 0.22, basis: assumption, confidence: low, source: "no published price"}
+      turning:
+        label: "CNC turning (round parts: knobs, crowns, standoffs)"
+        limits: {max_diameter_mm: 200, lead_days: 3}
+        price: {setup: 18.0, machine_rate_per_cm3_removed: 0.07, basis: assumption, confidence: low, source: "no published price"}
+      edm:
+        label: Wire EDM (sharp internal corners, hard metals)
+        limits: {note: "listed by JLCCNC; limits not read"}
+        price: {setup: 80.0, machine_rate_per_cm3_removed: 0.40, basis: assumption, confidence: low, source: "no published price"}
+    materials:      # stock price per cm3 of the block the part is cut from, and density
+      aluminium_6061: {label: "Aluminum 6061", per_cm3: 0.12, density: 2.70}
+      aluminium_7075: {label: "Aluminum 7075", per_cm3: 0.20, density: 2.81}
+      stainless_304: {label: "SUS304", per_cm3: 0.30, density: 7.93, machining_factor: 2.2}
+      steel_45: {label: "45# Steel", per_cm3: 0.15, density: 7.85, machining_factor: 1.6}
+      brass_h59: {label: "Brass - H59", per_cm3: 0.45, density: 8.5, machining_factor: 0.9}
+      copper_t2: {label: "Copper - T2", per_cm3: 0.60, density: 8.9, machining_factor: 1.4}
+      pom: {label: "POM", per_cm3: 0.06, density: 1.41, machining_factor: 0.7}
+      pc: {label: "Polycarbonate (PC)", per_cm3: 0.05, density: 1.20, machining_factor: 0.7}
+      abs: {label: "ABS", per_cm3: 0.04, density: 1.05, machining_factor: 0.7}
+      pmma: {label: "PMMA (Acrylic)", per_cm3: 0.05, density: 1.18, machining_factor: 0.8}
+      nylon_pa6: {label: "Nylon - PA6", per_cm3: 0.05, density: 1.14, machining_factor: 0.7}
+      fr4: {label: "FR4", per_cm3: 0.08, density: 1.85, machining_factor: 1.0}
+      bakelite: {label: "Bakelite", per_cm3: 0.05, density: 1.4, machining_factor: 0.8}
+    not_offered_materials: [titanium, PEEK]
+    min_per_part: 12.0
+    quantity_discount_exponent: -0.22
+    finishes:
+      as_machined: {per_part: 0.0}
+      bead_blasting: {per_part: 2.0, basis: assumption, confidence: low}
+      brushing: {per_part: 2.5, basis: assumption, confidence: low}
+      anodizing: {per_order: 15.0, per_part: 1.5, colours: [black, natural, red, gold, blue, bronze, grey], applies_to: [aluminium_6061, aluminium_7075], basis: assumption, confidence: low}
+      hardcoat_anodizing: {per_order: 25.0, per_part: 2.5, applies_to: [aluminium_6061, aluminium_7075], basis: assumption, confidence: low}
+      conductive_anodizing: {per_order: 20.0, per_part: 2.0, applies_to: [aluminium_6061, aluminium_7075], basis: assumption, confidence: low}
+      blackening: {per_order: 10.0, per_part: 1.0, applies_to: [steel_45], basis: assumption, confidence: low}
+      passivation: {per_order: 10.0, per_part: 1.0, applies_to: [brass_h59, copper_t2], basis: assumption, confidence: low}
+      mirror_polishing: {per_part: 8.0, basis: assumption, confidence: low}
+      vapor_polishing: {per_part: 4.0, applies_to: [pc, pmma], basis: assumption, confidence: low}
+      laser_marking: {per_part: 1.0, basis: assumption, confidence: low}
+      spray_painting: {per_part: 4.0, basis: assumption, confidence: low}
+      uv_printing: {per_part: 2.0, basis: assumption, confidence: low}
+    not_offered_finishes: [electroplating, powder_coating]
+
+  # ------------------------------------------------------------------------------------------------ sheet metal
+  sheet_metal:
+    label: Sheet metal parts (JLCCNC)
+    vendor: JLCCNC
+    source: https://jlccnc.com/sheet-metal-fabrication
+    note: "no prices published: assumptions until quoted"
+    subtypes:
+      laser_cut: {label: "Laser cut flat part", limits: {max_length_mm: 800, thickness_mm: [0.5, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0], cut_tolerance_mm: 0.1},
+                  price: {setup: 12.0, per_cm2_per_mm: 0.012, basis: assumption, confidence: low, source: "no published price"}}
+      bent: {label: "Cut and bent part (brackets, covers, chassis)", limits: {max_length_mm: 800, bend_tolerance_mm: 0.3, bend_angle_deg: 1.0},
+             price: {setup: 20.0, per_cm2_per_mm: 0.012, per_bend: 0.60, basis: assumption, confidence: low, source: "no published price"}}
+      welded: {label: "Welded or riveted assembly", limits: {processes: [laser_welding, riveting]},
+               price: {setup: 35.0, per_cm2_per_mm: 0.012, per_bend: 0.60, per_joint: 2.50, basis: assumption, confidence: low, source: "no published price"}}
+    materials:
+      aluminium_5052: {label: "Aluminum 5052", factor: 1.0, density: 2.68, finishes: [anodizing, hardcoat_anodizing, brushing]}
+      stainless_304: {label: "Stainless Steel 304", factor: 1.9, density: 7.93, finishes: [brushing]}
+      stainless_201: {label: "Stainless Steel 201", factor: 1.5, density: 7.93, finishes: [brushing]}
+      cold_rolled_steel: {label: "Cold Rolled Steel", factor: 0.8, density: 7.85, finishes: [powder_coating]}
+      galvanized_steel: {label: "Galvanized Steel Sheet", factor: 0.9, density: 7.85, finishes: [powder_coating]}
+    min_per_part: 4.0
+    quantity_discount_exponent: -0.2
+    finishes:
+      standard: {per_part: 0.0}
+      anodizing: {per_order: 15.0, per_part: 1.5, basis: assumption, confidence: low}
+      hardcoat_anodizing: {per_order: 25.0, per_part: 2.5, basis: assumption, confidence: low}
+      powder_coating: {per_order: 18.0, per_part: 2.0, basis: assumption, confidence: low}
+      brushing: {per_part: 2.0, basis: assumption, confidence: low}
+      silkscreen: {per_order: 12.0, per_part: 0.8, basis: assumption, confidence: low}
+      laser_marking: {per_part: 1.0, basis: assumption, confidence: low}
+    not_offered: [pem_inserts]
+
+  # ------------------------------------------------------------------------------------------- off the shelf
+  hardware:
+    label: Off-the-shelf mechanical parts (JLCMC)
+    vendor: JLCMC
+    source: https://jlcmc.com/product/fasteners
+    note: "1-piece minimum; no prices on the pages read"
+    subtypes:
+      fastener: {label: "Screws, nuts, washers, standoffs, threaded inserts", price: {each: 0.03, basis: assumption, confidence: low}}
+      motion: {label: "Linear motion and transmission parts", price: {each: 8.0, basis: assumption, confidence: low}}
+      enclosure_stock: {label: "Stock aluminium enclosures (500+ moulds)", price: {each: 12.0, basis: assumption, confidence: low}}
+
+  shipping:
+    label: Shipping
+    vendor: JLC
+    source: https://jlcpcb.com/shipping
+    note: "prices appear only in the checkout calculator; each JLC site ships its own parcel"
+    subtypes:
+      express: {label: "Express parcel (DHL, FedEx)", price: {base: 18.0, per_kg: 9.0, basis: assumption, confidence: low}}
+      economy: {label: "Economy post", price: {base: 6.0, per_kg: 12.0, basis: assumption, confidence: low}}
+
+# What JLC does not do, so a quote must name who does it instead.
+not_offered:
+  final_assembly: {label: "Putting the boards, enclosure and bought parts together (box build)", who: "you, or a contract manufacturer"}
+  injection_moulding: {label: "Injection moulding", who: "a moulding supplier; at 5 units print or machine the part instead"}
+  cable_harness: {label: "Custom cables and wire harnesses", who: "buy a standard cable, or a harness supplier"}
+  rigid_flex: {label: "Rigid-flex boards", who: "another board house; or a flex board with stiffeners plus connectors"}
+  schematic_design: {label: "Schematic design", who: "done in this build"}
+  firmware: {label: "Writing firmware (JLCPCB only loads a file you give it, on Standard PCBA)", who: "you"}
+  certification: {label: "FCC, CE and safety certification", who: "a test lab"}
+  conformal_coating: {label: "Conformal coating", who: "you, or a contract manufacturer"}
+  electroplating: {label: "Electroplating of machined parts", who: "a plating shop"}
+  silicone_moulding: {label: "Cast silicone or rubber parts (straps, gaskets, keypads)", who: "buy a standard part, or print in TPU"}
+  die_casting: {label: "Die casting", who: "a casting supplier"}
