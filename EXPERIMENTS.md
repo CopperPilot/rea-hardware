@@ -3867,3 +3867,37 @@ internal cable", 34 s) but rated it P1, so `film.review` only warned and the fil
   as a P0 with `cause: design`, so the film stage's design-fix round sends it to the mechanical agent.
 - `film.review` fails on a P0 or P1 finding that names a cable/flex/wire/ribbon/harness together with
   outside/through/clipping/visible/showing (`_cable_escapes`). Test: `test_cable_outside_the_product_fails_the_film`.
+
+## v152: a turn the agent never started is not a fix round; no build video of parts that collide (18 Nov)
+
+Owner (18 Nov, voice-recorder pendant built on Builder): the build video shows the PCB out of line with the case and
+passing through it. The collision checks are supposed to prevent this.
+
+What the run recorded: the checks did fire. At package time `integration.assembly` said "pcba intersects front_shell
+by 15.60 mm" and "pcba hits already-installed front_shell 7.0 mm before seating", `integration.containment` "pcba
+sticks 20.5 mm out through the outer skin", `integration.ports` "J1 is 11.2 mm behind the opening". The build went on
+anyway, for two reasons:
+
+1. The agent's login was revoked 4 h 20 min into the run. From then on every turn came back in 0.2 s with "Your
+   session has expired or is invalid", no tool call made. Each of those was counted as a fix round: the electrical
+   loop (6 turns), the enclosure loop (6) and the integration loop (3) ran out of rounds in 8 minutes with nothing
+   changed, and the pipeline moved on to package, video and judge.
+2. `package` rendered `docs/build-video.mp4` whatever the integration gates said, so the collision was filmed and
+   shown as the finished product.
+
+Fix:
+
+- `Recorder.agent_result` counts turns that never ran (`_never_ran`: an error, no tool call, back within 30 s, not a
+  usage limit). After `AGENT_DEAD_TURNS` (3) in a row, across all stages, it raises `AgentUnavailable`. The run ends
+  there with status `agent_unavailable` (event `pipeline agent_unavailable`): nothing is packaged, filmed or judged,
+  the design on disk is as the last real turn left it, and `--resume` carries on once the agent answers. A turn that
+  worked and then timed out, and a usage limit, do not count. The stage and per-board retries re-raise it; a system
+  build stops when one of its modules did.
+- `Pipeline._build_video` (package stage and each judge round) runs `FIT_GATES` (`integration.assembly`,
+  `integration.containment`) first. While one fails there is no build video: event `video_skipped` with the failing
+  gates, and an older `docs/build-video.mp4` is removed because it shows a design that no longer exists. The stills
+  are still rendered (the judge needs them); the video is made on the first round after the gates pass. The `cinema`
+  film stage is unchanged (it has its own frame-by-frame collision check).
+
+Tests: `test_turns_the_agent_never_started_stop_the_build_instead_of_using_fix_rounds`,
+`test_unreachable_agent_ends_the_run_before_package_and_video`, `test_no_build_video_of_a_design_whose_parts_collide`.

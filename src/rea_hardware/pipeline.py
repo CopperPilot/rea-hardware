@@ -34,7 +34,9 @@ REVIEW_TURN_S = 45 * 60  # longest design-review fix turn before it is cut and c
 SYSTEM_FIX_ROUNDS = 3  # system gates + system judge fix rounds (v112)
 FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn ran 100 min)
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
-PIPELINE_VERSION = "v151"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
+FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
+PIPELINE_VERSION = "v152"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -128,9 +130,21 @@ class BuildConfig:
     autoroute_runs: int = 2  # per board per build: a second pass after the agent moved parts; never a loop
 
 
+class AgentUnavailable(RuntimeError):
+    """The agent cannot be reached (login expired, service refusing): the build stops where it is, to be resumed."""
+
+
+def _never_ran(r) -> bool:
+    """The turn was refused before the agent did anything: an error, no tool call, back within seconds. A usage limit
+    is not this (it has its own handling), and neither is a turn that worked and then timed out or died."""
+    err = (getattr(r, "error", None) or "").lower()
+    return bool(err) and "usage" not in err and not (getattr(r, "tool_calls", 0) or 0) and (getattr(r, "seconds", 0) or 0) < 30
+
+
 class Recorder:
     def __init__(self, run_dir: Path, cfg: BuildConfig):
         self.run_dir = run_dir
+        self.dead_turns = 0
         run_dir.mkdir(parents=True, exist_ok=True)
         self.t0 = time.time()
         self.metrics: dict = {
@@ -162,6 +176,13 @@ class Recorder:
             s.setdefault("errors", []).append(r.error[:300])
         self.event(stage, "agent_done", seconds=r.seconds, tools=r.tool_calls, stop=r.stop_reason, error=r.error)
         self.flush()
+        # Pendant on Builder (18 Nov): the login was revoked mid-build, every turn came back in 0.2 s with "Your
+        # session has expired", and each one was counted as a fix round. In 8 minutes the electrical, enclosure and
+        # integration loops ran out of rounds with nothing changed, and the build went on to package a board that sat
+        # 15.6 mm inside the front shell. A turn that never ran is not a fix round: after a few in a row the build stops.
+        self.dead_turns = self.dead_turns + 1 if _never_ran(r) else 0
+        if self.dead_turns >= AGENT_DEAD_TURNS:
+            raise AgentUnavailable((r.error or "")[:300])
 
     def gate_round(self, stage: str, report: dict) -> None:
         fails = [r["id"] for r in report["results"] if r["status"] in ("FAIL", "ERROR")]
@@ -863,12 +884,17 @@ class Pipeline:
                 await self._review_board(f"electrical:{bid}", sess, bid, rep, spec)
 
             results = await asyncio.gather(*(one(bid) for bid, _, _ in spec.boards()), return_exceptions=True)
+            for r in results:
+                if isinstance(r, AgentUnavailable):
+                    raise r
             for (bid, _, _), r in zip(spec.boards(), results, strict=True):
                 if isinstance(r, Exception):
                     # One board's agent failing must not take the others down; record it and retry it once.
                     self.rec.event(stage, "board_agent_error", board=bid, error=f"{type(r).__name__}: {r}"[:200])
                     try:
                         await one(bid)
+                    except AgentUnavailable:
+                        raise
                     except Exception as exc:  # noqa: BLE001
                         self.rec.event(stage, "board_agent_failed", board=bid, error=str(exc)[:200])
             rep = await self.gates(["electrical", "sourcing"])
@@ -1111,13 +1137,31 @@ class Pipeline:
                 from . import render
 
                 await asyncio.to_thread(run_isolated, render.stills, self.ws)
-                if self.cfg.video:
-                    t = time.time()
-                    await asyncio.to_thread(run_isolated, render.build_video, self.ws)
-                    self.rec.event(stage, "video", seconds=round(time.time() - t, 1))
+                await self._build_video(stage)
             except Exception as exc:  # noqa: BLE001
                 self.rec.event(stage, "render_error", error=f"{type(exc).__name__}: {exc}"[:400])
             await asyncio.to_thread(readme.generate, self.ws)
+
+    async def _build_video(self, stage: str) -> None:
+        """Render docs/build-video.mp4, but only of a design whose parts go together. The film shows the product being
+        assembled; with the board through the shell (pendant, 18 Nov) it showed a collision as a finished product. While
+        a fit gate fails there is no build video (an older one is removed: it shows a design that no longer exists); the
+        stills are still rendered, and the video is made on the first round after the gates pass."""
+        from . import render
+
+        if not self.cfg.video:
+            return
+        rep = await self.gates(None, FIT_GATES)
+        failing = [x["id"] for x in rep["results"] if x["status"] in ("FAIL", "ERROR")]
+        if failing:
+            video = self.ws / "docs" / "build-video.mp4"
+            stale = video.exists()
+            video.unlink(missing_ok=True)
+            self.rec.event(stage, "video_skipped", failing=failing, removed_stale=stale)
+            return
+        t = time.time()
+        await asyncio.to_thread(run_isolated, render.build_video, self.ws)
+        self.rec.event(stage, "video", seconds=round(time.time() - t, 1))
 
     async def _judge_once(self, round_no: int) -> dict:
         stage = "judge"
@@ -1435,8 +1479,7 @@ class Pipeline:
                 # re-review boards the revision changed, so the next check sees which P0s are really closed
                 await self._ensure_reviews(stage)
                 await asyncio.to_thread(run_isolated, render.stills, self.ws)
-                if self.cfg.video:
-                    await asyncio.to_thread(run_isolated, render.build_video, self.ws)
+                await self._build_video(stage)
                 res = await self._judge_once(k + 2)
             self.rec.stage(stage)["verdict"] = res["report"]["verdict"]
 
@@ -1504,6 +1547,9 @@ class Pipeline:
                     return self._finish(status)
                 if cfg.parallel:
                     res = await asyncio.gather(self.electrical(), self.mechanical(), return_exceptions=True)
+                    for r in res:
+                        if isinstance(r, AgentUnavailable):
+                            raise r
                     for name, r in zip(("electrical", "mechanical"), res, strict=True):
                         if isinstance(r, Exception):
                             self.rec.event(name, "stage_error", error=f"{type(r).__name__}: {r}"[:300])
@@ -1527,6 +1573,12 @@ class Pipeline:
                 await self.film()
                 rep = await self.final()
                 status = "pass" if rep["verdict"] == "PASS" else "fail"
+        except AgentUnavailable as exc:
+            # Nothing is packaged, filmed or judged from here: the design on disk is as the last real turn left it,
+            # and `--resume` carries on once the agent answers again.
+            self.rec.event("pipeline", "agent_unavailable", error=str(exc), turns=AGENT_DEAD_TURNS)
+            status = "agent_unavailable"
+            self.rec.metrics["error"] = f"agent unavailable: {exc}"
         except Exception as exc:  # noqa: BLE001
             self.rec.event("pipeline", "error", error=f"{type(exc).__name__}: {exc}")
             status = "error"
@@ -1559,6 +1611,8 @@ class Pipeline:
             else:
                 summary[m.id] = {"status": r[1].get("status"), "elapsed_s": r[1].get("elapsed_s")}
         self.rec.metrics["modules"] = summary
+        if any(v.get("status") == "agent_unavailable" for v in summary.values()):
+            raise AgentUnavailable("a module build stopped because the agent could not be reached")
         self.rec.event("modules", "done", summary=summary)
         films = [self.ws / "modules" / m.id / "docs" / "build-video.mp4" for m, _ in mods]
 

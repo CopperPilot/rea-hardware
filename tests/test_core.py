@@ -2977,3 +2977,122 @@ def test_containment_gate_reports_the_part_and_a_fix(monkeypatch, tmp_path):
     assert res.status == "FAIL", res.findings
     err = next(f for f in res.findings if f.severity == "error")
     assert "psa_kit sticks" in err.message and "no `model`" in err.message and "corner radius" in err.fix
+
+
+def _turn(error=None, tools=0, seconds=0.2):
+    from rea_hardware.acp.client import TaskResult
+
+    return TaskResult(agent="copper-pilot", stop_reason="error" if error else "end_turn", error=error, tool_calls=tools,
+                      seconds=seconds)
+
+
+def test_turns_the_agent_never_started_stop_the_build_instead_of_using_fix_rounds(tmp_path):
+    """Pendant on Builder (18 Nov): the login was revoked mid-build; every turn came back in 0.2 s with "Your session
+    has expired", each counted as a fix round, and the build went on to package a board 15.6 mm inside the shell."""
+    from rea_hardware import pipeline
+
+    expired = "Your session has expired or is invalid. Please log in again."
+    rec = pipeline.Recorder(tmp_path / "run", pipeline.BuildConfig(workspace=tmp_path))
+    rec.agent_result("electrical", _turn(expired))
+    rec.agent_result("mechanical", _turn(expired))
+    rec.agent_result("electrical", _turn())  # a turn that ran: the count starts again
+    rec.agent_result("electrical", _turn(expired))
+    rec.agent_result("electrical", _turn("timeout", tools=83, seconds=2716))  # worked, then cut: not "never ran"
+    rec.agent_result("electrical", _turn("usage limit reached"))  # has its own handling
+    for _ in range(pipeline.AGENT_DEAD_TURNS - 1):
+        rec.agent_result("integration", _turn(expired))
+    with pytest.raises(pipeline.AgentUnavailable, match="session has expired"):
+        rec.agent_result("integration", _turn(expired))
+    with pytest.raises(pipeline.AgentUnavailable):  # and it stays stopped: a retry of the stage must not carry on
+        rec.agent_result("judge", _turn(expired))
+
+
+def test_unreachable_agent_ends_the_run_before_package_and_video(tmp_path, monkeypatch):
+    """The fix loops must not run dry on refused turns and hand a failing design to package, video and judge."""
+    import asyncio
+
+    from rea_hardware import pipeline
+
+    expired = "Your session has expired or is invalid. Please log in again."
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text("product: {name: x}\n")
+    done: list[str] = []
+
+    class Sess:
+        turns = 0
+        spec = SimpleNamespace(name="copper-pilot")
+
+        async def prompt(self, text, images=None, timeout_s=None):
+            done.append("turn")
+            return _turn(expired)
+
+    async def gates(*_a, **_k):
+        return {"verdict": "FAIL", "results": [{"status": "FAIL", "id": "integration.assembly", "findings": []}], "counts": {}}
+
+    p = pipeline.Pipeline(pipeline.BuildConfig(workspace=tmp_path, resume=True, parallel=True, label="t"))
+    p.gates = gates
+    p.kw = lambda **k: k
+
+    async def session(agent, name):
+        return Sess()
+
+    async def scope():
+        return None
+
+    async def stage(name):
+        await p.agent_loop(name, Sess(), "design it", [], [name], None, 5)
+
+    async def never(*_a, **_k):
+        done.append("later-stage")
+
+    p.session = p._mech_session = session
+    p.replace_session = lambda old, agent, name: session(agent, name)
+    p.scope = scope
+    p.electrical = lambda: stage("electrical")
+    p.mechanical = lambda: stage("mechanical")
+    p.integrate = p.package = p.judge = p.film = p.final = never
+    monkeypatch.setattr(pipeline, "missing_runtime", lambda video=True: [])
+    monkeypatch.setattr(pipeline, "relax_stale_via_ring", lambda ws: [])
+    monkeypatch.setattr(pipeline, "install_skills", lambda ws, rhw: [])
+    monkeypatch.setattr(pipeline, "write_mount", lambda *a: None)
+    monkeypatch.setattr(pipeline, "_render", lambda name, **kw: "fix it")
+    monkeypatch.setattr(pipeline, "_short_report", lambda r: "")
+    monkeypatch.setattr(pipeline, "_board_digest", lambda ws, board: "same")
+    metrics = asyncio.run(p.run())
+    assert metrics["status"] == "agent_unavailable" and "later-stage" not in done
+    assert done.count("turn") <= pipeline.AGENT_DEAD_TURNS + 1  # not 2 stages x 6 turns
+    events = [json.loads(x) for x in (p.run_dir / "events.jsonl").read_text().splitlines()]
+    assert events[-1]["kind"] == "agent_unavailable"
+
+
+def test_no_build_video_of_a_design_whose_parts_collide(tmp_path, monkeypatch):
+    """Pendant (18 Nov): integration.assembly said "pcba intersects front_shell by 15.60 mm" and integration.containment
+    "pcba sticks 20.5 mm out through the outer skin"; the build video was rendered anyway and shown as the product."""
+    import asyncio
+
+    from rea_hardware import pipeline, render
+
+    video = tmp_path / "docs" / "build-video.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"an older design")
+    events, asked, verdict = [], [], {"status": "FAIL"}
+
+    async def gates(stages=None, only=None, board=None):
+        asked.append(only)
+        return {"verdict": verdict["status"], "results": [{"id": "integration.assembly", "status": verdict["status"]},
+                                                           {"id": "integration.containment", "status": "PASS"}]}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates, p.cfg = tmp_path, gates, SimpleNamespace(video=True)
+    p.rec = SimpleNamespace(event=lambda s, k, **kw: events.append((k, kw)))
+    monkeypatch.setattr(pipeline, "run_isolated", lambda fn, *a: fn(*a))
+    monkeypatch.setattr(render, "build_video", lambda ws: video.write_bytes(b"new film"))
+    asyncio.run(p._build_video("package"))
+    assert asked == [pipeline.FIT_GATES] and not video.exists()
+    assert events == [("video_skipped", {"failing": ["integration.assembly"], "removed_stale": True})]
+    verdict["status"] = "PASS"
+    asyncio.run(p._build_video("judge"))
+    assert video.read_bytes() == b"new film" and events[-1][0] == "video"
+    p.cfg = SimpleNamespace(video=False)
+    asyncio.run(p._build_video("package"))
+    assert len(asked) == 2
