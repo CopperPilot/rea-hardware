@@ -3901,3 +3901,45 @@ Fix:
 
 Tests: `test_turns_the_agent_never_started_stop_the_build_instead_of_using_fix_rounds`,
 `test_unreachable_agent_ends_the_run_before_package_and_video`, `test_no_build_video_of_a_design_whose_parts_collide`.
+
+## v153: the schematic is planned in blocks, drawn, and looked at before the PCB (18 Nov)
+
+Owner (18 Nov, the pendant and the band built on Builder): "very ugly looking ... just a mess of net labels and
+symbols. There is no concept of blocks, using wires, using multiple sheets ... Schematic review is not just about
+electrical rule checks." Both schematics passed every gate, because `kicad.erc` was the only gate that read the
+schematic. The band's sheet, measured: 71 parts on one sheet, 0 % of connected pins wired to another part, 61 parts
+with no wire to anything, no text.
+
+What a drawn schematic measures (KiCad's demo projects and an ESP32-S3 dev board, hand-drawn): 0-19 % of parts drawn
+alone; 20-100 % of pins wired to another part (a processor's labelled I/O pins are normal).
+
+- **Plan first.** The electrical agent writes `rea/schematic-plan.yaml` before placing a symbol: signal flow, sheets,
+  and each block with its title, purpose, sheet, place on the sheet and parts. New skill
+  `.copperpilot/skills/schematic-drawing/` holds the format and the drawing rules and tells the agent to load
+  CopperPilot's `schematic-conventions` and `schematic-engineer` skills.
+- **New module `schematic.py`** reads the sheets (pin positions from the embedded library symbols, wires, labels,
+  text) and says for every pin whether it is joined to another part by a wire, only by a label, or only to a power
+  symbol. `rea-hw schematic-shots .` renders every sheet and a close-up of every planned block
+  (kicad-cli SVG, rsvg-convert) into `build/rea/schematic-shots/`.
+- **Gate `schematic.plan`** (electrical): a plan exists; every part is in exactly one block; a block is on one sheet,
+  under its title written as text, and not on top of another block.
+- **Gate `schematic.drawing`** (electrical): at most 25 % of parts drawn alone, at least 15 % of connected pins wired
+  to another part, at most 50 parts on a sheet, text on every sheet.
+- **Schematic phase** (`Pipeline._schematic_phase`), before the board's PCB turn: a turn for the schematic alone
+  (prompt `schematic.md`; an existing schematic is redrawn with the same parts and nets), held to
+  `schematic.plan, schematic.drawing, kicad.erc, sourcing.bom` for up to 2 fix turns. Then a fresh session that did
+  not draw it (prompt `schematic_critic.md`, loading `schematic-reviewer` and `schematic-conventions`) gets the
+  pictures, the plan and the measurements and files P0/P1/P2 findings; P0 and P1 go back to the board's agent, up to
+  2 rounds. The reviewer's verdict is recomputed from its findings and stamped with the drawing's digest.
+- **Gate `schematic.review`** (review): fails on an open P0 or P1, errors when the schematic changed since the
+  review; the pipeline looks again before the final gates (`_schematic_reviews_refresh`).
+- A drawing that passes both gates and was reviewed as it stands is left alone on a resume (`schematic_kept`).
+  `--no-review` skips the reviewer, not the gates.
+
+Cost: one more agent turn per board (capped at 90 minutes) and one to three reviewer turns.
+
+Tests: `test_a_schematic_of_labels_is_measured_as_parts_drawn_alone`,
+`test_schematic_gates_fail_a_listed_schematic_and_pass_a_planned_drawn_one`,
+`test_schematic_review_gate_blocks_on_p0_p1_and_on_a_drawing_changed_since`,
+`test_schematic_phase_plans_draws_and_sends_review_findings_back`,
+`test_the_schematic_drawing_skill_is_installed_with_the_build_command`.

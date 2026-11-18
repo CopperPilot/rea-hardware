@@ -106,6 +106,8 @@ Everything an agent claims is re-checked by code reading the real files:
 | scope | `spec.valid`, `inputs.present`, `brand.clean` | contract complete and consistent; no third-party brand marks anywhere |
 | sourcing | `sourcing.bom` | every placed part has an LCSC number that exists **and is in stock** (live JLCPCB catalog) |
 | electrical | `kicad.erc`, `kicad.drc` | ERC 0 errors; DRC **with schematic parity** and refilled zones: 0 / 0 / 0 |
+| | `schematic.plan`, `schematic.drawing` | the schematic follows a written block plan (every part in one titled block); parts are wired to their neighbours, not hung on net labels; no crowded sheet |
+| review | `schematic.review` | a reviewer that did not draw it looks at pictures of every sheet and block: no open P0 or P1 |
 | | `kicad.rules` | project rules no looser than the fab profile, nothing silenced, real copper meets the minimums |
 | | `board.contract`, `kicad.models` | outline, holes and user-facing parts where the spec says; every footprint has a 3D model |
 | mechanical | `mech.meshes`, `mech.openings` | watertight parts, envelope size, a real opening for every display/button/port (ray test) |

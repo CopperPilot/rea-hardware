@@ -3096,3 +3096,217 @@ def test_no_build_video_of_a_design_whose_parts_collide(tmp_path, monkeypatch):
     p.cfg = SimpleNamespace(video=False)
     asyncio.run(p._build_video("package"))
     assert len(asked) == 2
+
+
+# ----------------------------------------------------------------------------- v153: the schematic as a drawing
+_SCH_LIB = '''(lib_symbols
+  (symbol "Device:R" (property "Reference" "R" (at 0 0 0)) (symbol "R_1_1"
+    (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+    (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))
+  (symbol "lcsc:REG" (property "Reference" "U" (at 0 0 0)) (symbol "REG_1_1"
+    (pin power_in line (at -7.62 2.54 0) (length 2.54) (name "VIN") (number "1"))
+    (pin power_out line (at 7.62 2.54 180) (length 2.54) (name "VOUT") (number "2"))
+    (pin input line (at 7.62 -2.54 180) (length 2.54) (name "FB") (number "3"))
+    (pin power_in line (at 0 -7.62 90) (length 2.54) (name "GND") (number "4"))))
+  (symbol "power:GND" (property "Reference" "#PWR" (at 0 0 0)) (symbol "GND_1_1"
+    (pin power_in line (at 0 0 270) (length 0) (name "GND") (number "1")))))'''
+
+
+def _sch_part(lib: str, ref: str, x: float, y: float, rot: int = 0) -> str:
+    return (f'(symbol (lib_id "{lib}") (at {x} {y} {rot}) (unit 1) (property "Reference" "{ref}" (at {x} {y} 0)) '
+            f'(property "Value" "v" (at {x} {y} 0)))')
+
+
+def _sch_file(body: str) -> str:
+    return f'(kicad_sch (version 20250114) (generator "test") (paper "A4") {_SCH_LIB} {body})'
+
+
+def _listed_schematic() -> str:
+    """A regulator and its two feedback resistors, every pin ending in a label: what the band and the pendant looked like."""
+    parts = [_sch_part("lcsc:REG", "U1", 100, 100), _sch_part("Device:R", "R1", 150, 60), _sch_part("Device:R", "R2", 190, 140)]
+    labels = [("VIN", 92.38, 97.46), ("VOUT", 107.62, 97.46), ("FB", 107.62, 102.54), ("GND", 100, 107.62),
+              ("VOUT", 150, 56.19), ("FB", 150, 63.81), ("FB", 190, 136.19), ("GND", 190, 143.81)]
+    return _sch_file(" ".join(parts) + " " + " ".join(f'(label "{n}" (at {x} {y} 0))' for n, x, y in labels))
+
+
+def _drawn_schematic(title: bool = True) -> str:
+    """The same circuit drawn: the divider stands at the regulator's output, wired to VOUT, FB and ground."""
+    parts = [_sch_part("lcsc:REG", "U1", 100, 100), _sch_part("Device:R", "R1", 120, 100), _sch_part("Device:R", "R2", 120, 110),
+             _sch_part("power:GND", "#PWR01", 100, 120)]
+    wires = [((107.62, 97.46), (120, 97.46)), ((120, 97.46), (120, 96.19)),  # VOUT to the top of R1
+             ((120, 103.81), (120, 106.19)),  # R1 to R2
+             ((107.62, 102.54), (115, 102.54)), ((115, 102.54), (115, 105)), ((115, 105), (120, 105)),  # FB to the tap
+             ((120, 113.81), (120, 120)), ((120, 120), (100, 120)), ((100, 107.62), (100, 120))]  # R2 and GND pin to ground
+    body = " ".join(parts) + " " + " ".join(f"(wire (pts (xy {a[0]} {a[1]}) (xy {b[0]} {b[1]})))" for a, b in wires)
+    body += ' (label "VIN" (at 92.38 97.46 0)) (global_label "+3V3" (at 120 97.46 0))'
+    if title:
+        body += ' (text "3V3 REGULATOR" (at 95 85 0))'
+    return _sch_file(body)
+
+
+def _sch_workspace(tmp_path: Path, text: str, plan: dict | None = None) -> Path:
+    hw = tmp_path / "hardware"
+    hw.mkdir(parents=True, exist_ok=True)
+    (hw / "x.kicad_pro").write_text("{}")
+    (hw / "x.kicad_sch").write_text(text)
+    (tmp_path / "rea").mkdir(exist_ok=True)
+    if plan is not None:
+        (tmp_path / "rea" / "schematic-plan.yaml").write_text(yaml.safe_dump(plan))
+    return tmp_path
+
+
+_PLAN = {"signal_flow": "input left, 3V3 right",
+         "blocks": [{"id": "reg", "title": "3V3 REGULATOR", "purpose": "battery to 3.3 V", "sheet": "x.kicad_sch",
+                     "area": "centre", "refs": ["U1", "R1", "R2"]}]}
+
+
+def test_a_schematic_of_labels_is_measured_as_parts_drawn_alone(tmp_path):
+    """Band on Builder (18 Nov): 71 parts, 0 % of pins wired to another part, 61 parts with no wire to anything; ERC passed."""
+    from rea_hardware import schematic as S
+
+    (tmp_path / "listed.kicad_sch").write_text(_listed_schematic())
+    (tmp_path / "drawn.kicad_sch").write_text(_drawn_schematic())
+    listed, drawn = S.analyze(tmp_path / "listed.kicad_sch"), S.analyze(tmp_path / "drawn.kicad_sch")
+    assert listed["parts"] == 3 and listed["wired_share"] == 0 and sorted(listed["islands"]) == ["R1", "R2", "U1"]
+    assert listed["pins"]["label"] == 8 and listed["located"] == 1.0
+    assert drawn["islands"] == [] and drawn["pins"]["wired"] == 7 and drawn["pins"]["label"] == 1 and drawn["located"] == 1.0
+    assert S.digest(tmp_path / "listed.kicad_sch") != S.digest(tmp_path / "drawn.kicad_sch")
+
+
+def test_schematic_gates_fail_a_listed_schematic_and_pass_a_planned_drawn_one(tmp_path):
+    def run(ws):
+        rep = run_gates(ws, only=["schematic.plan", "schematic.drawing", "schematic.review"])
+        return {r["id"]: r for r in rep["results"]}
+
+    bad = run(_sch_workspace(tmp_path / "bad", _listed_schematic()))
+    assert bad["schematic.plan"]["status"] == "FAIL" and "no block plan" in bad["schematic.plan"]["findings"][0]["message"]
+    msgs = " | ".join(f["message"] for f in bad["schematic.drawing"]["findings"])
+    assert bad["schematic.drawing"]["status"] == "FAIL" and "drawn alone" in msgs and "0%" in msgs
+    assert bad["schematic.review"]["status"] == "SKIP"
+
+    good = run(_sch_workspace(tmp_path / "good", _drawn_schematic(), _PLAN))
+    assert good["schematic.plan"]["status"] == "PASS", good["schematic.plan"]["findings"]
+    assert good["schematic.drawing"]["status"] == "PASS", good["schematic.drawing"]["findings"]
+
+    # the plan is held to the drawing: a part in no block, a block with no title on the sheet
+    loose = {"blocks": [{**_PLAN["blocks"][0], "refs": ["U1", "R1"]}]}
+    r = run(_sch_workspace(tmp_path / "loose", _drawn_schematic(title=False), loose))["schematic.plan"]
+    text = " | ".join(f["message"] for f in r["findings"])
+    assert r["status"] == "FAIL" and "in no block" in text and "R2" in text and "is not written on" in text
+
+
+def test_schematic_review_gate_blocks_on_p0_p1_and_on_a_drawing_changed_since(tmp_path):
+    from rea_hardware import schematic as S
+
+    ws = _sch_workspace(tmp_path, _drawn_schematic(), _PLAN)
+    sch = ws / "hardware" / "x.kicad_sch"
+    out = ws / "build" / "rea" / "schematic-review-main.json"
+    out.parent.mkdir(parents=True)
+
+    def gate_status(data):
+        out.write_text(json.dumps(data))
+        return next(r for r in run_gates(ws, only=["schematic.review"])["results"])
+
+    base = {"board": "main", "verdict": "PASS", "design_digest": S.digest(sch), "findings": []}
+    assert gate_status(base)["status"] == "PASS"
+    p2 = gate_status({**base, "findings": [{"priority": "P2", "problem": "a note would help"}]})
+    assert p2["status"] == "WARN"
+    p1 = gate_status({**base, "findings": [{"priority": "P1", "refs": ["R1"], "problem": "R1 is hard to place", "fix": "move it"}]})
+    assert p1["status"] == "FAIL" and "P1: R1 is hard to place" in p1["findings"][0]["message"]
+    assert gate_status({**base, "design_digest": "older"})["status"] == "ERROR"
+    assert gate_status({**base, "verdict": "ERROR", "error": "no pictures"})["status"] == "ERROR"
+
+
+def test_schematic_phase_plans_draws_and_sends_review_findings_back(tmp_path, monkeypatch):
+    """The board's agent is asked for the schematic alone, held to the drawing gates, then a reviewer that did not draw
+    it looks at the pictures; its P0/P1 go back to the agent, and a drawing reviewed as it stands is left alone."""
+    import asyncio
+
+    from rea_hardware import kicad, pipeline
+    from rea_hardware import schematic as S
+
+    ws = _sch_workspace(tmp_path, _listed_schematic())
+    sch = ws / "hardware" / "x.kicad_sch"
+    proj = SimpleNamespace(sch=sch, pro=ws / "hardware" / "x.kicad_pro", pcb=ws / "hardware" / "x.kicad_pcb")
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: {"main": proj})
+    monkeypatch.setattr(S, "render", lambda project, out, plan=None, **k: [{"file": str(ws / "s.png"), "sheet": "x.kicad_sch", "what": "the whole sheet x.kicad_sch"}])
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a: None)
+    monkeypatch.setattr(pipeline, "SCH_GATES", ["schematic.plan", "schematic.drawing"])  # no kicad-cli on a hand-written file
+    prompts, events, reviews = [], [], []
+
+    class Author:
+        turns = 0
+        spec = SimpleNamespace(name="copper-pilot")
+
+        async def prompt(self, text, images=None, timeout_s=None):
+            prompts.append(text)
+            if len(prompts) == 1:  # the schematic turn: the agent plans and draws
+                sch.write_text(_drawn_schematic())
+                (ws / "rea" / "schematic-plan.yaml").write_text(yaml.safe_dump(_PLAN))
+            else:  # the fix turn after the review
+                sch.write_text(_drawn_schematic().replace('(text "3V3 REGULATOR"', '(text "why 3V3: sensor rail" (at 95 80 0)) (text "3V3 REGULATOR"'))
+            return _turn(tools=5, seconds=600)
+
+    class Critic:
+        def __init__(self, agent, cwd, log, effort=None, label=None, echo=False):
+            assert label == "schematic-critic"
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def prompt(self, text, images=None, timeout_s=None):
+            reviews.append((text, images))
+            first = len(reviews) == 1
+            (ws / "rea" / "schematic-review-main.json").write_text(json.dumps({
+                "verdict": "PASS", "summary": "",  # the pipeline works the verdict out from the findings itself
+                "findings": [{"priority": "p1", "sheet": "x.kicad_sch", "block": "reg", "refs": ["U1"],
+                              "problem": "no note says why 3.3 V", "fix": "add a note"}] if first else
+                            [{"priority": "P2", "problem": "could be tidier"}]}))
+            return _turn(tools=2, seconds=120)
+
+    monkeypatch.setattr(pipeline, "AgentSession", Critic)
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.run_dir, p.sessions, p.rhw = ws, ws / "run", {}, "rea-hw"
+    p.cfg = pipeline.BuildConfig(workspace=ws)
+    p.kw = lambda **k: {"rhw": "rea-hw", "project": "hardware/x", "board_note": "", "board_flag": "", **k}
+    p._board_kw = lambda spec, bid: {}
+    p.rec = SimpleNamespace(agent_result=lambda *a: None, gate_round=lambda *a: None, stage=lambda s: {},
+                            event=lambda s, k, **kw: events.append((k, kw)))
+
+    async def gates(stages=None, only=None, board=None):
+        return run_gates(ws, stages=stages, only=only, board=board)
+
+    p.gates = gates
+    spec = SimpleNamespace(product=SimpleNamespace(slug="x"), sub_boards=[])
+    author = Author()
+    asyncio.run(p._schematic_phase("electrical", author, "main", spec, None))
+
+    assert "Phase: SCHEMATIC (new design)" not in prompts[0] and "redraw the existing schematic" in prompts[0]
+    assert "schematic-drawing/SKILL.md" in prompts[0] and "rea/schematic-plan.yaml" in prompts[0] and "drawn alone" in prompts[0]
+    assert len(prompts) == 2 and "P1 [x.kicad_sch / reg] U1: no note says why 3.3 V" in prompts[1]
+    assert len(reviews) == 2 and reviews[0][1] == [ws / "s.png"] and "parts drawn alone" in reviews[0][0]
+    assert "Round 1 found these" in reviews[1][0] and "Round 1 found these" not in reviews[0][0]
+    done = json.loads((ws / "build" / "rea" / "schematic-review-main.json").read_text())
+    assert done["verdict"] == "PASS" and done["round"] == 2 and done["design_digest"] == S.digest(sch)
+    assert not (ws / "rea" / "schematic-review-main.json").exists()  # the next reviewer never reads this verdict
+    kinds = [k for k, _ in events]
+    assert kinds.count("schematic_review") == 2 and "schematic_phase" in kinds
+    assert [kw["verdict"] for k, kw in events if k == "schematic_review"] == ["FAIL", "PASS"]
+    rep = run_gates(ws, only=["schematic.plan", "schematic.drawing", "schematic.review"])
+    assert rep["verdict"] == "PASS", [(r["id"], r["status"]) for r in rep["results"]]
+
+    # run again on the same drawing: nothing is asked of anyone
+    asyncio.run(p._schematic_phase("electrical", author, "main", spec, None))
+    assert len(prompts) == 2 and len(reviews) == 2 and events[-1][0] == "schematic_kept"
+
+
+def test_the_schematic_drawing_skill_is_installed_with_the_build_command(tmp_path):
+    from rea_hardware import pipeline
+
+    assert "schematic-drawing" in pipeline.install_skills(tmp_path, "/opt/venv/bin/rea-hw")
+    text = (tmp_path / ".copperpilot" / "skills" / "schematic-drawing" / "SKILL.md").read_text()
+    assert "/opt/venv/bin/rea-hw schematic-shots ." in text and "{rhw}" not in text
+    assert "schematic-conventions" in text and "rea/schematic-plan.yaml" in text

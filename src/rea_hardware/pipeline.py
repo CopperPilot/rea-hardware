@@ -36,7 +36,8 @@ FIX_TURN_S = 45 * 60  # longest gate-fix turn (laptop i9: an uncapped fix turn r
 DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board designs took up to ~60 min)
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
-PIPELINE_VERSION = "v152"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
+PIPELINE_VERSION = "v153"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -126,6 +127,9 @@ class BuildConfig:
     review: bool = True  # CopperPilot validate design review per board after its gates pass
     review_rounds: int = 3  # P1s are fixed too (owner, 2 Nov): one more round than the P0-only loop had
     owner_feedback: str = ""  # resumed build: owner changes routed like judge items (scope, then boards + enclosure)
+    # v153: the schematic is planned in blocks, drawn and looked at by a reviewer before the PCB turn starts
+    schematic_fix_rounds: int = 2  # gate-fix turns in the schematic phase
+    schematic_review_rounds: int = 2  # drawing-review rounds whose P0/P1 findings go back to the board's agent
     autoroute: bool = True  # v141: FreeRouting runs before an electrical fix turn when a board has many open connections
     autoroute_runs: int = 2  # per board per build: a second pass after the agent moved parts; never a loop
 
@@ -855,6 +859,7 @@ class Pipeline:
             if not spec.sub_boards:
                 sess = await self.session(self.cfg.agent, "electrical")
                 self.sessions["electrical"] = sess
+                sess = await self._schematic_phase(stage, sess, "main", spec, None)
                 rep = await self.agent_loop(stage, sess, _render("electrical", **self.kw(**self._board_kw(spec, "main"))),
                                             [], ["electrical", "sourcing"], None, self.cfg.fix_rounds)
                 await self._review_board(stage, sess, "main", rep, spec)
@@ -878,6 +883,7 @@ class Pipeline:
                 self.sessions[f"electrical:{bid}"] = sess
                 if bid == "main":
                     self.sessions["electrical"] = sess
+                sess = await self._schematic_phase(f"electrical:{bid}", sess, bid, spec, bid)
                 rep = await self.agent_loop(f"electrical:{bid}", sess,
                                             _render("electrical", **self.kw(**self._board_kw(spec, bid))),
                                             [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid)
@@ -911,6 +917,164 @@ class Pipeline:
         except Exception:  # noqa: BLE001 - not knowing the boards is not a reason to stop the build
             return []
         return [bid for bid, pr in projects.items() if not pr.sch.exists() or _kicad_items(pr.sch) == 0]
+
+    # ------------------------------------------------------------------ schematic: plan, draw, look (v153)
+    async def _schematic_phase(self, stage: str, sess: AgentSession, bid: str, spec, board: str | None) -> AgentSession:
+        """Before the PCB turn: the board's agent plans the schematic in blocks and draws it, the drawing gates hold
+        it to the plan, and a reviewer who did not draw it looks at pictures of every sheet and block; its P0/P1
+        findings go back to the agent. A schematic that already passes and was reviewed as it is now is left alone.
+
+        Owner (18 Nov): the pendant's and the band's schematics were "a mess of net labels and symbols", no blocks,
+        no wires, one sheet. They passed every gate, because ERC was the only schematic gate."""
+        from . import kicad
+        from . import schematic as S
+
+        projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        proj = projects.get(bid)
+        if proj is None:
+            return sess
+        drawing = ["schematic.plan", "schematic.drawing"]
+        rep = await self.gates(None, drawing, board)
+        drawn = rep["verdict"] == "PASS"
+        if drawn and self._schematic_review_current(bid, proj):
+            self.rec.event(stage, "schematic_kept", board=bid)
+            return sess
+        if not drawn:
+            exists = proj.sch.exists() and _kicad_items(proj.sch) > 0
+            note = ("A schematic already exists and its connections are being kept: **redraw it**, do not redesign it. "
+                    "Same parts, same nets, same references. Group the parts into the planned blocks, replace labels "
+                    "inside a block with wires, add titles, split into sheets if the plan calls for it. If a PCB "
+                    "exists, update it from the schematic afterwards (re-link footprints by reference) so parity "
+                    "stays clean. What the checks say about the drawing now:\n\n```\n" + _short_report(rep) + "\n```"
+                    if exists else "Nothing is drawn yet: plan first, then draw.")
+            kw = self.kw(**self._board_kw(spec, bid))
+            text = _render("schematic", **{**kw, "mode": "redraw the existing schematic" if exists else "new design",
+                                           "mode_note": note,
+                                           "electrical_brief": _render("electrical", **kw).split("## Ground rules")[0]})
+            self.rec.event(stage, "schematic_phase", board=bid, mode="redraw" if exists else "new")
+            await self.agent_loop(stage, sess, text, [], None, SCH_GATES, self.cfg.schematic_fix_rounds, board=board,
+                                  first_timeout_s=DESIGN_TURN_S)
+            sess = self.sessions.get(stage, sess)
+            _git_commit(self.ws, f"rea: {bid} schematic planned and drawn")
+        if not self.cfg.review:
+            return sess
+        previous = ""
+        for k in range(self.cfg.schematic_review_rounds + 1):
+            projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
+            if bid not in projects:
+                break
+            summary = await self._schematic_review_once(stage, bid, projects[bid], k + 1, previous)
+            todo = [x for x in summary.get("findings") or [] if x.get("priority") in ("P0", "P1")]
+            if summary.get("verdict") == "ERROR" or not todo or k == self.cfg.schematic_review_rounds:
+                break
+            lines = "\n".join(f"- {x['priority']} [{x.get('sheet', '')} / {x.get('block', '')}] "
+                              f"{', '.join(str(r) for r in x.get('refs') or [])}: {x.get('problem', '')}\n  fix: {x.get('fix', '')}"
+                              for x in todo)
+            previous = ("\nRound " + str(k + 1) + " found these; check whether each is really fixed in the pictures, "
+                        "and do not repeat one that is:\n" + lines + "\n")
+            fix = ("A reviewer looked at pictures of your schematic (they are in build/rea/schematic-shots"
+                   + ("" if bid == "main" else f"-{bid}") + "/) and found these problems with the drawing. Fix every "
+                   "one in the schematic under hardware/, without changing which parts and nets there are, and keep "
+                   f"`{S.PLAN}` true to the drawing. Then run `{self.rhw} gates . --only "
+                   f"{','.join(SCH_GATES)}{' --board ' + board if board else ''}` and `{self.rhw} schematic-shots ."
+                   f"{' --board ' + board if board else ''}`, look at the new pictures, and reply with what you "
+                   "changed for each finding.\n\n" + lines)
+            r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
+            self.rec.agent_result(stage, r)
+            if r.error:
+                break
+            _git_commit(self.ws, f"rea: {bid} schematic drawing review round {k + 1} fixed")
+        return sess
+
+    def _schematic_review_current(self, bid: str, proj) -> bool:
+        """This drawing, as it is on disk now, was reviewed and nothing P0 or P1 is open (or reviews are off)."""
+        from . import schematic as S
+
+        if not self.cfg.review:
+            return True
+        try:
+            d = json.loads((self.ws / "build" / "rea" / f"schematic-review-{bid}.json").read_text())
+        except (OSError, ValueError):
+            return False
+        return (d.get("verdict") != "ERROR" and d.get("design_digest") == S.digest(proj.sch)
+                and not any(x.get("priority") in ("P0", "P1") for x in d.get("findings") or []))
+
+    async def _schematic_review_once(self, stage: str, bid: str, proj, rnd: int, previous: str = "") -> dict:
+        """One look at the drawing by a fresh session that sees only the pictures, the plan and the measurements.
+        Its file becomes build/rea/schematic-review-<board>.json, stamped with the drawing it was made for."""
+        from . import schematic as S
+
+        build = self.ws / "build" / "rea"
+        out = build / f"schematic-review-{bid}.json"
+        review_rel = f"rea/schematic-review-{bid}.json"
+        mine = self.ws / review_rel
+        mine.unlink(missing_ok=True)  # the reviewer never reads an earlier verdict
+        plan = S.load_plan(self.ws, bid)
+        data: dict
+        try:
+            shots = await asyncio.to_thread(S.render, proj, build / ("schematic-shots" if bid == "main" else f"schematic-shots-{bid}"), plan)
+            a = S.analyze(proj.sch)
+            errors, warnings, _m = S.check_plan(proj.sch, plan)
+            checks = (f"{a['parts']} parts on {len(a['sheets'])} sheet(s); {a['wired_share']:.0%} of connected pins are "
+                      f"wired to another part; {len(a['islands'])} parts drawn alone"
+                      + (f" ({', '.join(a['islands'][:20])})" if a["islands"] else "")
+                      + "".join(f"\nplan: {e}" for e in errors[:12]) + "".join(f"\nplan (warning): {w}" for w in warnings[:4]))
+            text = _render("schematic_critic", **self.kw(
+                board=bid, round=rnd, n_shots=len(shots), review_file=review_rel, previous=previous, checks=checks,
+                shots="\n".join(f"{i + 1}. {s['what']}" for i, s in enumerate(shots)),
+                plan=yaml.safe_dump(plan, sort_keys=False, allow_unicode=True)[:6000] if plan else "(no plan was written)",
+            )).split("## Ground rules")[0]
+            async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws,
+                                    self.run_dir / f"schematic-critic-{bid}-{rnd}.jsonl", effort=self.cfg.effort,
+                                    label="schematic-critic") as critic:
+                r = await critic.prompt(text, images=[Path(s["file"]) for s in shots], timeout_s=FIX_TURN_S)
+            self.rec.agent_result(stage, r)
+            try:
+                data = json.loads(mine.read_text())
+                if not isinstance(data, dict):
+                    raise ValueError("not an object")
+            except (OSError, ValueError) as exc:
+                data = {"verdict": "ERROR", "error": r.error or f"the reviewer wrote no usable {review_rel} ({exc})"}
+        except AgentUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - no pictures or no reviewer: recorded as an error, never as a pass
+            data = {"verdict": "ERROR", "error": f"{type(exc).__name__}: {exc}"[:300]}
+        findings = [x for x in data.get("findings") or [] if isinstance(x, dict)]
+        for x in findings:
+            x["priority"] = str(x.get("priority") or "P2").upper()
+        data.update(board=bid, round=rnd, findings=findings, design_digest=S.digest(proj.sch) if proj.sch.exists() else "")
+        if data.get("verdict") != "ERROR":
+            data["verdict"] = "FAIL" if any(x["priority"] in ("P0", "P1") for x in findings) else "PASS"
+        out.write_text(json.dumps(data, indent=1))
+        mine.unlink(missing_ok=True)
+        n = {p: sum(1 for x in findings if x["priority"] == p) for p in ("P0", "P1", "P2")}
+        self.rec.event(stage, "schematic_review", board=bid, round=rnd, verdict=data["verdict"], p0=n["P0"], p1=n["P1"],
+                       p2=n["P2"], error=data.get("error"))
+        self.rec.stage(stage).setdefault("schematic_reviews", []).append({"verdict": data["verdict"], **n})
+        return data
+
+    async def _schematic_reviews_refresh(self, stage: str) -> None:
+        """Before the final gates: a board whose schematic changed after its drawing review (a part swapped in a PCB
+        fix round) is looked at once more, so `schematic.review` speaks about the drawing that ships."""
+        from . import kicad
+
+        if not self.cfg.review or not (self.ws / "rea" / "spec.yaml").exists():
+            return
+        spec = load_spec(self.ws)
+        for bid, proj in kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards]).items():
+            f = self.ws / "build" / "rea" / f"schematic-review-{bid}.json"
+            if not proj.sch.exists() or not _kicad_items(proj.sch):
+                continue
+            try:
+                from . import schematic as S
+
+                d = json.loads(f.read_text())
+                if d.get("verdict") != "ERROR" and d.get("design_digest") == S.digest(proj.sch):
+                    continue
+            except (OSError, ValueError):
+                pass
+            self.rec.event(stage, "schematic_review_refresh", board=bid)
+            await self._schematic_review_once(stage, bid, proj, 0)
 
     async def _review_board(self, stage: str, sess: AgentSession, bid: str, rep: dict, spec) -> None:
         """Datasheet-level review of a board that already passes its gates; P0/P1 findings go back to its agent."""
@@ -1319,6 +1483,7 @@ class Pipeline:
         from . import kicad
         from .review import review_state, run_review
 
+        await self._schematic_reviews_refresh(stage)
         if not self.cfg.review or not _sh.which("copper-pilot") or not (self.ws / "rea" / "spec.yaml").exists():
             return
         spec = load_spec(self.ws)
