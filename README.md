@@ -97,6 +97,22 @@ Balanced otherwise (`--effort` overrides). Log in once with `copper-pilot auth l
   README.md, Makefile     generated from the reports, never typed
 ```
 
+## What it costs to make
+
+At the end of a build `fab/quote.json` and `fab/QUOTE.md` give what five units cost to have made at JLC (JLCPCB, LCSC,
+JLC3DP, JLCCNC), line by line: which service and subtype makes each board and part, whether the design fits that
+service's limits, and where each number came from (`published` on a JLC page, `live` from the parts catalogue,
+`assumption` where JLC only quotes on request, `agent` where the review found and cited a price). A CopperPilot agent
+reviews the first estimate against the design files and the web before it is final, and says what JLC will not do
+(final assembly, cables, moulding).
+
+```
+rea-hw quote .               # price a finished workspace
+rea-hw quote-benchmark       # one case for every JLC service subtype
+```
+What JLC can do and what it costs is in `src/rea_hardware/data/jlc/capabilities.yaml` (every price with its source).
+It is an estimate, not a quote: JLC publishes prices for board assembly and a few board and printing offers only.
+
 ## The gates
 
 Everything an agent claims is re-checked by code reading the real files:

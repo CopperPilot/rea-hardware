@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v153"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v154"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -130,6 +130,7 @@ class BuildConfig:
     # v153: the schematic is planned in blocks, drawn and looked at by a reviewer before the PCB turn starts
     schematic_fix_rounds: int = 2  # gate-fix turns in the schematic phase
     schematic_review_rounds: int = 2  # drawing-review rounds whose P0/P1 findings go back to the board's agent
+    quote: bool = True  # v154: a line-by-line manufacturing estimate for 5 units, reviewed by the agent against the web
     autoroute: bool = True  # v141: FreeRouting runs before an electrical fix turn when a board has many open connections
     autoroute_runs: int = 2  # per board per build: a second pass after the agent moved parts; never a loop
 
@@ -1648,6 +1649,47 @@ class Pipeline:
                 res = await self._judge_once(k + 2)
             self.rec.stage(stage)["verdict"] = res["report"]["verdict"]
 
+    async def quote(self) -> None:
+        """What five units cost to make at JLC, line by line (`fab/quote.json`, `fab/QUOTE.md`). The price model reads
+        the finished design and prices each item against JLC's services and limits; then a fresh session checks it
+        against the design files and the web (how each part should really be made, prices it can verify, what JLC
+        cannot do) and the model runs again with that review. The build's verdict does not depend on it."""
+        from . import quote as Q
+
+        if not self.cfg.quote:
+            return
+        stage = "quote"
+        with self.rec.timed(stage):
+            try:
+                review_file = self.ws / Q.REVIEW
+                review_file.unlink(missing_ok=True)  # the review belongs to the design as it is now
+                first = await asyncio.to_thread(Q.build, self.ws)
+                build = self.ws / "build" / "rea"
+                build.mkdir(parents=True, exist_ok=True)
+                (build / "quote-facts.json").write_text(json.dumps(await asyncio.to_thread(Q.facts, self.ws), indent=1, default=str))
+                shutil.copy(Q.DATA / "capabilities.yaml", build / "jlc-capabilities.yaml")
+                self.rec.event(stage, "estimate", total=first["total"], per_unit=first["per_unit"], by_basis=first["by_basis"],
+                               warnings=len(first["warnings"]))
+                if not self.cfg.review:
+                    return
+                text = _render("quote", **self.kw(quantity=Q.QUANTITY, review_file=Q.REVIEW)).split("## Ground rules")[0]
+                async with AgentSession(self.cfg.judge_agent or self.cfg.agent, self.ws, self.run_dir / "quote.jsonl",
+                                        effort=self.cfg.effort, label="quote") as sess:
+                    r = await sess.prompt(text, timeout_s=FIX_TURN_S)
+                self.rec.agent_result(stage, r)
+                if not review_file.exists():
+                    self.rec.event(stage, "no_review", error=r.error or "the agent wrote no review file")
+                    return
+                final = await asyncio.to_thread(Q.build, self.ws)
+                self.rec.event(stage, "reviewed", total=final["total"], per_unit=final["per_unit"], by_basis=final["by_basis"],
+                               dropped=final.get("review_problems") or [], was=first["total"])
+                self.rec.stage(stage).update(total=final["total"], basis=final["basis"])
+            except AgentUnavailable:
+                raise
+            except Exception as exc:  # noqa: BLE001 - an estimate that could not be made must not end the build
+                self.rec.event(stage, "quote_error", error=f"{type(exc).__name__}: {exc}"[:400])
+        _git_commit(self.ws, "rea: manufacturing estimate")
+
     async def final(self) -> dict:
         from . import readme
 
@@ -1736,6 +1778,7 @@ class Pipeline:
                 if cfg.judge:
                     await self.judge()
                 await self.film()
+                await self.quote()
                 rep = await self.final()
                 status = "pass" if rep["verdict"] == "PASS" else "fail"
         except AgentUnavailable as exc:

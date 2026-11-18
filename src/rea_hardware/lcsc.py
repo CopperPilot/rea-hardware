@@ -12,7 +12,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 JLC_SEARCH = "https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList"
@@ -35,6 +35,7 @@ class PartInfo:
     datasheet: str = ""
     url: str = ""
     price_1: float | None = None
+    tiers: list = field(default_factory=list)  # [{from, price}] quantity breaks, as the order page charges
     source: str = ""
     error: str = ""
 
@@ -100,6 +101,8 @@ def _from_jlc(item: dict) -> PartInfo:
         datasheet=item.get("dataManualUrl", "") or "",
         url=item.get("lcscGoodsUrl", "") or "",
         price_1=prices[0].get("productPrice") if prices else None,
+        tiers=sorted(({"from": int(t.get("startNumber") or 1), "price": float(t.get("productPrice") or 0)}
+                      for t in prices if t.get("productPrice")), key=lambda t: t["from"]),
         source="jlcpcb",
     )
 
