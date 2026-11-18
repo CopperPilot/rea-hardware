@@ -196,6 +196,40 @@ def cmd_turn_connector(a) -> int:
     return 0
 
 
+def cmd_schematic_shots(a) -> int:
+    """Pictures of every schematic sheet and planned block, and what the drawing checks measure."""
+    from . import kicad
+    from . import schematic as S
+    from .spec import load_spec
+
+    ws = Path(a.workspace).resolve()
+    try:
+        spec = load_spec(ws)
+        projects = kicad.find_projects(ws, spec.product.slug, [b.id for b in spec.sub_boards])
+    except Exception:  # noqa: BLE001 - no spec: the one project in the folder
+        projects = kicad.find_projects(ws)
+    code = 0
+    for bid, proj in projects.items():
+        if a.board and bid != a.board:
+            continue
+        if not proj.sch.exists():
+            continue
+        out = ws / "build" / "rea" / ("schematic-shots" if bid == "main" else f"schematic-shots-{bid}")
+        plan = S.load_plan(ws, bid)
+        m = S.analyze(proj.sch)
+        print(f"[{bid}] {m['parts']} parts on {len(m['sheets'])} sheet(s); {m['wired_share']:.0%} of connected pins wired to "
+              f"another part; {len(m['islands'])} parts drawn alone" + (f": {', '.join(m['islands'][:25])}" if m["islands"] else ""))
+        for e in S.check_plan(proj.sch, plan)[0][:15]:
+            print(f"  plan: {e}")
+        try:
+            for shot in S.render(proj, out, plan):
+                print(f"  {Path(shot['file']).relative_to(ws)}  ({shot['what']})")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  could not render: {exc}")
+            code = 1
+    return code
+
+
 def cmd_mating_zones(a) -> int:
     from . import connectors as C
     from . import sexpr as sx
@@ -656,6 +690,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("refs", nargs="+")
     s.add_argument("--deg", type=float, default=180.0)
     s.set_defaults(fn=cmd_turn_connector)
+    s = sub.add_parser("schematic-shots", help="pictures of every schematic sheet and block (build/rea/schematic-shots/), "
+                                               "with what the drawing checks measure")
+    s.add_argument("workspace", nargs="?", default=".")
+    s.add_argument("--board", default=None)
+    s.set_defaults(fn=cmd_schematic_shots)
     s = sub.add_parser("mating-zones", help="add a keep-clear mating zone in front of every connector (board + library)")
     s.add_argument("pcb")
     s.set_defaults(fn=cmd_mating_zones)

@@ -96,7 +96,7 @@ def test_length_tune_skill_is_installed_with_this_builds_command(tmp_path):
 
     from rea_hardware.pipeline import install_skills
 
-    assert install_skills(tmp_path, "/venv/bin/python -m rea_hardware") == ["length-tune"]
+    assert "length-tune" in install_skills(tmp_path, "/venv/bin/python -m rea_hardware")
     d = tmp_path / ".copperpilot" / "skills" / "length-tune"
     assert "/venv/bin/python -m rea_hardware tune" in (d / "tune.sh").read_text() and (d / "tune.sh").stat().st_mode & 0o111
     cli = pytest.importorskip("copper_pilot_cli.copper_features")  # the CLI's own skill reader, when installed

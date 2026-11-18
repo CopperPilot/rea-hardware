@@ -96,7 +96,14 @@ Standing rules (the datasheet review flags these again and again):
 Deliver, in this order:
 1. Schematic: every block in `electrical.blocks`, copied from proven reference circuits. Every placed
    symbol gets a footprint and an `LCSC` field verified with `$rhw parts check` (in stock). Keep
-   `nets_must_connect`. Check: `$rhw gates . --only kicad.erc,sourcing.bom$board_flag`.
+   `nets_must_connect`.
+   It is planned and drawn as a schematic, not listed: `rea/schematic-plan.yaml` names the blocks and where each
+   goes before anything is placed; each block is a circuit with its parts wired to the pins they serve and its
+   title above it; labels only for nets that leave a block; one sheet per function beyond about 50 parts. The
+   skill in `.copperpilot/skills/schematic-drawing/` has the plan format and the rules; a reviewer looks at
+   pictures of the sheets (`$rhw schematic-shots .$board_flag`) and its P0/P1 findings come back to you. Whenever
+   you change the schematic later, keep it drawn that way and the plan true.
+   Check: `$rhw gates . --only schematic.plan,schematic.drawing,kicad.erc,sourcing.bom$board_flag`.
 2. PCB: update from schematic (same nets/footprints; parity must be clean). Place every
    `board.placement` part at its exact coordinates/side/rotation first, then the rest, respecting
    `board.max_component_height_mm`. Every board connector named in `cables` (`a`/`b` with this board's part
