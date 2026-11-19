@@ -198,3 +198,72 @@ def test_acp_transient_outage_is_retried_not_failed(tmp_path, monkeypatch):
 
     r = asyncio.run(go())
     assert r.error is None and r.text == "ok", r.error
+
+
+def _pcbnew_python() -> str | None:
+    from rea_hardware.route import kicad_python
+
+    try:
+        return kicad_python()
+    except RuntimeError:
+        mac = "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3"
+        return mac if Path(mac).exists() else None
+
+
+@kicad
+def test_a_board_is_drawn_in_the_middle_of_its_sheet_and_its_3d_frame_stays_at_the_corner(tmp_path):
+    """v155 (owner, 19 Nov): every board started at (0, 0) and hung off the sheet's top-left corner in KiCad and in
+    the web preview. The scaffold centres it; `board.contract` fails an off-centre board; `rea-hw pcb-center` moves
+    one back; 3D exports stay in the frame every gate and render uses (outline top-left at 0, 0)."""
+    from importlib import resources
+
+    import trimesh
+
+    from rea_hardware import kicad as K
+    from rea_hardware.centre import centre_board, off_centre_mm, origin_off_mm
+    from rea_hardware.scaffold import board_origin, create_kicad_project
+    from rea_hardware.spec import Spec
+
+    assert board_origin(60, 40) == ("A4", 118.5, 85.0)          # centre (148.5, 105)
+    assert board_origin(300, 200)[0] == "A3" and board_origin(400, 280)[0] == "A2"  # the smallest sheet it fits with a margin
+    data = yaml.safe_load((resources.files("rea_hardware") / "prompts" / "spec_example.yaml").read_text())
+    (tmp_path / "rea").mkdir()
+    (tmp_path / "rea" / "spec.yaml").write_text(yaml.safe_dump(data))
+    create_kicad_project(tmp_path, Spec.model_validate(data))
+    proj = K.find_project(tmp_path)
+    board = K.load_board(proj.pcb)
+    assert off_centre_mm(board) < 0.1 and origin_off_mm(board) < 0.01
+    w, h = board.size
+    stl = K.export_3d(proj, tmp_path / "bare.stl", "stl", ["--board-only"])
+    lo, hi = trimesh.load(stl, force="mesh").bounds
+    assert abs(lo[0]) < 0.05 and abs(hi[1]) < 0.05 and abs(hi[0] - w) < 0.05 and abs(lo[1] + h) < 0.05
+    contract = run_gates(tmp_path, only=["board.contract"], offline=True)["results"][0]
+    assert not [f for f in contract["findings"] if "sheet" in f["message"] or "origin" in f["message"]]
+
+    # a board made the old way, at (0, 0): the contract says so, and pcb-center moves the whole board
+    text = proj.pcb.read_text()
+    x0, y0 = board.outline_bbox[:2]
+    old = text
+    import re as _re
+
+    def shift(m):
+        return f"({m.group(1)} {float(m.group(2)) - x0:.4f} {float(m.group(3)) - y0:.4f}"
+    old = _re.sub(r"\((start|end|mid) ([-\d.]+) ([-\d.]+)", shift, old)
+    old = _re.sub(r"\(at ([-\d.]+) ([-\d.]+)\)", lambda m: f"(at {float(m.group(1)) - x0:.4f} {float(m.group(2)) - y0:.4f})", old)
+    old = _re.sub(r"\((aux_axis_origin|grid_origin) [-\d.]+ [-\d.]+\)", r"(\1 0 0)", old)
+    proj.pcb.write_text(old)
+    assert K.load_board(proj.pcb).outline_bbox[:2] == pytest.approx((0, 0), abs=0.01)
+    contract = run_gates(tmp_path, only=["board.contract"], offline=True)["results"][0]
+    assert contract["status"] == "FAIL" and any("drawing sheet" in f["message"] for f in contract["findings"])
+    py = _pcbnew_python()
+    if py is None:
+        pytest.skip("no Python with KiCad's pcbnew")
+    r = centre_board(proj.pcb, py)
+    assert r["moved"] and r["by_mm"] == [pytest.approx(x0, abs=0.1), pytest.approx(y0, abs=0.1)]
+    after = K.load_board(proj.pcb)
+    assert off_centre_mm(after) < 0.1 and origin_off_mm(after) < 0.01
+    holes = sorted((round(f.x - after.outline_bbox[0], 2), round(f.y - after.outline_bbox[1], 2)) for f in after.footprints)
+    assert holes == sorted((h["x_mm"], h["y_mm"]) for h in data["board"]["mounting_holes"])
+    contract = run_gates(tmp_path, only=["board.contract"], offline=True)["results"][0]
+    assert not [f for f in contract["findings"] if "sheet" in f["message"] or "origin" in f["message"] or "hole" in f["message"]]
+    assert centre_board(proj.pcb, py)["moved"] is False  # already there: nothing to do

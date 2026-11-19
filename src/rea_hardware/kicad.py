@@ -139,10 +139,16 @@ def drc(project: Project, out: Path, parity: bool = True, refill: bool = True) -
     return json.loads(out.read_text())
 
 
+# The world/mesh frame puts the outline's top-left at (0, 0). kicad-cli's 3D exports use absolute file coordinates
+# unless told otherwise; boards sit in the middle of their sheet (v155) with the auxiliary (drill) origin on the
+# outline's top-left, so every 3D export is made relative to it. A board still at (0, 0) exports the same either way.
+ORIGIN_3D = ("--drill-origin",)
+
+
 def export_3d(project: Project, out: Path, fmt: str = "stl", extra: list[str] | None = None) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
-    args = ["pcb", "export", fmt, "-f", "-o", str(out)]
+    args = ["pcb", "export", fmt, "-f", "-o", str(out), *ORIGIN_3D]
     if fmt in {"stl", "glb", "step", "ply"}:
         args += ["--subst-models"]
     args += list(extra or [])
@@ -235,6 +241,20 @@ class Board:
     zones: list[dict]
     via_sizes: list[tuple[float, float]]  # (diameter, drill)
     track_widths: list[float]
+    sheet_mm: tuple[float, float] = (297.0, 210.0)  # the drawing sheet (paper) the board is drawn on, width x height
+    aux_origin: tuple[float, float] = (0.0, 0.0)  # the auxiliary (drill/place) origin: 3D exports are made from it
+
+    @property
+    def centre(self) -> tuple[float, float] | None:
+        """Centre of the board outline's bounding box, in the file's coordinates."""
+        if not self.outline_bbox:
+            return None
+        x0, y0, x1, y1 = self.outline_bbox
+        return ((x0 + x1) / 2, (y0 + y1) / 2)
+
+    @property
+    def sheet_centre(self) -> tuple[float, float]:
+        return (self.sheet_mm[0] / 2, self.sheet_mm[1] / 2)
 
     def by_ref(self) -> dict[str, Footprint]:
         return {f.ref: f for f in self.footprints}
@@ -245,6 +265,23 @@ class Board:
             return (0.0, 0.0)
         x0, y0, x1, y1 = self.outline_bbox
         return (x1 - x0, y1 - y0)
+
+
+PAPER_MM = {"A5": (210.0, 148.0), "A4": (297.0, 210.0), "A3": (420.0, 297.0), "A2": (594.0, 420.0),
+            "A1": (841.0, 594.0), "A0": (1189.0, 841.0), "A": (279.4, 215.9), "B": (431.8, 279.4),
+            "C": (558.8, 431.8), "D": (863.6, 558.8), "E": (1117.6, 863.6), "USLetter": (279.4, 215.9),
+            "USLegal": (355.6, 215.9), "USLedger": (431.8, 279.4)}
+
+
+def paper_mm(node) -> tuple[float, float]:
+    """The sheet size of a `(paper ...)` node: `(paper "A4")`, `(paper "A4" portrait)`, `(paper "User" 300 200)`."""
+    if not node:
+        return PAPER_MM["A4"]
+    name = str(node[1]) if len(node) > 1 else "A4"
+    if name == "User" and len(node) > 3:
+        return (float(node[2]), float(node[3]))
+    w, h = PAPER_MM.get(name, PAPER_MM["A4"])
+    return (h, w) if any(str(x) == "portrait" for x in node[2:]) else (w, h)
 
 
 def _xy(node) -> tuple[float, float]:
@@ -334,6 +371,8 @@ def load_board(pcb: str | Path) -> Board:
         footprints=fps,
         copper_layers=layers,
         outline_bbox=bbox,
+        sheet_mm=paper_mm(sx.child(root, "paper")),
+        aux_origin=_xy(sx.child(sx.child(root, "setup") or [], "aux_axis_origin")) if sx.child(sx.child(root, "setup") or [], "aux_axis_origin") else (0.0, 0.0),
         thickness=thickness,
         tracks=len(segs),
         vias=len(vias),

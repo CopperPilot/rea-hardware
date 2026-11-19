@@ -145,7 +145,7 @@ def board_build_stages(project, build: Path, tag: str, world: np.ndarray | None)
     stages = []
     bare = build / f"stage-{tag}-{digest}-bare.glb"
     if not bare.exists():
-        kicad.run_cli("pcb", "export", "glb", "-f", "-o", str(bare), "--board-only", str(project.pcb))
+        kicad.run_cli("pcb", "export", "glb", "-f", "-o", str(bare), *kicad.ORIGIN_3D, "--board-only", str(project.pcb))
     if bare.exists():
         stages.append((f"bare {board.size[0]:.0f} x {board.size[1]:.0f} mm, {len(board.copper_layers)}-layer PCB",
                        _glb_meshes(bare, world), "top"))
@@ -156,7 +156,7 @@ def board_build_stages(project, build: Path, tag: str, world: np.ndarray | None)
                 continue
             out = build / f"stage-{tag}-{digest}-{sd}-g{i}.glb"
             if not out.exists():
-                kicad.run_cli("pcb", "export", "glb", "-f", "-o", str(out), "--no-board-body", "--subst-models",
+                kicad.run_cli("pcb", "export", "glb", "-f", "-o", str(out), *kicad.ORIGIN_3D, "--no-board-body", "--subst-models",
                               "--component-filter", ",".join(group), str(project.pcb))
             if out.exists():
                 where = "" if sides == ["top"] else f"{sd} side: "

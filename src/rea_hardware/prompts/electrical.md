@@ -2,7 +2,13 @@
 
 Build the electronics for the product in `rea/spec.yaml` (read it first; it is the contract).
 rea already created the KiCad 10 project `$project.kicad_pro/.kicad_sch/.kicad_pcb` with the
-$fab fab rules, the $layers-layer stackup, the board outline at the origin and the mounting holes.
+$fab fab rules, the $layers-layer stackup, the board outline in the middle of its drawing sheet and the mounting holes.
+Spec coordinates (`placement`, `mounting_holes`, `height_zones`) are relative to the outline's top-left corner,
+which is the board's grid and auxiliary origin: in the .kicad_pcb file a part goes at that corner plus its spec
+position. Keep the board where
+it is: `board.contract` fails a board whose centre is more than 2 mm from the sheet's centre, from the first round.
+If it ever moves, run `rea-hw pcb-center <project dir>` (it moves everything by the same offset); never move the
+outline alone.
 $board_note
 Do not change rules, stackup, outline or holes. Do not touch `case/` (another agent owns it).
 

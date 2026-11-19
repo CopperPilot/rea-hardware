@@ -47,8 +47,8 @@
   footprints not allowed) on that side covering it, so KiCad's DRC enforces it too.
 - `kicad.erc`: 0 errors. `kicad.drc`: DRC with `--schematic-parity --refill-zones`: 0 errors, 0 unconnected,
   0 parity issues. `kicad.rules`: project rules >= fab minimums, protected checks not set to ignore, real
-  tracks/vias meet the minimums, copper layer count = spec. `board.contract`: outline WxH at origin, every
-  placement ref within its tolerance and on its side, mounting holes at spec positions. `kicad.models`:
+  tracks/vias meet the minimums, copper layer count = spec. `board.contract`: outline WxH, its centre within 2 mm of the drawing sheet's centre, every
+  placement ref within its tolerance and on its side (spec positions are relative to the outline's top-left), mounting holes at spec positions. `kicad.models`:
   every footprint with pads has a 3D model file that resolves.
 - `mech.meshes`: every enclosure part loads, each body watertight, assembled size within max(1 mm, 4%) of
   the envelope. `mech.openings`: a ray at each display/button/port/switch/sensor/led feature centre reaches
