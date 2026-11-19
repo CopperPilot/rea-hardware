@@ -4010,3 +4010,25 @@ all the way up at the top left is a bit jarring." It should be decided from the 
 
 Test: `test_a_board_is_drawn_in_the_middle_of_its_sheet_and_its_3d_frame_stays_at_the_corner` (scaffold, contract,
 moving a (0, 0) board back with pcbnew, holes still at their spec positions, 3D export frame).
+
+## v156: what CopperPilot billed, per stage (19 Nov)
+
+Owner (19 Nov): the admin dashboard in Builder should show what a build really cost. `tokens` in `metrics.json` was
+the sum of the `usage_update.used` values the agent sent, which copper-pilot-cli fills with the context size (sent
+every couple of seconds while a turn runs): a load figure, not what was billed, and not in any unit with a price.
+
+How CopperPilot bills (copper-pilot-server): each hosted turn's real model spend, cache-aware (Anthropic multipliers),
+is converted to CopperPilot tokens at a fixed $5 per million input and $25 per million output
+(`COPPER_PILOT_NORMALIZED_*_USD_PER_MTOK`), whatever the model. The turn's final frame carries those normalized
+`tokens_input` / `tokens_output`, and their sum is what the usage ledger settles.
+
+- copper-pilot-cli adds them up per prompt and returns them in the prompt response:
+  `_meta.copperpilot.usage = {unit: "copperpilot_tokens", inputTokens, outputTokens, reports}`.
+- The ACP client adds every prompt's usage to the task result, the prompts that resume an outage included
+  (`billed_input_tokens`, `billed_output_tokens`, `billed_reports`), and the recorder keeps them per stage in
+  `metrics.json` next to `tokens`, which stays as it was.
+- With an older copper-pilot-cli, or another agent, nothing is reported and the new counts stay 0.
+
+So a stage's list-price cost is `billed_input_tokens x $5/M + billed_output_tokens x $25/M`, for any model.
+
+Tests: `test_billed_copperpilot_tokens_are_summed_over_every_prompt_and_kept_per_stage`.
