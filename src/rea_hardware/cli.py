@@ -375,6 +375,18 @@ def cmd_kicad_project(a) -> int:
     return 0
 
 
+def cmd_pcb_center(a) -> int:
+    from .centre import centre_board, centre_workspace
+
+    target = Path(a.path).resolve()
+    out = [centre_board(target)] if target.suffix == ".kicad_pcb" else (
+        [centre_board(p) for p in sorted(target.glob("*.kicad_pcb"))] if not (target / "hardware").is_dir()
+        else centre_workspace(target))
+    for r in out:
+        print(json.dumps(r))
+    return 0 if out else 1
+
+
 def cmd_mcp(a) -> int:
     from .mcp_server import main as serve
 
@@ -810,6 +822,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--repair", metavar="PROJECT_DIR", help="move every installed LCSC STEP onto its footprint placement")
     s.add_argument("--into", default="hardware", help="KiCad project directory (default: hardware)")
     s.set_defaults(fn=cmd_lcsc_part)
+
+    s = sub.add_parser("pcb-center", help="move a board (everything on it) to the middle of its drawing sheet")
+    s.add_argument("path", help="a .kicad_pcb, a board's project directory, or a workspace (every board)")
+    s.set_defaults(fn=cmd_pcb_center)
 
     s = sub.add_parser("route", help="autoroute a KiCad board with FreeRouting (keeps existing tracks)")
     s.add_argument("pcb", help="the .kicad_pcb file")

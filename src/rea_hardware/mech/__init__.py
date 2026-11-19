@@ -593,7 +593,7 @@ def component_mesh(workspace: Path, spec: Spec, part: str, ref: str, build: Path
         for old in build.glob(f"comp-{bid}-{ref}-*.stl"):
             old.unlink(missing_ok=True)
         try:
-            kicad.run_cli("pcb", "export", "stl", "-f", "-o", str(out), "--no-board-body", "--subst-models",
+            kicad.run_cli("pcb", "export", "stl", "-f", "-o", str(out), *kicad.ORIGIN_3D, "--no-board-body", "--subst-models",
                           "--component-filter", ref, str(pcb))
         except kicad.KiCadError:
             return None
@@ -962,7 +962,7 @@ def board_components_mesh(workspace: Path, spec: Spec, part: str, build: Path) -
         for old in build.glob(f"comps-{bid}-*.stl"):
             old.unlink(missing_ok=True)
         try:
-            kicad.run_cli("pcb", "export", "stl", "-f", "-o", str(out), "--no-board-body", "--subst-models", str(pcb))
+            kicad.run_cli("pcb", "export", "stl", "-f", "-o", str(out), *kicad.ORIGIN_3D, "--no-board-body", "--subst-models", str(pcb))
         except kicad.KiCadError:
             return None
     if not out.exists() or out.stat().st_size < 200:

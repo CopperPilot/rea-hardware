@@ -244,9 +244,22 @@ def _contract(ctx: Context, res, bid: str, proj, bs) -> None:
     x0, y0, x1, y1 = board.outline_bbox
     w, h = x1 - x0, y1 - y0
     res.metrics.update(width_mm=round(w, 3), height_mm=round(h, 3))
-    if abs(x0) > 0.01 or abs(y0) > 0.01:
-        res.error(f"outline top-left is at ({x0:.2f}, {y0:.2f}); the contract requires (0, 0)",
-                  fix="move the whole board so the outline's top-left corner is at the origin")
+    from ..centre import TOLERANCE_MM, off_centre_mm, origin_off_mm
+
+    away = off_centre_mm(board)
+    sx_, sy_ = board.sheet_centre
+    res.metrics.update(off_centre_mm=round(away or 0.0, 2))
+    if away is not None and away > TOLERANCE_MM:
+        res.error(f"the board's centre ({(x0 + x1) / 2:.1f}, {(y0 + y1) / 2:.1f}) is {away:.1f} mm from the centre of its "
+                  f"{board.sheet_mm[0]:g} x {board.sheet_mm[1]:g} mm drawing sheet ({sx_:g}, {sy_:g}); the board must sit in "
+                  "the middle of the sheet",
+                  fix=f"rea-hw pcb-center {proj.pcb.parent}  (moves everything on the board by the same offset; routing, "
+                      "zones and DRC are unchanged). Never move the outline alone.")
+    if origin_off_mm(board) > 0.01:
+        res.error(f"the board's auxiliary (drill/place) origin ({board.aux_origin[0]:.2f}, {board.aux_origin[1]:.2f}) is not "
+                  f"its outline's top-left corner ({x0:.2f}, {y0:.2f}): every 3D model of the board (collisions, renders, the "
+                  "video) is made from that origin and would be shifted",
+                  fix=f"rea-hw pcb-center {proj.pcb.parent}  (sets the origin back; moves nothing else when the board is centred)")
     if abs(w - bs.width_mm) > 0.2 or abs(h - bs.height_mm) > 0.2:
         res.error(f"outline {w:.2f}x{h:.2f} mm != spec {bs.width_mm}x{bs.height_mm} mm")
     fps = board.by_ref()

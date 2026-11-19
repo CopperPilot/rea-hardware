@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v154"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v155"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -775,6 +775,18 @@ class Pipeline:
         create_kicad_project(self.ws, spec)
         _install_refs(self.rec, self.ws)
         _git_commit(self.ws, "rea: scope contract + generated KiCad project")
+
+    def _centre_boards(self) -> None:
+        from .centre import centre_workspace
+
+        try:
+            moved = [r for r in centre_workspace(self.ws) if r.get("moved") or r.get("origin_set")]
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            self.rec.event("scope", "board_centre_failed", error=str(exc)[:300])
+            return
+        if moved:
+            self.rec.event("scope", "boards_centred", boards=moved)
+            _git_commit(self.ws, "rea: boards moved to the middle of their drawing sheets")
 
     def _board_review_p0(self, bid: str) -> int:
         """Grounded P0s open in a board's last design review (0 without a review record)."""
@@ -1739,6 +1751,10 @@ class Pipeline:
                 self.rec.event("scope", "skills_installed", skills=installed)
         if relaxed:
             self.rec.event("scope", "via_ring_rule_relaxed", projects=relaxed)
+        if cfg.resume:
+            # v155: a board made before boards were centred on their drawing sheet is moved there once, as a whole,
+            # so `board.contract` does not send an agent round to do it by hand.
+            self._centre_boards()
         self.sessions: dict[str, AgentSession] = {}
         self.is_system = False
         status = "ok"

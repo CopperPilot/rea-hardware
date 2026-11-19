@@ -3988,3 +3988,25 @@ parts): $195.31 for 5 without the catalogue, of which $101.16 is published price
 Not yet done: a comparison with a real JLC order. The assumption lines are guesses until then.
 
 Tests: `tests/test_quote.py` (11).
+
+## v155: every board is drawn in the middle of its sheet (19 Nov)
+
+Owner (19 Nov), looking at a board in Builder's preview: "all the board designs start from origin (0,0)... having it
+all the way up at the top left is a bit jarring." It should be decided from the start, not fixed at the end.
+
+- The scaffold puts each board in the middle of the smallest landscape ISO sheet it fits with a 20 mm margin (A4 for
+  most products: centre (148.5, 105)) and sets the grid and auxiliary (drill/place) origins on the outline's top-left.
+  Spec coordinates do not change: they are still relative to that corner (`placement`, `mounting_holes`,
+  `height_zones` were already measured from `outline_bbox`).
+- `board.contract` fails a board whose centre is more than 2 mm from the sheet's centre (it used to require the
+  outline at (0, 0)), and a board whose auxiliary origin is not the outline's top-left. Both from the first round.
+- `rea-hw pcb-center <pcb | project dir | workspace>` (`centre.py`) moves everything on a board by one offset with
+  KiCad's pcbnew (footprints, tracks, vias, zones, drawings) and sets the origins. A resumed build runs it once, so
+  boards made before v155 are moved without an agent round.
+- Every 3D export (`kicad.export_3d`, the PCBA meshes, the render and video stages) now passes `--drill-origin`.
+  Found while testing: `kicad-cli pcb export stl/glb/step` uses absolute file coordinates by default, so a centred
+  board would have shifted every mesh the collision gates, renders and the build video use. With the origin on the
+  outline's corner the mesh frame is exactly what it was.
+
+Test: `test_a_board_is_drawn_in_the_middle_of_its_sheet_and_its_3d_frame_stays_at_the_corner` (scaffold, contract,
+moving a (0, 0) board back with pcbnew, holes still at their spec positions, 3D export frame).
