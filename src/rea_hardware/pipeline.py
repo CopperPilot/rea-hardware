@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v155"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v156"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -174,6 +174,10 @@ class Recorder:
         s["agent_turns"] += 1
         s["tool_calls"] += r.tool_calls
         s["tokens"] += r.tokens
+        # what CopperPilot billed (CopperPilot tokens; 0 from an older copper-pilot-cli or another agent)
+        for key, value in (("billed_input_tokens", r.billed_input_tokens), ("billed_output_tokens", r.billed_output_tokens),
+                           ("billed_reports", r.billed_reports)):
+            s[key] = s.get(key, 0) + value
         s.setdefault("agent_seconds", 0.0)
         s["agent_seconds"] = round(s["agent_seconds"] + r.seconds, 1)
         s["effort"] = r.effort

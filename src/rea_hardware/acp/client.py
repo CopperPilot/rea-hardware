@@ -75,7 +75,12 @@ class TaskResult:
     text: str = ""
     seconds: float = 0.0
     tool_calls: int = 0
-    tokens: int = 0
+    tokens: int = 0  # the agent's context size at each usage update, summed: a load figure, not what was billed
+    # What CopperPilot billed for this task, in CopperPilot tokens (copper-pilot-cli reports it per prompt in
+    # _meta.copperpilot.usage): the units its usage ledger charges, so a dollar cost does not depend on the model.
+    billed_input_tokens: int = 0
+    billed_output_tokens: int = 0
+    billed_reports: int = 0
     effort: str | None = None
     error: str | None = None
     session_id: str | None = None
@@ -276,6 +281,20 @@ def outage_wait(n: int) -> float:
     return float(OUTAGE_BACKOFF_S[min(max(n, 1), len(OUTAGE_BACKOFF_S)) - 1])
 
 
+def billed_usage(resp) -> tuple[int, int, int] | None:
+    """CopperPilot tokens billed for one prompt, ``(input, output, reports)``, from the CLI's ``_meta.copperpilot.usage``
+    (copper-pilot-cli PR "billed usage in prompt meta"); ``None`` from an older CLI or another agent."""
+    meta = getattr(resp, "field_meta", None) or {}
+    mark = meta.get("copperpilot") if isinstance(meta, dict) else None
+    usage = mark.get("usage") if isinstance(mark, dict) else None
+    if not isinstance(usage, dict) or usage.get("unit") != "copperpilot_tokens":
+        return None
+    vals = [usage.get(k) for k in ("inputTokens", "outputTokens", "reports")]
+    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in vals[:2]):
+        return None
+    return vals[0], vals[1], vals[2] if isinstance(vals[2], int) and not isinstance(vals[2], bool) else 1
+
+
 def unfinished_marker(resp) -> dict | None:
     """The CLI's machine-readable unfinished-turn marker (``_meta.copperpilot``), if the response carries one."""
     meta = getattr(resp, "field_meta", None) or {}
@@ -455,6 +474,11 @@ class AgentSession:
             try:
                 resp = await self._watch(task, left)
                 result.stop_reason = str(resp.stop_reason)
+                billed = billed_usage(resp)
+                if billed is not None:  # every prompt is billed, the resumes of an outage too
+                    result.billed_input_tokens += billed[0]
+                    result.billed_output_tokens += billed[1]
+                    result.billed_reports += billed[2]
                 marker = unfinished_marker(resp)
                 if marker or stopped_by_outage("".join(self.recorder.message_parts[mark:])):
                     # The turn ended only because the service kept dropping it. Resume it from its journal on the same

@@ -2765,6 +2765,47 @@ def test_unfinished_marker_is_resumed_until_the_service_recovers(monkeypatch):
     assert cl.outage_wait(1) == 0.0
 
 
+def test_billed_copperpilot_tokens_are_summed_over_every_prompt_and_kept_per_stage(monkeypatch, tmp_path):
+    """v156: what CopperPilot billed (copper-pilot-cli's _meta.copperpilot.usage, CopperPilot tokens) is recorded,
+    the prompts that resume an outage included; the summed context sizes stay in `tokens`."""
+    import asyncio
+    from types import SimpleNamespace as N
+
+    from rea_hardware import pipeline
+    from rea_hardware.acp import client as cl
+
+    def billed(i, o, n=1):
+        return {"usage": {"unit": "copperpilot_tokens", "inputTokens": i, "outputTokens": o, "reports": n}}
+
+    replies = [N(stop_reason="max_turn_requests", field_meta={"copperpilot": {"unfinishedTurn": True, "resumeWith": "/resume",
+                                                                            **billed(100, 10)}}),
+               N(stop_reason="end_turn", field_meta={"copperpilot": billed(250, 40, 2)})]
+
+    class Conn:
+        async def prompt(self, **_):
+            return replies.pop(0)
+
+        async def cancel(self, **_):
+            return None
+
+    monkeypatch.setattr(cl, "OUTAGE_BACKOFF_S", (0.0,))
+    r = asyncio.run(_outage_session(cl, Conn()).prompt("route the board", timeout_s=30))
+    assert (r.billed_input_tokens, r.billed_output_tokens, r.billed_reports) == (350, 50, 3)
+    # an older CLI, another agent or a malformed report: nothing billed is recorded
+    assert cl.billed_usage(N(field_meta=None)) is None
+    assert cl.billed_usage(N(field_meta={"copperpilot": {"usage": {"unit": "tokens", "inputTokens": 1, "outputTokens": 1}}})) is None
+    assert cl.billed_usage(N(field_meta={"copperpilot": {"usage": {"unit": "copperpilot_tokens", "inputTokens": -1,
+                                                                   "outputTokens": 1}}})) is None
+
+    run = pipeline.Recorder.__new__(pipeline.Recorder)
+    run.metrics, run.t0, run.run_dir, run.dead_turns = {"stages": {}}, 0.0, tmp_path, 0
+    run.flush = lambda: None
+    run.agent_result("electrical", r)
+    run.agent_result("electrical", cl.TaskResult(agent="copper-pilot", billed_input_tokens=5, billed_output_tokens=1, billed_reports=1))
+    st = run.metrics["stages"]["electrical"]
+    assert (st["billed_input_tokens"], st["billed_output_tokens"], st["billed_reports"]) == (355, 51, 4)
+
+
 def test_outage_time_does_not_count_against_the_turn_cap(monkeypatch):
     import asyncio
     import time
