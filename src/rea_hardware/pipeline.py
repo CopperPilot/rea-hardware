@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v157"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v158"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -1179,16 +1179,27 @@ class Pipeline:
         self.rec.event(stage, "restored_best", board=bid, best_p0_p1=list(best["score"]), last_p0_p1=list(now_score))
         _git_commit(self.ws, f"rea: {bid} restored to its best reviewed design")
 
+    async def _run_review(self, stage: str, proj, bid: str) -> dict:
+        """`run_review`, and when CopperPilot refused it for the usage limit, the same `usage_limit` event an agent
+        turn gives, so whoever runs the build (Builder) pauses or resets the usage and resumes (v158)."""
+        from .review import run_review, usage_refused
+
+        summary = await run_review(self.ws, proj, bid)
+        refused = usage_refused(summary)
+        if refused:
+            self.rec.event(stage, "usage_limit", error=f"CopperPilot usage limit reached (design review of {bid}): {refused}")
+        return summary
+
     async def _review_rounds(self, stage: str, sess: AgentSession, bid: str, spec, multi: bool, best: dict) -> None:
         from . import kicad
-        from .review import fix_prompt, open_items, run_review
+        from .review import fix_prompt, open_items
 
         for k in range(self.cfg.review_rounds + 1):
             projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
             if bid not in projects:
                 return
             t0 = time.time()
-            summary = await run_review(self.ws, projects[bid], bid)
+            summary = await self._run_review(stage, projects[bid], bid)
             if summary.get("verdict") != "ERROR":
                 score = (int(summary.get("p0") or 0) + int(summary.get("ungrounded_p0") or 0),
                          int(summary.get("p1") or 0))
@@ -1520,7 +1531,7 @@ class Pipeline:
         import shutil as _sh
 
         from . import kicad
-        from .review import review_state, run_review
+        from .review import review_state
 
         await self._schematic_reviews_refresh(stage)
         if not self.cfg.review or not _sh.which("copper-pilot") or not (self.ws / "rea" / "spec.yaml").exists():
@@ -1532,7 +1543,7 @@ class Pipeline:
             if state == "current":
                 continue
             self.rec.event(stage, "review_refresh", board=bid, reason=state)
-            summary = await run_review(self.ws, proj, bid)
+            summary = await self._run_review(stage, proj, bid)
             self.rec.event(stage, "review", round="final", board=bid, verdict=summary.get("verdict"),
                            p0=summary.get("p0"), p1=summary.get("p1"))
 

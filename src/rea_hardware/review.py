@@ -177,6 +177,23 @@ FALLBACK_EFFORT = "balanced"
 _effort: str | None = None  # None: copper-pilot's per-check default (Intelligence for arch.review)
 
 
+# CopperPilot's usage-limit refusals ("You have reached the current usage window. Usage limit resets at ...").
+USAGE_REFUSED = re.compile(r"reached the current usage window|usage limit resets|reached your weekly usage|"
+                           r"weekly usage limit|usage limit reached", re.I)
+
+
+def usage_refused(summary: dict) -> str:
+    """The refusal line when the review errored on the account's usage limit, else "". Retrying cannot help until
+    the limit lifts; the build has to wait for it (or have it reset), like an agent turn that hits it."""
+    if summary.get("verdict") != "ERROR":
+        return ""
+    text = f"{summary.get('log_tail') or ''}\n{summary.get('error') or ''}"
+    for line in text.splitlines():
+        if USAGE_REFUSED.search(line):
+            return re.sub(r"^\s*ERROR\s+\S+\s+(P\d=\d+\s*)*", "", line).strip()[:400]
+    return ""
+
+
 def plan_refused(summary: dict) -> bool:
     """The check errored because the account's plan does not allow Intelligence."""
     return bool(PLAN_REFUSED.search(f"{summary.get('log_tail') or ''}\n{summary.get('error') or ''}"))
@@ -196,6 +213,8 @@ async def run_review(workspace: Path, project, board_id: str, checks: str = DEFA
         if _effort != FALLBACK_EFFORT and plan_refused(summary):
             _effort = FALLBACK_EFFORT
             continue
+        if usage_refused(summary):
+            break  # refused for the usage limit: a retry now is refused too (v158)
         attempt += 1
         summary["attempts"] = attempt
     if _effort:

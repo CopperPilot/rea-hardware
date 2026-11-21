@@ -4053,3 +4053,18 @@ finished design. Two causes, both deterministic (no retry could get past them):
 
 Tests: `test_a_hierarchical_schematic_is_not_an_empty_board`, `test_a_plan_without_intelligence_reviews_at_balanced`,
 `test_the_review_passes_its_effort_to_copper_pilot`.
+
+## v158: a design review refused for the usage limit is a usage limit (21 Nov)
+
+Builder project z426gw4uz6wf (bedside monitor, a CopperPilot team account): `arch.review` in a module came back
+"You have reached the current usage window. Usage limit resets at ...". rea-hardware recorded only a review ERROR, so
+the build never showed a usage limit: Builder neither paused it nor reset the team account's usage, `review.design`
+stayed open, and the system build restarted every 45 minutes re-rendering and re-filming unchanged modules.
+
+- `review.usage_refused(summary)` finds that refusal; `run_review` does not retry into it.
+- Every review call in the pipeline goes through `Pipeline._run_review`, which then writes the same `usage_limit`
+  event an agent turn gives (with the hosted message and its reset time). Builder's runner reads it like any usage
+  limit: it pauses the build, resets a team account's usage, and resumes; the review's ERROR record makes the resumed
+  build review the board again.
+
+Tests: `test_a_review_refused_for_the_usage_limit_is_a_usage_limit_not_a_retry`.
