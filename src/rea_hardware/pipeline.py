@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v156"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v157"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -318,6 +318,28 @@ def _kicad_items(path: Path) -> int:
     except OSError:
         return 0
     return len(re.findall(r"\(lib_id ", text)) if path.suffix == ".kicad_sch" else len(re.findall(r"\n\s*\(footprint ", text))
+
+
+def _schematic_items(sch: Path) -> int:
+    """Symbols in a schematic and every sheet under it. A hierarchical root holds only sheet blocks: counting its own
+    symbols called a drawn 125-part board empty and ended the build (v157, Builder pv7z9anybsvc, 21 Nov)."""
+    import re
+
+    seen: set[Path] = set()
+    todo, n = [Path(sch)], 0
+    while todo:
+        f = todo.pop()
+        key = f.resolve()
+        if key in seen or not f.is_file():
+            continue
+        seen.add(key)
+        n += _kicad_items(f)
+        try:
+            text = f.read_text(errors="ignore")
+        except OSError:
+            continue
+        todo += [f.parent / name for name in re.findall(r'\(property\s+"Sheet ?[Ff]ile"\s+"([^"]+)"', text)]
+    return n
 
 
 def _balanced(path: Path) -> bool:
@@ -933,7 +955,7 @@ class Pipeline:
             projects = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards])
         except Exception:  # noqa: BLE001 - not knowing the boards is not a reason to stop the build
             return []
-        return [bid for bid, pr in projects.items() if not pr.sch.exists() or _kicad_items(pr.sch) == 0]
+        return [bid for bid, pr in projects.items() if not pr.sch.exists() or _schematic_items(pr.sch) == 0]
 
     # ------------------------------------------------------------------ schematic: plan, draw, look (v153)
     async def _schematic_phase(self, stage: str, sess: AgentSession, bid: str, spec, board: str | None) -> AgentSession:
@@ -957,7 +979,7 @@ class Pipeline:
             self.rec.event(stage, "schematic_kept", board=bid)
             return sess
         if not drawn:
-            exists = proj.sch.exists() and _kicad_items(proj.sch) > 0
+            exists = proj.sch.exists() and _schematic_items(proj.sch) > 0
             note = ("A schematic already exists and its connections are being kept: **redraw it**, do not redesign it. "
                     "Same parts, same nets, same references. Group the parts into the planned blocks, replace labels "
                     "inside a block with wires, add titles, split into sheets if the plan calls for it. If a PCB "
@@ -1080,7 +1102,7 @@ class Pipeline:
         spec = load_spec(self.ws)
         for bid, proj in kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards]).items():
             f = self.ws / "build" / "rea" / f"schematic-review-{bid}.json"
-            if not proj.sch.exists() or not _kicad_items(proj.sch):
+            if not proj.sch.exists() or not _schematic_items(proj.sch):
                 continue
             try:
                 from . import schematic as S

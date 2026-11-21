@@ -169,20 +169,42 @@ def other_boards_context(workspace: Path, board_id: str, build: Path) -> list[st
     return [str(note), *extra]
 
 
+# copper-pilot's default config runs arch.review at Intelligence effort, which CopperPilot refuses on a free plan
+# ("Upgrade to a paid plan to use Intelligence.", HTTP 402). Since v157 the review then runs at Balanced, like the
+# agents do (acp/client.py), and every later review in this build starts there.
+PLAN_REFUSED = re.compile(r"paid plan to use intelligence|INTELLIGENCE_EFFORT_REQUIRED", re.I)
+FALLBACK_EFFORT = "balanced"
+_effort: str | None = None  # None: copper-pilot's per-check default (Intelligence for arch.review)
+
+
+def plan_refused(summary: dict) -> bool:
+    """The check errored because the account's plan does not allow Intelligence."""
+    return bool(PLAN_REFUSED.search(f"{summary.get('log_tail') or ''}\n{summary.get('error') or ''}"))
+
+
 async def run_review(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
                      timeout_s: float = REVIEWER_TIMEOUT_S + 600, attempts: int = 2) -> dict:
-    """Run the review; a hosted failure of the check itself (no findings, check ERROR) is retried once."""
+    """Run the review; a hosted failure of the check itself (no findings, check ERROR) is retried once. A plan that
+    refuses Intelligence is not a failure: the review runs again at Balanced (not counted as an attempt)."""
+    global _effort
     summary: dict = {}
-    for attempt in range(attempts):
-        summary = await _run_review_once(workspace, project, board_id, checks, timeout_s)
+    attempt = 0
+    while attempt < attempts:
+        summary = await _run_review_once(workspace, project, board_id, checks, timeout_s, effort=_effort)
         if summary.get("verdict") != "ERROR":
             break
-        summary["attempts"] = attempt + 1
+        if _effort != FALLBACK_EFFORT and plan_refused(summary):
+            _effort = FALLBACK_EFFORT
+            continue
+        attempt += 1
+        summary["attempts"] = attempt
+    if _effort:
+        summary["effort"] = _effort
     return summary
 
 
 async def _run_review_once(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
-                           timeout_s: float = REVIEWER_TIMEOUT_S + 600) -> dict:
+                           timeout_s: float = REVIEWER_TIMEOUT_S + 600, effort: str | None = None) -> dict:
     # absolute: copper-pilot runs kicad-cli from inside the snapshot, so a relative --out lands the netlist there
     # and intake reports "did not write netlist.xml"
     workspace = Path(workspace).resolve()
@@ -207,6 +229,8 @@ async def _run_review_once(workspace: Path, project, board_id: str, checks: str 
         cfg.write_text(f"extends: default\nreviewer:\n  timeout_s: {REVIEWER_TIMEOUT_S}\n")
         cmd = ["copper-pilot", "validate", str(snap), "--only", checks, "--gate", "full", "--out", str(out_dir),
                "--config", str(cfg)]
+        if effort:
+            cmd += ["--effort", effort]  # a run option wins over the check's own effort in copper-pilot
         if context:
             cmd += ["--context", *context]
         try:

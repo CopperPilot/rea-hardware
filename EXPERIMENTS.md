@@ -4032,3 +4032,24 @@ is converted to CopperPilot tokens at a fixed $5 per million input and $25 per m
 So a stage's list-price cost is `billed_input_tokens x $5/M + billed_output_tokens x $25/M`, for any model.
 
 Tests: `test_billed_copperpilot_tokens_are_summed_over_every_prompt_and_kept_per_stage`.
+
+## v157: a hierarchical schematic is not an empty board; the design review falls back to Balanced (21 Nov)
+
+Builder project pv7z9anybsvc (a 4-layer health band, 21 Nov): the last four builds each ended in seconds as
+`electrical_failed`, before integration, package, the judge and the film, so the visual judge never re-scored the
+finished design. Two causes, both deterministic (no retry could get past them):
+
+- **`_empty_boards` read only the root sheet.** Since v153 the schematic is planned in blocks and split into sheets;
+  this board's root `health-band.kicad_sch` held three sheet blocks and no symbol, and its 125 symbols sat in
+  `power`, `mcu` and `peripherals`. `_kicad_items(root) == 0`, so the board was "empty" and the build stopped.
+  `_schematic_items` now counts the root and every sheet under it (`Sheetfile` / `Sheet file`, each file once). The
+  schematic phase's "a schematic already exists" note and the schematic-review sweep use it too.
+- **The design review needs Intelligence by default.** copper-pilot's default config runs `arch.review` at
+  `effort: intelligence`; CopperPilot refuses it on a free plan ("Upgrade to a paid plan to use Intelligence.", 402),
+  so every review ERRORed in 14 s and `review.design` could never pass for a free account. The agents already fall
+  back to Balanced (acp/client.py). `run_review` now does the same: on that refusal it re-runs with
+  `copper-pilot validate --effort balanced` (a run option wins over the check's own effort), without counting it as
+  an attempt, and every later review in the build starts at Balanced. Other hosted errors are retried once as before.
+
+Tests: `test_a_hierarchical_schematic_is_not_an_empty_board`, `test_a_plan_without_intelligence_reviews_at_balanced`,
+`test_the_review_passes_its_effort_to_copper_pilot`.
