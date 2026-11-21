@@ -3426,3 +3426,33 @@ def test_the_review_passes_its_effort_to_copper_pilot(tmp_path, monkeypatch):
     assert cmd[cmd.index("--effort") + 1] == "balanced"
     asyncio.run(review._run_review_once(tmp_path, SimpleNamespace(), "main"))
     assert "--effort" not in seen["cmd"]
+
+
+def test_a_review_refused_for_the_usage_limit_is_a_usage_limit_not_a_retry(tmp_path, monkeypatch):
+    """Bedside monitor (21 Nov): arch.review hit the usage window; the review was an ERROR, the build never saw a usage
+    limit, so Builder neither paused nor reset the team account's usage and review.design stayed open. Since v158 the
+    pipeline records the same `usage_limit` event an agent turn gives, and the review is not retried into the limit."""
+    import asyncio
+
+    from rea_hardware import pipeline, review
+
+    line = "ERROR    arch.review  P0=0 P1=0 P2=0 P3=0  You have reached the current usage window. Usage limit resets at 2026-11-21T14:01:07.120000+00:00."
+    calls = []
+
+    async def once(ws, proj, bid, checks, timeout_s, effort=None):
+        calls.append(effort)
+        return {"verdict": "ERROR", "log_tail": line + "\n", "error": "review check(s) ['arch.review'] errored"}
+
+    monkeypatch.setattr(review, "_effort", None)
+    monkeypatch.setattr(review, "_run_review_once", once)
+    out = asyncio.run(review.run_review(tmp_path, SimpleNamespace(), "main"))
+    assert len(calls) == 1 and out["verdict"] == "ERROR"
+    assert review.usage_refused(out).startswith("You have reached the current usage window. Usage limit resets at 2026-11-21T14:01")
+    assert review.usage_refused({"verdict": "ERROR", "log_tail": "ERROR arch.review Upgrade to a paid plan to use Intelligence."}) == ""
+    assert review.usage_refused({"verdict": "PASS", "log_tail": line}) == ""
+
+    events = []
+    pl = SimpleNamespace(ws=tmp_path, rec=SimpleNamespace(event=lambda stage, kind, **d: events.append((stage, kind, d))))
+    asyncio.run(pipeline.Pipeline._run_review(pl, "electrical", SimpleNamespace(), "main"))
+    assert events[0][:2] == ("electrical", "usage_limit")
+    assert "usage limit reached" in events[0][2]["error"].lower() and "2026-11-21T14:01:07" in events[0][2]["error"]
