@@ -3351,3 +3351,78 @@ def test_the_schematic_drawing_skill_is_installed_with_the_build_command(tmp_pat
     text = (tmp_path / ".copperpilot" / "skills" / "schematic-drawing" / "SKILL.md").read_text()
     assert "/opt/venv/bin/rea-hw schematic-shots ." in text and "{rhw}" not in text
     assert "schematic-conventions" in text and "rea/schematic-plan.yaml" in text
+
+
+def test_a_hierarchical_schematic_is_not_an_empty_board(tmp_path):
+    """Builder pv7z9anybsvc (21 Nov): the root sheet held only three sheet blocks, 125 symbols sat in the sub-sheets,
+    and `_empty_boards` called the board empty, ending four builds in a row before package, judge and film."""
+    from rea_hardware import pipeline
+
+    root = tmp_path / "band.kicad_sch"
+    root.write_text('(kicad_sch (sheet (property "Sheetname" "Power") (property "Sheetfile" "power.kicad_sch"))'
+                    ' (sheet (property "Sheetname" "MCU") (property "Sheet file" "mcu.kicad_sch")))')
+    (tmp_path / "power.kicad_sch").write_text('(kicad_sch (symbol (lib_id "Device:R")) (symbol (lib_id "Device:C"))'
+                                              ' (sheet (property "Sheetfile" "band.kicad_sch")))')  # a loop is read once
+    (tmp_path / "mcu.kicad_sch").write_text('(kicad_sch (symbol (lib_id "MCU:U1")))')
+    assert pipeline._kicad_items(root) == 0
+    assert pipeline._schematic_items(root) == 3
+    (tmp_path / "mcu.kicad_sch").unlink()  # a missing sheet file is not an error
+    assert pipeline._schematic_items(root) == 2
+    assert pipeline._schematic_items(tmp_path / "none.kicad_sch") == 0
+
+
+def test_a_plan_without_intelligence_reviews_at_balanced(tmp_path, monkeypatch):
+    """A free CopperPilot plan refuses Intelligence; copper-pilot runs arch.review at Intelligence by default, so every
+    review ERRORed in 14 s and review.design could never pass. The review runs again at Balanced, not as an attempt."""
+    import asyncio
+
+    from rea_hardware import review
+
+    calls = []
+
+    async def fake_once(ws, proj, bid, checks, timeout_s, effort=None):
+        calls.append(effort)
+        if effort is None:
+            return {"verdict": "ERROR", "error": "review check(s) ['arch.review'] errored",
+                    "log_tail": "ERROR    arch.review  P0=0 P1=0 P2=0 P3=0  Upgrade to a paid plan to use Intelligence.\n"}
+        return {"verdict": "PASS", "findings": []}
+
+    monkeypatch.setattr(review, "_effort", None)
+    monkeypatch.setattr(review, "_run_review_once", fake_once)
+    out = asyncio.run(review.run_review(tmp_path, SimpleNamespace(), "main"))
+    assert out["verdict"] == "PASS" and out["effort"] == "balanced" and calls == [None, "balanced"]
+    asyncio.run(review.run_review(tmp_path, SimpleNamespace(), "main"))
+    assert calls[-1] == "balanced" and len(calls) == 3  # later reviews in the build start at Balanced
+
+    # any other hosted error is retried once, at the same effort, as before
+    calls.clear()
+    monkeypatch.setattr(review, "_effort", None)
+
+    async def other_error(ws, proj, bid, checks, timeout_s, effort=None):
+        calls.append(effort)
+        return {"verdict": "ERROR", "log_tail": "ERROR arch.review CopperPilot ran into an error"}
+
+    monkeypatch.setattr(review, "_run_review_once", other_error)
+    out = asyncio.run(review.run_review(tmp_path, SimpleNamespace(), "main"))
+    assert out["verdict"] == "ERROR" and out["attempts"] == 2 and calls == [None, None]
+
+
+def test_the_review_passes_its_effort_to_copper_pilot(tmp_path, monkeypatch):
+    import asyncio
+
+    from rea_hardware import review
+
+    seen = {}
+
+    async def fake_exec(*cmd, **kw):
+        seen["cmd"] = cmd
+        raise FileNotFoundError("copper-pilot")
+
+    monkeypatch.setattr(review, "_copy_board", lambda proj, td: td)
+    monkeypatch.setattr(review, "design_digest", lambda proj: "d")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    asyncio.run(review._run_review_once(tmp_path, SimpleNamespace(), "main", effort="balanced"))
+    cmd = list(seen["cmd"])
+    assert cmd[cmd.index("--effort") + 1] == "balanced"
+    asyncio.run(review._run_review_once(tmp_path, SimpleNamespace(), "main"))
+    assert "--effort" not in seen["cmd"]
