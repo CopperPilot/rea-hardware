@@ -28,6 +28,7 @@ from acp.schema import (
     WriteTextFileResponse,
 )
 
+from .. import effort
 from .agents import AgentSpec, resolve_agent
 
 STDIO_LIMIT = 64 * 1024 * 1024
@@ -407,6 +408,12 @@ class AgentSession:
                 pass
         if sp.effort_option and sp.effort_option in opts:
             wanted = sp.effort_values if self.effort_pref == "auto" else [self.effort_pref]
+            known = effort.intelligence_unavailable(self.workspace)
+            if known and effort.INTELLIGENCE in wanted and len(wanted) > 1:
+                # v162: an earlier turn or review in this workspace was refused Intelligence for the plan; start at
+                # the next level instead of being refused again (each session used to pay one refused call)
+                wanted = [v for v in wanted if v != effort.INTELLIGENCE]
+                self.recorder._log("effort_skipped", {"effort": effort.INTELLIGENCE, "reason": known})
             available = _values(opts[sp.effort_option])
             for value in wanted:
                 if value in available:
@@ -418,8 +425,9 @@ class AgentSession:
                         self.recorder._log("effort_rejected", {"value": value, "error": str(exc)})
         self.recorder._log("configured", {"effort": self.effort})
 
-    async def _downgrade_effort(self) -> bool:
-        """Intelligence needs a paid plan; fall back to the next effort level the agent offers."""
+    async def _downgrade_effort(self, reason: str = "") -> bool:
+        """Intelligence needs a paid plan; fall back to the next effort level the agent offers, and record for the
+        workspace that the plan refused it (v162), so later sessions and design reviews start there."""
         sp = self.spec
         if not sp.effort_option or self.effort is None:
             return False
@@ -429,6 +437,8 @@ class AgentSession:
         nxt = order[order.index(self.effort) + 1]
         await self._conn.set_config_option(config_id=sp.effort_option, session_id=self.session_id, value=nxt)
         self.recorder._log("effort_fallback", {"from": self.effort, "to": nxt})
+        if self.effort == effort.INTELLIGENCE:
+            effort.mark_unavailable(self.workspace, effort.refusal_line(reason) or reason[:300])
         self.effort = nxt
         return True
 
@@ -493,8 +503,11 @@ class AgentSession:
                 break
             except RequestError as exc:
                 msg = json.dumps(getattr(exc, "data", None) or str(exc))
-                limited = any(k in msg.lower() for k in ("paid", "402", "plan", "usage_limit", "intelligence"))
-                if limited and attempts == 1 and await self._downgrade_effort():
+                # Only the plan's refusal of Intelligence moves the session down. A usage limit is not one: before
+                # v162 the match on "plan" / "402" / "usage_limit" put a paid account on Balanced for the rest of the
+                # session after its usage window ran out (and only on a turn's first attempt).
+                refused = str(exc) if effort.plan_refused(str(exc)) else msg if effort.plan_refused(msg) else ""
+                if refused and await self._downgrade_effort(refused):
                     continue
                 transient = any(k in msg.lower() for k in TRANSIENT)
                 if transient:
