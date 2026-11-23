@@ -4068,3 +4068,27 @@ stayed open, and the system build restarted every 45 minutes re-rendering and re
   build review the board again.
 
 Tests: `test_a_review_refused_for_the_usage_limit_is_a_usage_limit_not_a_retry`.
+
+## v159: a design review refused Intelligence is not shown as an error while it runs at Balanced (23 Nov)
+
+Builder issue p4svv7dj986m ("arch.review errors with 'Upgrade to a paid plan to use Intelligence.' on a CopperPilot
+team account", 7 reports in 5 chats, reopened after v157/v158). The team accounts are on CopperPilot's free plan, so
+copper-pilot's default Intelligence `arch.review` is refused (402), and since v157 the review runs again at Balanced.
+That fallback works: in every v158 report the `validate-<board>/runs/` directory holds the refused run, then a
+Balanced run of the same design ~13 s later that completed (pendant 6vqme4eeyeg4: 20:28:20 refused, 20:28:35-20:47:03
+reviewed, `review` round 0 FAIL with 1 P1 in the build log; no v158 `review` event is an ERROR for the plan). What
+was wrong:
+
+- **The refused attempt was written as the board's review.** `_run_review_once` wrote `review-<board>.json` after
+  every attempt, so for the 8-20 min of the Balanced review the file said `verdict: ERROR`, "Upgrade to a paid plan
+  to use Intelligence.". Builder's orchestrator read it (and the gates' INCOMPLETE line before the review event) as
+  the review being broken and filed a blocker each time. Now `run_review` writes the file once, with the outcome
+  (and `effort`, `effort_fallback`); the previous review stays until then, as for any review.
+- **Every new process paid the refusal again.** The Balanced fallback lived in a module global, and Builder restarts
+  builds many times a day (usage resets, resumes). It is now kept in `build/rea/design-review-effort.json` for 12 h
+  (not `review-*.json`, which `review.design` reads as boards), so a plan upgraded since gets Intelligence again.
+- The pipeline writes a `review_effort` event (board, effort, the refusal) when a review falls back, so the build
+  log says why the review ran at Balanced.
+
+Tests: `test_a_review_refused_intelligence_is_not_shown_as_an_error_while_balanced_runs` (a fake `copper-pilot` that
+refuses Intelligence; fails on v158: the Balanced review saw `review-main.json` = ERROR "paid plan").

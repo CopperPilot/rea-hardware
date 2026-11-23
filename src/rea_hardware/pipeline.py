@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v158"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v159"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -1185,6 +1185,9 @@ class Pipeline:
         from .review import run_review, usage_refused
 
         summary = await run_review(self.ws, proj, bid)
+        if summary.get("effort_fallback"):  # v159: the plan refused Intelligence; this review (and later ones) ran at Balanced
+            self.rec.event(stage, "review_effort", board=bid, effort=summary.get("effort"),
+                           reason=summary["effort_fallback"])
         refused = usage_refused(summary)
         if refused:
             self.rec.event(stage, "usage_limit", error=f"CopperPilot usage limit reached (design review of {bid}): {refused}")
