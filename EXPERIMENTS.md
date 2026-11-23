@@ -4110,3 +4110,29 @@ Builder issue gyqncrxwsrjp (21-22 Nov, 8 reports in 6 projects): the electrical 
 - Expected effect: a fix round that changes nothing on the board stops after 4 turns (~3 h) instead of all
   `fix_rounds` (6+ turns, ~4.5 h+), then the stage goes on with the failures open. Why the agents stay in staging
   (CopperPilot's staged-mutation rule: promote only when the unit's checks pass) is not changed here.
+
+## v161: the staged-work promote respects hierarchical schematics and never restores archived copies (23 Nov)
+
+Builder project 9thx3trpa8gc (1:16 ground-effect RC car, 22 Nov): after every electrical turn, `_promote_staged`
+copied a flat 69-symbol schematic over the live `rear_lighting` root, three 45-minute turns running (and once before
+in an earlier build). Each time the agent restored the hierarchical design and each time the promote undid it before
+the gates ran, so `schematic.plan` and DRC parity failed in a loop. Three causes:
+
+- **The live file was counted alone.** The root `ground-effect-rc-car-rear_lighting.kicad_sch` holds two sheet blocks
+  and no symbol; its 121 symbols are in `rear_led_drivers` and `rear_usbc_power_link`. v157 added `_schematic_items`
+  for the empty-board check, but the promote still used `_kicad_items(live) == 0` ("was: 0"), so any staged copy with
+  5+ symbols looked like far more work. The promote and the fix-prompt staging note now count a live schematic with
+  every sheet under it.
+- **Archived copies were candidates.** The agent itself had parked old candidates in
+  `.copperpilot/tmp/lcsc_new_parts/.copperpilot-archive/stale-38x66/`; the scan took every `candidate/hardware/` under
+  `.copperpilot/tmp`. A folder between `.copperpilot/tmp` and `candidate/` named like an archive (`*archive*`,
+  `stale*`, `old-*` / `old_*`, `*backup*`) is now skipped.
+- **Age was not checked.** A staged copy older than the live file is now never copied (the agent has worked on, or
+  restored, `hardware/` since), the same rule the fix-prompt note already used. A staged hierarchical root is not
+  copied either: its sheets would not come with it.
+
+Reproduced with the workspace's real files (live hierarchy + the flat 69-symbol schematic from git): v160 returns
+`items: 69, was: 0` for both the archive path and the `staging/op-schematic-r10` path; v161 returns nothing.
+
+Tests: `test_staged_flat_schematic_never_replaces_a_hierarchical_root`,
+`test_archived_or_older_staged_copies_are_never_promoted`, `test_a_staged_hierarchical_root_is_not_copied_without_its_sheets`.

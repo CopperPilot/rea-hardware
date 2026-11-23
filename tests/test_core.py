@@ -2575,6 +2575,74 @@ def test_staged_work_never_replaces_a_live_design_or_a_broken_file(tmp_path, mon
     assert pipeline._promote_staged(tmp_path) == []
 
 
+def _hier_root(*sheets):
+    return "(kicad_sch " + " ".join(f'(sheet (property "Sheetname" "{x}") (property "Sheetfile" "{x}.kicad_sch"))'
+                                    for x in sheets) + ")"
+
+
+def test_staged_flat_schematic_never_replaces_a_hierarchical_root(tmp_path, monkeypatch):
+    """v161, Builder 9thx3trpa8gc (22 Nov): the live rear_lighting root held two sheet blocks and no symbol (121 symbols
+    in its sheets). The promote counted the root alone (was: 0) and copied a 69-symbol flat candidate over it after
+    every turn, three 45-minute turns running, breaking schematic.plan and DRC parity each time."""
+    import os
+
+    from rea_hardware import pipeline
+
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: (_ for _ in ()).throw(RuntimeError("no spec")))
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a, **k: None)
+    root = _hier_root("drivers", "power")
+    live, staged = _staged_ws(tmp_path, root, _sch(69))
+    (live.parent / "drivers.kicad_sch").write_text(_sch(54))
+    (live.parent / "power.kicad_sch").write_text(_sch(67))
+    os.utime(staged, (2000, 2000))  # newer than the live root: only the hierarchy count stops it
+    assert pipeline._promote_staged(tmp_path) == [] and live.read_text() == root
+    assert pipeline._unpromoted_staging(tmp_path) == [
+        ".copperpilot/tmp/staging/s1/candidate/hardware/x.kicad_sch (69 symbols) is newer than hardware/x.kicad_sch "
+        "(121 symbols)"]
+    # a root whose sheets are still empty is an empty board: the flat design is copied in
+    (live.parent / "drivers.kicad_sch").write_text("(kicad_sch)")
+    (live.parent / "power.kicad_sch").write_text("(kicad_sch)")
+    out = pipeline._promote_staged(tmp_path)
+    assert out and out[0]["items"] == 69 and out[0]["was"] == 0
+
+
+def test_archived_or_older_staged_copies_are_never_promoted(tmp_path, monkeypatch):
+    """v161: copies parked in an archive folder inside .copperpilot/tmp (the agent's own
+    lcsc_new_parts/.copperpilot-archive/stale-38x66/) and copies older than the live file are not work to promote."""
+    import os
+
+    from rea_hardware import pipeline
+
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: (_ for _ in ()).throw(RuntimeError("no spec")))
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a, **k: None)
+    live = tmp_path / "hardware" / "x.kicad_sch"
+    live.parent.mkdir(parents=True)
+    live.write_text("(kicad_sch)")
+    os.utime(live, (1000, 1000))
+    tmp = tmp_path / ".copperpilot" / "tmp"
+    for d in ("lcsc_new_parts/.copperpilot-archive/stale-38x66/op-pcb-finish", "stale-1/op", "op-backup", "old_run"):
+        f = tmp / d / "candidate" / "hardware" / "x.kicad_sch"
+        f.parent.mkdir(parents=True)
+        f.write_text(_sch(40))
+    assert pipeline._promote_staged(tmp_path) == [] and pipeline._unpromoted_staging(tmp_path) == []
+    f = tmp / "staging" / "op-r10" / "candidate" / "hardware" / "x.kicad_sch"
+    f.parent.mkdir(parents=True)
+    f.write_text(_sch(40))
+    os.utime(f, (500, 500))  # older than the live file
+    assert pipeline._promote_staged(tmp_path) == [] and live.read_text() == "(kicad_sch)"
+    os.utime(f, (2000, 2000))  # the same copy, newer: promoted
+    assert [o["staged"] for o in pipeline._promote_staged(tmp_path)] == [str(f.relative_to(tmp_path))]
+
+
+def test_a_staged_hierarchical_root_is_not_copied_without_its_sheets(tmp_path, monkeypatch):
+    from rea_hardware import pipeline
+
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: (_ for _ in ()).throw(RuntimeError("no spec")))
+    monkeypatch.setattr(pipeline, "_git_commit", lambda *a, **k: None)
+    live, staged = _staged_ws(tmp_path, "(kicad_sch)", _hier_root("a") + _sch(10))
+    assert pipeline._promote_staged(tmp_path) == [] and live.read_text() == "(kicad_sch)"
+
+
 def test_boards_with_an_empty_schematic_stop_the_build_before_integration(tmp_path, monkeypatch):
     from types import SimpleNamespace as N
 
