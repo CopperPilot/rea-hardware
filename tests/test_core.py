@@ -3537,3 +3537,64 @@ def test_a_review_refused_for_the_usage_limit_is_a_usage_limit_not_a_retry(tmp_p
     asyncio.run(pipeline.Pipeline._run_review(pl, "electrical", SimpleNamespace(), "main"))
     assert events[0][:2] == ("electrical", "usage_limit")
     assert "usage limit reached" in events[0][2]["error"].lower() and "2026-11-21T14:01:07" in events[0][2]["error"]
+
+
+def test_single_board_stall_check_ignores_run_log_and_mechanical(tmp_path, monkeypatch):
+    """v160, Builder 21-22 Nov (USB4 dock, band, watch, pendant): single-board electrical fix turns worked only in
+    .copperpilot/tmp/staging, yet no `work_unchanged` ever fired: the stall check hashed rea/, and the build's own
+    events.jsonl / metrics.json / transcripts under rea/runs/ change every turn. 4-9 turns of 45 min, same errors."""
+    import asyncio
+    import json
+
+    from rea_hardware import kicad, pipeline
+
+    (tmp_path / "hardware").mkdir()
+    pcb = tmp_path / "hardware" / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    (tmp_path / "case").mkdir()
+    proj = SimpleNamespace(pro=tmp_path / "hardware" / "b.kicad_pro", pcb=pcb)
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: SimpleNamespace(product=SimpleNamespace(slug="b"), sub_boards=[]))
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: {"main": proj})
+    monkeypatch.setattr(pipeline, "_design_digest", lambda p: p.pcb.read_text())
+
+    # the build's own record is not work
+    run_dir = tmp_path / "rea" / "runs" / "20261122-000000-x"
+    run_dir.mkdir(parents=True)
+    before = pipeline._work_digest(tmp_path)
+    (run_dir / "events.jsonl").write_text('{"kind": "start"}\n')
+    assert pipeline._work_digest(tmp_path) == before
+    (tmp_path / "rea" / "blockers.md").write_text("x")
+    assert pipeline._work_digest(tmp_path) != before
+
+    prompts = []
+
+    class Sess:
+        turns, spec = 0, SimpleNamespace(name="electrical")
+
+        async def prompt(self, text, **_):
+            prompts.append(text)
+            stg = tmp_path / ".copperpilot" / "tmp" / "staging" / "op" / "candidate" / "hardware"
+            stg.mkdir(parents=True, exist_ok=True)
+            (stg / "b.kicad_pcb").write_text(f"(kicad_pcb {len(prompts)})")  # only a staging copy
+            (tmp_path / "case" / "shell.py").write_text(str(len(prompts)))  # the mechanical agent, in parallel
+            return pipeline.TaskResult(agent="electrical", error="timeout", tool_calls=50, seconds=2700)
+
+    async def gates(*_a, **_k):
+        return {"verdict": "FAIL", "results": [{"status": "FAIL", "id": "kicad.drc", "findings": []}]}
+
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates, p.sessions = tmp_path, gates, {}
+    p.cfg = SimpleNamespace(autoroute=False)
+    p.kw = lambda **k: k
+    p.rec = pipeline.Recorder(run_dir, pipeline.BuildConfig(workspace=str(tmp_path), prompt="x", images=[]))
+
+    async def replace_session(old, agent, name):
+        return Sess()
+
+    p.replace_session = replace_session
+    monkeypatch.setattr(pipeline, "_render", lambda name, **kw: "fix it")
+    monkeypatch.setattr(pipeline, "_short_report", lambda r: "")
+    asyncio.run(p.agent_loop("electrical", Sess(), "design it", [], ["electrical"], None, 8))
+    kinds = [json.loads(x)["kind"] for x in (run_dir / "events.jsonl").read_text().splitlines()]
+    assert kinds.count("work_unchanged") == 4 and "stall_retry" in kinds and kinds[-1] == "fix_stalled"
+    assert len(prompts) == 5  # was 9: every round, the same failures

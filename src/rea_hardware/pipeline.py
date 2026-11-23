@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v159"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v160"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -267,13 +267,19 @@ def missing_runtime(video: bool = True) -> list[str]:
 
 
 def _work_digest(ws: Path) -> str:
-    """What a fix turn can change: hardware/, case/ and rea/ (sizes and mtimes; build output is not work)."""
+    """What a fix turn can change: hardware/, case/ and rea/ (sizes and mtimes; build output is not work).
+
+    rea/runs/ is not work either: it is the build's own record (events.jsonl, metrics.json, every session's transcript),
+    written during every turn. Until v160 it was hashed, so every turn looked like a change and the stall check never
+    fired on a single-board product (Builder, 21-22 Nov: USB4 dock, band, watch, pendant ran 4-9 straight 45-min fix
+    turns in .copperpilot/tmp/staging, the same gate errors each time, the .kicad_pcb untouched)."""
     import hashlib
 
     h = hashlib.sha256()
+    runs = ws / "rea" / "runs"
     for top in ("hardware", "case", "rea"):
         for f in sorted((ws / top).rglob("*")) if (ws / top).exists() else []:
-            if f.is_file():
+            if f.is_file() and runs not in f.parents:
                 st = f.stat()
                 h.update(f"{f.relative_to(ws)}:{st.st_size}:{st.st_mtime_ns}".encode())
     return h.hexdigest()
@@ -637,6 +643,9 @@ class Pipeline:
             gate_args += f" --board {board}"
         unchanged = 0
         retried = stall_note = False
+        # An electrical turn's work is its board's KiCad project. A single-board product names no board here; hashing
+        # all of hardware/, case/ and rea/ then counted the mechanical agent's parallel edits as electrical work (v160).
+        digest_board = board or ("main" if stage.startswith("electrical") else None)
         for _ in range(rounds):
             if report["verdict"] == "PASS" or (report["verdict"] == "INCOMPLETE" and not any(
                     x["status"] in ("FAIL", "ERROR") for x in report["results"])):
@@ -678,14 +687,14 @@ class Pipeline:
             if staged:
                 fix = ("Work that is not in hardware/ yet (the gates only see hardware/): " + "; ".join(staged[:6])
                        + ". If it checks out, copy it into hardware/ first, then continue there.\n\n" + fix)
-            before = _board_digest(self.ws, board)
+            before = _board_digest(self.ws, digest_board)
             r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
             if stage.startswith("electrical"):
                 self._promote_event(stage, board)
             report = await self.gates(stages, only, board)
             self.rec.gate_round(stage, report)
-            if _board_digest(self.ws, board) == before and not (r.error and "usage" in r.error.lower()):
+            if _board_digest(self.ws, digest_board) == before and not (r.error and "usage" in r.error.lower()):
                 unchanged += 1
                 self.rec.event(stage, "work_unchanged", count=unchanged)
                 if unchanged >= 2:
