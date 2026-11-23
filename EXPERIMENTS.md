@@ -4136,3 +4136,27 @@ Reproduced with the workspace's real files (live hierarchy + the flat 69-symbol 
 
 Tests: `test_staged_flat_schematic_never_replaces_a_hierarchical_root`,
 `test_archived_or_older_staged_copies_are_never_promoted`, `test_a_staged_hierarchical_root_is_not_copied_without_its_sheets`.
+
+## v162: without Intelligence the whole build moves to Balanced, once (23 Nov)
+
+Owner decision (23 Nov, issue p4svv7dj986m): Intelligence stays a paid feature, CopperPilot team accounts included;
+rea-hardware has to work on any plan by falling back to Balanced (the default) by itself. Since v157/v159 it did, but
+piecemeal, and one part was wrong:
+
+- **Every agent session was refused first.** `AgentSession` with `--effort auto` asked for Intelligence in every new
+  session and fell back only after the hosted refusal. A team-account pendant build (6vqme4eeyeg4, 23 Nov) logged five
+  `effort_fallback`s in one run; the design review kept a memory of its own (v159) that the agents did not share.
+- **A usage limit moved a paid account to Balanced.** The fallback matched "paid", "402", "plan", "usage_limit" or
+  "intelligence" anywhere in the error, so a paid account whose usage window ran out was put on Balanced for the rest
+  of the session (and the refusal was spent on a pointless Balanced resend). It also only acted on a turn's first
+  attempt, so a refusal after an outage resend failed the turn.
+
+Now `rea_hardware/effort.py` holds it for the workspace (`build/rea/effort.json`, 12 h, replacing v159's
+`design-review-effort.json`): only CopperPilot's plan refusal ("paid plan to use Intelligence",
+`INTELLIGENCE_EFFORT_REQUIRED`) moves a session or review down, on any attempt, and records it; every later agent
+session (`effort_skipped` in its log) and design review starts at Balanced. A usage limit is left to the usage-limit
+path. An explicit `--effort intelligence` is still tried first. After 12 h Intelligence is tried again, so a plan
+upgraded since gets it.
+
+Tests: `test_an_agent_without_intelligence_falls_back_to_balanced_and_the_workspace_remembers` (on v161 the usage-limit
+case moves the session to Balanced and resends); the v159 review test now reads `effort.FILE`.

@@ -2439,6 +2439,99 @@ def test_a_dead_agent_process_is_restarted_and_the_turn_resent(tmp_path, monkeyp
     assert "restarted" in sent[-1] and "fix the case" in sent[-1]
 
 
+def test_an_agent_without_intelligence_falls_back_to_balanced_and_the_workspace_remembers(tmp_path, monkeypatch):
+    """v162: Intelligence needs a paid plan. A session refused it for the plan moves to Balanced and records it for
+    the workspace; later sessions and design reviews start at Balanced instead of being refused first (Builder team
+    accounts paid one refused call per session, ~20 a build). A usage limit is not a plan refusal: before v162 the
+    loose match ("plan", "402", "usage_limit") moved a paid account to Balanced when its usage window ran out."""
+    import asyncio
+
+    from acp import RequestError
+
+    from rea_hardware import effort, review
+    from rea_hardware.acp import client
+
+    logs = []
+
+    def session(effort_now="intelligence"):
+        s = client.AgentSession.__new__(client.AgentSession)
+        s.recorder = SimpleNamespace(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0,
+                                     _log=lambda kind, data=None: logs.append((kind, data)))
+        s.spec = SimpleNamespace(name="copper-pilot", images=False, effort_option="effort",
+                                 effort_values=["intelligence", "balanced"], mode_option=None, mode_value=None)
+        s.workspace, s.log_path, s.session_id, s.effort, s.turns = tmp_path, tmp_path / "x.jsonl", "s1", effort_now, 0
+        s.effort_pref = "auto"
+        return s
+
+    class Conn:
+        def __init__(self, errors):
+            self.errors, self.efforts, self.sent = list(errors), [], 0
+
+        async def set_config_option(self, config_id, session_id, value):
+            self.efforts.append(value)
+
+        async def prompt(self, session_id, prompt):
+            self.sent += 1
+            if self.errors:
+                raise self.errors.pop(0)
+            return SimpleNamespace(stop_reason="end_turn")
+
+    async def watch(task, left):
+        return await task
+
+    usage = RequestError(-32001, "CopperPilot usage limit reached: the current usage window is used up.",
+                         {"details": "usage window used up", "class": "usage_limit", "blockReason": "window"})
+    plan = RequestError(-32603, "Upgrade to a paid plan to use Intelligence.",
+                        {"details": "Upgrade to a paid plan to use Intelligence."})
+
+    # a paid account at its usage limit keeps Intelligence: the turn ends with the limit, nothing is remembered
+    s = session()
+    s._conn, s._watch = Conn([usage]), watch
+    r = asyncio.run(client.AgentSession.prompt(s, "route the board"))
+    assert r.stop_reason == "error" and "usage limit" in r.error and s.effort == "intelligence" and s._conn.efforts == []
+    assert not effort.intelligence_unavailable(tmp_path)
+
+    # a free plan: refused for the plan -> Balanced, the same turn is sent again, the workspace remembers
+    s = session()
+    s._conn, s._watch = Conn([plan]), watch
+    r = asyncio.run(client.AgentSession.prompt(s, "route the board"))
+    assert r.stop_reason == "end_turn" and r.effort == "balanced" and s._conn.efforts == ["balanced"] and s._conn.sent == 2
+    assert effort.intelligence_unavailable(tmp_path) == "Upgrade to a paid plan to use Intelligence."
+
+    # the next session starts at Balanced: no refused call
+    s = session(None)
+    s._conn = Conn([])
+    asyncio.run(client.AgentSession._configure(s, {"effort": {"options": [{"value": "intelligence"}, {"value": "balanced"}]}}))
+    assert s.effort == "balanced" and s._conn.efforts == ["balanced"] and ("effort_skipped", {"effort": "intelligence",
+           "reason": "Upgrade to a paid plan to use Intelligence."}) in logs
+    # ... and so does the design review (an agent's refusal is enough)
+    monkeypatch.setattr(review, "_effort", None)
+    seen = []
+
+    async def once(ws, proj, bid, checks, timeout_s, effort=None):
+        seen.append(effort)
+        return {"verdict": "PASS", "findings": []}
+
+    monkeypatch.setattr(review, "_run_review_once", once)
+    asyncio.run(review.run_review(tmp_path, SimpleNamespace(), "main"))
+    assert seen == ["balanced"]
+
+    # a refusal on a later attempt of a turn (after an outage resend) falls back too (before v162: first attempt only)
+    (tmp_path / "build" / "rea" / effort.FILE).unlink()
+    monkeypatch.setattr(client, "outage_wait", lambda n: 0)
+    s = session()
+    s._conn, s._watch = Conn([RequestError(-32603, "Service Unavailable 503", {"details": "503"}), plan]), watch
+    r = asyncio.run(client.AgentSession.prompt(s, "route the board"))
+    assert r.stop_reason == "end_turn" and r.effort == "balanced" and s._conn.sent == 3
+
+    # an explicit --effort intelligence is still tried first, and still falls back when refused
+    s = session(None)
+    s.effort_pref = "intelligence"
+    s._conn = Conn([])
+    asyncio.run(client.AgentSession._configure(s, {"effort": {"options": [{"value": "intelligence"}, {"value": "balanced"}]}}))
+    assert s.effort == "intelligence"
+
+
 def test_inside_still_hides_the_side_that_faces_the_camera():
     from rea_hardware import render
 
@@ -3538,8 +3631,10 @@ print("PASS     arch.review")
     out = asyncio.run(review.run_review(ws, SimpleNamespace(), "main"))
     assert calls.read_text().split() == ["intelligence", "balanced", "balanced"] and "effort_fallback" not in out
     # ... for a while: half a day later Intelligence is tried again (the plan may have been upgraded)
-    f = ws / "build" / "rea" / review.EFFORT_FILE
-    f.write_text(json.dumps({**json.loads(f.read_text()), "at": time.time() - review.EFFORT_MEMORY_S - 1}))
+    from rea_hardware import effort
+
+    f = ws / "build" / "rea" / effort.FILE
+    f.write_text(json.dumps({**json.loads(f.read_text()), "at": time.time() - effort.MEMORY_S - 1}))
     monkeypatch.setattr(review, "_effort", None)
     asyncio.run(review.run_review(ws, SimpleNamespace(), "main"))
     assert calls.read_text().split()[3:] == ["intelligence", "balanced"]
