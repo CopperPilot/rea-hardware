@@ -14,6 +14,7 @@ import json
 import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 REVIEWER_TIMEOUT_S = 3600
@@ -175,6 +176,11 @@ def other_boards_context(workspace: Path, board_id: str, build: Path) -> list[st
 PLAN_REFUSED = re.compile(r"paid plan to use intelligence|INTELLIGENCE_EFFORT_REQUIRED", re.I)
 FALLBACK_EFFORT = "balanced"
 _effort: str | None = None  # None: copper-pilot's per-check default (Intelligence for arch.review)
+# Since v159 the fallback outlives the process: Builder restarts a build many times a day, and each new process paid
+# a refused Intelligence call first. It is kept in the workspace for EFFORT_MEMORY_S, so a plan upgraded since is
+# tried at Intelligence again within the day.
+EFFORT_FILE = "design-review-effort.json"  # not review-*.json: those are read as the boards' reviews
+EFFORT_MEMORY_S = 12 * 3600
 
 
 # CopperPilot's usage-limit refusals ("You have reached the current usage window. Usage limit resets at ...").
@@ -199,12 +205,44 @@ def plan_refused(summary: dict) -> bool:
     return bool(PLAN_REFUSED.search(f"{summary.get('log_tail') or ''}\n{summary.get('error') or ''}"))
 
 
+def _remembered_effort(workspace: Path) -> str | None:
+    """The effort an earlier review in this workspace fell back to, while it is recent (else None)."""
+    f = Path(workspace) / "build" / "rea" / EFFORT_FILE
+    try:
+        d = json.loads(f.read_text())
+        if time.time() - float(d.get("at") or 0) < EFFORT_MEMORY_S and d.get("effort") == FALLBACK_EFFORT:
+            return FALLBACK_EFFORT
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _remember_effort(workspace: Path, reason: str) -> None:
+    build = Path(workspace) / "build" / "rea"
+    build.mkdir(parents=True, exist_ok=True)
+    (build / EFFORT_FILE).write_text(json.dumps({"effort": FALLBACK_EFFORT, "at": time.time(), "reason": reason}))
+
+
+def _refusal_line(summary: dict) -> str:
+    for line in f"{summary.get('log_tail') or ''}\n{summary.get('error') or ''}".splitlines():
+        if PLAN_REFUSED.search(line):
+            return re.sub(r"^\s*ERROR\s+\S+\s+(P\d=\d+\s*)*", "", line).strip()[:300]
+    return ""
+
+
 async def run_review(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS,
                      timeout_s: float = REVIEWER_TIMEOUT_S + 600, attempts: int = 2) -> dict:
     """Run the review; a hosted failure of the check itself (no findings, check ERROR) is retried once. A plan that
-    refuses Intelligence is not a failure: the review runs again at Balanced (not counted as an attempt)."""
+    refuses Intelligence is not a failure: the review runs again at Balanced (not counted as an attempt).
+
+    Only the review's outcome is written to build/rea/review-<board>.json. Before v159 the refused Intelligence attempt
+    was written there as an ERROR and stayed for the 8-20 min the Balanced review took; Builder's orchestrator read it
+    as "the design review is broken on this plan" and filed a blocker (issue p4svv7dj986m) for reviews that passed."""
     global _effort
+    if _effort is None:
+        _effort = _remembered_effort(workspace)
     summary: dict = {}
+    fallback = ""
     attempt = 0
     while attempt < attempts:
         summary = await _run_review_once(workspace, project, board_id, checks, timeout_s, effort=_effort)
@@ -212,6 +250,8 @@ async def run_review(workspace: Path, project, board_id: str, checks: str = DEFA
             break
         if _effort != FALLBACK_EFFORT and plan_refused(summary):
             _effort = FALLBACK_EFFORT
+            fallback = _refusal_line(summary) or "Intelligence refused for this plan"
+            _remember_effort(workspace, fallback)
             continue
         if usage_refused(summary):
             break  # refused for the usage limit: a retry now is refused too (v158)
@@ -219,6 +259,11 @@ async def run_review(workspace: Path, project, board_id: str, checks: str = DEFA
         summary["attempts"] = attempt
     if _effort:
         summary["effort"] = _effort
+    if fallback:
+        summary["effort_fallback"] = fallback
+    build = Path(workspace) / "build" / "rea"
+    build.mkdir(parents=True, exist_ok=True)
+    (build / f"review-{board_id}.json").write_text(json.dumps(summary, indent=1, default=str))
     return summary
 
 
@@ -260,11 +305,9 @@ async def _run_review_once(workspace: Path, project, board_id: str, checks: str 
             summary["log_tail"] = out.decode(errors="replace")[-1500:]
         except (FileNotFoundError, asyncio.TimeoutError) as exc:
             summary.update(verdict="ERROR", error=f"{type(exc).__name__}: {exc}")
-            (build / f"review-{board_id}.json").write_text(json.dumps(summary, indent=1))
             return summary
-    summary = summarize(workspace, project, board_id, checks, summary)
-    (build / f"review-{board_id}.json").write_text(json.dumps(summary, indent=1, default=str))
-    return summary
+    # run_review writes build/rea/review-<board>.json once it has the outcome (v159)
+    return summarize(workspace, project, board_id, checks, summary)
 
 
 def summarize(workspace: Path, project, board_id: str, checks: str = DEFAULT_CHECKS, summary: dict | None = None) -> dict:

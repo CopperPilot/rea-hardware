@@ -3403,8 +3403,89 @@ def test_a_plan_without_intelligence_reviews_at_balanced(tmp_path, monkeypatch):
         return {"verdict": "ERROR", "log_tail": "ERROR arch.review CopperPilot ran into an error"}
 
     monkeypatch.setattr(review, "_run_review_once", other_error)
-    out = asyncio.run(review.run_review(tmp_path, SimpleNamespace(), "main"))
+    other = tmp_path / "other"  # a workspace that never fell back (tmp_path now remembers Balanced, v159)
+    out = asyncio.run(review.run_review(other, SimpleNamespace(), "main"))
     assert out["verdict"] == "ERROR" and out["attempts"] == 2 and calls == [None, None]
+
+
+def test_a_review_refused_intelligence_is_not_shown_as_an_error_while_balanced_runs(tmp_path, monkeypatch):
+    """Issue p4svv7dj986m (pendant 6vqme4eeyeg4, band pv7z9anybsvc, 22 Nov, v158): the refused Intelligence attempt was
+    written to review-main.json as ERROR "Upgrade to a paid plan to use Intelligence." and stayed there for the 8-20
+    min of the Balanced review that then passed; Builder's orchestrator filed it as a blocker seven times. Each new
+    build process also paid the refusal again. Since v159 only the outcome is written, and the fallback is remembered
+    in the workspace (for a while: a plan upgraded since gets Intelligence again)."""
+    import asyncio
+    import os
+    import stat
+    import sys
+    import time
+
+    from rea_hardware import review
+
+    ws = tmp_path / "ws"
+    (ws / "build" / "rea").mkdir(parents=True)
+    rv = ws / "build" / "rea" / "review-main.json"
+    rv.write_text(json.dumps({"board": "main", "verdict": "FAIL", "p0": 0, "p1": 2, "design_digest": "old"}))
+    seen = tmp_path / "seen.txt"
+    calls = tmp_path / "calls.txt"
+    fake = tmp_path / "bin" / "copper-pilot"
+    fake.parent.mkdir()
+    fake.write_text(f"""#!{sys.executable}
+import json, sys, pathlib
+a = sys.argv[1:]
+out = pathlib.Path(a[a.index("--out") + 1])
+effort = a[a.index("--effort") + 1] if "--effort" in a else "intelligence"
+open({str(calls)!r}, "a").write(effort + "\\n")
+n = len(list((out / "runs").glob("*"))) if (out / "runs").exists() else 0
+run = out / "runs" / f"2026112{{n}}T000000Z-x"
+run.mkdir(parents=True)
+if effort == "intelligence":
+    msg = "Upgrade to a paid plan to use Intelligence."
+    (run / "report.json").write_text(json.dumps({{"verdict": "FAIL", "results": [{{"check_id": "arch.review", "status": "ERROR", "error": msg}}]}}))
+    print("ERROR    arch.review  P0=0 P1=0 P2=0 P3=0  " + msg)
+    sys.exit(4)
+# the Balanced review is running: what does the workspace say about this board meanwhile?
+open({str(seen)!r}, "w").write(pathlib.Path({str(rv)!r}).read_text())
+(run / "report.json").write_text(json.dumps({{"verdict": "PASS", "results": [{{"check_id": "arch.review", "status": "PASS", "findings": []}}]}}))
+print("PASS     arch.review")
+""")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(review, "_copy_board", lambda proj, td: td)
+    monkeypatch.setattr(review, "design_digest", lambda proj: "new")
+    monkeypatch.setattr(review, "_design_names", lambda proj: (set(), set()))
+    monkeypatch.setattr(review, "_sibling_boards", lambda ws, proj: {})
+    monkeypatch.setattr(review, "other_boards_context", lambda ws, bid, build: [])
+    monkeypatch.setattr(review, "_effort", None)
+
+    out = asyncio.run(review.run_review(ws, SimpleNamespace(), "main"))
+    assert calls.read_text().split() == ["intelligence", "balanced"]
+    assert "paid plan" not in seen.read_text() and json.loads(seen.read_text())["verdict"] == "FAIL"  # the last review
+    assert out["verdict"] == "PASS" and out["effort"] == "balanced"
+    assert out["effort_fallback"] == "Upgrade to a paid plan to use Intelligence."
+    assert json.loads(rv.read_text())["verdict"] == "PASS" and json.loads(rv.read_text())["effort"] == "balanced"
+
+    # a new build process (Builder restarts builds often) starts at Balanced: no refused call first
+    monkeypatch.setattr(review, "_effort", None)
+    out = asyncio.run(review.run_review(ws, SimpleNamespace(), "main"))
+    assert calls.read_text().split() == ["intelligence", "balanced", "balanced"] and "effort_fallback" not in out
+    # ... for a while: half a day later Intelligence is tried again (the plan may have been upgraded)
+    f = ws / "build" / "rea" / review.EFFORT_FILE
+    f.write_text(json.dumps({**json.loads(f.read_text()), "at": time.time() - review.EFFORT_MEMORY_S - 1}))
+    monkeypatch.setattr(review, "_effort", None)
+    asyncio.run(review.run_review(ws, SimpleNamespace(), "main"))
+    assert calls.read_text().split()[3:] == ["intelligence", "balanced"]
+    assert not f.name.startswith("review-")  # review.design reads build/rea/review-*.json as boards
+
+    # the pipeline says so in the build log
+    from rea_hardware import pipeline
+
+    events = []
+    monkeypatch.setattr(review, "_effort", None)
+    f.unlink()
+    pl = SimpleNamespace(ws=ws, rec=SimpleNamespace(event=lambda stage, kind, **d: events.append((stage, kind, d))))
+    asyncio.run(pipeline.Pipeline._run_review(pl, "electrical", SimpleNamespace(), "main"))
+    assert [e[1] for e in events] == ["review_effort"] and events[0][2]["effort"] == "balanced"
 
 
 def test_the_review_passes_its_effort_to_copper_pilot(tmp_path, monkeypatch):
