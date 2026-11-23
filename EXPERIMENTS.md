@@ -4092,3 +4092,21 @@ was wrong:
 
 Tests: `test_a_review_refused_intelligence_is_not_shown_as_an_error_while_balanced_runs` (a fake `copper-pilot` that
 refuses Intelligence; fails on v158: the Balanced review saw `review-main.json` = ERROR "paid plan").
+## v160: the gate-fix stall check works on single-board products (23 Nov)
+
+Builder issue gyqncrxwsrjp (21-22 Nov, 8 reports in 6 projects): the electrical stage ran 4 to 9 gate-fix turns in a row,
+~45 min each (USB4 dock ~64M tokens, band 7.5 h, watch 6 rounds, pendant 4-5), working in
+`.copperpilot/tmp/staging/` and never writing the `.kicad_pcb`, with the same gate errors every round. The stall check
+(two unchanged turns: archive the scratch, one fresh retry, two more: `fix_stalled`) never fired: not one
+`work_unchanged` event in those runs. The only multi-board build reported (CM5 speaker) did stop as designed.
+
+- **Cause.** With no board named (a single-board product), `agent_loop` hashed all of `hardware/`, `case/` and `rea/`
+  (`_work_digest`). `rea/runs/<run>/` is the build's own record (`events.jsonl`, `metrics.json`, each session's
+  transcript), written during every turn, so every turn looked like a change. The mechanical agent's parallel edits
+  in `case/` did the same.
+- `_work_digest` skips `rea/runs/`.
+- An electrical loop with no board named hashes the main board's KiCad project (`_board_digest(ws, "main")`), as
+  multi-board loops already do with their own board. The scratch archive is unchanged (all of `.copperpilot/tmp`).
+- Expected effect: a fix round that changes nothing on the board stops after 4 turns (~3 h) instead of all
+  `fix_rounds` (6+ turns, ~4.5 h+), then the stage goes on with the failures open. Why the agents stay in staging
+  (CopperPilot's staged-mutation rule: promote only when the unit's checks pass) is not changed here.
