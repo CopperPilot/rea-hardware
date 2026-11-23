@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import json
 import mimetypes
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -55,11 +57,24 @@ async def _bounded(coro, timeout_s: float, what: str):
 AGENT_MEMORY_MAX = os.environ.get("REA_AGENT_MEMORY_MAX", "16G")
 
 
+@functools.lru_cache(maxsize=None)
+def user_scope_works(run: str, limit: str) -> bool:
+    """Whether ``systemd-run --user --scope`` can start a scope here. A container has systemd-run on PATH but no
+    systemd user session: Builder's workspace pods failed every autoroute in 5 s with "Failed to connect to user scope
+    bus ... $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined" and no FreeRouting ran (v163, issue
+    g34sxjfrenvp). Where it cannot start, the command runs without the scope, capped only by its container."""
+    try:
+        return subprocess.run([run, "--user", "--scope", "--quiet", "--collect", "-p", f"MemoryMax={limit}", "--",
+                               "true"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def memory_capped(command: list[str] | tuple[str, ...], limit: str | None = None) -> list[str]:
     """Wrap an agent command in a memory-capped user scope (Linux with systemd-run only)."""
     limit = AGENT_MEMORY_MAX if limit is None else limit
     run = shutil.which("systemd-run")
-    if not limit or not run or not sys.platform.startswith("linux"):
+    if not limit or not run or not sys.platform.startswith("linux") or not user_scope_works(run, limit):
         return list(command)
     return [run, "--user", "--scope", "--quiet", "--collect", "-p", f"MemoryMax={limit}", "-p", "MemorySwapMax=0", "--",
             *command]

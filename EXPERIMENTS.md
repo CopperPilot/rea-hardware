@@ -4160,3 +4160,29 @@ upgraded since gets it.
 
 Tests: `test_an_agent_without_intelligence_falls_back_to_balanced_and_the_workspace_remembers` (on v161 the usage-limit
 case moves the session to Balanced and resends); the v159 review test now reads `effort.FILE`.
+
+## v163: the autorouter runs in containers without a systemd user session (23 Nov)
+
+Issue g34sxjfrenvp (Builder, Screenless Wellness Fitness Band, run `builder-20261121-103104`, v158): every
+`autoroute` in the electrical stage failed in ~5 s with `RuntimeError: FreeRouting produced no session file: Failed
+to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined`, so the
+agent routed 197 unconnected items by hand over a dozen 45-minute timeouts.
+
+- **Cause.** `autoroute_board` passes `memory="16G"`, and `route()` then wraps FreeRouting in
+  `systemd-run --user --scope`. Builder's workspace image has `systemd-run` on PATH but no systemd user session, and
+  the explicit limit bypassed the image's `REA_AGENT_MEMORY_MAX=""` (which only switches off the agents' default).
+  systemd-run exited 1, Java never started, no `.ses` was written. The same applies to any agent started where the
+  user bus is unreachable (ssh without lingering, cron).
+- **Fix.** `memory_capped` first checks, once per process, that `systemd-run --user --scope` can start a scope with
+  that limit; where it cannot, the command runs bare and the container's own limit is the cap. A desktop with a user
+  session keeps the scope.
+- **Heap.** With the scope gone the 10 GB FreeRouting heap would have been bounded only by the 12 GiB pod, which also
+  holds the runner, the agent and KiCad; a container OOM kill takes all of them. `route()` now caps `-Xmx` at half the
+  process's cgroup memory limit (cgroup v2 `memory.max` or v1 `memory.limit_in_bytes`, own cgroup and parents):
+  6144m in a Builder pod, unchanged on an unlimited desktop.
+
+Reproduced in the live workspace image (`builder/workspace:7cb30f5ba57c23e5`, `--memory 12g`) on the
+basic-esp32s3-dev-board with half its tracks removed: v162 fails with the exact production message in 12 s; v163
+routes it (28 -> 5 unconnected, kept) in 16 s with `-Xmx6144m`.
+
+Test: `test_autoroute_runs_without_a_systemd_user_session`.

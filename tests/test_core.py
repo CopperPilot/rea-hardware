@@ -2774,12 +2774,71 @@ def test_agent_command_runs_in_memory_capped_scope(monkeypatch):
     from rea_hardware.acp import client
     monkeypatch.setattr(client.shutil, "which", lambda name: "/usr/bin/systemd-run")
     monkeypatch.setattr(client.sys, "platform", "linux")
+    monkeypatch.setattr(client, "user_scope_works", lambda run, limit: True)
     cmd = client.memory_capped(["copper-pilot", "acp"], "16G")
     assert cmd[:5] == ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect"]
     assert "MemoryMax=16G" in cmd and cmd[-3:] == ["--", "copper-pilot", "acp"]
     assert client.memory_capped(["copper-pilot", "acp"], "") == ["copper-pilot", "acp"]
     monkeypatch.setattr(client.shutil, "which", lambda name: None)
     assert client.memory_capped(["a"], "16G") == ["a"]
+
+
+def test_autoroute_runs_without_a_systemd_user_session(monkeypatch, tmp_path):
+    """v163 (issue g34sxjfrenvp): a Builder workspace pod has systemd-run but no user bus. autoroute_board asks for a
+    16G scope, so every FreeRouting run died in 5 s ("Failed to connect to user scope bus") and the electrical agent
+    routed a band by hand for 6 h. Without a working user scope the command runs bare; a container's memory limit
+    caps FreeRouting's heap instead."""
+    import subprocess
+
+    from rea_hardware import route
+    from rea_hardware.acp import client
+
+    fail = tmp_path / "systemd-run"
+    fail.write_text("#!/bin/sh\necho 'Failed to connect to user scope bus via local transport' >&2\nexit 1\n")
+    fail.chmod(0o755)
+    monkeypatch.setattr(client.shutil, "which", lambda name: str(fail))
+    monkeypatch.setattr(client.sys, "platform", "linux")
+    client.user_scope_works.cache_clear()
+    assert client.memory_capped(["java", "-jar", "fr.jar"], "16G") == ["java", "-jar", "fr.jar"]
+    ok = tmp_path / "ok" / "systemd-run"
+    ok.parent.mkdir()
+    ok.write_text("#!/bin/sh\nexit 0\n")
+    ok.chmod(0o755)
+    monkeypatch.setattr(client.shutil, "which", lambda name: str(ok))
+    assert client.memory_capped(["java"], "16G")[:3] == [str(ok), "--user", "--scope"]
+    client.user_scope_works.cache_clear()
+    monkeypatch.setattr(client.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("x", 1)))
+    assert client.user_scope_works("/x/systemd-run", "16G") is False
+    client.user_scope_works.cache_clear()
+
+    # the heap: a 12 GiB pod gets half of it, a smaller ask is kept
+    gib = 1024 ** 3
+    assert route.fit_heap("10g", 12 * gib) == "6144m"
+    assert route.fit_heap("3g", 12 * gib) == "3g"
+    # cgroup v2 inside a container (cgroupns: "0::/"), and nested on a host with the limit on a parent slice
+    cg = tmp_path / "cg"
+    cg.mkdir()
+    (cg / "memory.max").write_text(f"{12 * gib}\n")
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/\n")
+    assert route.cgroup_memory_limit(proc, cg) == 12 * gib
+    (cg / "memory.max").write_text("max\n")
+    assert route.cgroup_memory_limit(proc, cg) is None
+    leaf = cg / "user.slice" / "app.scope"
+    leaf.mkdir(parents=True)
+    (leaf / "memory.max").write_text("max\n")
+    (cg / "user.slice" / "memory.max").write_text(f"{8 * gib}\n")
+    proc.write_text("0::/user.slice/app.scope\n")
+    assert route.cgroup_memory_limit(proc, cg) == 8 * gib
+    # cgroup v1: "no limit" is ~2^63
+    v1 = tmp_path / "v1"
+    (v1 / "memory" / "kubepods").mkdir(parents=True)
+    (v1 / "memory" / "kubepods" / "memory.limit_in_bytes").write_text(str(2 ** 63 - 4096))
+    proc.write_text("5:cpu,cpuacct:/kubepods\n4:memory:/kubepods\n")
+    assert route.cgroup_memory_limit(proc, v1) is None
+    (v1 / "memory" / "kubepods" / "memory.limit_in_bytes").write_text(str(4 * gib))
+    assert route.cgroup_memory_limit(proc, v1) == 4 * gib
+    assert route.cgroup_memory_limit(tmp_path / "missing", cg) is None
 
 
 def test_session_close_never_hangs_and_kills_the_agent(monkeypatch, tmp_path):
