@@ -123,6 +123,50 @@ def unrouted(log: str) -> int | None:
     return int(m[-1][0]) if m else None
 
 
+def _bytes(size: str) -> int | None:
+    m = re.fullmatch(r"\s*(\d+)\s*([kmgt]?)i?b?\s*", size.lower())
+    return int(m[1]) * 1024 ** "_kmgt".index(m[2] or "_") if m else None
+
+
+def cgroup_memory_limit(proc: Path = Path("/proc/self/cgroup"), root: Path = Path("/sys/fs/cgroup")) -> int | None:
+    """The tightest memory limit on this process's cgroup and its parents (cgroup v2 ``memory.max``, v1
+    ``memory.limit_in_bytes``), or None when nothing limits it."""
+    limits = []
+    try:
+        lines = proc.read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        _, ctrl, path = line.split(":", 2)
+        if ctrl and "memory" not in ctrl.split(","):
+            continue
+        base = root if not ctrl else root / "memory"
+        here = base / path.lstrip("/")
+        while True:
+            for name in ("memory.max", "memory.limit_in_bytes"):
+                try:
+                    v = (here / name).read_text().strip()
+                except OSError:
+                    continue
+                if v.isdigit() and int(v) < 1 << 60:  # v1 writes ~2^63 for "no limit"
+                    limits.append(int(v))
+            if here == base or base not in here.parents:
+                break
+            here = here.parent
+    return min(limits) if limits else None
+
+
+def fit_heap(heap: str, limit: int | None = None) -> str:
+    """``heap``, or half the container's memory limit if that is smaller. A Builder workspace pod has 12 GiB for the
+    runner, the agent, KiCad and FreeRouting together; the pipeline's 10 GB heap could take the whole pod down (a
+    container's OOM kill takes every process in it), where a too-small heap only fails this one route."""
+    limit = cgroup_memory_limit() if limit is None else limit
+    want = _bytes(heap)
+    if not limit or want is None or want <= limit // 2:
+        return heap
+    return f"{max(256, limit // 2 // 1024 ** 2)}m"
+
+
 def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int = 1800, refill: bool = False,
           memory: str | None = None) -> dict:
     """Route ``pcb`` in place. Returns {unrouted, violations, seconds, log}. ``memory`` runs FreeRouting in a
@@ -137,7 +181,7 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
         if p.returncode:
             raise RuntimeError(f"DSN export failed: {p.stderr[-800:]}")
         # Cap the heap: uncapped, FreeRouting reached 7.5 GB on retro i7 and the OOM killer took it (2 Nov).
-        cmd = [java(), "-Xmx" + os.environ.get("REA_ROUTE_HEAP", "3g"), "-jar", str(freerouting_jar()), "-de", str(dsn), "-do", str(ses),
+        cmd = [java(), "-Xmx" + fit_heap(os.environ.get("REA_ROUTE_HEAP", "3g")), "-jar", str(freerouting_jar()), "-de", str(dsn), "-do", str(ses),
                f"--router.autorouter.max_passes={passes}", f"--router.job_timeout={_hms(max(60, timeout - 120))}",
                # one BGA fan-out pass: RK3588's first escaped 1691 pins in 7 min, two more took 43 min for 969 more
                # and left no time to route (11 Nov)
