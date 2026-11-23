@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v160"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v161"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -299,7 +299,7 @@ def _unpromoted_staging(ws: Path) -> list[str]:
     if not tmp.exists():
         return out
     for f in sorted(tmp.rglob("candidate/hardware/**/*.kicad_*")):
-        if f.suffix not in (".kicad_sch", ".kicad_pcb"):
+        if f.suffix not in (".kicad_sch", ".kicad_pcb") or _archived_candidate(tmp, f):
             continue
         rel = Path(*f.parts[f.parts.index("candidate") + 1:])
         live = ws / rel
@@ -307,10 +307,7 @@ def _unpromoted_staging(ws: Path) -> list[str]:
             continue
         text = f.read_text(errors="ignore")
         n = len(re.findall(r"\(lib_id ", text)) if f.suffix == ".kicad_sch" else len(re.findall(r"\n\s*\(footprint ", text))
-        n_live = 0
-        if live.exists():
-            lt = live.read_text(errors="ignore")
-            n_live = len(re.findall(r"\(lib_id ", lt)) if f.suffix == ".kicad_sch" else len(re.findall(r"\n\s*\(footprint ", lt))
+        n_live = _live_items(live)
         what = "symbols" if f.suffix == ".kicad_sch" else "footprints"
         out.append(f"{f.relative_to(ws)} ({n} {what}) is newer than {rel} ({n_live} {what})")
     return out
@@ -348,6 +345,36 @@ def _schematic_items(sch: Path) -> int:
     return n
 
 
+_ARCHIVED = re.compile(r"(archive|^stale|^old[-_]|backup)", re.I)
+
+
+def _archived_candidate(tmp: Path, f: Path) -> bool:
+    """A staged copy kept as a backup, not work in progress: a folder on its way from .copperpilot/tmp to candidate/
+    named like an archive (.copperpilot-archive, stale-*, old-*, *backup*). Builder 9thx3trpa8gc (22 Nov): an agent
+    parked old candidates in .copperpilot/tmp/lcsc_new_parts/.copperpilot-archive/stale-38x66/, and the promote copied
+    one of them back over the live schematic after every turn (v161)."""
+    try:
+        parts = f.relative_to(tmp).parts
+    except ValueError:
+        return True
+    upto = parts[:parts.index("candidate")] if "candidate" in parts else parts
+    return any(_ARCHIVED.search(x) for x in upto)
+
+
+def _live_items(path: Path) -> int:
+    """How much a live KiCad file holds: a schematic counted with every sheet under it, a board by its footprints."""
+    if not path.exists():
+        return 0
+    return _schematic_items(path) if path.suffix == ".kicad_sch" else _kicad_items(path)
+
+
+def _has_sheets(path: Path) -> bool:
+    try:
+        return bool(re.search(r'\(property\s+"Sheet ?[Ff]ile"', path.read_text(errors="ignore")))
+    except OSError:
+        return False
+
+
 def _balanced(path: Path) -> bool:
     """A file the agent was cut off in the middle of writing has unbalanced parentheses; KiCad refuses it."""
     try:
@@ -366,7 +393,11 @@ def _promote_staged(ws: Path, board: str | None = None) -> list[dict]:
     on to integration with two empty boards. The agent's own flow is stage, check, promote; the turn cap (90 / 45 min)
     ends it before the promote. Only the file at the same path in the board's own project is copied, only when the
     live file is empty or less than two thirds of it (so a hand-fixed live file is never overwritten by an older stage),
-    the replaced file is kept in .copperpilot-archive/ and the copy is a git commit."""
+    the replaced file is kept in .copperpilot-archive/ and the copy is a git commit.
+
+    v161 (Builder 9thx3trpa8gc, 22 Nov): a live schematic is counted with every sheet under it (a hierarchical root
+    holds no symbol of its own), a staged copy older than the live file or parked in an archive folder is never
+    copied, and neither is a staged hierarchical root (its sheets would not come with it)."""
     tmp = ws / ".copperpilot" / "tmp"
     if not tmp.exists():
         return []
@@ -384,17 +415,21 @@ def _promote_staged(ws: Path, board: str | None = None) -> list[dict]:
             return []
     best: dict[Path, tuple[int, Path]] = {}
     for f in tmp.rglob("candidate/hardware/**/*.kicad_*"):
-        if f.suffix not in (".kicad_sch", ".kicad_pcb") or not f.is_file():
+        if f.suffix not in (".kicad_sch", ".kicad_pcb") or not f.is_file() or _archived_candidate(tmp, f):
             continue
         live = ws / Path(*f.parts[f.parts.index("candidate") + 1:])
         if allowed is not None and live not in allowed:
             continue
+        if live.exists() and live.stat().st_mtime >= f.stat().st_mtime:
+            continue  # older than the live file: the agent has worked on hardware/ since (or restored it on purpose)
+        if f.suffix == ".kicad_sch" and _has_sheets(f):
+            continue  # a hierarchical root needs its sheets with it; copying the root alone breaks the design
         n = _kicad_items(f)
         if n > best.get(live, (0, f))[0]:
             best[live] = (n, f)
     out = []
     for live, (n, staged) in best.items():
-        n_live = _kicad_items(live) if live.exists() else 0
+        n_live = _live_items(live)
         if n < 5 or n_live * 3 > n * 2 or not _balanced(staged):
             continue
         archive = ws / ".copperpilot-archive" / ("promoted-" + time.strftime("%Y%m%d-%H%M%S"))
