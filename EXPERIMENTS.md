@@ -4251,3 +4251,35 @@ found") at 109/111.
   system gates, so the stale FAIL is replaced on the next run. Checked read-only on the live workspace: PASS (n/a).
 
 Test: `test_a_system_has_no_spec_of_its_own_and_an_incomplete_module_names_what_did_not_run`.
+
+## v167: a cut-off fix turn is continued in its staging copy, not started again (24 Nov)
+
+Builder issues gyqncrxwsrjp (electrical fix turns never land their work) and jd2nxq72e2vv (a turn dies on the
+CopperPilot CLI's 64 MiB stream budget). After v160 the stall check works (USB4 dock pvkgz3rt437x, v163:
+`work_unchanged` 1, 2, `stall_retry`, 1, 2, `fix_stalled`), so the turns now stop, but they still land nothing.
+Read on the live workspaces:
+
+- **Every cut turn started the fix again.** The RC car 9thx3trpa8gc (run 20261124-055819, one review batch for the
+  main board) began three staging copies in three turns: `op_review_fixes_sch` (timeout), `op-main-review-fixes`
+  (timeout, `design_unchanged`) and `op-arch-fix-r7` (the nudge, cut by the 64 MiB budget, then `fix_stalled`). The
+  USB4 dock (run 20261123-150412) did the same with `clean_route`, `fix_routing` and `fix_route`. The CopperPilot agent
+  builds each unit from a fresh copy of hardware/, and nothing told the continuing session where the last one was:
+  the design-review path's continuation and nudge prompts never mentioned staging, and the gate-fix prompt listed
+  every staged file of every copy.
+- **The copies were unfinished, not finished-but-unpromoted.** DRC with schematic parity on the copies' own baselines:
+  the RC car's `op-arch-fix-r7` had 4 errors, 19 unconnected and 2 parity items where its baseline (= hardware/) had
+  0/0/0; the dock's `fix_routing` had 193 unconnected and 2 track-width errors against 195 and 0. Copying them into
+  hardware/ when a turn ends would have made both boards worse, so the pipeline does not do that.
+- **What fills the 64 MiB.** The RC car's nudge wrote the 2.7 MB staged `.kicad_pcb` 21 times (a read, one small
+  edit, a whole-file `write_file`, every ~15 s): CopperPilot's file edits come back as whole-file writes, and the CLI
+  counts them as hosted output. Fixed in copper-pilot-cli separately; it is not a pipeline change.
+
+Change: `_cut_unit` finds the newest unarchived staging copy whose `candidate/` holds edits to this board's sheets or
+PCB that hardware/ does not have (newer and different), and the continuation after a cut turn, the design-review
+nudge and the gate-fix prompt name it: continue in that copy, do not start a new one, and copy it into hardware/ as
+soon as it is no worse. It replaces the gate-fix prompt's list of staged files when there is one. A stall retry still
+archives the scratch first (owner's rule, 10 Nov), so a copy that already failed twice is not handed back.
+
+Tests: `test_cut_unit_is_the_newest_unfinished_staging_copy_of_the_board`,
+`test_a_cut_review_fix_turn_is_continued_in_its_staging_copy`, `test_a_cut_gate_fix_turn_is_continued_in_its_staging_copy`
+(fail on v166, pass on v167).
