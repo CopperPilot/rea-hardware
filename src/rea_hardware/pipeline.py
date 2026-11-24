@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v165"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v166"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -1932,6 +1932,9 @@ class Pipeline:
             await asyncio.to_thread(readme.generate_system, self.ws)
 
         with self.rec.timed("system"):
+            # v166: refresh the top-level scope report; one written before the scope agent chose a system kept a stale
+            # spec.valid FAIL in Builder's check list for the whole build.
+            await self.gates(["scope"])
             rep = await self.gates(["system"])
             self.rec.gate_round("system", rep)
             await integrate()

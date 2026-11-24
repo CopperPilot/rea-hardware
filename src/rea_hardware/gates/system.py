@@ -41,7 +41,12 @@ def system_modules(ctx: Context, res: GateResult) -> None:
         if r["kind"] != "build":
             continue
         if r["verdict"] != "PASS":
-            res.error(f"module {mid}: verdict {r['verdict']} {r.get('counts', '')}", f"modules/{mid}")
+            # v166: name the checks that did not run, so an INCOMPLETE module says why (issue spd2wfncqstb: three
+            # not-applicable gates were SKIPs, fixed in v165; a SKIP now means a check that could not run yet)
+            skipped = r.get("skipped") or []
+            why = f"; not run: {', '.join(skipped[:8])}" if r["verdict"] == "INCOMPLETE" and skipped else ""
+            res.error(f"module {mid}: verdict {r['verdict']} {r.get('counts', '')}{why}", f"modules/{mid}",
+                      f"run `rea-hw gates modules/{mid}` and make the listed checks run and pass" if why else "")
 
 
 @gate("system.assembly", "system", "Modules do not collide with each other, seated or along system insertion paths")

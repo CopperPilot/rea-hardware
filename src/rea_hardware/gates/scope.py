@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import Context, GateResult, Skip, gate
+from . import Context, GateResult, NotApplicable, Skip, gate
 
 TEXT_SUFFIXES = {".md", ".txt", ".yaml", ".yml", ".json", ".py", ".kicad_sch", ".kicad_pcb", ".kicad_pro",
                  ".kicad_sym", ".kicad_mod", ".csv", ".toml", "Makefile", ".html"}
@@ -30,6 +30,12 @@ def _brand_text(path: Path, text: str) -> str:
 
 @gate("spec.valid", "scope", "Scope contract rea/spec.yaml is complete and consistent")
 def spec_valid(ctx: Context, res: GateResult) -> None:
+    rea = ctx.workspace / "rea"
+    if (rea / "system.yaml").exists() and not (rea / "spec.yaml").exists():
+        # v166 (Builder z426gw4uz6wf, issue spd2wfncqstb): a multi-module system has no spec of its own; each module's
+        # spec is checked in its workspace (system.modules). A FAIL here, written before the scope agent chose a system,
+        # stayed in the build's check list as "spec.valid: rea/spec.yaml not found".
+        raise NotApplicable("a multi-module system (rea/system.yaml): each module has its own rea/spec.yaml")
     try:
         spec = ctx.spec()
     except Skip:

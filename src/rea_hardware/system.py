@@ -406,6 +406,7 @@ def module_results(workspace: Path, sys_: SystemSpec) -> dict[str, dict]:
         if g.exists():
             d = json.loads(g.read_text())
             r.update(verdict=d["verdict"], counts=d["counts"])
+            r["skipped"] = [x.get("id") for x in d.get("results", []) if x.get("status") == "SKIP"]
         else:
             r.update(verdict="MISSING")
         if fid.exists():
