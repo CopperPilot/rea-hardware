@@ -3819,6 +3819,50 @@ def test_a_usage_limit_whose_reset_time_contains_503_is_not_an_outage(tmp_path):
     assert int(PIPELINE_VERSION.lstrip("v")) >= 164
 
 
+def test_gates_that_do_not_apply_pass_instead_of_leaving_the_build_incomplete(tmp_path):
+    """v165, Builder 6vqme4eeyeg4 (wearable pendant, 24 Nov): every check passed, but `board.cellular_module` (no LTE
+    module on the board) and `film.motion` / `film.review` (not a cinema film) were SKIPs, so the electrical stage and
+    the final gates said INCOMPLETE and the run ended "fail". A gate that does not apply to the product passes with a
+    note; a check that could not run yet (no PCB, no film log) stays a SKIP."""
+    from rea_hardware import gates as G
+    from rea_hardware.gates import electrical
+
+    G._load_all()
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "Resistor_SMD:R_0402" (layer "F.Cu") (at 0 0) '
+                   '(property "Reference" "R1") (property "Value" "10k") '
+                   '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "/A"))))')
+    proj = SimpleNamespace(pcb=pcb)
+    ctx = SimpleNamespace(workspace=tmp_path, build=tmp_path / "build" / "rea",
+                          boards=lambda apply_filter=True: [("main", proj, None, 4)])
+    r = G.run_gate(ctx, "board.cellular_module")
+    assert r.status == "PASS" and any("no LTE smart module" in f.message for f in r.findings)
+    for gid in ("film.motion", "film.review"):
+        r = G.run_gate(ctx, gid)
+        assert r.status == "PASS" and any("not a cinema film" in f.message for f in r.findings), gid
+
+    # a board that could not be checked is still a SKIP (INCOMPLETE), even next to a not-applicable one
+    res = G.GateResult("x", "electrical", "x")
+
+    def fn(r, bid, proj, bs, layers):
+        raise G.Skip("no PCB")
+    with pytest.raises(G.Skip):
+        electrical.per_board(ctx, res, fn)
+    two = SimpleNamespace(boards=lambda apply_filter=True: [("main", proj, None, 4), ("aux", proj, None, 2)])
+
+    def mixed(r, bid, proj, bs, layers):
+        raise G.NotApplicable("nothing here") if bid == "main" else G.Skip("no PCB")
+    with pytest.raises(G.Skip):
+        electrical.per_board(two, G.GateResult("x", "electrical", "x"), mixed)
+
+    # the extended-parts count is advice, not a warning that keeps the parts check open
+    import inspect
+
+    from rea_hardware.gates import sourcing
+    src = inspect.getsource(sourcing._lcsc_bom)
+    assert 'res.info(f"{extended} extended parts' in src and 'res.warn(f"{extended} extended parts' not in src
+
+
 def test_single_board_stall_check_ignores_run_log_and_mechanical(tmp_path, monkeypatch):
     """v160, Builder 21-22 Nov (USB4 dock, band, watch, pendant): single-board electrical fix turns worked only in
     .copperpilot/tmp/staging, yet no `work_unchanged` ever fired: the stall check hashed rea/, and the build's own

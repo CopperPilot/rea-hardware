@@ -4207,3 +4207,29 @@ Builder kept the build `running` (not `paused_usage`, no notice) while nothing c
 
 Test: `test_a_usage_limit_whose_reset_time_contains_503_is_not_an_outage` (fails on v163: the turn retries instead of
 returning).
+
+## v165: a gate that does not apply passes; the extended-parts count is advice (24 Nov)
+
+Builder issue v2f7cxnbczau (project 6vqme4eeyeg4, Wearable AI Voice Pendant, v163): with 44/44 checks passing,
+`arch.review` P0=0 P1=0 and the judge at 8/10, the electrical stage and the final gates reported INCOMPLETE and the
+run ended `fail`; Builder then sent the finished design back for automatic fix rounds.
+
+- **Cause 1: not-applicable gates were SKIPs.** `board.cellular_module` raised `Skip("no LTE smart module on this
+  board")` (through `per_board`: "no board could be checked"), and `film.motion` / `film.review` raised
+  `Skip("not a cinema film")`. Any SKIP makes a gate report INCOMPLETE, so every product without an LTE module and
+  with the classic film ended INCOMPLETE however good it was. Other not-applicable gates already raised
+  `NotApplicable` (a PASS with a note).
+- **Fix 1.** Those three, and `board.height_zones` on a board without zones, raise `NotApplicable`. `per_board` passes
+  the gate as not applicable when every board is not applicable; a board that could not be checked (no PCB) still
+  makes it a SKIP.
+- **Cause 2: advice as a WARN.** `sourcing.bom` warned "26 extended parts (each adds a JLCPCB feeder fee)". Builder
+  shows sourcing as "Every part in stock at LCSC" and counts any non-pass row as open, so a design with every part in
+  stock was sent back to "fix" it by swapping working parts.
+- **Fix 2.** The extended-parts count is an info note (the `extended_parts` metric stays). Stock and availability
+  problems are still errors.
+- **Not the loop.** The 18-minute restarts in the report were usage-limit pauses on a CopperPilot team account: Builder
+  resets the usage and resumes, and each resume re-runs the stages with `--resume`. The electrical INCOMPLETE did not
+  restart anything (`agent_loop` already treats INCOMPLETE without FAIL/ERROR as done).
+
+Tests: `test_gates_that_do_not_apply_pass_instead_of_leaving_the_build_incomplete`;
+`test_cellular_gate_does_not_apply_to_boards_without_the_module` (was `..._skips_...`).

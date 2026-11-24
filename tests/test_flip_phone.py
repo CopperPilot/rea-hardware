@@ -338,13 +338,14 @@ def test_cellular_gate_wants_the_verified_footprint(tmp_path):
     assert errs and "verified" in errs[0]
 
 
-def test_cellular_gate_skips_boards_without_the_module(tmp_path):
-    from rea_hardware.gates import Skip
+def test_cellular_gate_does_not_apply_to_boards_without_the_module(tmp_path):
+    # v165: not applicable (a pass), not a SKIP: a SKIP left every build without an LTE module INCOMPLETE
+    from rea_hardware.gates import NotApplicable
 
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text('(kicad_pcb (footprint "x" (layer "F.Cu") (at 0 0) (property "Reference" "R1") '
                    '(property "Value" "10k")))')
-    with pytest.raises(Skip):
+    with pytest.raises(NotApplicable):
         _run(SimpleNamespace(pcb=pcb))
 
 

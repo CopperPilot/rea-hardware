@@ -165,7 +165,7 @@ def _zones(ctx: Context, res, bid: str, proj, bs) -> None:
     from ..mech import pcba_mesh
 
     if bs is None or not bs.height_zones:
-        raise Skip("no height zones on this board")
+        raise NotApplicable("no height zones on this board")
     board = kicad.load_board(proj.pcb)
     if not board.outline_bbox:
         raise Skip("board has no outline")

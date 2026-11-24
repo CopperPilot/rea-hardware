@@ -55,13 +55,21 @@ def per_board(ctx: Context, res: GateResult, fn) -> None:
     boards = ctx.boards()
     multi = len(ctx.boards(apply_filter=False)) > 1
     ran = 0
+    not_applicable: list[str] = []
     for bid, proj, bs, layers in boards:
         scoped = _Scoped(res, bid, multi)
         try:
             fn(scoped, bid, proj, bs, layers)
             ran += 1
+        except NotApplicable as exc:
+            not_applicable.append(str(exc))
+            scoped.info(f"not applicable: {exc}")
         except Skip as exc:
             scoped.info(f"skipped: {exc}")
+    if ran == 0 and boards and len(not_applicable) == len(boards):
+        # v165: nothing to check on any board (no LTE module, no height zone) is a pass, not a missing check. As a
+        # SKIP it left every such build INCOMPLETE ("final verdict: fail") with every check passing (pendant, 24 Nov).
+        raise NotApplicable("; ".join(dict.fromkeys(not_applicable)))
     if ran == 0:
         raise Skip("no board could be checked")
 
@@ -980,7 +988,7 @@ def _cellular(res, proj) -> None:
     mods = [f for f in board.footprints if f.lib_id.split(":")[-1] == quectel.FOOTPRINT
             or DETECT["sc200e"].search(f.value or "")]
     if not mods:
-        raise Skip("no LTE smart module on this board")
+        raise NotApplicable("no LTE smart module on this board")
     nets = pad_nets(proj.pcb)
     members: dict[str, set] = {}
     for ref, pads in nets.items():
