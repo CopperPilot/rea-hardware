@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from .. import kicad
-from . import Context, GateResult, Skip, gate
+from . import Context, GateResult, NotApplicable, Skip, gate
 
 
 def _read_csv(path: Path) -> list[dict]:
@@ -197,7 +197,7 @@ def film_motion_gate(ctx: Context, res: GateResult) -> None:
     from .. import film
 
     if not _cinema(ctx):
-        raise Skip("not a cinema film")
+        raise NotApplicable("not a cinema film")
     if not (ctx.workspace / film.FILM_LOG).exists():
         raise Skip("build/rea/film-log.json not written yet (render the film with rea-hw video)")
     rep = film.check(ctx.workspace)
@@ -225,7 +225,7 @@ def film_review_gate(ctx: Context, res: GateResult) -> None:
     from .. import film
 
     if not _cinema(ctx):
-        raise Skip("not a cinema film")
+        raise NotApplicable("not a cinema film")
     p = ctx.workspace / film.FILM_REVIEW
     if not p.exists():
         raise Skip("rea/film_review.json not produced yet (film stage)")

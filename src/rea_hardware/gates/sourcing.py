@@ -300,7 +300,9 @@ def _lcsc_bom(ctx: Context, res: GateResult, symbols: list) -> None:
             extended += 1
     res.metrics.update(placed_symbols=len(symbols), unique_parts=len(by_code), extended_parts=extended)
     if extended > 15:
-        res.warn(f"{extended} extended parts (each adds a JLCPCB feeder fee); prefer basic parts where equivalent")
+        # v165: advice on cost, not a defect. As a WARN it kept Builder's "Every part in stock at LCSC" check open, and
+        # Builder sent finished designs back for fix rounds to swap working parts (pendant, 24 Nov).
+        res.info(f"{extended} extended parts (each adds a JLCPCB feeder fee); prefer basic parts where equivalent")
     (ctx.build / "parts.json").write_text(
         json.dumps({c: {**asdict(infos[c]), "refs": r} for c, r in by_code.items()}, indent=2)
     )
