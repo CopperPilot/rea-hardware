@@ -4233,3 +4233,21 @@ run ended `fail`; Builder then sent the finished design back for automatic fix r
 
 Tests: `test_gates_that_do_not_apply_pass_instead_of_leaving_the_build_incomplete`;
 `test_cellular_gate_does_not_apply_to_boards_without_the_module` (was `..._skips_...`).
+
+## v166: a system has no spec of its own; an incomplete module says what did not run (24 Nov)
+
+Builder issue spd2wfncqstb (project z426gw4uz6wf, Contactless Bedside Patient Monitor, v162/v163): every module
+had 0 FAIL / 0 ERROR and the system gates and judge passed, but `system.modules` failed on both modules' INCOMPLETE
+verdict and the build went back into `modules`; the check list also showed `spec.valid` failing ("rea/spec.yaml not
+found") at 109/111.
+
+- **Modules INCOMPLETE.** Both modules' only SKIPs were `board.cellular_module`, `film.motion` and `film.review`: the
+  not-applicable SKIPs fixed in v165. Checked on the live module workspaces: under v165 all three PASS, so both modules
+  reach PASS and `system.modules` passes. `system.modules` still requires PASS (a SKIP now means a check that could
+  not run), and its message now names the checks that did not run (`; not run: a, b`), so an INCOMPLETE module says why.
+- **Stale spec.valid.** `build/rea/gates-scope.json` was written on 18 Nov before the scope agent chose a system;
+  nothing rewrote it, and Builder keeps the newest result of each gate. `spec.valid` is now not applicable when
+  `rea/system.yaml` exists without `rea/spec.yaml`, and `run_system` re-runs the top-level scope gates before the
+  system gates, so the stale FAIL is replaced on the next run. Checked read-only on the live workspace: PASS (n/a).
+
+Test: `test_a_system_has_no_spec_of_its_own_and_an_incomplete_module_names_what_did_not_run`.

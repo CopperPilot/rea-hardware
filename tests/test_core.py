@@ -315,6 +315,45 @@ def test_system_gates_do_not_apply_to_a_single_device(tmp_path):
     assert all("not applicable" in r["findings"][0]["message"] for r in rep["results"])
 
 
+def test_a_system_has_no_spec_of_its_own_and_an_incomplete_module_names_what_did_not_run(tmp_path, monkeypatch):
+    """v166, Builder z426gw4uz6wf (issue spd2wfncqstb): the bedside monitor's modules were INCOMPLETE only through the
+    three not-applicable SKIPs fixed in v165, and a scope report written before the scope agent chose a system kept
+    "spec.valid: rea/spec.yaml not found" failing for the whole build. spec.valid does not apply to a system, the
+    system run refreshes the top-level scope report, and system.modules names the checks a module did not run."""
+    import json as _json
+
+    from rea_hardware import gates as G
+    from rea_hardware import system as S
+    from rea_hardware.gates import system as GS
+
+    ws = tmp_path / "sys"
+    (ws / "rea").mkdir(parents=True)
+    (ws / "rea" / "system.yaml").write_text("modules: []\n")
+    rep = run_gates(ws, only=["spec.valid"], offline=True)
+    assert rep["verdict"] == "PASS" and "not applicable" in rep["results"][0]["findings"][0]["message"]
+    (ws / "rea" / "system.yaml").unlink()  # a single device without a spec still fails
+    assert run_gates(ws, only=["spec.valid"], offline=True)["verdict"] == "FAIL"
+    (ws / "rea" / "system.yaml").write_text("modules: []\n")
+
+    mod = ws / "modules" / "pod" / "build" / "rea"
+    mod.mkdir(parents=True)
+    mod.joinpath("gates.json").write_text(_json.dumps({"verdict": "INCOMPLETE", "counts": {"PASS": 5, "SKIP": 1},
+        "results": [{"id": "kicad.drc", "status": "PASS"}, {"id": "film.motion", "status": "SKIP"}]}))
+    sys_ = SimpleNamespace(modules=[SimpleNamespace(id="pod", kind="build")])
+    out = S.module_results(ws, sys_)
+    assert out["pod"]["skipped"] == ["film.motion"]
+    monkeypatch.setattr(GS, "_sys", lambda ctx: (sys_, []))
+    ctx = SimpleNamespace(workspace=ws, cache={})
+    r = G.run_gate(ctx, "system.modules")
+    assert r.status == "FAIL" and "not run: film.motion" in r.findings[0].message
+
+    import inspect
+
+    from rea_hardware.pipeline import Pipeline
+    src = inspect.getsource(Pipeline.run_system)
+    assert src.index('await self.gates(["scope"])') < src.index('rep = await self.gates(["system"])')
+
+
 def test_cad_form_primitives_are_watertight():
     for m, ext in ((cad.loft([(0, 40, 48, 10), (9, 44, 50, 11), (13, 40, 46, 9)]), (44, 50, 13)),
                    (cad.wedge(300, 140, 22, 40, r=8, bevel=4), (300, 140, 40))):
