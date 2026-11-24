@@ -275,10 +275,47 @@ TRANSIENT_BACKOFF_S = (30, 60, 120, 240, 480, 600, 600, 600, 600)
 STOPPED_EARLY = "the turn stopped before it finished"
 
 
+# v164 (Builder pv7z9anybsvc, 24 Nov): a usage-limit refusal carried `"resetAt": "...T06:49:51.503000+00:00"` and the
+# bare substring "503" in the error's JSON took it for an HTTP 503. The turn then waited out the usage window 10 minutes
+# at a time as an "outage" (not counted against its cap, never returned), so the build recorded no `usage_limit` and
+# Builder showed it running for 6 hours with nothing changing. Status codes now match only as whole numbers, not digits
+# inside a timestamp or a longer number.
+_STATUS_CODE = re.compile(r"(?<![\d.:])50[234](?![\d])")
+_TRANSIENT_WORDS = tuple(k for k in TRANSIENT if not k.isdigit())
+# What copper-pilot (and the hosted service) say when a turn is refused for the plan's usage, not for an outage.
+USAGE_LIMIT_CODE = -32003
+USAGE_LIMIT_MARKERS = ("usage limit reached", "reached the current usage window", "weekly usage limit",
+                       "usage limit resets", "reached your weekly usage", '"class": "usage_limit"')
+
+
+def is_transient(text: str) -> bool:
+    """The text reports the hosted service as unreachable (an outage), not a refusal or a failed task."""
+    t = (text or "").lower()
+    if is_usage_limit(t):
+        return False
+    return bool(_STATUS_CODE.search(t)) or any(k in t for k in _TRANSIENT_WORDS)
+
+
+def is_usage_limit(text: str) -> bool:
+    t = (text or "").lower()
+    return any(m in t for m in USAGE_LIMIT_MARKERS)
+
+
+def usage_limited(exc: BaseException, msg: str = "") -> bool:
+    """A turn refused because the account's usage window or weekly balance is used up. It is not retried: the build
+    records `usage_limit`, and Builder pauses it until the reset (and resumes it then)."""
+    data = getattr(exc, "data", None)
+    if isinstance(data, dict) and str(data.get("class") or "").lower() == "usage_limit":
+        return True
+    if getattr(exc, "code", None) == USAGE_LIMIT_CODE:
+        return True
+    return is_usage_limit(f"{exc} {msg}")
+
+
 def stopped_by_outage(text: str) -> bool:
     """The agent's own message says the service dropped the turn (not that the task is done or failed)."""
     tail = (text or "")[-1500:].lower()
-    return STOPPED_EARLY in tail and any(k in tail for k in TRANSIENT)
+    return STOPPED_EARLY in tail and is_transient(tail)
 
 
 # v142 (owner, 11 Nov): a turn cut by an outage is resumed, never abandoned, for as long as the service is down; the
@@ -524,8 +561,13 @@ class AgentSession:
                 refused = str(exc) if effort.plan_refused(str(exc)) else msg if effort.plan_refused(msg) else ""
                 if refused and await self._downgrade_effort(refused):
                     continue
-                transient = any(k in msg.lower() for k in TRANSIENT)
-                if transient:
+                if usage_limited(exc, msg):
+                    # Not an outage: waiting it out here hid the limit from the build and from Builder (v164).
+                    self.recorder._log("usage_limit", {"error": msg[:300]})
+                    result.error = f"{exc} {msg[:500]}"
+                    result.stop_reason = "error"
+                    break
+                if is_transient(msg):
                     # The hosted service is unreachable (503, refused WebSocket): wait and resend, for as long as it
                     # stays down, instead of failing the turn and spending a fix round on an outage. The prompt may
                     # never have reached the service, so it is sent again in full; the work so far is on disk.
