@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v166"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v167"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -311,6 +311,59 @@ def _unpromoted_staging(ws: Path) -> list[str]:
         what = "symbols" if f.suffix == ".kicad_sch" else "footprints"
         out.append(f"{f.relative_to(ws)} ({n} {what}) is newer than {rel} ({n_live} {what})")
     return out
+
+
+def _cut_unit(ws: Path, board: str | None = None) -> dict | None:
+    """The staging copy a cut-off turn left unfinished: the newest folder under .copperpilot/tmp whose candidate/
+    holds edits to this board's schematic sheets or PCB that hardware/ does not have yet (newer and different).
+
+    v167, Builder 9thx3trpa8gc (RC car, 24 Nov) and pvkgz3rt437x (USB4 dock, 23 Nov): each 45-minute turn, and each turn
+    cut by the 64 MiB stream budget, began a new staging copy of hardware/ (op_review_fixes_sch, op-main-review-fixes,
+    op-arch-fix-r7; clean_route, fix_routing, fix_route) and redid the same fix from the start, so no turn ever finished
+    a unit. The copies were unfinished, not unpromoted: the RC car's last one had 4 DRC errors and 19 unconnected
+    items where hardware/ had none, so copying it back would have made the board worse."""
+    tmp = ws / ".copperpilot" / "tmp"
+    if not tmp.exists():
+        return None
+    dirs: set[Path] | None = None
+    try:
+        from . import kicad
+
+        spec = load_spec(ws)
+        projects = kicad.find_projects(ws, spec.product.slug, [b.id for b in spec.sub_boards])
+        dirs = {pr.pro.parent for k, pr in projects.items() if not board or k == board}
+    except Exception:  # noqa: BLE001 - without the spec, any board's files count
+        pass
+    ops: dict[Path, list[tuple[float, str]]] = {}
+    for f in tmp.rglob("candidate/hardware/**/*.kicad_*"):
+        if f.suffix not in (".kicad_sch", ".kicad_pcb") or not f.is_file() or _archived_candidate(tmp, f):
+            continue
+        i = f.parts.index("candidate")
+        live = ws / Path(*f.parts[i + 1:])
+        if dirs is not None and live.parent not in dirs:
+            continue
+        mtime = f.stat().st_mtime
+        if live.exists() and (live.stat().st_mtime >= mtime or live.read_bytes() == f.read_bytes()):
+            continue
+        ops.setdefault(Path(*f.parts[:i]), []).append((mtime, str(live.relative_to(ws))))
+    if not ops:
+        return None
+    op, files = max(ops.items(), key=lambda kv: max(t for t, _ in kv[1]))
+    return {"op": str(op.relative_to(ws)), "files": sorted(x for _, x in files), "t": max(t for t, _ in files)}
+
+
+def _cut_unit_note(unit: dict | None) -> str:
+    """The prompt line that sends a continuing session back into the cut-off staging copy ("" if there is none)."""
+    if not unit:
+        return ""
+    files = ", ".join(unit["files"][:6]) + (f" and {len(unit['files']) - 6} more" if len(unit["files"]) > 6 else "")
+    when = time.strftime("%H:%M UTC", time.gmtime(unit["t"]))
+    return (f"The previous turn ended before its staging copy reached hardware/: `{unit['op']}/candidate/` holds "
+            f"unfinished edits to {files} (last written {when}) that hardware/ does not have. Continue in that staging copy: do "
+            "not start a new one from hardware/, which throws those edits away (earlier builds began a new copy every "
+            "turn and never finished a fix). Finish the change there, check it, and copy it into hardware/ as soon as "
+            "it is no worse than hardware/; the gates and the design review read hardware/ only, and this turn is cut "
+            "at 45 minutes too.\n\n")
 
 def _kicad_items(path: Path) -> int:
     """Symbols in a schematic, footprints in a board: how much a KiCad file holds."""
@@ -718,10 +771,12 @@ class Pipeline:
                        "itself (kicad-cli and the pcbnew Python API are installed; `rea-hw route` re-routes). If a "
                        "connection cannot fit, move parts or write the problem to rea/blockers.md.\n\nThe original brief:\n\n"
                        + first_prompt + "\n\n---\n\n" + fix)
-            staged = _unpromoted_staging(self.ws)
+            unit = _cut_unit(self.ws, board) if stage.startswith("electrical") else None
+            staged = [] if unit else _unpromoted_staging(self.ws)
             if staged:
                 fix = ("Work that is not in hardware/ yet (the gates only see hardware/): " + "; ".join(staged[:6])
                        + ". If it checks out, copy it into hardware/ first, then continue there.\n\n" + fix)
+            fix = _cut_unit_note(unit) + fix
             before = _board_digest(self.ws, digest_board)
             r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
@@ -1281,7 +1336,8 @@ class Pipeline:
                     self.rec.event(stage, "fresh_session", reason=r.error[:120])
                     sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}")
                     r = await sess.prompt("You are continuing an interrupted design-review fix; the files on disk hold "
-                                          "the work so far.\n\n" + ask, timeout_s=REVIEW_TURN_S)
+                                          "the work so far.\n\n" + _cut_unit_note(_cut_unit(self.ws, bid)) + ask,
+                                          timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
                 if _design_digest(projects[bid]) == before:
                     # The turn did not touch the design: say so plainly and give it one more go.
@@ -1289,7 +1345,8 @@ class Pipeline:
                     if r.error:  # the retry itself failed and may still be running: never nudge that session
                         sess = await self.replace_session(sess, sess.spec.name, f"{stage}-review{k}-{bi}-nudge")
                     r = await sess.prompt("Your last turn did not change the schematic or the PCB, so every finding "
-                                          "below still stands. Make the changes now.\n\n" + ask, timeout_s=REVIEW_TURN_S)
+                                          "below still stands. Make the changes now.\n\n"
+                                          + _cut_unit_note(_cut_unit(self.ws, bid)) + ask, timeout_s=REVIEW_TURN_S)
                     self.rec.agent_result(stage, r)
                     if _nudge_ran(r) and _design_digest(projects[bid]) == before:
                         # (a nudge that errored never ran: laptop i11's was refused at once, "A turn is already

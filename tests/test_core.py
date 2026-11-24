@@ -3961,3 +3961,180 @@ def test_single_board_stall_check_ignores_run_log_and_mechanical(tmp_path, monke
     kinds = [json.loads(x)["kind"] for x in (run_dir / "events.jsonl").read_text().splitlines()]
     assert kinds.count("work_unchanged") == 4 and "stall_retry" in kinds and kinds[-1] == "fix_stalled"
     assert len(prompts) == 5  # was 9: every round, the same failures
+
+
+def _rc_car_workspace(tmp_path, monkeypatch):
+    """The RC car's (Builder 9thx3trpa8gc) layout: a hierarchical main board in hardware/, a rear_lighting board in
+    hardware/rear_lighting/, and the agent's staging copies under .copperpilot/tmp/staging/<op>/{baseline,candidate}/."""
+    import os
+
+    from rea_hardware import kicad, pipeline
+
+    hw = tmp_path / "hardware"
+    (hw / "rear_lighting").mkdir(parents=True)
+    for name in ("ground-effect-rc-car.kicad_sch", "power_charger_bec.kicad_sch", "ground-effect-rc-car.kicad_pcb",
+                 "rear_lighting/ground-effect-rc-car-rear_lighting.kicad_pcb"):
+        (hw / name).write_text(f"(live {name})")
+        os.utime(hw / name, (1000, 1000))
+    projects = {"main": SimpleNamespace(pro=hw / "ground-effect-rc-car.kicad_pro", sch=hw / "ground-effect-rc-car.kicad_sch",
+                                        pcb=hw / "ground-effect-rc-car.kicad_pcb"),
+                "rear_lighting": SimpleNamespace(
+                    pro=hw / "rear_lighting" / "ground-effect-rc-car-rear_lighting.kicad_pro",
+                    sch=hw / "rear_lighting" / "ground-effect-rc-car-rear_lighting.kicad_sch",
+                    pcb=hw / "rear_lighting" / "ground-effect-rc-car-rear_lighting.kicad_pcb")}
+    monkeypatch.setattr(pipeline, "load_spec", lambda ws: SimpleNamespace(
+        product=SimpleNamespace(slug="ground-effect-rc-car"), sub_boards=[SimpleNamespace(id="rear_lighting")]))
+    monkeypatch.setattr(kicad, "find_projects", lambda *a, **k: projects)
+    return hw
+
+
+def _stage(ws, op, files, t, text="(edited)"):
+    """One staging operation as the agent leaves it: baseline/ is hardware/ as it was, candidate/ holds its edits."""
+    import os
+
+    for rel in files:
+        for side, body in (("baseline", f"(live {rel})"), ("candidate", text)):
+            f = ws / ".copperpilot" / "tmp" / "staging" / op / side / "hardware" / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(body)
+            os.utime(f, (t, t))
+
+
+def test_cut_unit_is_the_newest_unfinished_staging_copy_of_the_board(tmp_path, monkeypatch):
+    """v167, Builder 9thx3trpa8gc (RC car, 24 Nov): three review-fix turns on the main board each began their own staging
+    copy (op_review_fixes_sch, op-main-review-fixes, op-arch-fix-r7); the next turn must be sent back to the newest one.
+    Copies of another board, archived copies, and copies equal to or older than hardware/ are not unfinished work."""
+    from rea_hardware import pipeline
+
+    _rc_car_workspace(tmp_path, monkeypatch)
+    assert pipeline._cut_unit(tmp_path, "main") is None
+    _stage(tmp_path, "op_review_fixes_sch", ["power_charger_bec.kicad_sch"], 2000)
+    _stage(tmp_path, "op-main-review-fixes", ["ground-effect-rc-car.kicad_pcb", "power_charger_bec.kicad_sch"], 3000)
+    _stage(tmp_path, "op-arch-fix-r7", ["ground-effect-rc-car.kicad_pcb", "ground-effect-rc-car.kicad_sch",
+                                        "power_charger_bec.kicad_sch"], 4000)
+    _stage(tmp_path, "op-rear-4layer", ["rear_lighting/ground-effect-rc-car-rear_lighting.kicad_pcb"], 5000)
+    _stage(tmp_path, "old-main-backup", ["ground-effect-rc-car.kicad_pcb"], 6000)  # parked, not work
+    _stage(tmp_path, "op-noop", ["ground-effect-rc-car.kicad_sch"], 7000, text="(live ground-effect-rc-car.kicad_sch)")
+
+    unit = pipeline._cut_unit(tmp_path, "main")
+    assert unit["op"] == ".copperpilot/tmp/staging/op-arch-fix-r7"
+    assert unit["files"] == ["hardware/ground-effect-rc-car.kicad_pcb", "hardware/ground-effect-rc-car.kicad_sch",
+                             "hardware/power_charger_bec.kicad_sch"]
+    assert pipeline._cut_unit(tmp_path, "rear_lighting")["op"] == ".copperpilot/tmp/staging/op-rear-4layer"
+    note = pipeline._cut_unit_note(unit)
+    assert "`.copperpilot/tmp/staging/op-arch-fix-r7/candidate/`" in note and "do not start a new one" in note
+    assert pipeline._cut_unit_note(None) == ""
+
+    # once hardware/ has the work (the agent copied it back, or edited hardware/ since), nothing is left to continue
+    for rel in unit["files"]:
+        (tmp_path / rel).write_text("(promoted)")
+    assert pipeline._cut_unit(tmp_path, "main") is None
+
+
+def test_a_cut_review_fix_turn_is_continued_in_its_staging_copy(tmp_path, monkeypatch):
+    """v167, Builder issues gyqncrxwsrjp and jd2nxq72e2vv (RC car 9thx3trpa8gc, run 20261124-055819): a design-review fix
+    turn timed out at 45 min, its continuation timed out, and the nudge died on the 64 MiB stream budget, and each one
+    began a fresh staging copy of hardware/ because no prompt named the unfinished one; `fix_stalled` after 2 h 15 min.
+    The continuation and the nudge now name the staging copy the turn before left, and a session that continues it lands
+    the fix."""
+    import asyncio
+    import json
+
+    from rea_hardware import pipeline, review
+
+    hw = _rc_car_workspace(tmp_path, monkeypatch)
+    prompts = []
+
+    class Sess:
+        turns, spec, exhausted = 0, SimpleNamespace(name="electrical"), False
+
+        async def prompt(self, text, **_):
+            prompts.append(text)
+            n = len(prompts)
+            if n < 3:  # what the agent did: a new staging copy each turn, cut before it was finished
+                _stage(tmp_path, f"op-{n}", ["ground-effect-rc-car.kicad_pcb", "power_charger_bec.kicad_sch"],
+                       2000 + n, text=f"(half-done {n})")
+                return pipeline.TaskResult(agent="electrical", error="timeout", tool_calls=200, seconds=2700)
+            if "op-2/candidate/" in text:  # told where its work is: finish it and copy it back
+                (hw / "power_charger_bec.kicad_sch").write_text("(fixed)")
+                return pipeline.TaskResult(agent="electrical", tool_calls=40, seconds=900)
+            _stage(tmp_path, f"op-{n}", ["ground-effect-rc-car.kicad_pcb"], 2000 + n)
+            return pipeline.TaskResult(agent="electrical", tool_calls=313, seconds=2549, error=(
+                "Chat exceeded the client stream byte budget (65 MiB of hosted output in 538 frames, limit 64 MiB)."))
+
+    run_dir = tmp_path / "rea" / "runs" / "20261124-055819-builder-20261124-055818"
+    run_dir.mkdir(parents=True)
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.sessions, p.rhw = tmp_path, {}, "rea-hw"
+    p.cfg = SimpleNamespace(review_rounds=1, fix_rounds=2)
+    p.rec = pipeline.Recorder(run_dir, pipeline.BuildConfig(workspace=str(tmp_path), prompt="x", images=[]))
+    reviews = iter([{"verdict": "FAIL", "p0": 1, "p1": 2}, {"verdict": "PASS", "p0": 0, "p1": 0}])
+
+    async def run_review(stage, proj, bid):
+        return next(reviews)
+
+    async def replace_session(old, agent, name):
+        return Sess()
+
+    async def agent_loop(*a, **k):
+        prompts.append("re-check")
+        return {"verdict": "PASS"}
+
+    p._run_review, p.replace_session, p.agent_loop = run_review, replace_session, agent_loop
+    p._snapshot_best, p.kw = (lambda *a, **k: None), (lambda **k: k)
+    monkeypatch.setattr(pipeline, "_render", lambda name, **kw: "fix it")
+    monkeypatch.setattr(pipeline, "_design_digest", lambda pr: "".join(
+        f.read_text() for f in sorted(pr.pro.parent.glob("*.kicad_sch")) + [pr.pcb]))
+    monkeypatch.setattr(review, "open_items", lambda s: ["P0 Q3 gate drive", "P1 C7 rating", "P1 TP4 label"])
+    monkeypatch.setattr(review, "fix_prompt", lambda *a, **k: "Fix these review findings.")
+    spec = pipeline.load_spec(tmp_path)
+    asyncio.run(p._review_rounds("electrical:main", Sess(), "main", spec, True, {}))
+
+    kinds = [json.loads(x)["kind"] for x in (run_dir / "events.jsonl").read_text().splitlines()]
+    assert "`.copperpilot/tmp/staging/op-1/candidate/`" in prompts[1]  # the continuation after the 45-min cut
+    assert "`.copperpilot/tmp/staging/op-2/candidate/`" in prompts[2]  # the nudge after design_unchanged
+    assert "fix_stalled" not in kinds and prompts[-1] == "re-check"
+    assert (hw / "power_charger_bec.kicad_sch").read_text() == "(fixed)"
+
+
+def test_a_cut_gate_fix_turn_is_continued_in_its_staging_copy(tmp_path, monkeypatch):
+    """v167, Builder pvkgz3rt437x (USB4 dock, run 20261123-150412, v163): three 45-minute gate-fix turns began staging
+    copies clean_route, fix_routing and fix_route; the fix prompt listed every staged file of every copy. It now names
+    the newest unfinished copy of this board and says to continue in it."""
+    import asyncio
+
+    from rea_hardware import pipeline
+
+    _rc_car_workspace(tmp_path, monkeypatch)
+    prompts = []
+
+    class Sess:
+        turns, spec = 0, SimpleNamespace(name="electrical")
+
+        async def prompt(self, text, **_):
+            prompts.append(text)
+            name = ["clean_route", "fix_routing", "fix_route"][min(len(prompts), 3) - 1]
+            _stage(tmp_path, name, ["ground-effect-rc-car.kicad_pcb"], 2000 + len(prompts), text=f"({name})")
+            return pipeline.TaskResult(agent="electrical", error="timeout", tool_calls=80, seconds=2700)
+
+    async def gates(*_a, **_k):
+        return {"verdict": "FAIL", "results": [{"status": "FAIL", "id": "kicad.drc", "findings": []}]}
+
+    run_dir = tmp_path / "rea" / "runs" / "20261123-150412-builder-20261123-150411"
+    run_dir.mkdir(parents=True)
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.ws, p.gates, p.sessions = tmp_path, gates, {}
+    p.cfg = SimpleNamespace(autoroute=False)
+    p.kw = lambda **k: k
+    p.rec = pipeline.Recorder(run_dir, pipeline.BuildConfig(workspace=str(tmp_path), prompt="x", images=[]))
+
+    async def replace_session(old, agent, name):
+        return Sess()
+
+    p.replace_session = replace_session
+    monkeypatch.setattr(pipeline, "_render", lambda name, **kw: "fix it")
+    monkeypatch.setattr(pipeline, "_short_report", lambda r: "")
+    asyncio.run(p.agent_loop("electrical", Sess(), "design it", [], ["electrical"], None, 2))
+    assert "`.copperpilot/tmp/staging/clean_route/candidate/`" in prompts[1]
+    assert "`.copperpilot/tmp/staging/fix_routing/candidate/`" in prompts[2]
+    assert "clean_route" not in prompts[2]
