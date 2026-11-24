@@ -4186,3 +4186,24 @@ basic-esp32s3-dev-board with half its tracks removed: v162 fails with the exact 
 routes it (28 -> 5 unconnected, kept) in 16 s with `-Xmx6144m`.
 
 Test: `test_autoroute_runs_without_a_systemd_user_session`.
+
+## v164: a usage limit is never taken for an HTTP 503 (24 Nov)
+
+Builder project pv7z9anybsvc (Screenless Health Band, run `builder-20261123-180222`, v163): after the judge's revision
+the electrical turn hit the free plan's usage window at 01:02 UTC and then waited 10 minutes at a time until the reset at
+06:49 UTC (25+ `transient_retry` lines in `electrical-r1.jsonl`). Nothing reached `events.jsonl` or the build log, so
+Builder kept the build `running` (not `paused_usage`, no notice) while nothing changed on disk for 6 hours.
+
+- **Cause.** `AgentSession.prompt` matched TRANSIENT against the JSON of the error's data. copper-pilot's usage-limit
+  error carries `"resetAt": "2026-11-24T06:49:51.503000+00:00"`, and the bare `"503"` in TRANSIENT matched the
+  milliseconds. The refusal became an "outage": resent forever, its wait not counted against the turn's cap, so the turn
+  never returned and the pipeline never recorded `usage_limit`. Any reset time whose text contains 502, 503 or 504 did
+  this; the others were handled correctly, which is why paused builds worked before.
+- **Fix.** A usage limit (`data.class == "usage_limit"`, error code -32003, or the CLI's usage-limit wording) is checked
+  before the outage match and ends the turn with its error (and a `usage_limit` line in the agent log); the pipeline
+  records `usage_limit` and Builder pauses the build until the reset, as it already did for other reset times. HTTP
+  status codes in TRANSIENT now match only as whole numbers (`(?<![\d.:])50[234](?!\d)`), so timestamps, durations and
+  part numbers no longer read as outages. `stopped_by_outage` uses the same matcher.
+
+Test: `test_a_usage_limit_whose_reset_time_contains_503_is_not_an_outage` (fails on v163: the turn retries instead of
+returning).

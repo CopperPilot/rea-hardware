@@ -3761,6 +3761,64 @@ def test_a_review_refused_for_the_usage_limit_is_a_usage_limit_not_a_retry(tmp_p
     assert "usage limit reached" in events[0][2]["error"].lower() and "2026-11-21T14:01:07" in events[0][2]["error"]
 
 
+def test_a_usage_limit_whose_reset_time_contains_503_is_not_an_outage(tmp_path):
+    """v164, Builder pv7z9anybsvc (24 Nov): the electrical turn's usage-limit refusal said
+    `"resetAt": "2026-11-24T06:49:51.503000+00:00"`; the bare "503" in TRANSIENT took it for an HTTP 503, so the turn
+    waited out the window 10 minutes at a time (25 retries, 6 h), never returned, and Builder never paused the build.
+    A usage limit now ends the turn with its error (the pipeline records `usage_limit`), and status codes match only
+    as whole numbers."""
+    import asyncio
+
+    from acp import RequestError
+
+    from rea_hardware.acp import client
+
+    reset = "2026-11-24T06:49:51.503000+00:00"
+    data = {"details": "CopperPilot usage limit reached: the current usage window is used up. It resets at 6:49 AM "
+                       "(in 5h 47m).", "class": "usage_limit", "blockReason": "window", "resetAt": reset,
+            "canPurchaseOverage": False, "retryable": False}
+    msg = json.dumps(data)
+    assert "503" in msg  # the old substring match
+    assert not client.is_transient(msg)
+    assert client.usage_limited(RequestError(client.USAGE_LIMIT_CODE, data["details"], data), msg)
+    assert client.usage_limited(RequestError(-32603, "x", {"class": "usage_limit"}))
+    assert not client.usage_limited(RequestError(-32603, "service unavailable", {"details": "HTTP 503"}))
+    # real outages still match
+    for text in ('{"details": "HTTP 503 Service Unavailable"}', "status=502", "(504)", "503",
+                 "received 1011 (internal error) keepalive ping timeout", "[Errno -2] Name or service not known"):
+        assert client.is_transient(text), text
+    for text in ("resets at 12:15:30.503+00:00", "took 1503 ms", "part 5030-AB", "Upgrade to a paid plan"):
+        assert not client.is_transient(text), text
+    assert not client.stopped_by_outage("The turn stopped before it finished. Usage limit resets at 06:49:51.503")
+    assert client.stopped_by_outage("The turn stopped before it finished: HTTP 503 from the service.")
+
+    logs = []
+    s = client.AgentSession.__new__(client.AgentSession)
+    s.recorder = SimpleNamespace(message_parts=[], outage_seconds=lambda now=None: 0.0, tool_calls=0, tokens=0,
+                                 _log=lambda kind, d=None: logs.append((kind, d)))
+    s.spec = SimpleNamespace(name="copper-pilot", images=False, effort_option=None, effort_values=[],
+                             mode_option=None, mode_value=None)
+    s.workspace, s.log_path, s.session_id, s.effort, s.turns = tmp_path, tmp_path / "x.jsonl", "s1", "balanced", 0
+
+    class Conn:
+        sent = 0
+
+        async def prompt(self, session_id, prompt):
+            Conn.sent += 1
+            raise RequestError(client.USAGE_LIMIT_CODE, data["details"], data)
+
+    async def watch(task, left):
+        return await task
+
+    s._conn, s._watch = Conn(), watch
+    r = asyncio.run(asyncio.wait_for(client.AgentSession.prompt(s, "route the board", timeout_s=60), 5))
+    assert Conn.sent == 1 and r.stop_reason == "error" and "usage limit reached" in r.error.lower()
+    assert reset in r.error  # Builder reads the reset time from the error
+    assert not [k for k, _ in logs if k == "transient_retry"] and ("usage_limit" in [k for k, _ in logs])
+    from rea_hardware.pipeline import PIPELINE_VERSION
+    assert int(PIPELINE_VERSION.lstrip("v")) >= 164
+
+
 def test_single_board_stall_check_ignores_run_log_and_mechanical(tmp_path, monkeypatch):
     """v160, Builder 21-22 Nov (USB4 dock, band, watch, pendant): single-board electrical fix turns worked only in
     .copperpilot/tmp/staging, yet no `work_unchanged` ever fired: the stall check hashed rea/, and the build's own
