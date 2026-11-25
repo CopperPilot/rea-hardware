@@ -132,6 +132,18 @@ def review_state(workspace: Path, project, board_id: str) -> str:
     return "current" if d.get("design_digest") == design_digest(project) else "stale"
 
 
+def design_note(build: Path, board_id: str, digest: str) -> Path:
+    """A --context file naming the design under review. copper-pilot caches a check's result under its `inputs:`
+    (arch.review: schematic and intent) and the context files; the PCB is in neither, so a re-placed or re-routed
+    board got the old design's PCB findings back as `(cached)` (issue sfpznbg6hmjy, v168). The digest covers the
+    project file, every sheet and the PCB, so the cache now holds per design."""
+    note = build / f"design-{board_id}.md"
+    note.write_text(f"# Design under review\n\nBoard `{board_id}`, design digest `{digest}` (its KiCad project file, "
+                    "every schematic sheet and the PCB). Review the PCB placement and routing in this snapshot as "
+                    "they are now, not as an earlier review described them.\n")
+    return note
+
+
 SIBLING_SCH_MAX = 500_000  # bytes: daughterboard schematics ride along; a large main-board one does not
 
 
@@ -248,6 +260,8 @@ async def _run_review_once(workspace: Path, project, board_id: str, checks: str 
     out_dir = build / f"validate-{board_id}"
     context = [str(p) for p in (workspace / "rea" / "spec.yaml", workspace / "inputs" / "prompt.md") if p.exists()]
     context += other_boards_context(workspace, board_id, build)
+    digest = design_digest(project)
+    context.append(str(design_note(build, board_id, digest)))
     owner = workspace / "rea" / "owner_feedback.applied.md"
     if owner.exists():  # since v116: the reviewer judged camera i1 against the prompt alone and flagged the owner's changes
         decisions = build / "owner-decisions.md"
@@ -255,7 +269,7 @@ async def _run_review_once(workspace: Path, project, board_id: str, checks: str 
                              "after reviewing an earlier build. Where they differ from the prompt, they win and are "
                              "not a divergence to report.\n\n" + owner.read_text())
         context.append(str(decisions))
-    summary: dict = {"board": board_id, "checks": checks, "design_digest": design_digest(project)}
+    summary: dict = {"board": board_id, "checks": checks, "design_digest": digest}
     with tempfile.TemporaryDirectory(prefix=f"rea-review-{board_id}-") as td:
         snap = _copy_board(project, Path(td))
         # copper-pilot waits reviewer.timeout_s (default 1800 s) for a hosted reviewer; arch.review on a large CM5

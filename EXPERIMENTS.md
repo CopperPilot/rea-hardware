@@ -4283,3 +4283,27 @@ archives the scratch first (owner's rule, 10 Nov), so a copy that already failed
 Tests: `test_cut_unit_is_the_newest_unfinished_staging_copy_of_the_board`,
 `test_a_cut_review_fix_turn_is_continued_in_its_staging_copy`, `test_a_cut_gate_fix_turn_is_continued_in_its_staging_copy`
 (fail on v166, pass on v167).
+
+## v168: a re-placed or re-routed board gets a new design review, not the cached one (25 Nov)
+
+Builder issue sfpznbg6hmjy (Slim Pixel World-Time Watch pernwv9q2kj5, v167): `arch.review` raised two PCB-placement
+P1s at 17:10 UTC on 24 Nov (U2's 95 V EL boost loop L1/D1/C7 spans 23-28 mm of the board; C2 sits 12.7 mm from
+U3.OUT). The electrical agent spent ~3.5 h re-placing and re-routing the `.kicad_pcb` (design_digest 3065d963 ->
+8f10d6d4, 854/146 -> 727/89 tracks/vias), and at 23:28 the review came back `(cached)` with the same two P1s. Both
+`validate-main/runs/*/report.json` results carry the same cache key, 2ec188c5.
+
+- **Cause.** copper-pilot validate caches a check's result under its `inputs:` and the `--context` files (name and
+  sha256). `arch.review` declares `inputs: [sch, intent]`, but its reviewer reads the PCB in the snapshot and reports
+  placement and routing findings. A PCB-only change kept the key, so those findings could never be cleared from the
+  PCB, and `design_digest` in review-<board>.json (computed by rea) changed while the result did not.
+- **The same thing kept issue nqpt8qhg48np going** (same watch, v163): its P1 was a 46.81 mm `/EL_SW` trace across
+  the board, and every review after a PCB fix round took 5-8 s (`review` events with `seconds: 5.9`, `7.6`, `5.0`):
+  cache hits. The review rounds therefore ended on the same P1 each time, and each resume after a usage-limit pause
+  went back into electrical for it.
+
+Change: the review's context carries `build/rea/design-<board>.md`, which names the board's design digest (project
+file, every sheet and the PCB). Any change to the design is a new cache key; the same design again is still answered
+from the cache, so a resumed build does not pay for an unchanged review twice. copper-pilot itself is unchanged.
+
+Test: `test_a_pcb_only_change_is_reviewed_again_not_answered_from_the_cache` (a fake copper-pilot with the CLI's
+cache rule; fails on v167, passes on v168).
