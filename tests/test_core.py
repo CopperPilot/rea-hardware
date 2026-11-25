@@ -4138,3 +4138,79 @@ def test_a_cut_gate_fix_turn_is_continued_in_its_staging_copy(tmp_path, monkeypa
     assert "`.copperpilot/tmp/staging/clean_route/candidate/`" in prompts[1]
     assert "`.copperpilot/tmp/staging/fix_routing/candidate/`" in prompts[2]
     assert "clean_route" not in prompts[2]
+
+
+def test_a_pcb_only_change_is_reviewed_again_not_answered_from_the_cache(tmp_path, monkeypatch):
+    """Issue sfpznbg6hmjy (Slim Pixel World-Time Watch pernwv9q2kj5, v167): arch.review raised two PCB-placement P1s
+    (U2's EL boost loop spans the board; C2 12.7 mm from U3.OUT) at 17:10 UTC on 24 Nov. The electrical agent re-placed
+    and re-routed the .kicad_pcb (design_digest 3065d963 -> 8f10d6d4), and at 23:28 the review came back `(cached)`
+    with the same two P1s under the same cache key 2ec188c5: copper-pilot keys arch.review on `inputs: [sch, intent]`
+    plus the --context files, and the PCB is neither. Issue nqpt8qhg48np's P1 (a 46.81 mm /EL_SW trace) came back the
+    same way in 5-8 s after every PCB fix round. Since v168 the review's context carries the design digest."""
+    import asyncio
+    import os
+    import stat
+    import sys
+
+    from rea_hardware import review
+
+    ws = tmp_path / "ws"
+    hw = ws / "hardware"
+    hw.mkdir(parents=True)
+    pro, sch, pcb = hw / "w.kicad_pro", hw / "w.kicad_sch", hw / "w.kicad_pcb"
+    pro.write_text("{}")
+    sch.write_text("(kicad_sch (symbol U3) (symbol C2))")
+    pcb.write_text('(kicad_pcb (footprint "C2" (at 12.7 0)))')
+    proj = SimpleNamespace(pro=pro, sch=sch, pcb=pcb)
+    calls = tmp_path / "calls.txt"
+    fake = tmp_path / "bin" / "copper-pilot"
+    fake.parent.mkdir()
+    # copper-pilot validate's cache, as in copper_pilot_cli/validate/runner.py: the key covers the check's inputs
+    # (arch.review: sch, intent) and the --context files by name and content, not the PCB.
+    fake.write_text(f"""#!{sys.executable}
+import hashlib, json, pathlib, sys
+a = sys.argv[1:]
+snap, out = pathlib.Path(a[1]), pathlib.Path(a[a.index("--out") + 1])
+ctx = a[a.index("--context") + 1:] if "--context" in a else []
+h = hashlib.sha256()
+for f in sorted(snap.glob("*.kicad_sch")):
+    h.update(f.name.encode() + f.read_bytes())
+for c in ctx:
+    h.update(pathlib.Path(c).name.encode() + hashlib.sha256(pathlib.Path(c).read_bytes()).hexdigest().encode())
+key = h.hexdigest()
+cache = out / "cache" / f"{{key}}.json"
+if cache.exists():
+    result = dict(json.loads(cache.read_text()), cached=True)
+else:
+    far = "12.7" in next(snap.glob("*.kicad_pcb")).read_text()
+    findings = [{{"severity": "P1", "title": "MAX17223ELT+T (U3) synchronous boost regulator has no local output "
+                  "capacitor (C2 sits 12.7 mm from U3.OUT)", "detail": "", "locator": {{"refs": ["U3", "C2"]}}}}] if far else []
+    result = {{"check_id": "arch.review", "status": "FAIL" if far else "PASS", "findings": findings, "cache_key": key}}
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(result))
+open({str(calls)!r}, "a").write(("cached" if result.get("cached") else "reviewed") + "\\n")
+n = len(list((out / "runs").glob("*"))) if (out / "runs").exists() else 0
+run = out / "runs" / f"2026112{{n}}T000000Z-x"
+run.mkdir(parents=True)
+(run / "report.json").write_text(json.dumps({{"verdict": result["status"], "results": [result]}}))
+print(f"{{result['status']:<8}} arch.review  P0=0 P1={{len(result['findings'])}}{{'  (cached)' if result.get('cached') else ''}}")
+sys.exit(1 if result["status"] == "FAIL" else 0)
+""")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(review, "_effort", "balanced")
+    monkeypatch.setattr(review, "other_boards_context", lambda ws, bid, build: [])
+
+    first = asyncio.run(review.run_review(ws, proj, "main"))
+    assert first["verdict"] == "FAIL" and first["p1"] == 1
+    # the agent moves C2 next to U3 on the PCB; the schematic and the spec stay as they were
+    pcb.write_text('(kicad_pcb (footprint "C2" (at 1.2 0)))')
+    second = asyncio.run(review.run_review(ws, proj, "main"))
+    assert calls.read_text().split() == ["reviewed", "reviewed"]
+    assert second["verdict"] == "PASS" and second["p1"] == 0
+    assert second["design_digest"] != first["design_digest"]
+    # the same design again is still answered from the cache (a resumed build does not pay for it twice)
+    third = asyncio.run(review.run_review(ws, proj, "main"))
+    assert calls.read_text().split()[-1] == "cached" and third["verdict"] == "PASS"
+    note = ws / "build" / "rea" / "design-main.md"
+    assert review.design_digest(proj) in note.read_text()  # it names the design the review is for
