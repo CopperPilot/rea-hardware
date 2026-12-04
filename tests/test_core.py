@@ -4511,3 +4511,19 @@ def test_v170_hs_router_routes_octilinear_and_pairs_together():
     for r in done:
         for s in r.segments:
             assert LineString([s["a"], s["b"]]).distance(ob) >= 0.15 / 2 + 0.15 - 0.03
+
+
+def test_v174_fanout_stubs_are_not_routes():
+    from types import SimpleNamespace
+
+    from rea_hardware import routing as rt
+
+    pads = _bga(n=6, net=lambda i, j: "DQ0" if (i, j) == (2, 2) else f"S{i}_{j}")
+    pads.append(rt.Pad("U2", "1", "DQ0", 30, 12, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]))
+    ball = next(p for p in pads if p.net == "DQ0")
+    stub = rt.Track("DQ0", "F.Cu", 0.1, (ball.x, ball.y), (ball.x + 0.325, ball.y + 0.325))
+    bd = _rt_board(pads, [stub])
+    g = SimpleNamespace(name="B0", nets=["DQ0"], kind="length_match", max_vias=2)
+    assert rt.hs_routed(bd, [g]) == (0, 1)
+    bd.tracks.append(rt.Track("DQ0", "In2.Cu", 0.1, (ball.x + 0.325, ball.y + 0.325), (30, 12)))
+    assert rt.hs_routed(bd, [g]) == (1, 1)

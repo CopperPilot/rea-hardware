@@ -1278,8 +1278,15 @@ def plan_progress(plan: dict | None) -> str:
 
 
 def hs_routed(bd: Board, groups: list) -> tuple[int, int]:
-    """(routed, total) high-speed nets: a net counts as routed when it has copper and no pad of it is left alone."""
+    """(routed, total) high-speed nets. A net counts as routed when it has copper beyond its fan-out: a short stub
+    from a BGA ball to its via is not a route (v174: fan-out alone read as 56 of 75 nets routed on tau-zero)."""
     nets = sorted(bd.nets())
     members = sorted({n for g in groups for n in hispeed.match(nets, g.nets)})
-    with_copper = {t.net for t in bd.tracks}
-    return sum(1 for m in members if m in with_copper), len(members)
+    balls = {(round(p.x, 3), round(p.y, 3)) for a in arrays(bd) for p in a.pads}
+    length: dict[str, float] = {}
+    for t in bd.tracks:
+        stub = t.length < 0.8 and ((round(t.a[0], 3), round(t.a[1], 3)) in balls
+                                   or (round(t.b[0], 3), round(t.b[1], 3)) in balls)
+        if t.net and not stub:
+            length[t.net] = length.get(t.net, 0.0) + t.length
+    return sum(1 for m in members if length.get(m, 0.0) > 0.3), len(members)

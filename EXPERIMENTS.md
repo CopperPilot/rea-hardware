@@ -4501,3 +4501,28 @@ old search stays available as `astar`).
 |---|---|---|---|---|
 | per (cell, direction) | 14.7 s | 1.77M | 14.9, 14.4, 24.4 mm | 11, 9, 20 |
 | per cell (pair's second half keeps the exact search) | 6.3 s | | 14.9, 14.4, 24.4 mm | 10, 9, 20 |
+
+## v174: hs-route is safe to interrupt — groups written as routed, a time budget; honest routed count (4 Dec)
+
+**Problem (live, tau-zero, run 20261204-122415 on v170).** In its two electrical turns (175 min), the agent ran
+`hs-route` 51 times, mostly under `timeout 20`-`timeout 180` it chose itself, because the shell moves long commands
+to the background. Most runs were killed before the end, and `hs-route` wrote the board only at the end, so they kept
+nothing: only the CK/CA/CKE group reached the board. The rest of the time went to 33 sleep/ps polls and 5 restores
+of `.pre-hsroute` backups, which threw away its own work. Separately, `routing.hs_routed` counted fan-out stubs as
+routes (56 of 75 nets "routed" on a board with none).
+
+**Changes:**
+- **Written as routed:** each group goes onto the board as soon as it is routed. DRC verification and roll-back
+  still run at the end, over everything this run wrote.
+- **Time budget:** `--max-seconds` (default 600) stops starting new groups and names the ones left. Progress lines
+  are flushed.
+- **Backups:** the backup is `<board>.pre-hsroute-<HHMMSS>.kicad_pcb`, one per run, never overwritten.
+- **Routed count:** `hs_routed` ignores fan-out stubs.
+- **Skill:** says to re-run instead of using `timeout`, never to lower `--res`, and never to restore backups.
+
+**Bench** (tau-zero, fanned out, the plan's draft order, `--max-seconds 40`):
+- 16 nets routed and written in 63 s: CK, CA, CKE0, CTRL and DQS0.
+- 1 net walled in (CKE1).
+- The run stopped before BYTE0 with the list of the 9 groups left.
+
+Test: `test_v174_fanout_stubs_are_not_routes`.

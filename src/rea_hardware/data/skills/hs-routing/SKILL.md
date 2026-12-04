@@ -105,6 +105,14 @@ planned layers. `board.route_quality` fails geometry an engineer would not draw.
   - each group on its planned layer, using the escape layer only to break out;
   - each pair routed together: one half leaves room for the other, then the other runs alongside at the pair pitch;
   - KiCad DRC checks every net, and a net with a new violation is taken out again.
+- **Running it:**
+  - Each group is written to the board as soon as it is routed, and the run stops starting new groups after
+    `--max-seconds` (default 600) with the list of groups left. Run it again to go on: nets that already have copper
+    are skipped.
+  - Do not wrap it in a short `timeout` and do not lower `--res`: a coarse grid cannot pass the 0.10 mm channels
+    between fan-out vias.
+  - The board before each run is kept as `<board>.pre-hsroute-<time>.kicad_pcb`. Never copy one back over the
+    board: that throws away everything routed since. Rip up single nets with `{rhw} unroute --nets` instead.
 - When a net fails, the corridor is taken or a ball has no via. Free the corridor (move a part, or
   `{rhw} unroute --nets` what blocks it), then run again. Nets that already have copper are left alone, so rip up
   the ones you want redone.
