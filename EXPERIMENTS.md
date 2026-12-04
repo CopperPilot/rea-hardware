@@ -4500,4 +4500,4 @@ old search stays available as `astar`).
 | | Time | Expansions | Lengths | Segment counts |
 |---|---|---|---|---|
 | per (cell, direction) | 14.7 s | 1.77M | 14.9, 14.4, 24.4 mm | 11, 9, 20 |
-| per cell | 2.5 s | 0.20M | 14.9, 14.4, 24.4 mm | 10, 9, 20 |
+| per cell (pair's second half keeps the exact search) | 6.3 s | | 14.9, 14.4, 24.4 mm | 10, 9, 20 |
