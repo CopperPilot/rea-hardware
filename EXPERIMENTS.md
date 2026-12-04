@@ -4439,3 +4439,28 @@ Tests:
 - `test_v170_hs_router_routes_octilinear_and_pairs_together`
 - `test_autoroute_never_keeps_a_board_with_many_new_drc_errors`
 - `test_autoroute_never_rips_up_a_board_with_high_speed_classes`
+
+## v171: hs-route fails fast on walled-in pads, reaches pads on other layers, weighted search (4 Dec)
+
+**Problem.** On the tau-zero bench, `hs-route` spent most of its time on nets that could not be routed. A DRAM ball
+with no room for a fan-out via, or a corridor already taken, exhausted the 1.5M-expansion search, and the group's
+rip-up retries repeated that. A net with a pad only on a layer outside the plan (RD1, a bottom-side termination
+resistor on DDR_ODT0) failed with "pad is outside the search window".
+
+**Changes:**
+- **Reachability check:** before searching, the router labels connected free regions per layer, joined where a via
+  may go. A goal in no start region fails at once, naming the walled-in part.
+- **Pads on other layers:** a pad on a layer the plan does not list is reached by a short run on its own layer, at
+  the escape cost.
+- **Weighted search:** weighted A* (heuristic x1.3), with the search cap back at 3M expansions.
+- **Retries:** a group retry stops when the same nets fail again.
+
+**Bench (tau-zero, fanned out; CK, DQS0 and byte 0 on In2):**
+
+| | v170 | v171 |
+|---|---|---|
+| Time | 195-375 s | 142 s |
+| Search-limit failures | yes | none |
+| Routed | | 8 nets |
+
+The 5 nets left fail with "UD1 cannot be reached": balls blocked by U61 under the DRAM and corridors on one layer.

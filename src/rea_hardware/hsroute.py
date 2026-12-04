@@ -42,7 +42,8 @@ class Settings:
     bend90: float = 1.5  # cost of a 90-degree bend
     via_cost: float = 2.5  # mm of track a new via is worth
     margin: float = 4.0  # mm of board round the net's pads searched
-    max_expansions: int = 1_500_000
+    max_expansions: int = 3_000_000
+    greed: float = 1.3  # weighted A*: heuristic x this (paths within a few % of optimal, far fewer expansions)
     pair_discount: float = 0.3  # cost factor for the N half on cells at the pair pitch from P
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
 
@@ -183,7 +184,7 @@ def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], go
             d = max(dx, dy) + (SQ2 - 1) * min(dx, dy)
             if d < best:
                 best = d
-        return best * hmin
+        return best * hmin * st.greed
 
     openq: list = []
     g: dict[int, float] = {}
@@ -265,6 +266,50 @@ def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], go
         s = parent[s]
     path.reverse()
     return path, n
+
+
+def _reachable(win: Window, free, via_free: bytes | None, starts, goals) -> bool:
+    """Is any goal cell in the same free region as a start, with regions on different layers joined where a via may
+    go? (Connected components: a blocked net fails in milliseconds instead of exhausting the search.)"""
+    from scipy import ndimage
+
+    W, H = win.W, win.H
+    labels, offset, parent = [], 0, {}
+    eight = np.ones((3, 3), dtype=int)
+    for f in free:
+        a = np.frombuffer(bytes(f), dtype=np.uint8).reshape(H, W)
+        lab, n = ndimage.label(a, structure=eight)
+        lab = np.where(lab > 0, lab + offset, 0)
+        labels.append(lab)
+        offset += n
+
+    def find(x):
+        while parent.get(x, x) != x:
+            parent[x] = parent.get(parent[x], parent[x])
+            x = parent[x]
+        return x
+
+    if via_free is not None and len(labels) > 1:
+        vf = np.frombuffer(via_free, dtype=np.uint8).reshape(H, W).astype(bool)
+        stack = np.stack(labels)
+        cols = stack[:, vf]  # (layers, via cells)
+        pairs = set()
+        for i in range(cols.shape[1]):
+            ids = [int(x) for x in cols[:, i] if x]
+            for a_, b_ in zip(ids, ids[1:], strict=False):
+                pairs.add((a_, b_))
+        for a_, b_ in pairs:
+            ra, rb = find(a_), find(b_)
+            if ra != rb:
+                parent[ra] = rb
+    start_ids = {find(int(labels[ly][y, x])) for ly, x, y in starts
+                 if 0 <= x < W and 0 <= y < H and labels[ly][y, x]}
+    for gid in goals:
+        ly, rem = divmod(gid, H * W)
+        y, x = divmod(rem, W)
+        if labels[ly][y, x] and find(int(labels[ly][y, x])) in start_ids:
+            return True
+    return False
 
 
 def _polyline(path: list[tuple[int, int, int]]) -> list[tuple[int, list[tuple[int, int]]]]:
@@ -467,7 +512,16 @@ class Router:
         t0 = time.time()
         net = job.nets[0]
         bd = self.bd
-        layers = job.layers or [L for L in bd.copper if L not in rt.plane_layers(bd)]
+        layers = list(job.layers or [L for L in bd.copper if L not in rt.plane_layers(bd)])
+        # a part whose pads are only on another layer (a bottom-side termination resistor) is reached by a short run
+        # on its own layer, at the escape cost
+        planes = set(rt.plane_layers(bd))
+        for p in bd.pads:
+            if p.net == net and not any(p.on(L) for L in layers):
+                extra_l = next((L for L in bd.copper if p.on(L) and L not in planes), None)
+                if extra_l and extra_l not in layers:
+                    layers.append(extra_l)
+                    job.escape = list(job.escape) + [extra_l]
         win = self._window(job.nets, layers)
         skip = {net}
         extra = 0.0
@@ -504,7 +558,8 @@ class Router:
                     goals.add((li[L] * win.H + j) * win.W + i)
                     gpts.append((i, j))
             if not goals:
-                return Result(net, False, f"{tgt.ref}'s pad is outside the search window")
+                return Result(net, False, f"{tgt.ref}'s pad is on none of the layers {', '.join(layers)} and has no "
+                                          "via there")
             # the pad and via cells themselves may sit inside their own inflated copper: free them
             fr = [bytearray(f) for f in free]
             for (ly, i, j) in starts:
@@ -513,6 +568,10 @@ class Router:
                 ly, rem = divmod(gid, win.H * win.W)
                 jj, ii = divmod(rem, win.W)
                 self._open(fr[ly], win, ii, jj)
+            if not _reachable(win, fr, via_free, starts, goals):
+                return Result(net, False, f"{tgt.ref} cannot be reached on {', '.join(layers)}: its pad or via is walled "
+                                          "in by other copper (a ball without a fan-out via, or a corridor already "
+                                          "taken)", expansions=total_exp, seconds=round(time.time() - t0, 1))
             path, n = astar(win, [bytes(f) for f in fr], starts, goals, gpts, self.st, via_free, layer_cost,
                             cost_field, self.st.pair_discount if cost_field else 1.0)
             total_exp += n
