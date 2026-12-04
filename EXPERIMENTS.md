@@ -4307,3 +4307,46 @@ from the cache, so a resumed build does not pay for an unchanged review twice. c
 
 Test: `test_a_pcb_only_change_is_reviewed_again_not_answered_from_the_cache` (a fake copper-pilot with the CLI's
 cache rule; fails on v167, passes on v168).
+
+## v169: a resumed run takes only the turns a loop has left; a loop that stops improving ends; KiCad 10 zones have a net (4 Dec)
+
+Builder build 3kkmmba7fzg3 (4G Pocket Touch Phone y8s9479gqh42, v168, a CopperPilot team account): 18 runs in 23 h,
+each cut by the usage limit, the usage reset by Builder and the build resumed. Every run ended on the same gates:
+electrical `kicad.drc`, `board.high_speed`, `board.connector_mating`, `board.port_facing` (11-13 errors), mechanical
+`mech.assembly`, `fidelity.dims` (11-13). No run reached integration's end, the package or the final checks.
+Read from every run's metrics.json, events.jsonl and agent transcripts, and from the workspace snapshot:
+
+- **A resume started every loop again.** `_already_done` skips a stage only when its gates pass. A stage that had used
+  its first turn and five fix rounds and still failed got a new design turn and five new rounds on every resume:
+  mechanical ran its 5-6 rounds on all 18 runs and ended on the same two gates each time; electrical's turns are long
+  (81 min design turn, 45 min fix cap, 18-31 min autoroutes), so it never ran out of rounds inside one usage window,
+  and the run never went on. Integration's rounds and blocker hand-offs started again the same way.
+- **Changed files are not progress.** `work_unchanged` fires only when a turn leaves the board unchanged. Every turn
+  and every autoroute touched the board (DRC 224 -> ~23 errors, then the same ~23 for hours), so it fired only in
+  runs 15-17.
+- **`board.high_speed` could never pass on a KiCad 10 board.** `hispeed.load_zones` (and `kicad.py`'s zone list) read
+  a zone's net from `net_name`; KiCad 10 (board version 20260206) writes `(net "GND")` and no `net_name`. Every zone
+  had no net, `load_planes` returned `{}`, and USB_DP/DM read "0% over a plane on In1.Cu" with a full GND plane there.
+  On the snapshot's board the gate PASSES with the fix.
+- **Most of the rest is the locked spec** (not changed here; the next steps are proposed in the v169 pull request): `J_BAT` and `U2`
+  are placed in the same spot on the bottom side within tolerance, the antenna sits 4 mm outside the envelope, four
+  purchased parts overlap the battery and speakers, and the front earpiece *slot* F2 is treated as a plug port by
+  `port_facing` (any feature named "slot") while `spec.valid` forces a connector onto it. From run 8 on the agents
+  wrote these to `rea/blockers.md` and stopped editing, which nothing reads until integration.
+
+Change:
+- `FixBudget` (`rea/fix_budget.json`): every design loop (electrical, per board, mechanical, integration and its
+  blocker hand-offs) records the turns it has used and how it ended. A resumed run takes only the turns a loop has
+  left; a loop that ended failing is not run again (`resume_budget_spent`, verdict `FAIL (carried)`), so the build goes
+  on to integration, the package and the final checks, which report the failures. A loop that ended passing and fails
+  now (another stage changed its work) gets a new budget. A new build, owner feedback, or `--fresh-budget` (Builder
+  passes it when the person asks for the build) start every loop afresh. A turn cut by the usage limit is not counted.
+- `NO_GAIN_TURNS` (3): a loop ends (`fix_no_gain`) after three fix turns in a row that beat neither the fewest failing
+  gates nor the fewest errors it has had (the first turn's result is the baseline), kept across resumes.
+- `sexpr.zone_net` reads `(net "NAME")` (KiCad 10) and `(net_name "NAME")` (KiCad 9 and older); `hispeed` and
+  `kicad.load_board` use it.
+
+Tests: `test_a_resumed_run_takes_only_the_turns_a_loop_has_left_and_carries_a_failed_loop_on`,
+`test_a_loop_that_ended_passing_and_fails_again_gets_a_new_budget`,
+`test_a_loop_whose_gate_results_stop_improving_ends_even_when_every_turn_changes_files`,
+`test_a_kicad10_zone_has_its_net_and_counts_as_a_plane` (fail on v168, pass on v169).

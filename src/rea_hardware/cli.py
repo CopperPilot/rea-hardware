@@ -151,7 +151,8 @@ def cmd_build(a) -> int:
                       parallel=not a.sequential, judge=not a.no_judge, video=not a.no_video, echo=a.echo,
                       stop_after=a.stop_after, label=a.label or "", fix_rounds=a.fix_rounds, resume=a.resume, review=not a.no_review, quote=not a.no_quote,
                       brand_denylist=denylist, video_style=video_style, mount=mount, envelope_mm=envelope_mm,
-                      owner_feedback=Path(a.owner_feedback).read_text() if a.owner_feedback else "")
+                      owner_feedback=Path(a.owner_feedback).read_text() if a.owner_feedback else "",
+                      fresh_budget=a.fresh_budget)
     try:
         # Agents sometimes `pkill -f <package>` to clear their own stuck commands; don't be a match.
         import setproctitle
@@ -682,6 +683,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--stop-after", choices=["scope", "parallel"])
     s.add_argument("--fix-rounds", type=int, default=5)
     s.add_argument("--resume", action="store_true", help="skip agent phases whose gates already pass")
+    s.add_argument("--fresh-budget", action="store_true",
+                   help="with --resume: every design loop starts again with all its turns (rea/fix_budget.json is "
+                        "cleared); without it a resumed run takes only the turns each loop has left")
     s.add_argument("--no-quote", action="store_true", help="skip the manufacturing estimate at the end")
     s.add_argument("--no-review", action="store_true", help="skip the CopperPilot validate design review per board")
     s.add_argument("--owner-feedback", help="markdown list of owner changes for a resumed build: amends the spec, "

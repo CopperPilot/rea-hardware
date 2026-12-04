@@ -4214,3 +4214,138 @@ sys.exit(1 if result["status"] == "FAIL" else 0)
     assert calls.read_text().split()[-1] == "cached" and third["verdict"] == "PASS"
     note = ws / "build" / "rea" / "design-main.md"
     assert review.design_digest(proj) in note.read_text()  # it names the design the review is for
+
+
+def _budget_pipeline(tmp_path, monkeypatch, turns: list, errors=None, **cfg):
+    """A pipeline whose mechanical loop always fails its gates and whose agent answers from `turns` (then works)."""
+    import itertools
+
+    from rea_hardware import pipeline
+
+    p = pipeline.Pipeline(pipeline.BuildConfig(workspace=tmp_path, label="t", fix_rounds=5, **cfg))
+    p.rec = pipeline.Recorder(p.run_dir, p.cfg)
+    p.sessions = {}
+    asked: list[str] = []
+
+    class Sess:
+        turns = 0
+        spec = SimpleNamespace(name="copper-pilot")
+
+        async def prompt(self, text, images=None, timeout_s=None):
+            asked.append(text)
+            return turns.pop(0) if turns else _turn(tools=12, seconds=600)
+
+    async def session(agent, name):
+        return Sess()
+
+    async def gates(*_a, **_k):
+        n = errors.pop(0) if errors else 1
+        return {"verdict": "FAIL", "counts": {}, "results": [
+            {"status": "FAIL", "id": "mech.assembly", "findings": [{"severity": "error", "message": "collides"}] * n}]}
+
+    p.session = session
+    p.replace_session = lambda old, agent, name: session(agent, name)
+    p.gates, p.kw, p.inputs = gates, (lambda **k: k), (lambda: [])
+    digest = itertools.count()  # every turn changes the work: no stall, just no gain
+    monkeypatch.setattr(pipeline, "_render", lambda name, **kw: f"{name} prompt")
+    monkeypatch.setattr(pipeline, "_short_report", lambda r: "")
+    monkeypatch.setattr(pipeline, "_board_digest", lambda ws, board: next(digest))
+    return p, asked
+
+
+def test_a_resumed_run_takes_only_the_turns_a_loop_has_left_and_carries_a_failed_loop_on(tmp_path, monkeypatch):
+    """v169. 4G phone y8s9479gqh42 (Builder, 3-4 Dec): 18 runs, each cut by the usage limit and resumed; a resume skipped
+    a stage only when its gates passed, so mechanical redid its 5-6 rounds on all 18 runs and electrical never ran
+    out of rounds inside one usage window, and the build never got to integration and the final checks."""
+    import asyncio
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "rea").mkdir()
+    # run 1: the first turn and one fix turn, then the usage limit cuts it
+    p, asked = _budget_pipeline(tmp_path, monkeypatch, [_turn(tools=40, seconds=900), _turn(tools=9, seconds=500),
+                                                         _turn("CopperPilot usage limit reached: the window is used up")],
+                                errors=list(range(40, 0, -1)))
+    p._start_budget()
+    asyncio.run(p.mechanical())
+    assert len(asked) == 3
+    e = pipeline.FixBudget(tmp_path).entry("mechanical")
+    assert (e["turns"], e["ended"]) == (2, None)  # the cut turn is not counted
+
+    # run 2 (resumed): the 4 turns that are left, not a new design turn plus 5 fix rounds, then the loop has ended
+    p, asked = _budget_pipeline(tmp_path, monkeypatch, [], errors=list(range(40, 0, -1)), resume=True)
+    p._start_budget()
+    asyncio.run(p.mechanical())
+    assert len(asked) == 4 and asked[0] == "mechanical prompt"
+    e = pipeline.FixBudget(tmp_path).entry("mechanical")
+    assert (e["turns"], e["ended"]) == (6, "FAIL")
+
+    # run 3 (resumed again): the loop is not run at all; its failures are carried on to the rest of the build
+    p, asked = _budget_pipeline(tmp_path, monkeypatch, [], resume=True)
+    p._start_budget()
+    asyncio.run(p.mechanical())
+    assert asked == [] and p.rec.metrics["stages"]["mechanical"]["verdict"] == "FAIL (carried)"
+    events = [json.loads(x) for x in (p.run_dir / "events.jsonl").read_text().splitlines()]
+    assert any(e["kind"] == "resume_budget_spent" and e["turns"] == 6 for e in events)
+
+    # owner changes, or --fresh-budget: every loop starts again with all its turns
+    for extra in ({"owner_feedback": "- move the USB-C port to the bottom edge"}, {"fresh_budget": True}):
+        p, asked = _budget_pipeline(tmp_path, monkeypatch, [], errors=list(range(40, 0, -1)), resume=True, **extra)
+        p._start_budget()
+        asyncio.run(p.mechanical())
+        assert len(asked) == 6
+
+
+def test_a_loop_that_ended_passing_and_fails_again_gets_a_new_budget(tmp_path):
+    from rea_hardware import pipeline
+
+    b = pipeline.FixBudget(tmp_path)
+    for _ in range(6):
+        b.use("electrical")
+    b.end("electrical", "PASS")
+    assert b.spent("electrical", 6) is False and b.left("electrical", 6) == 6  # e.g. integration changed the board
+    b.use("electrical")
+    b.end("electrical", "FAIL")
+    assert b.spent("electrical", 6) is True and b.left("electrical", 6) == 0
+    b.reset()
+    assert b.load() == {}
+
+
+def test_a_loop_whose_gate_results_stop_improving_ends_even_when_every_turn_changes_files(tmp_path, monkeypatch):
+    """v169. 4G phone y8s9479gqh42: every turn and autoroute touched the board, so `work_unchanged` never fired, while
+    the same gates failed with 11-13 errors run after run. NO_GAIN_TURNS fix turns with no better result end the loop."""
+    import asyncio
+
+    from rea_hardware import pipeline
+
+    (tmp_path / "rea").mkdir()
+    p, asked = _budget_pipeline(tmp_path, monkeypatch, [], errors=[12, 12, 13, 12, 13, 12, 12])
+    p._start_budget()
+    asyncio.run(p.mechanical())
+    assert len(asked) == 1 + pipeline.NO_GAIN_TURNS  # not the 1 + 5 the loop could take
+    events = [json.loads(x) for x in (p.run_dir / "events.jsonl").read_text().splitlines()]
+    assert any(e["kind"] == "fix_no_gain" for e in events)
+    assert pipeline.FixBudget(tmp_path).entry("mechanical")["ended"] == "FAIL"
+
+    # a loop that gets better every turn keeps all its turns
+    p, asked = _budget_pipeline(tmp_path, monkeypatch, [], errors=[20, 18, 15, 11, 9, 6, 4], fresh_budget=True, resume=True)
+    p._start_budget()
+    asyncio.run(p.mechanical())
+    assert len(asked) == 6
+
+
+def test_a_kicad10_zone_has_its_net_and_counts_as_a_plane():
+    """v169. KiCad 10 writes a zone's net as (net "GND"), with no net_name; rea read only net_name, so the 4G phone's
+    In1.Cu GND plane had no net and `board.high_speed` reported USB_DP/DM "0% over a plane" on 18 runs."""
+    from rea_hardware import hispeed
+
+    pts = '(polygon (pts (xy 0 0) (xy 50 0) (xy 50 90) (xy 0 90)))'
+    k10 = sexpr.parse(f'(kicad_pcb (zone (net "GND") (layer "In1.Cu") {pts}))')
+    k9 = sexpr.parse(f'(kicad_pcb (zone (net 3) (net_name "GND") (layer "In1.Cu") {pts}))')
+    nonet = sexpr.parse(f'(kicad_pcb (zone (net 0) (layer "F.Cu") {pts}))')
+    for root in (k10, k9):
+        assert sexpr.zone_net(sexpr.child(root, "zone")) == "GND"
+        zones = hispeed.load_zones(root, ["F.Cu", "In1.Cu", "B.Cu"])
+        assert [(z[0], z[1]) for z in zones] == [("In1.Cu", "GND")]
+        assert round(hispeed.load_planes(root, ["F.Cu", "In1.Cu", "B.Cu"])["In1.Cu"].area) == 4500
+    assert sexpr.zone_net(sexpr.child(nonet, "zone")) == ""

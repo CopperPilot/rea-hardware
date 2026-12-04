@@ -98,7 +98,7 @@ def load_zones(root, copper: list[str]) -> list[tuple[str, str, object, str]]:
     for z in sx.children(root, "zone"):
         ko = sx.child(z, "keepout")
         rule = str(sx.value(sx.child(ko, "copperpour"), 1, "allowed")) if ko is not None else ""
-        net = str(sx.value(sx.child(z, "net_name"), 1, ""))
+        net = sx.zone_net(z)
         one, many = sx.child(z, "layer"), sx.child(z, "layers")
         names = [str(one[1])] if one is not None else [str(x) for x in (many[1:] if many is not None else [])]
         layers = set()
