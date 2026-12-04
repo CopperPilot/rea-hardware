@@ -4464,3 +4464,23 @@ resistor on DDR_ODT0) failed with "pad is outside the search window".
 | Routed | | 8 nets |
 
 The 5 nets left fail with "UD1 cannot be reached": balls blocked by U61 under the DRAM and corridors on one layer.
+
+## v172: hs-route about 30% faster (weighted A*, single-target heuristic) (4 Dec)
+
+**Problem.** On the studio VM (2 vCPU, shared with the mechanical agent's gates), the tau-zero electrical agent's
+first `rea-hw hs-route` over the whole plan ran 17 minutes and finished only DDR_CK. The agent killed it and went
+group by group at `--res 0.05`.
+
+**What the profile showed.** The A* loop is the cost: 1M heap pops for a 14 mm net, a third of them in the heuristic.
+
+**Changes:**
+- The heuristic targets the centre of the goal cells, inlined.
+- The heuristic weight is 1.8, up from 1.3.
+
+**Bench** (DQ1, DQ3 and the CK pair on In2):
+
+| Weight | Time | Total length | Notes |
+|---|---|---|---|
+| 1.3 | 14.1 s | 62.8 mm | |
+| 1.8 | 9.6 s | 63.7 mm | chosen |
+| 2.5 | 6.2 s | 69.5 mm | DQ1 27% longer: rejected |

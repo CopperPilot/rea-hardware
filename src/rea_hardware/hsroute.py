@@ -43,7 +43,7 @@ class Settings:
     via_cost: float = 2.5  # mm of track a new via is worth
     margin: float = 4.0  # mm of board round the net's pads searched
     max_expansions: int = 3_000_000
-    greed: float = 1.3  # weighted A*: heuristic x this (paths within a few % of optimal, far fewer expansions)
+    greed: float = 1.8  # weighted A*: heuristic x this (paths within a few % of optimal, far fewer expansions)
     pair_discount: float = 0.3  # cost factor for the N half on cells at the pair pitch from P
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
 
@@ -177,14 +177,16 @@ def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], go
     b45, b90, bvia = st.bend45 / res, st.bend90 / res, st.via_cost / res
     hmin = min(min(layer_cost), discount if cost_field else 1.0)
 
+    # one target point (the goals' centre: they are the cells of one pad or via), weighted (see Settings.greed)
+    gx0 = sum(p[0] for p in goal_pts) / len(goal_pts)
+    gy0 = sum(p[1] for p in goal_pts) / len(goal_pts)
+    hk = hmin * st.greed
+    k2 = SQ2 - 1
+
     def h(x, y):
-        best = 1e18
-        for gx, gy in goal_pts:
-            dx, dy = abs(x - gx), abs(y - gy)
-            d = max(dx, dy) + (SQ2 - 1) * min(dx, dy)
-            if d < best:
-                best = d
-        return best * hmin * st.greed
+        dx = x - gx0 if x > gx0 else gx0 - x
+        dy = y - gy0 if y > gy0 else gy0 - y
+        return (dx + k2 * dy if dx > dy else dy + k2 * dx) * hk
 
     openq: list = []
     g: dict[int, float] = {}
