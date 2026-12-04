@@ -33,6 +33,9 @@ from . import routing as rt
 
 DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]  # index = 45-degree steps
 SQ2 = math.sqrt(2)
+# v175: tracks neck down this far round the balls (playbook: the footprint + about 1 mm). Beyond the outer ring's
+# dog-bone vias a full-width track has to thread between them, and zig-zags if it is not necked there.
+NECK_MARGIN = 1.3
 
 
 @dataclass
@@ -598,7 +601,7 @@ class Router:
         from shapely.geometry import Point
 
         r = win.res * 0.75
-        bga = win.raster([a.region() for a in self.arrs])
+        bga = win.raster([a.region(NECK_MARGIN) for a in self.arrs])
         near = None
         if extra_w:
             near = win.raster([Point(p.x, p.y).buffer(1.0, 12) for p in self.bd.pads if p.net in job.nets])
@@ -640,10 +643,11 @@ class Router:
         skip = {net}
         extra = 0.0
         if len(job.nets) == 2 and follow is None:
-            extra = job.width + job.gap  # reserve room for the partner outside the ball fields
+            extra = job.width + job.gap + 2 * self.st.res  # room for the partner (and the grid margin) outside ball fields
         free, via_free = self._free(win, job, skip, extra)
         if follow is not None:  # the partner's copper is an obstacle; cells at the pair pitch from it are cheap
             free = self._minus_result(win, free, follow, job)
+            free = self._corridor(win, free, follow, job)
             via_free = self._via_minus(win, via_free, follow, job)
         terms = terminals(bd, net, layers)
         if len(terms) < 2:
@@ -686,9 +690,13 @@ class Router:
                 return Result(net, False, f"{tgt.ref} cannot be reached on {', '.join(layers)}: its pad or via is walled "
                                           "in by other copper (a ball without a fan-out via, or a corridor already "
                                           "taken)", expansions=total_exp, seconds=round(time.time() - t0, 1))
-            # the half that follows its partner keeps the exact search: it is not string-pulled afterwards
-            search = astar_cells if self.st.cells and cost_field is None else astar
-            path, n = search(win, [bytes(f) for f in fr], starts, goals, gpts, self.st, via_free, layer_cost,
+            search = astar_cells if self.st.cells else astar
+            st_ = self.st
+            if cost_field is not None:
+                # the following half: the exact search (it is not string-pulled off the band), kept to a corridor
+                # within 1 mm of its partner, which is where it belongs and what makes the exact search cheap
+                search = astar
+            path, n = search(win, [bytes(f) for f in fr], starts, goals, gpts, st_, via_free, layer_cost,
                             cost_field, self.st.pair_discount if cost_field else 1.0)
             total_exp += n
             if path is None:
@@ -697,7 +705,16 @@ class Router:
                               seconds=round(time.time() - t0, 1))
             tree += path
             connected.append(tgt)
-            s2, v2 = self._emit(win, path, job, layers, fr, tgt, pull=cost_field is None)
+            if cost_field is None:
+                pull_fr = fr
+            else:  # the half following its partner is string-pulled only along the pair band (it stays coupled)
+                # and in its breakout, within 1 mm of the pair's pads
+                pull_fr = []
+                for f, c in zip(fr, cost_field, strict=True):
+                    fa = np.frombuffer(bytes(f), dtype=np.uint8).reshape(win.H, win.W).astype(bool)
+                    ca = np.frombuffer(bytes(c), dtype=np.uint8).reshape(win.H, win.W).astype(bool)
+                    pull_fr.append(bytearray((fa & (ca | self._near_pads(win, job))).astype(np.uint8).tobytes()))
+            s2, v2 = self._emit(win, path, job, layers, pull_fr, tgt)
             segs += s2
             vias += v2
         length = sum(math.dist(s["a"], s["b"]) for s in segs)
@@ -723,6 +740,33 @@ class Router:
                 arr &= ~win.raster(geoms)
             out.append(arr.astype(np.uint8).tobytes())
         return out
+
+    def _corridor(self, win: Window, free: list[bytes], other: Result, job: Job) -> list[bytes]:
+        """Free cells within 1 mm of the partner's route (any layer it uses) or 1.5 mm of the pair's pads."""
+        from shapely.geometry import LineString, Point
+
+        geoms = [LineString([s["a"], s["b"]]).buffer(1.0, 6) for s in other.segments]
+        geoms += [Point(p.x, p.y).buffer(1.5, 12) for p in self.bd.pads if p.net in job.nets or p.net == other.net]
+        keep = win.raster(geoms)
+        out = []
+        for f in free:
+            a = np.frombuffer(f, dtype=np.uint8).reshape(win.H, win.W).astype(bool) & keep
+            out.append(a.astype(np.uint8).tobytes())
+        return out
+
+    def _near_pads(self, win: Window, job: Job) -> np.ndarray:
+        from shapely.geometry import Point
+
+        key = (id(win), tuple(job.nets))
+        if getattr(self, "_near_key", None) != key:
+            nets = set(job.nets) | {n for p in self.bd.pads if p.net in job.nets for n in [p.net]}
+            # the partner's pads too: the pair breaks out together
+            partner = {q.net for q in self.bd.pads for p in self.bd.pads if p.net in job.nets and q.ref == p.ref
+                       and q.net != p.net and math.dist((p.x, p.y), (q.x, q.y)) < 1.5 and q.net}
+            self._near = win.raster([Point(p.x, p.y).buffer(1.0, 12) for p in self.bd.pads
+                                     if p.net in nets or p.net in partner])
+            self._near_key = key
+        return self._near
 
     def _via_minus(self, win: Window, via_free: bytes, other: Result, job: Job) -> bytes:
         """No new via of this net within clearance of the partner's tracks and vias (on any layer: a via goes
@@ -781,7 +825,7 @@ class Router:
             return []
         if job.neck >= job.width or not self.arrs:
             return [{"a": a, "b": b, "w": job.width, "layer": layer}]
-        field_ = unary_union([x.region() for x in self.arrs])
+        field_ = unary_union([x.region(NECK_MARGIN) for x in self.arrs])
         ln = LineString([a, b])
         inside = ln.intersection(field_)
         if inside.is_empty:
@@ -1027,10 +1071,10 @@ def _route_job(router: Router, bd: rt.Board, ns: list[str], lay: list[str],
             why = f"second half next to its partner: {r2.why}"
             continue
         c = min(_coupling(r1, r2, reach), _coupling(r2, r1, reach))
-        if best is None or c > best[0]:
-            best = (c, [r1, r2])
-        if c >= 0.8:
-            break
+        # both orders are tried (v175: pair routing is fast now): coupled first, then the fewest segments
+        key = (min(c, 0.8), -(len(r1.segments) + len(r2.segments)), c)
+        if best is None or key > best[0]:
+            best = (key, [r1, r2])
     if best is None:
         return None, why
     return best[1], ""
