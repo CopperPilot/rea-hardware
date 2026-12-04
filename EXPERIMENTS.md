@@ -4484,3 +4484,20 @@ group by group at `--res 0.05`.
 | 1.3 | 14.1 s | 62.8 mm | |
 | 1.8 | 9.6 s | 63.7 mm | chosen |
 | 2.5 | 6.2 s | 69.5 mm | DQ1 27% longer: rejected |
+
+## v173: hs-route about 6x faster (one A* state per cell) (4 Dec)
+
+**Problem (live, tau-zero, `electrical-r1`).** On the 2-vCPU studio VM, a single-net `hs-route --dry-run` took
+minutes. The agent fell back to `--res 0.05`, then `--res 0.1`, and to timeouts. A grid that coarse cannot pass
+the 0.10 mm BGA channels.
+
+**Change.** The search state was (cell, direction), eight states per cell. It is now one state per cell: the
+arrival direction is kept beside the cell and the bend cost is charged from it (`Settings.cells`, on by default; the
+old search stays available as `astar`).
+
+**Bench** (DQ1, DQ3 and the CK pair on In2):
+
+| | Time | Expansions | Lengths | Segment counts |
+|---|---|---|---|---|
+| per (cell, direction) | 14.7 s | 1.77M | 14.9, 14.4, 24.4 mm | 11, 9, 20 |
+| per cell (pair's second half keeps the exact search) | 6.3 s | | 14.9, 14.4, 24.4 mm | 10, 9, 20 |

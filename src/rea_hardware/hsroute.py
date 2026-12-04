@@ -43,6 +43,7 @@ class Settings:
     via_cost: float = 2.5  # mm of track a new via is worth
     margin: float = 4.0  # mm of board round the net's pads searched
     max_expansions: int = 3_000_000
+    cells: bool = True  # v173: one A* state per cell (astar_cells), not per (cell, direction)
     greed: float = 1.8  # weighted A*: heuristic x this (paths within a few % of optimal, far fewer expansions)
     pair_discount: float = 0.3  # cost factor for the N half on cells at the pair pitch from P
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
@@ -266,6 +267,117 @@ def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], go
         if not path or path[-1] != (ly, x, y):
             path.append((ly, x, y))
         s = parent[s]
+    path.reverse()
+    return path, n
+
+
+def astar_cells(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], goals: set[int],
+                goal_pts: list[tuple[int, int]], st: Settings, via_free: bytes | None, layer_cost: list[float],
+                cost_field: list[bytes] | None = None, discount: float = 1.0) -> tuple[list[tuple[int, int, int]] | None, int]:
+    """A* with one state per cell (v173): the direction a cell was reached from is kept beside it and the bend cost
+    is charged from that. Not exactly optimal for bend counts (a cell is settled by its first cheap arrival), but
+    about eight times fewer states than ``astar``; string pulling straightens what is left."""
+    W, H = win.W, win.H
+    L = len(free)
+    res = win.res
+    b45, b90, bvia = st.bend45 / res, st.bend90 / res, st.via_cost / res
+    hmin = min(min(layer_cost), discount if cost_field else 1.0)
+    gx0 = sum(p[0] for p in goal_pts) / len(goal_pts)
+    gy0 = sum(p[1] for p in goal_pts) / len(goal_pts)
+    hk = hmin * st.greed
+    k2 = SQ2 - 1
+
+    def h(x, y):
+        dx = x - gx0 if x > gx0 else gx0 - x
+        dy = y - gy0 if y > gy0 else gy0 - y
+        return (dx + k2 * dy if dx > dy else dy + k2 * dx) * hk
+
+    openq: list = []
+    g: dict[int, float] = {}
+    came: dict[int, int] = {}
+    dirof: dict[int, int] = {}
+    for (ly, x, y) in starts:
+        if not (0 <= x < W and 0 <= y < H):
+            continue
+        c0 = (ly * H + y) * W + x
+        if c0 in g:
+            continue
+        g[c0] = 0.0
+        came[c0] = -1
+        dirof[c0] = -1
+        heapq.heappush(openq, (h(x, y), 0.0, c0))
+    steps = [(dx, dy, SQ2 if dx and dy else 1.0) for dx, dy in DIRS]
+    closed = set()
+    n = 0
+    goal = None
+    HW = H * W
+    while openq:
+        f, gc, cell = heapq.heappop(openq)
+        if cell in closed:
+            continue
+        closed.add(cell)
+        n += 1
+        if n > st.max_expansions:
+            break
+        if cell in goals:
+            goal = cell
+            break
+        ly, rem = divmod(cell, HW)
+        y, x = divmod(rem, W)
+        d = dirof[cell]
+        lc = layer_cost[ly]
+        fr = free[ly]
+        cf = cost_field[ly] if cost_field else None
+        for nd in range(8) if d < 0 else (d, (d + 1) % 8, (d + 7) % 8, (d + 2) % 8, (d + 6) % 8):
+            dx, dy, ln = steps[nd]
+            nx, ny = x + dx, y + dy
+            if not (0 <= nx < W and 0 <= ny < H):
+                continue
+            ri = ny * W + nx
+            if not fr[ri]:
+                continue
+            if dx and dy and not (fr[y * W + nx] or fr[ny * W + x]):
+                continue
+            ni = ly * HW + ri
+            if ni in closed:
+                continue
+            c = ln * lc
+            if cf is not None and cf[ri]:
+                c *= discount
+            if d >= 0:
+                turn = (nd - d) % 8
+                if turn in (1, 7):
+                    c += b45
+                elif turn in (2, 6):
+                    c += b90
+            ng = gc + c
+            if ng < g.get(ni, 1e18):
+                g[ni] = ng
+                came[ni] = cell
+                dirof[ni] = nd
+                heapq.heappush(openq, (ng + h(nx, ny), ng, ni))
+        if via_free is not None and L > 1 and via_free[rem]:
+            for nl in range(L):
+                if nl == ly or not free[nl][rem]:
+                    continue
+                ni = nl * HW + rem
+                if ni in closed:
+                    continue
+                ng = gc + bvia
+                if ng < g.get(ni, 1e18):
+                    g[ni] = ng
+                    came[ni] = cell
+                    dirof[ni] = d
+                    heapq.heappush(openq, (ng + h(x, y), ng, ni))
+    if goal is None:
+        return None, n
+    path = []
+    c = goal
+    while c != -1:
+        ly, rem = divmod(c, HW)
+        y, x = divmod(rem, W)
+        path.append((ly, x, y))
+        c = came[c]
     path.reverse()
     return path, n
 
@@ -574,7 +686,9 @@ class Router:
                 return Result(net, False, f"{tgt.ref} cannot be reached on {', '.join(layers)}: its pad or via is walled "
                                           "in by other copper (a ball without a fan-out via, or a corridor already "
                                           "taken)", expansions=total_exp, seconds=round(time.time() - t0, 1))
-            path, n = astar(win, [bytes(f) for f in fr], starts, goals, gpts, self.st, via_free, layer_cost,
+            # the half that follows its partner keeps the exact search: it is not string-pulled afterwards
+            search = astar_cells if self.st.cells and cost_field is None else astar
+            path, n = search(win, [bytes(f) for f in fr], starts, goals, gpts, self.st, via_free, layer_cost,
                             cost_field, self.st.pair_discount if cost_field else 1.0)
             total_exp += n
             if path is None:
