@@ -4526,3 +4526,34 @@ routes (56 of 75 nets "routed" on a board with none).
 - The run stopped before BYTE0 with the list of the 9 groups left.
 
 Test: `test_v174_fanout_stubs_are_not_routes`.
+
+## v175: pairs route fast and coupled (corridor-bounded exact search for the second half); necked to footprint + 1.3 mm (5 Dec)
+
+**Problem (live, tau-zero, run 20261204-155616 on v173).** The electrical design turn ran `hs-route` on HDMI_TMDS
+for 600 s and on USB_DIFF for 180 s, and routed nothing. The second half of each pair used the exact (cell,
+direction) search over the whole window: 2.5M expansions per half on this board, times 2 pair orders and the
+group's retries. Separately, 10 nets had short staircases, all just outside the ball fields. The agent had
+widened the HS classes to 0.18-0.22 mm for impedance, and those full-width tracks threaded between the outer
+ring's dog-bone vias, which stand up to 0.46 mm beyond the balls, past the 0.8 mm neck-down zone.
+
+**Changes:**
+- **Corridor:** the second half of a pair searches only within 1 mm of its partner's route and 1.5 mm of the
+  pair's pads. It still uses the exact search, and is not string-pulled off the pair band.
+- **Room for the partner:** the first half keeps the pair pitch plus two grid cells of room for its partner
+  (rasterising ate the margin, which left a one-cell corridor and sent the partner round the far side).
+- **Pair order:** both pair orders are always tried. The kept one is coupled (at least 80%) first, then has the
+  fewest segments.
+- **Neck-down zone:** tracks neck down within `NECK_MARGIN` = 1.3 mm of the balls, the playbook's footprint plus
+  about 1 mm. The gates' exemption stays at 0.8 mm.
+
+**Live board** (the 18:11Z snapshot, HDMI and USB re-routed locally):
+- HDMI and USB together run in 57 s (against more than 780 s with nothing routed).
+- HTX0 is 95% coupled, HTX1 79%, USB0 72%.
+- The other 5 pairs fail as walled in, at ESD parts ED5/ED15 and at U1: placement fixes for the agent.
+
+**Neck-down zone (DQ28, DQ13 and DQ7 re-routed):**
+
+| Zone | DQ28 segments | DQ13 staircases |
+|---|---|---|
+| 0.8 mm | 37 | 2 |
+| 1.3 mm | 29 | 1 |
