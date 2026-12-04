@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v168"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v169"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -127,6 +127,7 @@ class BuildConfig:
     review: bool = True  # CopperPilot validate design review per board after its gates pass
     review_rounds: int = 3  # P1s are fixed too (owner, 2 Nov): one more round than the P0-only loop had
     owner_feedback: str = ""  # resumed build: owner changes routed like judge items (scope, then boards + enclosure)
+    fresh_budget: bool = False  # v169: a resumed build whose loops start again with all their turns (FixBudget)
     # v153: the schematic is planned in blocks, drawn and looked at by a reviewer before the PCB turn starts
     schematic_fix_rounds: int = 2  # gate-fix turns in the schematic phase
     schematic_review_rounds: int = 2  # drawing-review rounds whose P0/P1 findings go back to the board's agent
@@ -144,6 +145,98 @@ def _never_ran(r) -> bool:
     is not this (it has its own handling), and neither is a turn that worked and then timed out or died."""
     err = (getattr(r, "error", None) or "").lower()
     return bool(err) and "usage" not in err and not (getattr(r, "tool_calls", 0) or 0) and (getattr(r, "seconds", 0) or 0) < 30
+
+
+def _usage_stop(r) -> bool:
+    """The turn was cut by the CopperPilot usage limit: it is not one of the loop's turns, the run stops here."""
+    return bool(getattr(r, "error", None)) and "usage" in (r.error or "").lower()
+
+
+NO_GAIN_TURNS = 3  # v169: a design loop ends after this many fix turns in a row that make its gate results no better
+
+
+class FixBudget:
+    """The agent turns each design loop of this build has used, kept in the workspace (`rea/fix_budget.json`) so a
+    resumed run carries on with what is left of a loop instead of starting it again (v169).
+
+    4G phone y8s9479gqh42 on Builder (v168, 3-4 Dec): 18 runs in 23 h, each cut by the usage limit and resumed. A
+    resume skipped a stage only when its gates passed, so every run gave electrical and mechanical a new design turn
+    and five new fix rounds: mechanical redid its 5-6 rounds 18 times, ending on the same two gates, and electrical
+    never ran out of rounds inside one usage window, so the run never went on to integration and the final checks.
+
+    A loop that ended (it passed, ran out of turns or stalled) is not run again on a resume while it still fails;
+    a loop that ended passing and fails now (another stage changed its work) gets a new budget. Owner changes
+    (`--owner-feedback`), `--fresh-budget` and a new build start every loop afresh."""
+
+    FILE = "rea/fix_budget.json"
+
+    def __init__(self, ws: Path) -> None:
+        self.path = ws / self.FILE
+
+    def load(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _save(self, data: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        tmp.replace(self.path)
+
+    def reset(self) -> None:
+        self.path.unlink(missing_ok=True)
+
+    def entry(self, key: str) -> dict:
+        e = self.load().get(key)
+        return e if isinstance(e, dict) else {}
+
+    def use(self, key: str) -> None:
+        data = self.load()
+        e = data.setdefault(key, {"turns": 0, "ended": None})
+        e["turns"] = int(e.get("turns") or 0) + 1
+        self._save(data)
+
+    def end(self, key: str, verdict: str) -> None:
+        data = self.load()
+        data.setdefault(key, {"turns": 0})["ended"] = verdict
+        self._save(data)
+
+    def no_gain(self, key: str, report: dict) -> int:
+        """Record a fix turn's gate result; the number of fix turns in a row (across runs) that beat neither the fewest
+        failing gates nor the fewest errors this loop has had."""
+        fails = sum(1 for r in report.get("results", []) if r.get("status") in ("FAIL", "ERROR"))
+        errs = sum(sum(1 for f in r.get("findings", []) if f.get("severity") == "error") for r in report.get("results", []))
+        data = self.load()
+        e = data.setdefault(key, {"turns": 0, "ended": None})
+        best = e.get("best")
+        gain = best is None or fails < best[0] or errs < best[1]
+        e["best"] = [fails, errs] if best is None else [min(fails, best[0]), min(errs, best[1])]
+        e["no_gain"] = 0 if gain else int(e.get("no_gain") or 0) + 1
+        self._save(data)
+        return e["no_gain"]
+
+    def left(self, key: str, total: int) -> int:
+        """Turns this loop may still take (`total`: its first turn plus its fix rounds)."""
+        e = self.entry(key)
+        if e.get("ended"):
+            return 0
+        return max(0, total - int(e.get("turns") or 0))
+
+    def spent(self, key: str, total: int) -> bool:
+        """This loop has had its turns and ended (or used them all) without passing: do not run it again. One that
+        ended passing and fails now starts again with a new budget."""
+        e = self.entry(key)
+        if not e:
+            return False
+        if e.get("ended") == "PASS":
+            data = self.load()
+            data.pop(key, None)
+            self._save(data)
+            return False
+        return self.left(key, total) == 0
 
 
 class Recorder:
@@ -715,9 +808,16 @@ class Pipeline:
 
     async def agent_loop(self, stage: str, sess: AgentSession, first_prompt: str, images: list[Path],
                          stages: list[str] | None, only: list[str] | None, rounds: int,
-                         board: str | None = None, first_timeout_s: float = DESIGN_TURN_S) -> dict:
+                         board: str | None = None, first_timeout_s: float = DESIGN_TURN_S,
+                         budget: str | None = None) -> dict:
+        """The first turn, then fix rounds until the gates pass. `budget`: the loop's key in FixBudget, so a resumed run
+        takes only the turns this loop has left (its first turn plus `rounds`), and the loop is marked ended."""
+        if budget:
+            rounds = max(0, self.budget.left(budget, rounds + 1) - 1)
         r = await sess.prompt(first_prompt, images=images, timeout_s=first_timeout_s)
         self.rec.agent_result(stage, r)
+        if budget and not _usage_stop(r):
+            self.budget.use(budget)
         if stage.startswith("electrical"):
             self._promote_event(stage, board)
         if stage == "scope" and (self.ws / "rea" / "system.yaml").exists():
@@ -725,6 +825,8 @@ class Pipeline:
             stages, only = None, ["system.valid", "inputs.present"]
         report = await self.gates(stages, only, board)
         self.rec.gate_round(stage, report)
+        if budget and not _usage_stop(r):
+            self.budget.no_gain(budget, report)  # the result the fix turns must beat
         gate_args = " ".join(x for x in (f"--stage {','.join(stages)}" if stages else "",
                                          f"--only {','.join(only)}" if only else "") if x)
         if board:
@@ -780,10 +882,18 @@ class Pipeline:
             before = _board_digest(self.ws, digest_board)
             r = await sess.prompt(fix, timeout_s=FIX_TURN_S)
             self.rec.agent_result(stage, r)
+            if budget and not _usage_stop(r):
+                self.budget.use(budget)
             if stage.startswith("electrical"):
                 self._promote_event(stage, board)
             report = await self.gates(stages, only, board)
             self.rec.gate_round(stage, report)
+            if budget and not _usage_stop(r) and report["verdict"] != "PASS" \
+                    and self.budget.no_gain(budget, report) >= NO_GAIN_TURNS:
+                # 4G phone y8s9479gqh42: every turn and autoroute touched the board, so `work_unchanged` never fired,
+                # while the same gates failed with 11-13 errors for 18 runs. Changed files are not progress.
+                self.rec.event(stage, "fix_no_gain", turns=NO_GAIN_TURNS, board=board or "")
+                break
             if _board_digest(self.ws, digest_board) == before and not (r.error and "usage" in r.error.lower()):
                 unchanged += 1
                 self.rec.event(stage, "work_unchanged", count=unchanged)
@@ -805,7 +915,38 @@ class Pipeline:
             else:
                 unchanged = 0
         self.rec.stage(stage)["verdict"] = report["verdict"]
+        if budget and not _usage_stop(r):
+            self.budget.end(budget, report["verdict"])
         return report
+
+    def _start_budget(self) -> None:
+        """A new build, owner changes or `--fresh-budget`: every loop starts again with all its turns (FixBudget)."""
+        cfg = self.cfg
+        if cfg.resume and not cfg.owner_feedback and not cfg.fresh_budget:
+            return
+        had = self.budget.load()
+        self.budget.reset()
+        if had:
+            self.rec.event("scope", "fix_budget_reset", loops=sorted(had),
+                           why="new build" if not cfg.resume else "owner feedback" if cfg.owner_feedback else "asked")
+
+    @property
+    def budget(self) -> FixBudget:
+        b = self.__dict__.get("_budget")
+        if b is None:
+            b = self.__dict__["_budget"] = FixBudget(self.ws)
+        return b
+
+    def _budget_spent(self, stage: str, key: str) -> bool:
+        """A resumed run: this loop ended in an earlier run, failing, with nothing since that gives it a new budget.
+        It is not run again; the stage keeps its failures and the build goes on (to integration and the final checks,
+        where they are reported), instead of starting the loop again on every resume."""
+        if not self.cfg.resume or not self.budget.spent(key, self.cfg.fix_rounds + 1):
+            return False
+        e = self.budget.entry(key)
+        self.rec.event(stage, "resume_budget_spent", loop=key, turns=e.get("turns"), ended=e.get("ended"))
+        self.rec.stage(stage)["verdict"] = f"{e.get('ended') or 'FAIL'} (carried)"
+        return True
 
     def _promote_event(self, stage: str, board: str | None) -> None:
         for x in _promote_staged(self.ws, board):
@@ -995,11 +1136,13 @@ class Pipeline:
             if self.cfg.resume:
                 self._promote_event(stage, None)
             if not spec.sub_boards:
+                if self._budget_spent(stage, "electrical"):
+                    return
                 sess = await self.session(self.cfg.agent, "electrical")
                 self.sessions["electrical"] = sess
                 sess = await self._schematic_phase(stage, sess, "main", spec, None)
                 rep = await self.agent_loop(stage, sess, _render("electrical", **self.kw(**self._board_kw(spec, "main"))),
-                                            [], ["electrical", "sourcing"], None, self.cfg.fix_rounds)
+                                            [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, budget="electrical")
                 await self._review_board(stage, sess, "main", rep, spec)
                 return
             # One agent per PCB, in parallel; each one is held to its own board's gates.
@@ -1017,6 +1160,8 @@ class Pipeline:
                                        stale=self._review_stale(bid))
                         await self._review_board(f"electrical:{bid}", sess, bid, rep, spec)
                         return
+                if self._budget_spent(f"electrical:{bid}", f"electrical:{bid}"):
+                    return
                 sess = await self.session(self.cfg.agent, f"electrical-{bid}")
                 self.sessions[f"electrical:{bid}"] = sess
                 if bid == "main":
@@ -1024,7 +1169,8 @@ class Pipeline:
                 sess = await self._schematic_phase(f"electrical:{bid}", sess, bid, spec, bid)
                 rep = await self.agent_loop(f"electrical:{bid}", sess,
                                             _render("electrical", **self.kw(**self._board_kw(spec, bid))),
-                                            [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid)
+                                            [], ["electrical", "sourcing"], None, self.cfg.fix_rounds, board=bid,
+                                            budget=f"electrical:{bid}")
                 await self._review_board(f"electrical:{bid}", sess, bid, rep, spec)
 
             results = await asyncio.gather(*(one(bid) for bid, _, _ in spec.boards()), return_exceptions=True)
@@ -1388,11 +1534,13 @@ class Pipeline:
         stage = "mechanical"
         if await self._already_done(stage, ["mechanical"]):
             return
+        if self._budget_spent(stage, "mechanical"):
+            return
         with self.rec.timed(stage):
             sess = await self.session(self.cfg.mech_agent or self.cfg.agent, "mechanical")
             self.sessions["mechanical"] = sess
             await self.agent_loop(stage, sess, _render("mechanical", **self.kw()), self.inputs(), ["mechanical"], None,
-                                  self.cfg.fix_rounds)
+                                  self.cfg.fix_rounds, budget="mechanical")
 
     async def integrate(self) -> None:
         stage = "integration"
@@ -1400,12 +1548,15 @@ class Pipeline:
             only = ["mech.meshes", "mech.openings", "integration.assembly", "integration.cables", "integration.actuators", "integration.ports", "integration.mating", "integration.band", "integration.retention", "integration.battery_fill", "integration.rf", "integration.camera_view", "integration.containment", "spec.locked", "spec.valid"]
             rep = await self.gates(None, only)
             self.rec.gate_round(stage, rep)
-            rounds = 0
+            # v169: the rounds an earlier run of this build already took count (FixBudget)
+            rounds = int(self.budget.entry("integration").get("turns") or 0) if self.cfg.resume else 0
             while rep["verdict"] != "PASS" and rounds < self.cfg.integrate_rounds:
                 rounds += 1
                 sess = await self._mech_session("integration")
                 r = await self._mech_prompt(sess, _render("integrate", **self.kw(report=_short_report(rep))))
                 self.rec.agent_result(stage, r)
+                if not _usage_stop(r):
+                    self.budget.use("integration")
                 rep = await self.gates(None, only)
                 self.rec.gate_round(stage, rep)
             # PCB-side blockers (a missing cable connector, a part on the wrong edge) go to the electrical agent.
@@ -1415,6 +1566,8 @@ class Pipeline:
             for attempt in range(BLOCKER_ROUNDS):
                 if rep["verdict"] == "PASS" or not (blockers.exists() and blockers.read_text().strip()):
                     break
+                if self._budget_spent(stage, f"integration-blockers-{attempt}"):
+                    continue
                 sess = self.sessions.get("electrical") if attempt == 0 else None
                 if sess is None or getattr(sess, "exhausted", False):
                     sess = await self.replace_session(sess, self.cfg.agent, f"electrical-blockers{attempt}")
@@ -1426,7 +1579,8 @@ class Pipeline:
                        "must show where the real part is (`kicad.models` checks it). Then re-check with "
                        f"`{self.rhw} gates . --only {','.join(only)}`.")
                 self.rec.event(stage, "blockers_to_electrical", attempt=attempt)
-                await self.agent_loop("electrical", sess, msg, [], ["electrical", "sourcing"], None, self.cfg.fix_rounds)
+                await self.agent_loop("electrical", sess, msg, [], ["electrical", "sourcing"], None, self.cfg.fix_rounds,
+                                      budget=f"integration-blockers-{attempt}")
                 if blockers.exists():  # the board agent may have cleared or renamed it itself (desktop i17 crashed here)
                     blockers.replace(blockers.with_suffix(".done.md"))
                 rep = await self.gates(None, only)
@@ -1886,6 +2040,7 @@ class Pipeline:
                 cur.write_text(cfg.prompt.strip() + "\n")
                 _git_commit(self.ws, "rea: inputs/prompt.md refreshed from the example prompt")
         self.rec = Recorder(self.run_dir, cfg)
+        self._start_budget()
         with contextlib.suppress(OSError):
             installed = install_skills(self.ws, self.rhw)
             if installed:

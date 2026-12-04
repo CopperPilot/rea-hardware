@@ -365,7 +365,7 @@ def load_board(pcb: str | Path) -> Board:
         layer = sx.child(z, "layer")
         layers_z = sx.child(z, "layers")
         zl = [str(layer[1])] if layer else [str(x) for x in (layers_z[1:] if layers_z else [])]
-        zones.append({"net": str(sx.value(sx.child(z, "net_name"), 1, "")), "layers": zl})
+        zones.append({"net": sx.zone_net(z), "layers": zl})
     return Board(
         path=Path(pcb),
         footprints=fps,

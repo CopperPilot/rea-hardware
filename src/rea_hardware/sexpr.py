@@ -90,6 +90,17 @@ def value(node: Node | None, index: int = 1, default=None):
     return node[index]
 
 
+def zone_net(zone: Node) -> str:
+    """A zone's net name. KiCad 10 writes it as ``(net "GND")``; KiCad 9 and older wrote ``(net 3) (net_name "GND")``.
+    Reading only ``net_name`` gave every KiCad 10 zone no net (v169: 4G phone y8s9479gqh42, whose In1.Cu GND plane
+    was invisible to `board.high_speed`, so USB_DP/DM read "0% over a plane" on every round of 18 runs)."""
+    name = value(child(zone, "net_name"), 1, None)
+    if name:
+        return str(name)
+    v = value(child(zone, "net"), 1, None)
+    return v if isinstance(v, str) and not isinstance(v, Sym) else ""
+
+
 def num(node: Node | None, index: int = 1, default: float = 0.0) -> float:
     v = value(node, index)
     try:
