@@ -168,9 +168,10 @@ def fit_heap(heap: str, limit: int | None = None) -> str:
 
 
 def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int = 1800, refill: bool = False,
-          memory: str | None = None) -> dict:
+          memory: str | None = None, ignore_classes: list[str] | None = None) -> dict:
     """Route ``pcb`` in place. Returns {unrouted, violations, seconds, log}. ``memory`` runs FreeRouting in a
-    memory-capped systemd scope (e.g. "16G")."""
+    memory-capped systemd scope (e.g. "16G"). ``ignore_classes``: net classes FreeRouting leaves alone (v170: the
+    high-speed ``HS_*`` classes, which are routed first with ``rea-hw hs-route`` and must never be autorouted)."""
     pcb = Path(pcb).resolve()
     py = kicad_python()
     with tempfile.TemporaryDirectory(prefix="rea-route-") as td:
@@ -187,6 +188,8 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
                # and left no time to route (11 Nov)
                "--router.fanout.max_passes=1",
                "--gui.enabled=false"]
+        if ignore_classes:
+            cmd[3:3] = ["-inc", ",".join(ignore_classes)]
         if memory:
             from .acp.client import memory_capped
 
@@ -281,6 +284,9 @@ AUTOROUTE_MIN_UNCONNECTED = 10
 CLEAR_MIN_UNCONNECTED = 100  # below this the agent finishes by hand: a router pass costs minutes on a big board
 
 
+NEW_ERRORS_OK = 5  # v170: an autoroute adding more DRC errors than this is not kept, however many it connects
+
+
 def drc_counts(pro: Path, pcb: Path, out: Path) -> dict:
     """{unconnected, errors} from kicad-cli DRC (zones refilled, no schematic parity)."""
     from . import kicad
@@ -303,6 +309,17 @@ def _route_env(pcb: Path, heap: str, **kw) -> dict:
             os.environ["REA_ROUTE_HEAP"] = old
 
 
+def hs_classes(pro: str | Path) -> list[str]:
+    """The high-speed net classes (``HS_*``) of a project."""
+    try:
+        d = json.loads(Path(pro).read_text())
+    except (OSError, ValueError):
+        return []
+    from .netclasses import PREFIX
+
+    return [c["name"] for c in d.get("net_settings", {}).get("classes", []) if str(c.get("name", "")).startswith(PREFIX)]
+
+
 def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int = 20, timeout: int = 2400,
                     memory: str = "16G", heap: str = "10g") -> dict:
     """The pipeline's router step for one board. On a copy: size the net classes for the stackup and BGA pitch
@@ -321,6 +338,10 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
         plan = netclasses.plan(cp_pcb, groups, netclasses.Rules.of(json.loads(cp_pro.read_text())))
         applied = netclasses.apply(cp_pro, plan)
         out = {"before": before, "classes": applied, "notes": plan.notes[:12], "kept": False}
+        # v170: FreeRouting never routes the high-speed classes (no pairs, no matching, no layer plan): they are
+        # routed first, by plan, with `rea-hw hs-route`; FreeRouting gets the rest around them
+        ignore = hs_classes(cp_pro)
+        out["ignored_classes"] = ignore
         pristine = Path(td) / "pristine.kicad_pcb"
         shutil.copy2(cp_pcb, pristine)
         score0 = before["unconnected"] + before["errors"]
@@ -330,10 +351,13 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
         for clear in (False, True):
             if clear and before["unconnected"] < CLEAR_MIN_UNCONNECTED:
                 break  # a mostly-routed board keeps the agent's copper (RK3588: 29,477 segments, 8 open)
+            if clear and ignore:
+                break  # never rip up a board with planned high-speed routing on it
             if clear:
                 shutil.copy2(pristine, cp_pcb)
             try:
-                r = _route_env(cp_pcb, heap, passes=passes, timeout=timeout, refill=True, memory=memory, clear=clear)
+                r = _route_env(cp_pcb, heap, passes=passes, timeout=timeout, refill=True, memory=memory, clear=clear,
+                               ignore_classes=ignore)
             except (RuntimeError, subprocess.TimeoutExpired) as exc:
                 out.setdefault("attempts", []).append({"clear": clear, "error": f"{type(exc).__name__}: {exc}"[:600]})
                 out["error"] = out["attempts"][-1]["error"]
@@ -345,7 +369,9 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             out.update(after=after, router=att["router"], blocked=att["blocked"], cleared=clear,
                        unrouted_nets=r.get("unrouted_nets", [])[:20], log=r.get("log", "")[-2000:])
             out.pop("error", None)
-            if after["unconnected"] + after["errors"] < score0:
+            # v170: kept only if it closes connections without adding DRC errors (tau-zero 19 Nov: 0 -> 205 errors
+            # was kept because unconnected fell by more than the errors rose)
+            if after["unconnected"] + after["errors"] < score0 and after["errors"] <= before["errors"] + NEW_ERRORS_OK:
                 shutil.copy2(cp_pcb, pcb)
                 shutil.copy2(cp_pro, pro)
                 out["kept"] = True

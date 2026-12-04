@@ -444,18 +444,190 @@ def cmd_lcsc_part(a) -> int:
 
 
 def cmd_route(a) -> int:
-    from .route import route
+    from . import routing as rt
+    from .route import hs_classes, route
 
+    pcb = Path(a.pcb)
+    ignore = [] if a.include_hs else hs_classes(pcb.with_suffix(".kicad_pro"))
+    if a.clear and ignore and not a.force:
+        bd = rt.load(pcb)
+        hs = {t.net for t in bd.tracks if rt.net_class(bd.rules, t.net).get("name", "") in ignore}
+        if hs:
+            print(f"refusing --clear: {len(hs)} high-speed nets are routed (routed by plan, not by FreeRouting). Rip up "
+                  "only what you mean to with `rea-hw unroute --nets`, or pass --force")
+            return 2
     try:
-        out = route(a.pcb, passes=a.passes, clear=a.clear)
+        out = route(a.pcb, passes=a.passes, clear=a.clear, ignore_classes=ignore or None)
     except RuntimeError as e:
         print(str(e))
         return 2
     print(json.dumps({k: v for k, v in out.items() if k != "log"}))
+    if ignore:
+        print(f"FreeRouting left the high-speed classes alone ({', '.join(ignore)}): route those with "
+              "`rea-hw hs-route` (by the routing plan) before this")
     if out.get("unrouted"):
         print(f"{out['unrouted']} connections are still unrouted: route those by hand (or move parts and run "
               "again), then run the gates (DRC with zone refill)")
     return 0
+
+
+def _ws_of(pcb: Path, ws: str | None) -> Path:
+    if ws:
+        return Path(ws)
+    for d in [pcb.resolve().parent, *pcb.resolve().parents]:
+        if (d / "rea" / "spec.yaml").exists():
+            return d
+    return pcb.resolve().parent
+
+
+def _groups_for(ws: Path, board: str) -> list:
+    from .spec import load_spec
+
+    try:
+        return [g for g in load_spec(ws).electrical.high_speed if g.board == board]
+    except Exception:  # noqa: BLE001 - a board without a spec still gets the generic numbers
+        return []
+
+
+def cmd_unroute(a) -> int:
+    from . import routing as rt
+
+    nets = [x for x in (a.nets or "").split(",") if x]
+    if not nets and not a.all:
+        print("say what to rip up: --nets 'DDR_DQ*,USB1_D*' or --all (every track and via; footprints and zones stay)")
+        return 2
+    n = rt.unroute(a.pcb, nets or None, keep_zones=not a.drop_zones)
+    print(f"removed {n} tracks/vias" + (f" of {', '.join(nets)}" if nets else "") +
+          f"; the board before is {Path(a.pcb).stem}.pre-unroute.kicad_pcb")
+    return 0
+
+
+def cmd_escape(a) -> int:
+    from . import routing as rt
+
+    pcb = Path(a.pcb)
+    ws = _ws_of(pcb, a.workspace)
+    bd = rt.load(pcb)
+    e = rt.escape(bd, _groups_for(ws, a.board))
+    if a.json:
+        print(json.dumps(e, indent=1, default=str))
+        return 0
+    r = e["rules"]
+    print(f"rules: clearance {r['clearance']} mm, hole-to-copper {r['hole_clearance']} mm, track {r['track']} mm, "
+          f"via {r['via']}/{r['drill']} mm; plane layers: {', '.join(rt.plane_layers(bd)) or 'none yet'}")
+    for x in e["arrays"]:
+        c, t = x["channels"], x["tracks_per_channel"]
+        print(f"{x['ref']}: {x['balls']} balls, {x['pitch']} mm pitch, {x['ball']} mm pads, {x['rings']} rings "
+              f"({x['signal_rings']} with signals; signals per ring {x['signals_per_ring']})")
+        print(f"  channel between balls on top {c['surface']} mm ({t['surface']} track), between fan-out vias "
+              f"{c['between_vias_inner']} mm ({t['inner']} at the {x['hs_track']} mm high-speed width, "
+              f"{t['inner_necked']} necked to the minimum); dog-bone via fits: {x['dog_bone_fits']}")
+        print(f"  escape uses top + {x['layers_used_for_escape']} more layer(s) of {x['inner_signal_layers']} inner "
+              "signal layers + B.Cu" if x["layers_used_for_escape"] is not None else "  does NOT escape")
+    for p in e["problems"]:
+        print("PROBLEM:", p)
+    for n in e["notes"]:
+        print("note:", n)
+    return 1 if e["problems"] else 0
+
+
+def cmd_fanout(a) -> int:
+    from . import routing as rt
+
+    refs = a.refs.split(",")
+    for ref in refs:
+        try:
+            out = rt.fanout(a.pcb, ref, a.style, a.surface_rings, a.via, a.drill,
+                            [x for x in (a.nets or "").split(",") if x] or None, vip_fallback=a.vip_fallback)
+        except ValueError as e:
+            print(str(e))
+            return 2
+        print(f"{ref}: {out['style']} fan-out, {out['added']['vias']} vias ({out['via'][0]}/{out['via'][1]} mm) and "
+              f"{out['added']['stubs']} stubs; signal balls in the outer {a.surface_rings} rings escape on the top layer")
+        if out["skipped"]:
+            print(f"  no room for a via at {len(out['skipped'])} balls: {', '.join(out['skipped'][:20])} (a part under "
+                  "the ball field blocks them: move it, or --vip-fallback if the fab fills and caps vias)")
+    return 0
+
+
+def cmd_routing_plan(a) -> int:
+    import yaml
+
+    from . import routing as rt
+
+    pcb = Path(a.pcb)
+    ws = _ws_of(pcb, a.workspace)
+    groups = _groups_for(ws, a.board)
+    bd = rt.load(pcb)
+    path = rt.plan_path(ws, a.board)
+    if a.write:
+        if path.exists() and not a.force:
+            print(f"{path} exists: edit it, or pass --force to replace it with a fresh draft")
+            return 2
+        plan = rt.draft_plan(bd, groups, a.board)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Routing plan: the order and layer of every high-speed group. Review and edit it; the gate\n"
+                        "# board.routing_plan checks the board against it. Mark a step done only when its exit\n"
+                        "# criteria hold (see .copperpilot/skills/hs-routing/SKILL.md).\n"
+                        + yaml.safe_dump(plan, sort_keys=False, width=120))
+        print(f"wrote {path}")
+    plan = rt.load_plan(ws, a.board)
+    for sev, msg, where, _fix in rt.check_plan(plan, bd, groups):
+        print(f"{sev}: {msg}" + (f" @ {where}" if where else ""))
+    nxt = rt.plan_progress(plan)
+    print(f"next step: {nxt} ({rt.STEP_TEXT.get(nxt, '')})" if nxt else "every step is done")
+    return 0
+
+
+def cmd_hs_route(a) -> int:
+    from . import hsroute
+    from . import routing as rt
+
+    pcb = Path(a.pcb)
+    ws = _ws_of(pcb, a.workspace)
+    groups = _groups_for(ws, a.board)
+    plan = rt.load_plan(ws, a.board)
+    if plan is None and not a.nets:
+        print("no routing plan: write one first (`rea-hw routing-plan <board> --write`, then review it)")
+        return 2
+    st = hsroute.Settings()
+    if a.res:
+        st.res = a.res
+    rep = hsroute.route_groups(pcb, groups, plan,
+                               only=[x for x in (a.group or "").split(",") if x] or None,
+                               nets=[x for x in (a.nets or "").split(",") if x] or None,
+                               layers=[x for x in (a.layers or "").split(",") if x] or None,
+                               st=st, verify=not a.no_verify, dry_run=a.dry_run)
+    print(json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in rep.items()}))
+    for f in rep["failed"]:
+        print(f"FAILED {f['group']}: {', '.join(f['nets'])}: {f['why']}")
+    if rep.get("rolled_back"):
+        print(f"rolled back after DRC: {', '.join(rep['rolled_back'])}")
+    if rep["failed"]:
+        print("For a net that failed: free its corridor (move a part, rip up what blocks it with `rea-hw unroute "
+              "--nets`), try another planned layer (--layers), or re-order the plan; then run again. Nets with copper "
+              "are left alone.")
+    return 0
+
+
+def cmd_route_quality(a) -> int:
+    from . import routing as rt
+
+    pcb = Path(a.pcb)
+    ws = _ws_of(pcb, a.workspace)
+    groups = _groups_for(ws, a.board)
+    bd = rt.load(pcb)
+    q = rt.quality(bd, groups)
+    if a.json:
+        print(json.dumps(q, indent=1, default=str))
+        return 0
+    f = rt.quality_findings(q, groups)
+    for sev, msg, where, fix in f:
+        print(f"{sev}: {msg} @ {where}" + (f"\n    fix: {fix}" if fix and sev == "error" else ""))
+    b = q["board"]
+    print(f"whole board: {b.get('segments', 0)} segments outside ball fields, {b.get('off45', 0)} at odd angles "
+          f"({b.get('off45_mm', 0):.0f} of {b.get('length', 0):.0f} mm)")
+    return 1 if any(x[0] == "error" for x in f) else 0
 
 
 def cmd_tune(a) -> int:
@@ -831,11 +1003,68 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("path", help="a .kicad_pcb, a board's project directory, or a workspace (every board)")
     s.set_defaults(fn=cmd_pcb_center)
 
-    s = sub.add_parser("route", help="autoroute a KiCad board with FreeRouting (keeps existing tracks)")
+    s = sub.add_parser("route", help="autoroute the non-critical nets with FreeRouting (keeps existing tracks; "
+                       "high-speed HS_* classes are left alone)")
     s.add_argument("pcb", help="the .kicad_pcb file")
     s.add_argument("--passes", type=int, default=30, help="FreeRouting auto-router passes (default 30)")
     s.add_argument("--clear", action="store_true", help="rip up every track and via first")
+    s.add_argument("--force", action="store_true", help="--clear even with routed high-speed nets")
+    s.add_argument("--include-hs", action="store_true", help="let FreeRouting route the HS_* classes too (not advised)")
     s.set_defaults(fn=cmd_route)
+
+    s = sub.add_parser("unroute", help="rip up tracks and vias (all, or some nets); footprints and zones stay")
+    s.add_argument("pcb")
+    s.add_argument("--nets", help="comma-separated net names or globs, e.g. 'DDR_DQ*,USB1_D*'")
+    s.add_argument("--all", action="store_true", help="every track and via on the board")
+    s.add_argument("--drop-zones", action="store_true", help="remove copper zones too")
+    s.set_defaults(fn=cmd_unroute)
+
+    s = sub.add_parser("escape", help="BGA escape arithmetic with this board's rules: channels, tracks per channel, "
+                       "layers the rings need, and what to change when it does not fit")
+    s.add_argument("pcb")
+    s.add_argument("--workspace")
+    s.add_argument("--board", default="main")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_escape)
+
+    s = sub.add_parser("fanout", help="regular dog-bone (or via-in-pad) fan-out of a BGA")
+    s.add_argument("pcb")
+    s.add_argument("refs", help="comma-separated references, e.g. U1,UD1")
+    s.add_argument("--style", choices=["auto", "dogbone", "vip"], default="auto")
+    s.add_argument("--surface-rings", type=int, default=2, help="outer rings whose signal balls escape on top (no via)")
+    s.add_argument("--via", type=float, help="via diameter (default: the board minimum)")
+    s.add_argument("--drill", type=float, help="via drill (default: the board minimum)")
+    s.add_argument("--nets", help="only these nets (globs)")
+    s.add_argument("--vip-fallback", action="store_true", help="via in the pad where no dog-bone fits (filled vias)")
+    s.set_defaults(fn=cmd_fanout)
+
+    s = sub.add_parser("routing-plan", help="draft (--write) or check rea/routing-plan.yaml: order, layers, steps")
+    s.add_argument("pcb")
+    s.add_argument("--workspace")
+    s.add_argument("--board", default="main")
+    s.add_argument("--write", action="store_true", help="write a draft from the board and the spec")
+    s.add_argument("--force", action="store_true", help="replace an existing plan with a fresh draft")
+    s.set_defaults(fn=cmd_routing_plan)
+
+    s = sub.add_parser("hs-route", help="route high-speed groups by the routing plan: octilinear, few bends, pairs "
+                       "together, on their planned layers; DRC-checked")
+    s.add_argument("pcb")
+    s.add_argument("--workspace")
+    s.add_argument("--board", default="main")
+    s.add_argument("--group", help="only these groups (comma-separated, parts of names work)")
+    s.add_argument("--nets", help="only these nets (globs; P/N pairs found by name)")
+    s.add_argument("--layers", help="override the plan's layers, e.g. In2.Cu,F.Cu")
+    s.add_argument("--res", type=float, help="grid in mm (default 0.025)")
+    s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--no-verify", action="store_true", help="skip the DRC check and roll-back")
+    s.set_defaults(fn=cmd_hs_route)
+
+    s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")
+    s.add_argument("pcb")
+    s.add_argument("--workspace")
+    s.add_argument("--board", default="main")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_route_quality)
 
     s = sub.add_parser("tune", help="length-tune DDR byte lanes and P/N pairs with serpentines (in place, DRC-checked)")
     s.add_argument("pcb")

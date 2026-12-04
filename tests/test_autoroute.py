@@ -108,11 +108,23 @@ def _fake_route(tmp_path, monkeypatch, before, after):
 
 def test_autoroute_keeps_a_better_board(tmp_path, monkeypatch):
     pcb, pro, calls = _fake_route(tmp_path, monkeypatch, {"unconnected": 499, "errors": 0},
-                                  {"unconnected": 40, "errors": 6})
+                                  {"unconnected": 40, "errors": 4})
     size = pcb.stat().st_size
     out = route.autoroute_board(pro, pcb, GROUPS)
     assert out["kept"] and pcb.stat().st_size == size + 1 and calls[0]["refill"] and calls[0]["memory"] == "16G"
     assert "HS_BYTE0" in pro.read_text()
+    # v170: FreeRouting is told to leave the high-speed classes alone
+    assert set(calls[0]["ignore_classes"]) == {"HS_BYTE0", "HS_CK"}
+
+
+def test_autoroute_never_keeps_a_board_with_many_new_drc_errors(tmp_path, monkeypatch):
+    # tau-zero 19 Nov: 463 -> 194 unconnected but 0 -> 205 DRC errors was kept (v141 scored the sum)
+    pcb, pro, calls = _fake_route(tmp_path, monkeypatch, {"unconnected": 463, "errors": 0},
+                                  {"unconnected": 194, "errors": 205})
+    text = pcb.read_text()
+    out = route.autoroute_board(pro, pcb, GROUPS)
+    assert not out["kept"] and pcb.read_text() == text
+    assert len(calls) == 1  # and no second try from bare pads on a board with high-speed classes
 
 
 def test_autoroute_discards_a_worse_board(tmp_path, monkeypatch):
@@ -191,6 +203,23 @@ def test_autoroute_retries_from_bare_pads_when_old_copper_blocks(tmp_path, monke
     pcb = _board(tmp_path)
     pro = tmp_path / "b.kicad_pro"
     pro.write_text(json.dumps({"net_settings": {"classes": [{"name": "Default"}]}}))
-    out = route.autoroute_board(pro, pcb, GROUPS)
+    out = route.autoroute_board(pro, pcb, [])  # a board without high-speed groups (v170: see below)
     assert calls == [False, True] and out["kept"] and out["cleared"]
     assert pcb.read_text().endswith(")C")  # the bare-pad copy, not the first attempt stacked on it
+
+
+def test_autoroute_never_rips_up_a_board_with_high_speed_classes(tmp_path, monkeypatch):
+    calls = []
+    counts = iter([{"unconnected": 499, "errors": 0}, {"unconnected": 499, "errors": 71}])
+    monkeypatch.setattr(route, "drc_counts", lambda *a, **k: next(counts))
+
+    def fake(pcb, **kw):
+        calls.append(kw["clear"])
+        return {"unrouted": 3, "violations": 0, "seconds": 1.0, "blocked": 2040}
+
+    monkeypatch.setattr(route, "route", fake)
+    pcb = _board(tmp_path)
+    pro = tmp_path / "b.kicad_pro"
+    pro.write_text(json.dumps({"net_settings": {"classes": [{"name": "Default"}]}}))
+    out = route.autoroute_board(pro, pcb, GROUPS)
+    assert calls == [False] and not out["kept"]  # the planned high-speed copper is never ripped up

@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v169"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v170"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -854,6 +854,9 @@ class Pipeline:
             fix = _render("fix", **self.kw(report=_short_report(report), gate_args=gate_args))
             if routed_note:
                 fix = routed_note + "\n\n" + fix
+            hint = self.__dict__.pop("_route_hint", "")
+            if hint:
+                fix = hint + "\n\n" + fix
             if r.error and "usage" not in r.error.lower():
                 # The hosted turn died (often context pressure on long sessions). Continue in a fresh session
                 # with the original brief; the work so far is on disk.
@@ -975,8 +978,25 @@ class Pipeline:
         proj = projects.get(bid)
         if proj is None or not proj.pcb.exists():
             return ""
-        done.append(n)
         groups = [g for g in spec.electrical.high_speed if g.board == bid]
+        if groups:
+            # v170: a board with high-speed groups is routed by its plan: planes, fan-out and the critical nets
+            # first (`rea-hw hs-route`), and only then the rest with FreeRouting. Autorouting the whole board first
+            # is what left tau-zero, the RK3588 board and others with staircases and split pairs.
+            from . import routing as rt
+
+            plan = rt.load_plan(self.ws, bid)
+            nxt = rt.plan_progress(plan)
+            if nxt and rt.STEPS.index(nxt) < rt.STEPS.index("rest"):
+                self.rec.event(stage, "autoroute_waits_for_plan", board=bid, unconnected=n, next_step=nxt)
+                self.__dict__["_route_hint"] = (
+                    "The pipeline did not autoroute this board: it has high-speed groups, and their routing plan "
+                    f"(rea/{rt.plan_path(self.ws, bid).name}) is at step '{nxt}' ({rt.STEP_TEXT.get(nxt, '')}). "
+                    "Follow .copperpilot/skills/hs-routing/SKILL.md: write or review the plan, pour the planes, fan "
+                    "out, route the critical groups with `rea-hw hs-route`, tune, and mark each step done. Once "
+                    "'tune' is done, FreeRouting routes the rest around the locked high-speed nets.")
+                return ""
+        done.append(n)
         self.rec.event(stage, "autoroute_start", board=bid, unconnected=n, groups=len(groups))
         try:
             out = await asyncio.to_thread(route.autoroute_board, proj.pro, proj.pcb, groups)
@@ -997,7 +1017,8 @@ class Pipeline:
                 f" -> {out['after']['errors']}. It sized one net class per high-speed group (HS_* in the .kicad_pro) "
                 "from the stackup and the BGA pitch. Building on these tracks, what is left: length-tune the "
                 "groups (serpentines), fix the DRC errors and connect the leftovers listed below; `rea-hw route` "
-                "can re-route after moving parts."
+                "can re-route after moving parts. FreeRouting left the high-speed classes alone: they are routed "
+                "by the routing plan with `rea-hw hs-route`."
                 + (f"\nWhat the net classes could not meet:{notes}" if notes else ""))
 
     # --------------------------------------------------------------------------- stages
