@@ -686,7 +686,8 @@ class Router:
                 return Result(net, False, f"{tgt.ref} cannot be reached on {', '.join(layers)}: its pad or via is walled "
                                           "in by other copper (a ball without a fan-out via, or a corridor already "
                                           "taken)", expansions=total_exp, seconds=round(time.time() - t0, 1))
-            search = astar_cells if self.st.cells else astar
+            # the half that follows its partner keeps the exact search: it is not string-pulled afterwards
+            search = astar_cells if self.st.cells and cost_field is None else astar
             path, n = search(win, [bytes(f) for f in fr], starts, goals, gpts, self.st, via_free, layer_cost,
                             cost_field, self.st.pair_discount if cost_field else 1.0)
             total_exp += n
