@@ -597,7 +597,8 @@ def cmd_hs_route(a) -> int:
                                only=[x for x in (a.group or "").split(",") if x] or None,
                                nets=[x for x in (a.nets or "").split(",") if x] or None,
                                layers=[x for x in (a.layers or "").split(",") if x] or None,
-                               st=st, verify=not a.no_verify, dry_run=a.dry_run)
+                               st=st, verify=not a.no_verify, dry_run=a.dry_run,
+                               log=lambda *x: print(*x, flush=True), max_seconds=a.max_seconds)
     print(json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in rep.items()}))
     for f in rep["failed"]:
         print(f"FAILED {f['group']}: {', '.join(f['nets'])}: {f['why']}")
@@ -1057,6 +1058,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--res", type=float, help="grid in mm (default 0.025)")
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--no-verify", action="store_true", help="skip the DRC check and roll-back")
+    s.add_argument("--max-seconds", type=float, default=600, help="stop starting new groups after this long "
+                   "(default 600); each group is on the board as soon as it is routed, so run again to go on")
     s.set_defaults(fn=cmd_hs_route)
 
     s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")

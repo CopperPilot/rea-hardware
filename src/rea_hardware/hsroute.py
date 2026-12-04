@@ -848,12 +848,16 @@ def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
 
 def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: list[str] | None = None,
                  nets: list[str] | None = None, layers: list[str] | None = None, st: Settings | None = None,
-                 verify: bool = True, dry_run: bool = False, log=print) -> dict:
+                 verify: bool = True, dry_run: bool = False, log=print, max_seconds: float | None = 600) -> dict:
     """Route high-speed groups (in the plan's order) or some nets, on the board, in place.
 
     ``only``: group names (or parts of them); ``nets``: net names/globs (pairs found by name); ``layers``
     overrides the plan's layers. Nets that already have copper are left alone (rip them up first with
-    ``rea-hw unroute --nets``)."""
+    ``rea-hw unroute --nets``).
+
+    v174: each group is written to the board as soon as it is routed, so a run that is stopped (an agent's
+    ``timeout``) keeps what it routed. ``max_seconds`` stops starting new groups after that long, then verifies and
+    returns. The board before the run is kept as ``<name>.pre-hsroute-<time>.kicad_pcb``."""
     pcb = Path(pcb).resolve()
     pro = pcb.with_suffix(".kicad_pro")
     bd = rt.load(pcb)
@@ -895,7 +899,14 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
     for name, _, _ in jobs:
         if name not in groups_in_order:
             groups_in_order.append(name)
-    for name in groups_in_order:
+    uids: dict[str, set[str]] = {}
+    backup = None
+    for gi, name in enumerate(groups_in_order):
+        if max_seconds and time.time() - t0 > max_seconds:
+            left = groups_in_order[gi:]
+            report["not_started"] = left
+            log(f"  time budget ({max_seconds:.0f} s) used: stopping before {', '.join(left)}; run again to go on")
+            break
         gjobs = [(ns, lay) for n_, ns, lay in jobs if n_ == name]
         todo = []
         for ns, lay in gjobs:
@@ -925,13 +936,17 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
             failed = [(ns, lay) for ns, lay, _ in bad]
             if attempt and {tuple(x) for x, _ in failed} == last_bad:
                 break  # routing the failures first did not help: they are blocked, not crowded out
+            if max_seconds and time.time() - t0 > max_seconds:
+                break
             last_bad = {tuple(x) for x, _ in failed}
             order = failed + [(ns, lay) for ns, lay in order if (ns, lay) not in failed]
         got, bad = best or ([], [])
+        group_results = []
         for ns, done in got:
             for r in done:
                 _add_to_board(bd, r)
                 results.append(r)
+                group_results.append(r)
                 report["routed"].append({"group": name, "net": r.net, "length": r.length, "vias": len(r.vias),
                                          "seconds": r.seconds})
             log(f"  {name}: {', '.join(hispeed.bare(n) for n in ns)} routed "
@@ -939,13 +954,16 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
         for ns, _lay, why in bad:
             report["failed"].append({"group": name, "nets": ns, "why": why})
             log(f"  {name}: {', '.join(hispeed.bare(n) for n in ns)}: FAILED ({why})")
+        if group_results and not dry_run:
+            if backup is None:
+                backup = pcb.with_name(pcb.stem + time.strftime(".pre-hsroute-%H%M%S.kicad_pcb"))
+                shutil.copy2(pcb, backup)
+            uids.update(_write(pcb, group_results))  # on the board now: a stopped run keeps it
+            log(f"  {name}: written to the board ({len(group_results)} nets)")
     report["seconds"] = round(time.time() - t0, 1)
     if dry_run or not results:
         return report
-    backup = pcb.with_name(pcb.stem + ".pre-hsroute.kicad_pcb")
-    shutil.copy2(pcb, backup)
-    uids = _write(pcb, results)
-    if verify:
+    if verify and uids:
         bad = _drc_bad_uuids(pcb, pro)
         undo = {n for n, u in uids.items() if u & bad}
         # a pair goes or stays as one
