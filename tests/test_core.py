@@ -4349,3 +4349,165 @@ def test_a_kicad10_zone_has_its_net_and_counts_as_a_plane():
         assert [(z[0], z[1]) for z in zones] == [("In1.Cu", "GND")]
         assert round(hispeed.load_planes(root, ["F.Cu", "In1.Cu", "B.Cu"])["In1.Cu"].area) == 4500
     assert sexpr.zone_net(sexpr.child(nonet, "zone")) == ""
+
+
+# ---------------------------------------------------------------------------------------------------- v170 routing
+def _rt_board(pads=(), tracks=(), vias=(), rules=None, copper=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")):
+    from shapely.geometry import box
+
+    from rea_hardware import hispeed
+    from rea_hardware import routing as rt
+
+    R = {"min_clearance": 0.1, "min_track_width": 0.1, "min_via_diameter": 0.4, "min_through_hole_diameter": 0.2,
+         "min_hole_clearance": 0.2, "min_hole_to_hole": 0.25, "min_copper_edge_clearance": 0.3,
+         "min_via_annular_width": 0.1, "classes": {}, "patterns": []}
+    R.update(rules or {})
+    st = hispeed.Stack(copper=list(copper))
+    return rt.Board(Path("x.kicad_pcb"), list(copper), list(pads), list(tracks), list(vias), [], box(0, 0, 60, 40), R,
+                    st)
+
+
+def _bga(ref="U1", n=10, pitch=0.65, ball=0.3, x0=10.0, y0=10.0, net=lambda i, j: f"S{i}_{j}"):
+    from rea_hardware import routing as rt
+
+    return [rt.Pad(ref, f"{i}-{j}", net(i, j), x0 + i * pitch, y0 + j * pitch, ball, ball, 0, "circle", "smd",
+                   ["F.Cu"]) for i in range(n) for j in range(n)]
+
+
+def test_v170_escape_channel_counts_hole_clearance():
+    from rea_hardware import routing as rt
+
+    # tau-zero: 0.65 mm pitch, 0.25/0.15 vias, 0.09 clearance, 0.20 hole-to-copper -> 0.10 mm between vias
+    assert rt._channel(0.65, 0.25, 0.15, 0.09, 0.2) == 0.1
+    assert rt.per_channel(0.1, 0.09, 0.09) == 1
+    assert rt.per_channel(0.1, 0.14, 0.09) == 0
+    assert rt.per_channel(0.5, 0.1, 0.1) == 3
+    bd = _rt_board(_bga(), rules={"min_clearance": 0.09, "min_track_width": 0.09, "min_via_diameter": 0.25,
+                                  "min_through_hole_diameter": 0.15, "min_via_annular_width": 0.05})
+    e = rt.escape(bd)
+    a = e["arrays"][0]
+    assert a["pitch"] == 0.65 and a["rings"] == 5
+    assert a["channels"]["between_vias_inner"] == 0.1 and a["tracks_per_channel"]["inner_necked"] == 1
+    # a hole clearance that leaves no channel at all is a problem, with the rule that would open one
+    bd.rules["min_hole_clearance"] = 0.25
+    e = rt.escape(bd)
+    assert e["problems"] and "hole-to-copper clearance <=" in e["problems"][0]
+
+
+def test_v170_escape_capacity_skips_power_balls():
+    from rea_hardware import routing as rt
+
+    # a 10x10 array whose inner rings are all ground escapes on the top layer alone
+    def net(i, j):
+        return "GND" if min(i, j, 9 - i, 9 - j) >= 2 else f"S{i}_{j}"
+
+    bd = _rt_board(_bga(net=net))
+    a = rt.arrays(bd)[0]
+    used, left = rt.escape_layers(a, {0: 36, 1: 28}, 2, 1, 1, 2)
+    assert left == 0 and used == 0
+    used, left = rt.escape_layers(a, {0: 36, 1: 28, 2: 20, 3: 12}, 2, 1, 1, 2)
+    assert left == 0 and used >= 1
+
+
+def test_v170_staircase_is_not_a_serpentine():
+    from rea_hardware import routing as rt
+
+    stair = [(0, 0), (0.4, 0), (0.7, 0.3), (1.1, 0.3), (1.4, 0.6), (1.8, 0.6), (2.1, 0.9)]
+    assert rt._staircases(stair, short=1.0) >= 1
+    assert rt._meander_length(stair, 0.1) == 0
+    # a trombone: up, over, down, over, up ... (L,R,R,L,L,R,R) is tuning, not a staircase
+    serp = [(0, 0), (1, 0), (1, 1), (1.5, 1), (1.5, 0), (2, 0), (2, 1), (2.5, 1), (2.5, 0), (4, 0)]
+    assert rt._staircases(serp, short=1.0) == 0
+    assert rt._meander_length(serp, 0.1) > 2
+    assert rt._off45((0, 0), (1, 0.3)) and not rt._off45((0, 0), (1, 1))
+
+
+def test_v170_quality_flags_split_pair_and_odd_angles():
+    from types import SimpleNamespace
+
+    from rea_hardware import routing as rt
+
+    pads = [rt.Pad("J1", "1", "USB_P", 1, 1, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+            rt.Pad("J1", "2", "USB_N", 1, 1.5, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+            rt.Pad("J2", "1", "USB_P", 20, 1, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+            rt.Pad("J2", "2", "USB_N", 20, 1.5, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"])]
+    tracks = [rt.Track("USB_P", "F.Cu", 0.15, (1, 1), (20, 1)),
+              rt.Track("USB_N", "B.Cu", 0.15, (1, 1.5), (7, 3.1)), rt.Track("USB_N", "B.Cu", 0.15, (7, 3.1), (20, 1.5))]
+    bd = _rt_board(pads, tracks)
+    g = SimpleNamespace(name="USB", nets=["USB_*"], kind="diff_pairs", max_vias=2)
+    f = rt.quality_findings(rt.quality(bd, [g]), [g])
+    msgs = " | ".join(m for _, m, _, _ in f)
+    assert "different layers" in msgs and "angles other than 0/45/90" in msgs
+
+
+def test_v170_plan_steps_in_order_and_layers_followed():
+    from types import SimpleNamespace
+
+    from rea_hardware import routing as rt
+
+    g = SimpleNamespace(name="BYTE0", nets=["DQ*"], kind="length_match", max_vias=2)
+    pads = [rt.Pad("U1", "1", "DQ0", 1, 1, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+            rt.Pad("U2", "1", "DQ0", 20, 1, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"])]
+    bd = _rt_board(pads, [rt.Track("DQ0", "B.Cu", 0.1, (1, 1), (20, 1))])
+    assert any("no routing plan" in m for _, m, _, _ in rt.check_plan(None, bd, [g]))
+    plan = {"order": [{"group": "BYTE0", "layers": ["In2.Cu"]}],
+            "steps": {"plan": {"done": True}, "planes": {"done": False}, "fanout": {"done": True}}}
+    msgs = [m for _, m, _, _ in rt.check_plan(plan, bd, [g])]
+    assert any("marked done before 'planes'" in m for m in msgs)
+    assert any("layers the plan does not give" in m for m in msgs)
+    assert rt.plan_progress(plan) == "planes"
+    assert rt.plan_progress(None) == "plan"
+
+
+def test_v170_reference_layers_skip_a_signal_neighbour():
+    from shapely.geometry import box
+
+    from rea_hardware import hispeed
+
+    st = hispeed.Stack(copper=["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"])
+    assert hispeed.reference_layers(st, "In2.Cu") == ["In1.Cu", "In3.Cu"]  # no zones known: the old rule
+    st.planes = {"In1.Cu": box(0, 0, 1, 1), "In4.Cu": box(0, 0, 1, 1)}
+    assert hispeed.reference_layers(st, "In2.Cu") == ["In1.Cu", "In4.Cu"]
+    assert hispeed.reference_layers(st, "In3.Cu") == ["In1.Cu", "In4.Cu"]
+    assert hispeed.reference_layers(st, "F.Cu") == ["In1.Cu"]
+
+
+def test_v170_freerouting_ignores_hs_classes(tmp_path, monkeypatch):
+    from rea_hardware import route
+
+    pro = tmp_path / "b.kicad_pro"
+    pro.write_text(json.dumps({"net_settings": {"classes": [{"name": "Default"}, {"name": "HS_DDR_BYTE0"},
+                                                            {"name": "HS_USB"}]}}))
+    assert route.hs_classes(pro) == ["HS_DDR_BYTE0", "HS_USB"]
+    src = Path(route.__file__).read_text()
+    assert '["-inc", ",".join(ignore_classes)]' in src and "ignore_classes=ignore" in src
+    assert "after[\"errors\"] <= before[\"errors\"] + NEW_ERRORS_OK" in src
+
+
+def test_v170_hs_router_routes_octilinear_and_pairs_together():
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    pads = [rt.Pad("U1", "1", "D_P", 5, 10, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+            rt.Pad("U1", "2", "D_N", 5, 10.5, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+            rt.Pad("U2", "1", "D_P", 25, 14, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+            rt.Pad("U2", "2", "D_N", 25, 14.5, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+            rt.Pad("R1", "1", "X", 15, 11.5, 1.0, 3.0, 0, "rect", "smd", ["F.Cu"])]  # an obstacle in the way
+    bd = _rt_board(pads, rules={"classes": {"Default": {"name": "Default", "track_width": 0.15, "clearance": 0.15,
+                                                        "diff_pair_width": 0.15, "diff_pair_gap": 0.15,
+                                                        "via_diameter": 0.6, "via_drill": 0.3}}})
+    router = hsroute.Router(bd, hsroute.Settings(res=0.05))
+    done, why = hsroute._route_job(router, bd, ["D_P", "D_N"], ["F.Cu"])
+    assert done, why
+    for r in done:
+        assert all(not rt._off45(s["a"], s["b"], tol=1.5) for s in r.segments)
+        assert len(r.segments) <= 8  # a few straight runs, not a staircase
+    job = router.job_for(["D_P", "D_N"], ["F.Cu"])
+    assert hsroute._coupling(done[0], done[1], job.width + 2 * job.gap) > 0.6
+    # the obstacle is cleared
+    from shapely.geometry import LineString
+
+    ob = pads[-1].geom()
+    for r in done:
+        for s in r.segments:
+            assert LineString([s["a"], s["b"]]).distance(ob) >= 0.15 / 2 + 0.15 - 0.03

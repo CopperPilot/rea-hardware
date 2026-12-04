@@ -4350,3 +4350,92 @@ Tests: `test_a_resumed_run_takes_only_the_turns_a_loop_has_left_and_carries_a_fa
 `test_a_loop_that_ended_passing_and_fails_again_gets_a_new_budget`,
 `test_a_loop_whose_gate_results_stop_improving_ends_even_when_every_turn_changes_files`,
 `test_a_kicad10_zone_has_its_net_and_counts_as_a_plane` (fail on v168, pass on v169).
+
+## v170: routing by plan — escape arithmetic, a routing plan the gates enforce, a high-speed router, route-quality gate (4 Dec)
+
+**Problem (tau-zero-rpi-clone, and the RK3588, flip-phone and CM5 boards before it).** High-speed routing looked
+autorouted. Measured on the boards themselves (`routing.quality`):
+- **tau-zero:**
+  - DDR_CK_P had 40 bends per 10 mm and DQS0_P had 80.
+  - DQS0_P ran on F.Cu+In3 and DQS0_N on B.Cu+F.Cu+In3: the pair was never side by side.
+  - USB1_DP ran on In2 and USB1_DM on In3.
+  - DQ1 was 2.2x its shortest path.
+- **RK3588:** 9,852 segments at odd angles and 3,174 tiny jogs. DDR nets carried irregular serpentines rotated onto
+  wandering tracks.
+
+**Root causes (all in the pipeline):**
+1. **No strategy but FreeRouting on the whole board.**
+   - Up to two 40-minute runs per build, before fix turns, from bare pads when the board was mostly open.
+   - FreeRouting has no coupled differential pairs (issue #1255, open), no length matching and no layer plan per group.
+2. **The keep rule scored unconnected + DRC errors together.** tau-zero 19 Nov went 463 -> 194 unconnected but
+   0 -> 205 DRC errors (199 hole clearance), and the result was kept.
+3. **Tuning on top of all that.** `tune` added serpentines to whatever FreeRouting left, giving the squiggles.
+4. **No escape check before routing.** A hard-coded 0.20 mm hole-to-copper rule (it is JLCPCB's real via hole to
+   track value, but it was never sourced) leaves 0.10 mm between 0.65 mm-pitch fan-out vias, against 0.10-0.15 mm
+   class widths. The agents found this after 16 router runs and days of turns, and stopped at "routing infeasible".
+   The escape works with a neck-down to 0.09 mm inside the ball field.
+5. **`board.high_speed` asked for a zone on both neighbouring layers of In2/In3.** On S-G-S-S-G-S the neighbour is
+   the other signal layer, so this could never pass, and the agents concluded the stackup was impossible.
+6. **No gate looked at geometry or order.**
+
+**Changes:**
+- **`routing.py`:**
+  - `escape`: per-BGA channel arithmetic with the real rules and holes, tracks per channel, and a fluid capacity
+    model of the rings (power and ground balls need no channel). When nothing fits, it names the smallest rule
+    change.
+  - `fanout`: dog-bone pointing out of each quadrant, clear of every part on every layer, via-in-pad fallback.
+  - `unroute`.
+  - `quality`: off-45 segments, acute bends, staircases (L,R,L turns, told apart from L,L,R,R serpentines), bends
+    per 10 mm outside the ball field, detour versus the octilinear MST, coupled share of each pair, layer share of
+    each group, via spread.
+  - `draft_plan` / `check_plan` / `plan_progress` for `rea/routing-plan.yaml`, with the steps
+    plan > planes > fanout > critical > tune > rest > pours > review.
+- **`hsroute.py`:** a grid A* over (layer, x, y, direction).
+  - Octilinear with bend costs, then string pulling.
+  - The plan's layer per group; escape layers cost 3x.
+  - Necked only inside the ball field.
+  - Pairs: one half with room for its partner, then the partner on a cheap band at the pair pitch; both orders are
+    tried and the better-coupled kept.
+  - Groups rip up and retry with the failures first.
+  - DRC with refill; any net with a new violation is rolled back.
+- **New gates:**
+  - `board.routability`;
+  - `board.routing_plan` (no plan, steps out of order, a group off its layers, an open step);
+  - `board.route_quality` (thresholds from the playbook: 0 odd angles, 0 acute bends, 0 staircases, at most 6
+    bends per 10 mm, detour at most 2.0 with a warning above 1.5, pairs coupled at least 80%, group via limit).
+- **FreeRouting (`route`, `autoroute_board`):**
+  - The `HS_*` classes are passed as `-inc`, so FreeRouting never routes them.
+  - No rip-up from bare pads on a board with high-speed classes.
+  - A result is kept only if it adds at most 5 DRC errors.
+  - The pipeline does not autoroute a board with high-speed groups before its plan's `tune` step is done; the fix
+    turn gets the next step instead.
+- **`hispeed.reference_layers`:** an inner layer whose neighbour is a signal layer references the nearest plane
+  beyond it (dual stripline).
+- **Skill `hs-routing`:** the order with entry and exit criteria, layer assignment, escape arithmetic, fan-out, DDR,
+  pairs, tuning and power rules. Distilled from Johnson & Graham, Bogatin, Ritchey, Ott, TI SPRAD66B/SPRAD06/SLDA021B
+  and the NXP i.MX 8M HDGs; the working notes are in the study folder. The electrical prompt routes by this plan.
+- **CLI:** `escape`, `fanout`, `unroute`, `routing-plan`, `hs-route`, `route-quality`.
+- **Fab profile:** JLCPCB `min_hole_to_copper_mm: 0.20`, sourced; `scaffold` reads it.
+
+**Local bench (tau-zero board, all routing removed, placement and zones kept, fanned out):**
+- **Fan-out:** U1 got 172 dog-bone vias and UD1 got 146, DRC clean. Some balls had no room for a via: 6 on U1 (the
+  SoC) and 15 on UD1 (the DRAM), 13 of them because U61, a SOIC-8 flash on the bottom, sits under the DRAM's ball
+  field. That is a placement fix for the agent.
+- **Router:**
+  - CK and DQS0 route on In2 as coupled pairs (CK 88% side by side).
+  - Byte 0 routes 10 of 13 nets: three end on balls with no via room under U61.
+  - The routes are octilinear with 0-6 bends per 10 mm, against 15-80 on the agents' board.
+  - About 30-60 s per net group, longer with retries.
+- **Bench script:** `run_plan.py` in the study folder.
+
+Tests:
+- `test_v170_escape_channel_counts_hole_clearance`
+- `test_v170_escape_capacity_skips_power_balls`
+- `test_v170_staircase_is_not_a_serpentine`
+- `test_v170_quality_flags_split_pair_and_odd_angles`
+- `test_v170_plan_steps_in_order_and_layers_followed`
+- `test_v170_reference_layers_skip_a_signal_neighbour`
+- `test_v170_freerouting_ignores_hs_classes`
+- `test_v170_hs_router_routes_octilinear_and_pairs_together`
+- `test_autoroute_never_keeps_a_board_with_many_new_drc_errors`
+- `test_autoroute_never_rips_up_a_board_with_high_speed_classes`

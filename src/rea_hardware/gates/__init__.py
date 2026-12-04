@@ -246,4 +246,4 @@ def format_report(report: dict, verbose: bool = False) -> str:
 
 
 def _load_all() -> None:
-    from . import ddr, electrical, heights, mechanical, package, schematic, scope, sourcing, system  # noqa: F401
+    from . import ddr, electrical, heights, mechanical, package, routing, schematic, scope, sourcing, system  # noqa: F401

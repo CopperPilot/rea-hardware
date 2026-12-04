@@ -1,0 +1,890 @@
+"""A router for the critical nets, routed the way a layout engineer draws them (v170).
+
+FreeRouting is a fine tool for the last 70% of a board, but on high-speed nets it leaves staircases, splits a
+differential pair over two layers, and knows nothing of a byte lane. This router does a narrow job well:
+
+- **octilinear only** (0/45/90 degrees), with a cost on every bend, so routes are a few long straight runs;
+- **the plan's layers only**: a group stays on the layer the routing plan gives it (plus its escape layer);
+- **neck-down only inside the BGA field**: tracks there use the board's minimum width, and the class width outside;
+- **pairs together**: the P half is routed with room for its partner, then the N half is routed alongside it at
+  the pair pitch (width + gap), on the same layers; a pair whose halves end up apart is reported, not hidden;
+- **buses in order**: a group's nets are routed one after another, each seeing the ones before as obstacles;
+- **checked**: every new track is checked against the copper it must clear, and after writing, KiCad's DRC runs and
+  any net with a new violation is taken out again.
+
+It is a grid A* (default 0.025 mm cells) over (layer, x, y, direction). It does not tune lengths: that is the next
+step of the plan (``tune``), done once the topology is final.
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+import shutil
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from . import hispeed
+from . import routing as rt
+
+DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]  # index = 45-degree steps
+SQ2 = math.sqrt(2)
+
+
+@dataclass
+class Settings:
+    res: float = 0.025  # mm per cell
+    bend45: float = 0.4  # cost of a 45-degree bend, in mm of track
+    bend90: float = 1.5  # cost of a 90-degree bend
+    via_cost: float = 2.5  # mm of track a new via is worth
+    margin: float = 4.0  # mm of board round the net's pads searched
+    max_expansions: int = 1_500_000
+    pair_discount: float = 0.3  # cost factor for the N half on cells at the pair pitch from P
+    layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
+
+
+@dataclass
+class Terminal:
+    """Where a route may start or end: points on layers (a pad on its layers, its fan-out via on every layer)."""
+    ref: str
+    points: list[tuple[str, float, float]]
+    centre: tuple[float, float]
+
+
+@dataclass
+class Result:
+    net: str
+    ok: bool
+    why: str = ""
+    segments: list[dict] = field(default_factory=list)
+    vias: list[dict] = field(default_factory=list)
+    length: float = 0.0
+    seconds: float = 0.0
+    expansions: int = 0
+
+
+# --------------------------------------------------------------------------------------------------- obstacles
+class Window:
+    """A rectangle of the board on a grid, with free-space rasters per layer."""
+
+    def __init__(self, bd: rt.Board, box: tuple[float, float, float, float], layers: list[str], res: float,
+                 origin: tuple[float, float] | None = None):
+        x0, y0, x1, y1 = box
+        if origin is not None:  # put a grid point exactly on the origin (the first pad's centre)
+            ox, oy = origin
+            x0 = ox - math.ceil((ox - x0) / res) * res
+            y0 = oy - math.ceil((oy - y0) / res) * res
+        self.bd, self.res, self.layers = bd, res, layers
+        self.x0, self.y0 = x0, y0
+        self.W = int(math.ceil((x1 - x0) / res)) + 1
+        self.H = int(math.ceil((y1 - y0) / res)) + 1
+
+    def cell(self, x: float, y: float) -> tuple[int, int]:
+        return int(round((x - self.x0) / self.res)), int(round((y - self.y0) / self.res))
+
+    def xy(self, i: int, j: int) -> tuple[float, float]:
+        return self.x0 + i * self.res, self.y0 + j * self.res
+
+    def raster(self, geoms) -> np.ndarray:
+        """True where any of the shapely geometries covers a cell centre."""
+        from PIL import Image, ImageDraw
+
+        img = Image.new("1", (self.W, self.H), 0)
+        dr = ImageDraw.Draw(img)
+        r = self.res
+        for g in geoms:
+            if g.is_empty:
+                continue
+            polys = getattr(g, "geoms", [g])
+            for p in polys:
+                if p.geom_type != "Polygon":
+                    continue
+                pts = [((x - self.x0) / r, (y - self.y0) / r) for x, y in p.exterior.coords]
+                if len(pts) >= 3:
+                    dr.polygon(pts, fill=1, outline=1)
+                for hole in p.interiors:
+                    hp = [((x - self.x0) / r, (y - self.y0) / r) for x, y in hole.coords]
+                    if len(hp) >= 3:
+                        dr.polygon(hp, fill=0)
+        return np.array(img, dtype=bool)
+
+
+def _copper(bd: rt.Board, layer: str, skip: set[str]) -> list:
+    """(geometry, kind) of every copper feature of other nets on ``layer``: pads, tracks, vias."""
+    from shapely.geometry import LineString, Point
+
+    out = []
+    for p in bd.pads:
+        if p.net in skip and p.net:
+            continue
+        if p.on(layer):
+            out.append(p.geom())
+    for t in bd.tracks:
+        if t.layer == layer and t.net not in skip:
+            out.append(LineString([t.a, t.b]).buffer(t.w / 2, 8) if t.length > 0 else Point(t.a).buffer(t.w / 2))
+    for v in bd.vias:
+        if v.net not in skip and layer in bd.span(v):
+            out.append(Point(v.x, v.y).buffer(v.size / 2, 12))
+    return out
+
+
+def _holes(bd: rt.Board, skip: set[str]) -> list:
+    """Every drilled hole (vias, plated and unplated pad holes) as (x, y, radius), own nets' holes too (a new
+    track may not pass closer than the hole clearance to its own net's other vias either, but those are its own
+    copper, so only other nets' holes are kept)."""
+    out = []
+    for v in bd.vias:
+        if v.net not in skip:
+            out.append((v.x, v.y, v.drill / 2))
+    for p in bd.pads:
+        if p.drill and (p.net not in skip or not p.net):
+            out.append((p.x, p.y, p.drill / 2))
+    return out
+
+
+def free_space(win: Window, bd: rt.Board, layer: str, skip: set[str], infl: float, hole_infl: float,
+               edge: float) -> np.ndarray:
+    """Cells where a track centre may go on ``layer``: away from other nets' copper by ``infl``, from holes by
+    ``hole_infl`` (both include half the track width), and inside the board by ``edge``."""
+    from shapely.geometry import Point, box
+    from shapely.prepared import prep
+
+    wb = box(win.x0 - 1, win.y0 - 1, win.x0 + win.W * win.res + 1, win.y0 + win.H * win.res + 1)
+    pw = prep(wb)
+    geoms = [g.buffer(infl, 6) for g in _copper(bd, layer, skip) if pw.intersects(g)]
+    geoms += [Point(x, y).buffer(r + hole_infl, 12) for x, y, r in _holes(bd, skip) if pw.contains(Point(x, y))]
+    blocked = win.raster(geoms)
+    if bd.outline is not None:
+        inside = win.raster([bd.outline.buffer(-edge)])
+        blocked |= ~inside
+    return ~blocked
+
+
+# --------------------------------------------------------------------------------------------------- search
+def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], goals: set[int],
+          goal_pts: list[tuple[int, int]], st: Settings, via_free: bytes | None, layer_cost: list[float],
+          cost_field: list[bytes] | None = None, discount: float = 1.0) -> tuple[list[tuple[int, int, int]] | None, int]:
+    """A* on (layer, x, y, dir). ``free[ly]`` is a bytes raster (1 = free) per layer; goals are flat cell ids
+    ``(ly*H + y)*W + x``. Returns the path of (layer, x, y) cells and the number of expansions."""
+    W, H = win.W, win.H
+    L = len(free)
+    res = win.res
+    b45, b90, bvia = st.bend45 / res, st.bend90 / res, st.via_cost / res
+    hmin = min(min(layer_cost), discount if cost_field else 1.0)
+
+    def h(x, y):
+        best = 1e18
+        for gx, gy in goal_pts:
+            dx, dy = abs(x - gx), abs(y - gy)
+            d = max(dx, dy) + (SQ2 - 1) * min(dx, dy)
+            if d < best:
+                best = d
+        return best * hmin
+
+    openq: list = []
+    g: dict[int, float] = {}
+    parent: dict[int, int] = {}
+    for (ly, x, y) in starts:
+        if not (0 <= x < W and 0 <= y < H):
+            continue
+        for d in range(8):
+            s = ((ly * H + y) * W + x) * 9 + d
+            g[s] = 0.0
+            parent[s] = -1
+            heapq.heappush(openq, (h(x, y), 0.0, s))
+    steps = [(dx, dy, SQ2 if dx and dy else 1.0) for dx, dy in DIRS]
+    n = 0
+    goal_state = None
+    while openq:
+        f, gc, s = heapq.heappop(openq)
+        if gc > g.get(s, 1e18):
+            continue
+        n += 1
+        if n > st.max_expansions:
+            break
+        cell, d = divmod(s, 9)
+        if cell in goals:
+            goal_state = s
+            break
+        ly, rem = divmod(cell, H * W)
+        y, x = divmod(rem, W)
+        lc = layer_cost[ly]
+        fr = free[ly]
+        cf = cost_field[ly] if cost_field else None
+        for nd in (d, (d + 1) % 8, (d + 7) % 8, (d + 2) % 8, (d + 6) % 8):
+            dx, dy, ln = steps[nd]
+            nx, ny = x + dx, y + dy
+            if not (0 <= nx < W and 0 <= ny < H):
+                continue
+            ni = (ly * H + ny) * W + nx
+            ri = ny * W + nx
+            if not fr[ri]:
+                continue
+            if dx and dy and not (fr[y * W + nx] or fr[ny * W + x]):
+                continue  # no diagonal squeeze between two blocked cells
+            turn = (nd - d) % 8
+            c = ln * lc
+            if cf is not None and cf[ri]:
+                c *= discount
+            if turn in (1, 7):
+                c += b45
+            elif turn in (2, 6):
+                c += b90
+            ns = ni * 9 + nd
+            ng = gc + c
+            if ng < g.get(ns, 1e18):
+                g[ns] = ng
+                parent[ns] = s
+                heapq.heappush(openq, (ng + h(nx, ny), ng, ns))
+        # a via: change layer here (direction kept)
+        if via_free is not None and L > 1 and via_free[rem]:
+            for nl in range(L):
+                if nl == ly or not free[nl][rem]:
+                    continue
+                ni = (nl * H + y) * W + x
+                ns = ni * 9 + d
+                ng = gc + bvia
+                if ng < g.get(ns, 1e18):
+                    g[ns] = ng
+                    parent[ns] = s
+                    heapq.heappush(openq, (ng + h(x, y), ng, ns))
+    if goal_state is None:
+        return None, n
+    path = []
+    s = goal_state
+    while s != -1:
+        cell = s // 9
+        ly, rem = divmod(cell, H * W)
+        y, x = divmod(rem, W)
+        if not path or path[-1] != (ly, x, y):
+            path.append((ly, x, y))
+        s = parent[s]
+    path.reverse()
+    return path, n
+
+
+def _polyline(path: list[tuple[int, int, int]]) -> list[tuple[int, list[tuple[int, int]]]]:
+    """Cells -> runs per layer: [(layer, [corner cells])], corners only where the direction changes."""
+    runs = []
+    cur_l, pts = None, []
+    for ly, x, y in path:
+        if ly != cur_l:
+            if pts:
+                runs.append((cur_l, pts))
+            cur_l, pts = ly, [(x, y)]
+            continue
+        if len(pts) >= 2:
+            (ax, ay), (bx, by) = pts[-2], pts[-1]
+            if (np.sign(bx - ax), np.sign(by - ay)) == (np.sign(x - bx), np.sign(y - by)):
+                pts[-1] = (x, y)
+                continue
+        if (x, y) != pts[-1]:
+            pts.append((x, y))
+    if pts:
+        runs.append((cur_l, pts))
+    return runs
+
+
+def _line_free(fr: bytes, W: int, a: tuple[int, int], b: tuple[int, int]) -> bool:
+    (ax, ay), (bx, by) = a, b
+    n = max(abs(bx - ax), abs(by - ay))
+    for k in range(n + 1):
+        x = ax + round((bx - ax) * k / n) if n else ax
+        y = ay + round((by - ay) * k / n) if n else ay
+        if not fr[y * W + x]:
+            return False
+    return True
+
+
+def _octi_ok(a, b) -> bool:
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    return dx == 0 or dy == 0 or abs(dx) == abs(dy)
+
+
+def _dogleg(a, b, first_diag: bool):
+    """The octilinear two-segment link a -> b: diagonal then straight, or straight then diagonal."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    m = min(abs(dx), abs(dy))
+    diag = (a[0] + m * int(np.sign(dx)), a[1] + m * int(np.sign(dy)))
+    if first_diag:
+        return [a, diag, b] if diag not in (a, b) else [a, b]
+    mid = (b[0] - m * int(np.sign(dx)), b[1] - m * int(np.sign(dy)))
+    return [a, mid, b] if mid not in (a, b) else [a, b]
+
+
+def _simplify(pts: list[tuple[int, int]], fr: bytes, W: int) -> list[tuple[int, int]]:
+    """Pull the string: replace runs of corners by a straight octilinear line or one dogleg where that is free.
+    This is what turns a staircase into one 45-degree run."""
+    if len(pts) <= 2:
+        return pts
+    out = [pts[0]]
+    i = 0
+    while i < len(pts) - 1:
+        best = i + 1
+        best_path = [pts[i + 1]]
+        for j in range(len(pts) - 1, i + 1, -1):
+            a, b = pts[i], pts[j]
+            if _octi_ok(a, b) and _line_free(fr, W, a, b):
+                best, best_path = j, [b]
+                break
+            done = False
+            for fd in (True, False):
+                dl = _dogleg(a, b, fd)
+                if all(_line_free(fr, W, p, q) for p, q in zip(dl, dl[1:], strict=False)):
+                    # a dogleg replaces >= 2 corners only if it saves bends
+                    if j - i >= 3:
+                        best, best_path = j, dl[1:]
+                        done = True
+                        break
+            if done:
+                break
+        out += best_path
+        i = best
+    # drop collinear points
+    clean = [out[0]]
+    for p in out[1:]:
+        if len(clean) >= 2:
+            a, b = clean[-2], clean[-1]
+            if (np.sign(b[0] - a[0]), np.sign(b[1] - a[1])) == (np.sign(p[0] - b[0]), np.sign(p[1] - b[1])):
+                clean[-1] = p
+                continue
+        if p != clean[-1]:
+            clean.append(p)
+    return clean
+
+
+# --------------------------------------------------------------------------------------------------- nets
+def terminals(bd: rt.Board, net: str, layers: list[str]) -> list[Terminal]:
+    """One terminal per part the net touches: its pads on the allowed layers, plus its fan-out vias (own-net vias
+    within 1.2 mm of the pad, connected to it) on every allowed layer they span."""
+    out: dict[str, Terminal] = {}
+    vias = [v for v in bd.vias if v.net == net]
+    for p in bd.pads:
+        if p.net != net:
+            continue
+        t = out.setdefault(p.ref, Terminal(p.ref, [], (p.x, p.y)))
+        for L in layers:
+            if p.on(L):
+                t.points.append((L, p.x, p.y))
+        for v in vias:
+            if math.dist((v.x, v.y), (p.x, p.y)) <= 1.2:
+                for L in layers:
+                    if L in bd.span(v):
+                        t.points.append((L, v.x, v.y))
+    return [t for t in out.values()]
+
+
+def _ordered(terms: list[Terminal]) -> list[Terminal]:
+    """Route the two farthest-apart terminals first, then attach the rest nearest-first (a short tree)."""
+    if len(terms) <= 2:
+        return terms
+    a, b = max(((x, y) for x in terms for y in terms if x is not y), key=lambda p: math.dist(p[0].centre, p[1].centre))
+    rest = [t for t in terms if t is not a and t is not b]
+    return [a, b] + sorted(rest, key=lambda t: min(math.dist(t.centre, a.centre), math.dist(t.centre, b.centre)))
+
+
+@dataclass
+class Job:
+    nets: list[str]  # one net, or [P, N] for a pair
+    width: float
+    neck: float
+    clearance: float
+    gap: float = 0.0
+    via: tuple[float, float] = (0.4, 0.2)
+    layers: list[str] = field(default_factory=list)
+    escape: list[str] = field(default_factory=list)  # breakout-only layers: a run there costs three times as much
+
+
+class Router:
+    def __init__(self, bd: rt.Board, st: Settings | None = None):
+        self.bd = bd
+        self.st = st or Settings()
+        self.arrs = rt.arrays(bd)
+        R = bd.rules
+        self.min_clr = float(R.get("min_clearance", 0.1))
+        self.hole_clr = float(R.get("min_hole_clearance", 0.25))
+        self.edge = float(R.get("min_copper_edge_clearance", 0.3))
+        self.hole_to_hole = float(R.get("min_hole_to_hole", 0.25))
+        self.min_track = float(R.get("min_track_width", 0.1))
+
+    def job_for(self, nets: list[str], layers: list[str]) -> Job:
+        c = rt.net_class(self.bd.rules, nets[0])
+        w = float(c.get("track_width") or self.min_track)
+        clr = max(float(c.get("clearance") or self.min_clr), self.min_clr)
+        gap = float(c.get("diff_pair_gap") or clr) if len(nets) == 2 else 0.0
+        if len(nets) == 2:
+            w = float(c.get("diff_pair_width") or w)
+        via = (float(c.get("via_diameter") or 0.4), float(c.get("via_drill") or 0.2))
+        return Job(nets, w, min(w, self.min_track), clr, gap, via, layers)
+
+    def _window(self, nets: list[str], layers: list[str]) -> Window:
+        pts = [(p.x, p.y) for p in self.bd.pads if p.net in nets]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        m = self.st.margin
+        box = (min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m)
+        if self.bd.outline is not None:
+            bx0, by0, bx1, by1 = self.bd.outline.bounds
+            box = (max(box[0], bx0), max(box[1], by0), min(box[2], bx1), min(box[3], by1))
+        first = next(p for p in self.bd.pads if p.net == nets[0])
+        return Window(self.bd, box, layers, self.st.res, origin=(first.x, first.y))
+
+    def _free(self, win: Window, job: Job, skip: set[str], extra_w: float = 0.0) -> tuple[list[bytes], bytes]:
+        """Free rasters per layer (full width outside ball fields, necked inside) and the via raster. ``extra_w``
+        (room kept for a pair's partner) applies away from the pair's own pads only: at a connector the partner's pad
+        is right beside the start."""
+        from shapely.geometry import Point
+
+        r = win.res * 0.75
+        bga = win.raster([a.region() for a in self.arrs])
+        near = None
+        if extra_w:
+            near = win.raster([Point(p.x, p.y).buffer(1.0, 12) for p in self.bd.pads if p.net in job.nets])
+        frees = []
+        for L in win.layers:
+            full = free_space(win, self.bd, L, skip, job.width / 2 + job.clearance + r + extra_w,
+                              job.width / 2 + self.hole_clr + r + extra_w, self.edge + job.width / 2 + r)
+            if near is not None:
+                plain = free_space(win, self.bd, L, skip, job.width / 2 + job.clearance + r,
+                                   job.width / 2 + self.hole_clr + r, self.edge + job.width / 2 + r)
+                full = np.where(near, plain, full)
+            neck = free_space(win, self.bd, L, skip, job.neck / 2 + self.min_clr + r,
+                              job.neck / 2 + self.hole_clr + r, self.edge + job.neck / 2 + r)
+            frees.append(np.where(bga, neck, full))
+        vd, vh = job.via
+        via_ok = np.ones((win.H, win.W), dtype=bool)
+        for L in self.bd.copper:
+            via_ok &= free_space(win, self.bd, L, skip, vd / 2 + job.clearance + r,
+                                 max(vd / 2 + self.hole_clr, vh / 2 + self.hole_to_hole) + r, self.edge + vd / 2 + r)
+        self._bga = bga
+        return [f.astype(np.uint8).tobytes() for f in frees], via_ok.astype(np.uint8).tobytes()
+
+    def route_net(self, job: Job, others_done: list[Result] | None = None, follow: Result | None = None) -> Result:
+        """Route one net (``job.nets[0]``) tree-wise over its terminals."""
+        t0 = time.time()
+        net = job.nets[0]
+        bd = self.bd
+        layers = job.layers or [L for L in bd.copper if L not in rt.plane_layers(bd)]
+        win = self._window(job.nets, layers)
+        skip = {net}
+        extra = 0.0
+        if len(job.nets) == 2 and follow is None:
+            extra = job.width + job.gap  # reserve room for the partner outside the ball fields
+        free, via_free = self._free(win, job, skip, extra)
+        if follow is not None:  # the partner's copper is an obstacle; cells at the pair pitch from it are cheap
+            free = self._minus_result(win, free, follow, job)
+            via_free = self._via_minus(win, via_free, follow, job)
+        terms = terminals(bd, net, layers)
+        if len(terms) < 2:
+            return Result(net, False, "fewer than two parts to connect on the allowed layers "
+                                      f"({', '.join(layers)}); fan the BGA out first")
+        terms = _ordered(terms)
+        li = {L: i for i, L in enumerate(layers)}
+        layer_cost = [3.0 if L in job.escape else self.st.layer_cost.get(L, 1.0) for L in layers]
+        tree: list[tuple[int, int, int]] = []
+        segs, vias = [], []
+        total_exp = 0
+        cost_field = self._pitch_field(win, follow, job) if follow is not None else None
+        # copper already placed by this net (fan-out stubs etc.) counts as connected
+        connected = [terms[0]]
+        for tgt in terms[1:]:
+            starts = []
+            for t in connected:
+                for (L, x, y) in t.points:
+                    i, j = win.cell(x, y)
+                    starts.append((li[L], i, j))
+            starts += tree
+            goals, gpts = set(), []
+            for (L, x, y) in tgt.points:
+                i, j = win.cell(x, y)
+                if 0 <= i < win.W and 0 <= j < win.H:
+                    goals.add((li[L] * win.H + j) * win.W + i)
+                    gpts.append((i, j))
+            if not goals:
+                return Result(net, False, f"{tgt.ref}'s pad is outside the search window")
+            # the pad and via cells themselves may sit inside their own inflated copper: free them
+            fr = [bytearray(f) for f in free]
+            for (ly, i, j) in starts:
+                self._open(fr[ly], win, i, j)
+            for gid in goals:
+                ly, rem = divmod(gid, win.H * win.W)
+                jj, ii = divmod(rem, win.W)
+                self._open(fr[ly], win, ii, jj)
+            path, n = astar(win, [bytes(f) for f in fr], starts, goals, gpts, self.st, via_free, layer_cost,
+                            cost_field, self.st.pair_discount if cost_field else 1.0)
+            total_exp += n
+            if path is None:
+                why = "search limit reached" if n > self.st.max_expansions else "no free path on the allowed layers"
+                return Result(net, False, f"{why} to {tgt.ref} ({', '.join(layers)})", expansions=total_exp,
+                              seconds=round(time.time() - t0, 1))
+            tree += path
+            connected.append(tgt)
+            s2, v2 = self._emit(win, path, job, layers, fr, tgt, pull=cost_field is None)
+            segs += s2
+            vias += v2
+        length = sum(math.dist(s["a"], s["b"]) for s in segs)
+        return Result(net, True, "", segs, vias, round(length, 3), round(time.time() - t0, 1), total_exp)
+
+    def _open(self, fr: bytearray, win: Window, i: int, j: int, rad: int = 2) -> None:
+        for y in range(max(0, j - rad), min(win.H, j + rad + 1)):
+            for x in range(max(0, i - rad), min(win.W, i + rad + 1)):
+                fr[y * win.W + x] = 1
+
+    def _minus_result(self, win: Window, free: list[bytes], other: Result, job: Job) -> list[bytes]:
+        from shapely.geometry import LineString, Point
+
+        out = []
+        r = win.res * 0.75
+        for li, L in enumerate(win.layers):
+            geoms = [LineString([s["a"], s["b"]]).buffer(s["w"] / 2 + job.width / 2 + job.gap * 0.98 - r, 6)
+                     for s in other.segments if s["layer"] == L]
+            geoms += [Point(v["x"], v["y"]).buffer(v["size"] / 2 + job.width / 2 + job.clearance + r, 8)
+                      for v in other.vias]
+            arr = np.frombuffer(free[li], dtype=np.uint8).reshape(win.H, win.W).astype(bool)
+            if geoms:
+                arr &= ~win.raster(geoms)
+            out.append(arr.astype(np.uint8).tobytes())
+        return out
+
+    def _via_minus(self, win: Window, via_free: bytes, other: Result, job: Job) -> bytes:
+        """No new via of this net within clearance of the partner's tracks and vias (on any layer: a via goes
+        through them all)."""
+        from shapely.geometry import LineString, Point
+
+        r = win.res * 0.75
+        vd = job.via[0]
+        geoms = [LineString([s["a"], s["b"]]).buffer(s["w"] / 2 + vd / 2 + job.clearance + r, 6) for s in other.segments]
+        geoms += [Point(v["x"], v["y"]).buffer(v["size"] / 2 + vd / 2 + max(job.clearance, self.hole_to_hole) + r, 8)
+                  for v in other.vias]
+        arr = np.frombuffer(via_free, dtype=np.uint8).reshape(win.H, win.W).astype(bool)
+        if geoms:
+            arr &= ~win.raster(geoms)
+        return arr.astype(np.uint8).tobytes()
+
+    def _pitch_field(self, win: Window, other: Result, job: Job) -> list[bytes]:
+        """Cells whose distance to the partner's centre line is the pair pitch (within a cell): cheap to run on."""
+        from shapely.geometry import LineString
+
+        pitch = job.width + job.gap
+        out = []
+        for L in win.layers:
+            lines = [LineString([s["a"], s["b"]]) for s in other.segments if s["layer"] == L]
+            if not lines:
+                out.append(bytes(win.W * win.H))
+                continue
+            ring_out = win.raster([ln.buffer(pitch + win.res * 3.0, 6) for ln in lines])
+            ring_in = win.raster([ln.buffer(pitch - win.res * 0.6, 6) for ln in lines])
+            out.append((ring_out & ~ring_in).astype(np.uint8).tobytes())
+        return out
+
+    def _emit(self, win: Window, path, job: Job, layers: list[str], fr, tgt: Terminal,
+              pull: bool = True) -> tuple[list[dict], list[dict]]:
+        """Cells -> straight octilinear segments (string-pulled), split at ball-field edges into necked and full
+        width, with a via at every layer change."""
+        segs, vias = [], []
+        runs = _polyline(path)
+        for k, (ly, pts) in enumerate(runs):
+            if pull:  # a half following its partner keeps the path A* found along the pair band
+                pts = _simplify(pts, bytes(fr[ly]), win.W)
+            xy = [win.xy(i, j) for i, j in pts]
+            for a, b in zip(xy, xy[1:], strict=False):
+                segs += self._split(a, b, layers[ly], job)
+            if k + 1 < len(runs):
+                x, y = xy[-1]
+                vias.append({"x": x, "y": y, "size": job.via[0], "drill": job.via[1]})
+        # snap the ends onto the pad / via centres they started and ended at (a grid cell is within res/2)
+        return segs, vias
+
+    def _split(self, a, b, layer: str, job: Job) -> list[dict]:
+        from shapely.geometry import LineString
+        from shapely.ops import unary_union
+
+        if math.dist(a, b) < 1e-6:
+            return []
+        if job.neck >= job.width or not self.arrs:
+            return [{"a": a, "b": b, "w": job.width, "layer": layer}]
+        field_ = unary_union([x.region() for x in self.arrs])
+        ln = LineString([a, b])
+        inside = ln.intersection(field_)
+        if inside.is_empty:
+            return [{"a": a, "b": b, "w": job.width, "layer": layer}]
+        if ln.within(field_):
+            return [{"a": a, "b": b, "w": job.neck, "layer": layer}]
+        # cut points along the line
+        ts = {0.0, 1.0}
+        for g in getattr(inside, "geoms", [inside]):
+            for c in g.coords:
+                ts.add(ln.project(__import__("shapely.geometry", fromlist=["Point"]).Point(c)) / ln.length)
+        ts = sorted(ts)
+        out = []
+        for t1, t2 in zip(ts, ts[1:], strict=False):
+            if t2 - t1 < 1e-6:
+                continue
+            p = ln.interpolate(t1, normalized=True)
+            q = ln.interpolate(t2, normalized=True)
+            mid = ln.interpolate((t1 + t2) / 2, normalized=True)
+            w = job.neck if field_.contains(mid) else job.width
+            out.append({"a": (p.x, p.y), "b": (q.x, q.y), "w": w, "layer": layer})
+        return out
+
+
+# --------------------------------------------------------------------------------------------------- driver
+def _write(pcb: Path, results: list[Result]) -> dict[str, set[str]]:
+    """Write routed nets to the board; returns the uuids written per net."""
+    import re as _re
+
+    items, uids = [], {}
+    for r in results:
+        if not r.ok:
+            continue
+        mine = set()
+        for s in r.segments:
+            sx_ = rt.segment_sexpr(r.net, s["a"], s["b"], round(s["w"], 4), s["layer"])
+            mine.add(_re.search(r'\(uuid "([^"]+)"\)', sx_).group(1))
+            items.append(sx_)
+        for v in r.vias:
+            vx = rt.via_sexpr(r.net, v["x"], v["y"], v["size"], v["drill"])
+            mine.add(_re.search(r'\(uuid "([^"]+)"\)', vx).group(1))
+            items.append(vx)
+        uids[r.net] = mine
+    rt.insert_items(pcb, items)
+    return uids
+
+
+def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
+    """UUIDs of items in a DRC violation (clearance, shorts, widths, holes), unconnected items ignored."""
+    from . import kicad
+
+    with tempfile.TemporaryDirectory(prefix="rea-hsroute-drc-") as td:
+        data = kicad.drc(kicad.Project(pcb.parent, pro, pcb.with_suffix(".kicad_sch"), pcb), Path(td) / "drc.json",
+                         parity=False, refill=True)
+    bad = set()
+    for v in data.get("violations", []):
+        if v.get("severity") != "error":
+            continue
+        for it in v.get("items", []):
+            if it.get("uuid"):
+                bad.add(it["uuid"])
+    return bad
+
+
+def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: list[str] | None = None,
+                 nets: list[str] | None = None, layers: list[str] | None = None, st: Settings | None = None,
+                 verify: bool = True, dry_run: bool = False, log=print) -> dict:
+    """Route high-speed groups (in the plan's order) or some nets, on the board, in place.
+
+    ``only``: group names (or parts of them); ``nets``: net names/globs (pairs found by name); ``layers``
+    overrides the plan's layers. Nets that already have copper are left alone (rip them up first with
+    ``rea-hw unroute --nets``)."""
+    pcb = Path(pcb).resolve()
+    pro = pcb.with_suffix(".kicad_pro")
+    bd = rt.load(pcb)
+    st = st or Settings()
+    order = (plan or {}).get("order") or [{"group": g.name, "layers": []} for g in groups]
+    by = {g.name: g for g in groups}
+    all_nets = sorted(bd.nets())
+    routed_already = routed_nets(bd)
+    jobs: list[tuple[str, list[str], list[str]]] = []
+    escape_of: dict[str, list[str]] = {}
+    if nets:
+        members = hispeed.match(all_nets, nets)
+        prs, lone = hispeed.pairs(members)
+        for p, n in prs:
+            jobs.append(("(nets)", [p, n], layers or []))
+        for n in lone:
+            jobs.append(("(nets)", [n], layers or []))
+    else:
+        for o in order:
+            name = o.get("group")
+            g = by.get(name)
+            if g is None or (only and not any(x.lower() in name.lower() for x in only)):
+                continue
+            esc = [L for L in (o.get("escape_layers") or []) if L not in (o.get("layers") or [])]
+            lay = layers or list(o.get("layers") or []) + esc
+            escape_of[name] = esc
+            members = hispeed.match(all_nets, g.nets)
+            if g.kind == "diff_pairs":
+                prs, lone = hispeed.pairs(members)
+                jobs += [(name, [p, n], lay) for p, n in prs] + [(name, [n], lay) for n in lone]
+            else:
+                # a bus is routed in ball order across the lane, so neighbours stay neighbours
+                jobs += [(name, [n], lay) for n in _bus_order(bd, members)]
+    router = Router(bd, st)
+    results: list[Result] = []
+    report = {"routed": [], "failed": [], "skipped": [], "seconds": 0.0}
+    t0 = time.time()
+    groups_in_order: list[str] = []
+    for name, _, _ in jobs:
+        if name not in groups_in_order:
+            groups_in_order.append(name)
+    for name in groups_in_order:
+        gjobs = [(ns, lay) for n_, ns, lay in jobs if n_ == name]
+        todo = []
+        for ns, lay in gjobs:
+            if any(n in routed_already for n in ns):
+                report["skipped"].append({"group": name, "nets": ns, "why": "already has copper"})
+            else:
+                todo.append((ns, lay))
+        best = None
+        order = todo
+        last_bad: set = set()
+        for attempt in range(3):  # rip up the group and route its failures first (a cheap negotiation)
+            snap = (list(bd.tracks), list(bd.vias))
+            got, bad = [], []
+            for ns, lay in order:
+                done, why = _route_job(router, bd, ns, lay, escape_of.get(name))
+                if done:
+                    for r in done:
+                        _add_to_board(bd, r)
+                    got.append((ns, done))
+                else:
+                    bad.append((ns, lay, why))
+            if best is None or len(got) > len(best[0]):
+                best = (got, bad)
+            bd.tracks, bd.vias = snap
+            if not bad:
+                break
+            failed = [(ns, lay) for ns, lay, _ in bad]
+            if attempt and {tuple(x) for x, _ in failed} == last_bad:
+                break  # routing the failures first did not help: they are blocked, not crowded out
+            last_bad = {tuple(x) for x, _ in failed}
+            order = failed + [(ns, lay) for ns, lay in order if (ns, lay) not in failed]
+        got, bad = best or ([], [])
+        for ns, done in got:
+            for r in done:
+                _add_to_board(bd, r)
+                results.append(r)
+                report["routed"].append({"group": name, "net": r.net, "length": r.length, "vias": len(r.vias),
+                                         "seconds": r.seconds})
+            log(f"  {name}: {', '.join(hispeed.bare(n) for n in ns)} routed "
+                f"({', '.join(f'{r.length:.1f} mm' for r in done)})")
+        for ns, _lay, why in bad:
+            report["failed"].append({"group": name, "nets": ns, "why": why})
+            log(f"  {name}: {', '.join(hispeed.bare(n) for n in ns)}: FAILED ({why})")
+    report["seconds"] = round(time.time() - t0, 1)
+    if dry_run or not results:
+        return report
+    backup = pcb.with_name(pcb.stem + ".pre-hsroute.kicad_pcb")
+    shutil.copy2(pcb, backup)
+    uids = _write(pcb, results)
+    if verify:
+        bad = _drc_bad_uuids(pcb, pro)
+        undo = {n for n, u in uids.items() if u & bad}
+        # a pair goes or stays as one
+        for _name, ns, _ in jobs:
+            if len(ns) == 2 and (ns[0] in undo or ns[1] in undo):
+                undo |= set(ns)
+        if undo:
+            rt.remove_items(pcb, set().union(*(uids[n] for n in undo if n in uids)))
+            report["rolled_back"] = sorted(undo)
+            report["routed"] = [x for x in report["routed"] if x["net"] not in undo]
+            log(f"  DRC: rolled back {len(undo)} nets with new violations: {', '.join(sorted(map(hispeed.bare, undo)))}")
+    report["backup"] = str(backup)
+    return report
+
+
+def _coupling(a: Result, b: Result, reach: float) -> float:
+    """Share of ``b``'s length (outside nothing: whole route) within ``reach`` (centre to centre) of ``a`` on the same
+    layer."""
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+
+    tot = near = 0.0
+    by = {}
+    for s in a.segments:
+        by.setdefault(s["layer"], []).append(LineString([s["a"], s["b"]]))
+    union = {L: unary_union(v) for L, v in by.items()}
+    for s in b.segments:
+        L = math.dist(s["a"], s["b"])
+        n = max(1, int(L / 0.25))
+        for i in range(n):
+            f = (i + 0.5) / n
+            pt = Point(s["a"][0] + f * (s["b"][0] - s["a"][0]), s["a"][1] + f * (s["b"][1] - s["a"][1]))
+            tot += L / n
+            if s["layer"] in union and union[s["layer"]].distance(pt) <= reach:
+                near += L / n
+    return near / tot if tot else 0.0
+
+
+def _route_job(router: Router, bd: rt.Board, ns: list[str], lay: list[str],
+               escape: list[str] | None = None) -> tuple[list[Result] | None, str]:
+    """Route one net, or a pair: one half with room for its partner, then the partner alongside it on the same
+    layers. Both orders are tried when the first leaves the halves apart (their balls can swap sides between the two
+    parts); the better-coupled result is kept."""
+    lay = [L for L in (lay or []) if L in bd.copper] or [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    job = router.job_for(ns, lay)
+    job.escape = list(escape or [])
+    if len(ns) == 1:
+        r1 = router.route_net(job)
+        return ([r1], "") if r1.ok else (None, r1.why)
+    best, why = None, ""
+    reach = job.width + 2 * job.gap
+    for first, second in ((ns[0], ns[1]), (ns[1], ns[0])):
+        j1 = Job([first, second], job.width, job.neck, job.clearance, job.gap, job.via, lay, job.escape)
+        r1 = router.route_net(j1)
+        if not r1.ok:
+            why = r1.why
+            continue
+        j2 = Job([second], job.width, job.neck, job.clearance, job.gap, job.via, lay, job.escape)
+        r2 = router.route_net(j2, follow=r1)
+        if not r2.ok:
+            why = f"second half next to its partner: {r2.why}"
+            continue
+        c = min(_coupling(r1, r2, reach), _coupling(r2, r1, reach))
+        if best is None or c > best[0]:
+            best = (c, [r1, r2])
+        if c >= 0.8:
+            break
+    if best is None:
+        return None, why
+    return best[1], ""
+
+
+def routed_nets(bd: rt.Board) -> set[str]:
+    """Nets with copper beyond their fan-out: a fan-out stub (a short track from a ball to its via) is not a
+    route."""
+    arrs = rt.arrays(bd)
+    balls = {(round(p.x, 3), round(p.y, 3)) for a in arrs for p in a.pads}
+    length: dict[str, float] = {}
+    for t in bd.tracks:
+        if not t.net:
+            continue
+        stub = t.length < 0.8 and ((round(t.a[0], 3), round(t.a[1], 3)) in balls
+                                   or (round(t.b[0], 3), round(t.b[1], 3)) in balls)
+        if not stub:
+            length[t.net] = length.get(t.net, 0.0) + t.length
+    return {n for n, L in length.items() if L > 0.3}
+
+
+def r1_layers(r: Result) -> list[str]:
+    return sorted({s["layer"] for s in r.segments})
+
+
+def _add_to_board(bd: rt.Board, r: Result) -> None:
+    for s in r.segments:
+        bd.tracks.append(rt.Track(r.net, s["layer"], s["w"], tuple(s["a"]), tuple(s["b"])))
+    for v in r.vias:
+        bd.vias.append(rt.Via(r.net, v["x"], v["y"], v["size"], v["drill"]))
+
+
+def _bus_order(bd: rt.Board, members: list[str]) -> list[str]:
+    """Members sorted across the direction of travel (start part to end part), outermost first."""
+    pos: dict[str, list[tuple[float, float]]] = {}
+    for p in bd.pads:
+        if p.net in members:
+            pos.setdefault(p.net, []).append((p.x, p.y))
+    if len(pos) < 2:
+        return members
+    starts = [v[0] for v in pos.values()]
+    ends = [v[-1] for v in pos.values()]
+    sx_, sy_ = np.mean([p[0] for p in starts]), np.mean([p[1] for p in starts])
+    ex, ey = np.mean([p[0] for p in ends]), np.mean([p[1] for p in ends])
+    d = np.array([ex - sx_, ey - sy_])
+    if np.linalg.norm(d) < 1e-6:
+        return members
+    nrm = np.array([-d[1], d[0]]) / np.linalg.norm(d)
+    key = {n: float(np.dot(np.array(pos[n][0]) - [sx_, sy_], nrm)) for n in pos}
+    return sorted(members, key=lambda n: key.get(n, 0.0))

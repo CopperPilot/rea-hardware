@@ -125,7 +125,13 @@ def load_planes(root, copper: list[str]) -> dict:
 
 
 def reference_layers(st: Stack, layer: str) -> list[str]:
-    """The planes the impedance formula assumes: the next copper layer for an outer trace, both neighbours inside."""
+    """The planes the impedance formula assumes: the next copper layer for an outer trace, both neighbours inside.
+
+    v170: an inner layer next to another *signal* layer (In2/In3 of an S-G-S-S-G-S six-layer board) is a dual
+    stripline: its return currents run in the nearest plane on each side, past the other signal layer. Asking for a
+    zone on the neighbouring signal layer itself could never pass (tau-zero, 24 Nov: `board.high_speed` failed every
+    In2/In3 track and the agents concluded the stackup was impossible). When the board has zones, a neighbour without
+    one is skipped for the next layer out in that direction."""
     if layer not in st.copper or len(st.copper) < 2:
         return []
     i = st.copper.index(layer)
@@ -133,7 +139,16 @@ def reference_layers(st: Stack, layer: str) -> list[str]:
         return [st.copper[1]]
     if i == len(st.copper) - 1:
         return [st.copper[-2]]
-    return [st.copper[i - 1], st.copper[i + 1]]
+    if not st.planes:
+        return [st.copper[i - 1], st.copper[i + 1]]
+    out = []
+    for step in (-1, 1):
+        j = i + step
+        while 0 <= j < len(st.copper) and st.copper[j] not in st.planes:
+            j += step
+        if 0 <= j < len(st.copper):
+            out.append(st.copper[j])
+    return out or [st.copper[i - 1], st.copper[i + 1]]
 
 
 def plane_cover(segs: list[Seg], net: str, layer: str, plane) -> float:

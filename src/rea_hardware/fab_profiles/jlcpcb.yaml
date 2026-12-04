@@ -25,6 +25,11 @@ pcb:
   min_annular_ring_mm: {two_layer: 0.05, multilayer: 0.05}
   min_pth_annular_ring_mm: {two_layer: 0.18, multilayer: 0.15}
   min_hole_to_hole_mm: 0.20
+  # Hole to copper: "Via hole to track 0.2mm", component (PTH) hole to track 0.28 mm, inner-layer via hole to copper
+  # 0.2 mm (jlcpcb.com/capabilities/pcb-capabilities, read 2026-12-04). KiCad has one hole-clearance rule, so the via
+  # value is used. It decides the BGA escape: at 0.65 mm pitch with 0.15 mm via holes it leaves 0.10 mm for a track
+  # between two fan-out vias (`rea-hw escape`). JLCPCB accepts 3 mil (0.075 mm) tracks inside BGA fan-outs.
+  min_hole_to_copper_mm: 0.20
   min_copper_to_edge_mm: 0.20
   min_silk_line_mm: 0.15
   min_silk_text_height_mm: 1.0

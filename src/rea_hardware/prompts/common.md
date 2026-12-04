@@ -50,6 +50,13 @@
   tracks/vias meet the minimums, copper layer count = spec. `board.contract`: outline WxH, its centre within 2 mm of the drawing sheet's centre, every
   placement ref within its tolerance and on its side (spec positions are relative to the outline's top-left), mounting holes at spec positions. `kicad.models`:
   every footprint with pads has a 3D model file that resolves.
+- Boards with `electrical.high_speed` groups (v170): `board.routability`: every BGA escapes with the board's
+  rules and layers (one track per channel between fan-out vias, hole-to-copper counted). `board.routing_plan`:
+  `rea/routing-plan.yaml` routes every group, on signal layers next to a plane, its steps are done in order
+  (plan, planes, fanout, critical, tune, rest, pours, review) and every group's copper stays on its planned
+  layers. `board.route_quality`: high-speed nets are octilinear, without acute bends or staircases, at most 6
+  bends per 10 mm, at most 2x the shortest path, pair halves on the same layers and side by side for 80% of
+  their length outside the ball field, within the group's via limit.
 - `mech.meshes`: every enclosure part loads, each body watertight, assembled size within max(1 mm, 4%) of
   the envelope. `mech.openings`: a ray at each display/button/port/switch/sensor/led feature centre reaches
   2.5 mm inside the product without hitting a shell/door part. `mech.assembly` / `integration.assembly`:

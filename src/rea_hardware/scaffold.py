@@ -214,7 +214,7 @@ def kicad_rules(fab: dict, layers: int) -> tuple[dict, list[dict]]:
         "min_through_hole_diameter": pcb["min_pth_drill_mm"],
         "min_hole_to_hole": pcb["min_hole_to_hole_mm"],
         "min_copper_edge_clearance": max(pcb["min_copper_to_edge_mm"], rec.get("copper_to_edge_mm", 0)),
-        "min_hole_clearance": 0.2,
+        "min_hole_clearance": pcb.get("min_hole_to_copper_mm", 0.2),  # v170: from the profile (was a fixed 0.2)
         "min_silk_clearance": 0.0,
         "min_text_height": pcb.get("min_silk_text_height_mm", 0.8),
         "min_text_thickness": pcb.get("min_silk_line_mm", 0.15),
