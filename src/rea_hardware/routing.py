@@ -1108,7 +1108,8 @@ def neck_zone(arrs: list[Array], margin: float = NECK_ZONE_MARGIN):
 
     if not arrs:
         return lambda x, y: False
-    z = prep(unary_union([box(*a.bbox).buffer(margin, join_style=2) for a in arrs]))
+    u = unary_union([box(*a.bbox).buffer(margin, join_style=2) for a in arrs])
+    z = prep(u.buffer(1.0, join_style=2).buffer(-1.0, join_style=2))  # v178: gaps under 2 mm between fields close
     return lambda x, y: z.contains(Point(x, y))
 
 
@@ -1225,8 +1226,13 @@ def quality_findings(q: dict, groups: list) -> list[tuple[str, str, str, str]]:
             elif d["detour"] and d["detour"] > HS_WARN_DETOUR:
                 out.append(("warning", f"{b}: routed length is {d['detour']}x the shortest octilinear path "
                             "(meanders excluded)", name, ""))
-            if g is not None and g.max_vias is not None and d["vias"] > g.max_vias:
-                out.append(("error", f"{b}: {d['vias']} vias (the group allows {g.max_vias})", name, ""))
+            # v178: a net to three or more balls (CA, CK and CKE to both DRAM channels) has a fan-out via at each
+            # extra ball; the group's limit is per two-ended path (run 4: 12 of 22 via errors were these, 0 extra vias)
+            allowed = None if g is None or g.max_vias is None else g.max_vias + max(0, d["pad_points"] - 2)
+            if allowed is not None and d["vias"] > allowed:
+                out.append(("error", f"{b}: {d['vias']} vias (the group allows {allowed} for its {d['pad_points']} "
+                            f"ends){img}", name, "route it on its planned layer from fan-out via to fan-out via, "
+                            "without extra layer changes"))
         if len(routed) >= 2 and gq["via_spread"] > GROUP_MAX_VIA_SPREAD:
             out.append(("error", f"via counts differ by {gq['via_spread']} inside the group: every net of a lane takes "
                         f"the same layer changes{img}", name, "route the lane's nets the same way (same layers, same "
@@ -1405,6 +1411,7 @@ def draft_plan(bd: Board, groups: list, board: str = "main") -> dict:
         "problems": esc["problems"],
         "order": order,
         "steps": {s: {"done": False, "note": STEP_TEXT[s]} for s in STEPS},
+        "orientation": {},
         "notes": ["Edit this plan before routing: it is the contract the gates check (each group stays on its "
                   "layers; steps are done in order). Keep In2/In3 orthogonal when both carry signals."],
     }
@@ -1443,7 +1450,13 @@ def check_plan(plan: dict | None, bd: Board, groups: list) -> list[tuple[str, st
     if (steps.get("planes") or {}).get("done") and not planes:
         out.append(("error", "step 'planes' is done but no layer carries a plane zone", "steps", "pour the planes"))
     arrs = arrays(bd)
-    out += orientation_findings(bd)
+    decided = plan.get("orientation") or {}
+    for sev, msg, where, fix in orientation_findings(bd):
+        # v178: a decision, not a hint. Run 4's agent never mentioned the v176 warning (or the owner's note about it).
+        # A warning, not a decision the gate forces: on tau-zero, rotating UD1 routed fewer nets with hs-route
+        # (25-27 vs 32, bench 5 Dec), because the corridor between the packages, not the DRAM's channels, is full.
+        note = f" (plan: {str(decided[where])[:160]})" if decided.get(where) else ""
+        out.append(("warning", msg + note, where, fix))
     side = _array_side(bd, arrs)
     rings = {e.get("ref"): int(e.get("surface_rings", 2)) for e in (plan.get("escape") or []) if e.get("ref")}
     for o in order:
