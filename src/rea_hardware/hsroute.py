@@ -785,8 +785,10 @@ class Router:
         for li, L in enumerate(win.layers):
             geoms = [LineString([s["a"], s["b"]]).buffer(s["w"] / 2 + job.width / 2 + job.gap * 0.98 - r, 6)
                      for s in other.segments if s["layer"] == L]
-            geoms += [Point(v["x"], v["y"]).buffer(v["size"] / 2 + job.width / 2 + job.clearance + r, 8)
-                      for v in other.vias]
+            # v180: the partner's via holes keep the hole clearance too (HTX0_N ran 0.165 mm from HTX0_P's via drill,
+            # rule 0.20, and DRC rolled the pair back)
+            geoms += [Point(v["x"], v["y"]).buffer(max(v["size"] / 2 + job.clearance, v["drill"] / 2 + self.hole_clr)
+                                                   + job.width / 2 + r, 8) for v in other.vias]
             arr = np.frombuffer(free[li], dtype=np.uint8).reshape(win.H, win.W).astype(bool)
             if geoms:
                 arr &= ~win.raster(geoms)
@@ -826,9 +828,12 @@ class Router:
         from shapely.geometry import LineString, Point
 
         r = win.res * 0.75
-        vd = job.via[0]
-        geoms = [LineString([s["a"], s["b"]]).buffer(s["w"] / 2 + vd / 2 + job.clearance + r, 6) for s in other.segments]
-        geoms += [Point(v["x"], v["y"]).buffer(v["size"] / 2 + vd / 2 + max(job.clearance, self.hole_to_hole) + r, 8)
+        vd, vh = job.via
+        geoms = [LineString([s["a"], s["b"]]).buffer(s["w"] / 2 + max(vd / 2 + job.clearance, vh / 2 + self.hole_clr)
+                                                     + r, 6) for s in other.segments]
+        geoms += [Point(v["x"], v["y"]).buffer(max(v["size"] / 2 + vd / 2 + job.clearance,
+                                                   v["drill"] / 2 + vh / 2 + self.hole_to_hole,
+                                                   v["drill"] / 2 + vd / 2 + self.hole_clr) + r, 8)
                   for v in other.vias]
         arr = np.frombuffer(via_free, dtype=np.uint8).reshape(win.H, win.W).astype(bool)
         if geoms:
@@ -988,6 +993,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 # a bus is routed in ball order across the lane, so neighbours stay neighbours
                 jobs += [(name, [n], lay) for n in _bus_order(bd, members)]
     router = Router(bd, st)
+    pre_items = {id(x) for x in bd.tracks} | {id(x) for x in bd.vias}  # the board's copper before this run
     results: list[Result] = []
     report = {"routed": [], "failed": [], "skipped": [], "seconds": 0.0}
     t0 = time.time()
@@ -1057,6 +1063,8 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 shutil.copy2(pcb, backup)
             uids.update(_write(pcb, group_results))  # on the board now: a stopped run keeps it
             log(f"  {name}: written to the board ({len(group_results)} nets)")
+    if report["failed"] and not dry_run and results:
+        _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
     report["seconds"] = round(time.time() - t0, 1)
     if dry_run or not results:
         return report
@@ -1074,6 +1082,76 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
             log(f"  DRC: rolled back {len(undo)} nets with new violations: {', '.join(sorted(map(hispeed.bare, undo)))}")
     report["backup"] = str(backup)
     return report
+
+
+VICTIM_REACH = 0.6  # mm round a failed net's balls and fan-out vias: nets routed that close are its blockers
+MAX_VICTIMS = 6  # a failed net whose blockers are more than this is left failed (the corridor is full, not taken)
+
+
+def _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log) -> None:
+    """v180: rip-up and retry, one failed net at a time. Tau-zero's DQS pairs and byte-lane nets failed as "walled in"
+    at the DRAM because CA and the first lanes had routed past their balls. For each failed net, the nets this run
+    routed within VICTIM_REACH of its balls and fan-out vias are ripped up, the failed net routes first, then they
+    route again around it. The attempt is kept only if all of them route, so routing never loses a net."""
+    from shapely.geometry import LineString, Point
+
+    job_of = {}
+    for name, ns, lay in jobs:
+        for n in ns:
+            job_of[n] = (name, ns, lay)
+    gained = tried = 0
+    for f in list(report["failed"]):
+        if max_seconds and time.time() - t0 > 1.5 * max_seconds:
+            break
+        fnets = set(f["nets"])
+        spots = [Point(p.x, p.y) for p in bd.pads if p.net in fnets]
+        spots += [Point(v.x, v.y) for v in bd.vias if v.net in fnets]
+        victims = set()
+        for r in results:
+            if any(LineString([sg["a"], sg["b"]]).distance(q) < VICTIM_REACH for sg in r.segments for q in spots):
+                victims.add(r.net)
+        for n in list(victims):  # a pair goes as one
+            victims |= set(job_of.get(n, (None, [n], None))[1])
+        victims -= fnets
+        if not victims or len(victims) > MAX_VICTIMS:
+            continue
+        tried += 1
+        snap = (list(bd.tracks), list(bd.vias))
+        bd.tracks = [t for t in bd.tracks if not (t.net in victims and id(t) not in pre_items)]
+        bd.vias = [v for v in bd.vias if not (v.net in victims and id(v) not in pre_items)]
+        order, seen = [], set()
+        for n in [*sorted(fnets), *sorted(victims)]:
+            name, ns, lay = job_of.get(n, (None, None, None))
+            if ns is None or tuple(ns) in seen:
+                continue
+            seen.add(tuple(ns))
+            order.append((name, ns, lay))
+        new, ok = [], True
+        for name, ns, lay in order:
+            done, _why = _route_job(router, bd, ns, lay, escape_of.get(name), getattr(by.get(name), "max_vias", None))
+            if not done:
+                ok = False
+                break
+            for r in done:
+                _add_to_board(bd, r)
+            new.append((name, done))
+        if not ok:
+            bd.tracks, bd.vias = snap
+            continue
+        rt.remove_items(pcb, set().union(*(uids.pop(n, set()) for n in victims)))
+        flat = [r for _, d in new for r in d]
+        uids.update(_write(pcb, flat))
+        results[:] = [r for r in results if r.net not in victims] + flat
+        report["routed"] = [x for x in report["routed"] if x["net"] not in victims] + [
+            {"group": name, "net": r.net, "length": r.length, "vias": len(r.vias), "seconds": r.seconds}
+            for name, d in new for r in d]
+        report["failed"] = [x for x in report["failed"] if x is not f]
+        gained += len(fnets)
+        log(f"  rip-up and retry: {', '.join(map(hispeed.bare, sorted(fnets)))} routed after re-routing "
+            f"{', '.join(map(hispeed.bare, sorted(victims)))}")
+    if tried:
+        log(f"  rip-up and retry: {gained} more nets routed ({tried} failed nets tried)")
+        report["negotiation"] = {"tried": tried, "gained": gained}
 
 
 def _coupling(a: Result, b: Result, reach: float) -> float:

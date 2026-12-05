@@ -4672,3 +4672,25 @@ after the board was saved, and `unroute` parsed that last line as its count. The
   the best board back. Its own board is kept as `rejected-routing-*`.
 - **Gates:** they run again on the restored board.
 - **Prompt:** the next fix prompt opens with why ("do not rip up routed, passing nets to make room").
+
+## v180: custom pads have copper; pair halves keep the hole clearance from their partner's vias; rip-up and retry (5 Dec)
+
+**Problem** (tau-zero bench, HDMI and DQS pairs routed and then rolled back by DRC):
+- **A short:** `routing.load` read a custom pad (TYPEC2's VBUS pads: a 5 um anchor plus a polygon) as the anchor only.
+  hs-route ran HTX2_P across one. There are ten custom pads on this board.
+- **Pair hole clearance:** the second half of a pair kept the copper clearance from its partner's vias but not the hole
+  clearance. HTX0_N ran 0.165 mm from HTX0_P's drill (rule 0.20).
+
+**Changes:**
+- **Custom pads:** `Pad.prims` holds a custom pad's primitives (gr_poly, gr_rect, gr_circle), and `Pad.geom()` draws
+  them.
+- **Partner holes:** `_minus_result` and `_via_minus` keep the hole clearance from the partner's via drills.
+- **Rip-up and retry:** after the plan's groups, each failed net gets one try. The nets this run routed within 0.6 mm
+  of its balls and vias (at most 6) are ripped up, the failed net routes first, then they route again. The try is
+  kept only if every one of them routes.
+
+**Bench** (stripped tau-zero, full automatic flow, 0.20 mm hole rule):
+- **Routing:** 40 of 75 high-speed nets routed, against 32-34 before, with no DRC rollback (before: 4-6 pair nets
+  rolled back every run).
+- **Pairs:** all four DQS pairs and the HDMI and USB pairs route.
+- **Rip-up and retry:** it adds 2 nets. Most failures are blocked (corridor capacity), not crowded out.
