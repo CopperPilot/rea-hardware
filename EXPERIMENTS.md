@@ -4634,3 +4634,27 @@ then failed. KiCad's Python printed `swig/python detected a memory leak of type 
 after the board was saved, and `unroute` parsed that last line as its count. The board had been stripped.
 
 **Change.** The count is now the last number in the script's output.
+
+## v178: one neck zone between close BGAs, a via budget in the router, honest via limits for branch nets (5 Dec)
+
+**Observed** (tau-zero run 20261205-085611 on v176 and v177; first electrical turn and fix round):
+- **Plan and pictures:** the agent used the drafted plan as written and opened the routing pictures four times.
+- **Width blobs:** they appeared between the packages. The SoC's and DRAM's neck zones were 0.5 mm apart, so a track
+  crossing the gap widened and necked again.
+- **Via errors:** 19 of 30 route-quality errors were "N vias (the group allows 2)". 12 of those were CK, CA and CKE,
+  which branch to both DRAM channels: three balls, three fan-out vias, no extra layer change at all.
+- **Rotation:** the agent never answered the UD1 orientation warning.
+
+**Changes:**
+- **Neck zone:** in `hsroute` (and `routing.neck_zone`), neck zones closer than 2 mm merge into one.
+- **Via budget:** once a net's fan-out vias reach its group's `max_vias`, each further via costs 20x
+  (`Job.via_budget`).
+- **Via limit:** `board.route_quality` allows `max_vias` plus one per extra end (a fan-out via per extra ball).
+- **Orientation:** the check stays a warning. A decision recorded under `orientation:` in the plan is shown with it.
+
+**Bench** (stripped tau-zero, full automatic flow):
+- **Rotating UD1 90 degrees routed fewer nets:** 25 and 27 for the two directions, against 32 unrotated. The
+  bottleneck for hs-route is the corridor between the packages, not the DRAM's ball channels. So the gate does not
+  force a rotation.
+- **Via errors:** after the branch fix, the 22 via errors become 10 real ones (extra layer changes on byte-lane nets).
+- **Calibration:** unchanged. All four Antmicro boards pass, and the bad ones fail.

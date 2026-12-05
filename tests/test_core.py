@@ -4734,3 +4734,50 @@ def test_v177_unroute_count_ignores_kicad_exit_warnings(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: R())
     assert rt.unroute(pcb) == 978
 
+
+
+def test_v178_neck_zones_merge_and_branch_nets_get_a_via_per_end():
+    from types import SimpleNamespace
+
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    # two ball fields 3 mm apart (tau-zero's SoC and DRAM): their neck zones merge, so a track between them does not
+    # widen for the half millimetre between the zones and neck again
+    pads = _bga(n=6, x0=10.0) + _bga(ref="U2", n=6, x0=10.0 + 5 * 0.65 + 3.0)
+    bd = _rt_board(pads)
+    z = hsroute.Router(bd)._neck_zone()
+    mid_gap = (10.0 + 5 * 0.65 + 1.5, 10.0 + 2 * 0.65)
+    from shapely.geometry import Point
+
+    assert z.geom_type == "Polygon" and z.contains(Point(*mid_gap))
+    # a CA net to three balls (one SoC, two DRAM channels) with three fan-out vias is within a 2-via group limit
+    p3 = [rt.Pad("U1", "1", "CA0", 0, 0, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+          rt.Pad("U2", "1", "CA0", 20, 0, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+          rt.Pad("U2", "2", "CA0", 20, 5, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"])]
+    tr = [rt.Track("CA0", "In2.Cu", 0.1, (0, 0), (20, 0)), rt.Track("CA0", "In2.Cu", 0.1, (20, 0), (20, 5))]
+    vs = [rt.Via("CA0", 0, 0, 0.4, 0.2), rt.Via("CA0", 20, 0, 0.4, 0.2), rt.Via("CA0", 20, 5, 0.4, 0.2)]
+    bd3 = _rt_board(p3, tr, vs)
+    g = SimpleNamespace(name="CA", nets=["CA0"], kind="length_match", max_vias=2)
+    f = [m for s, m, _, _ in rt.quality_findings(rt.quality(bd3, [g]), [g]) if s == "error"]
+    assert not any("vias" in m for m in f), f
+    bd3.vias.append(rt.Via("CA0", 10, 0, 0.4, 0.2))
+    f = [m for s, m, _, _ in rt.quality_findings(rt.quality(bd3, [g]), [g]) if s == "error"]
+    assert any("4 vias" in m for m in f)
+
+
+def test_v178_router_spends_no_via_beyond_the_budget():
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    # a direct run on In2 between two fan-out vias exists, and a via-heavy detour would be shorter: with the budget
+    # spent by the fan-out vias, the router stays on the layer
+    pads = [rt.Pad("U1", "1", "D0", 5, 10, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+            rt.Pad("U2", "1", "D0", 15, 10, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"])]
+    vias = [rt.Via("D0", 5.4, 10, 0.4, 0.2), rt.Via("D0", 14.6, 10, 0.4, 0.2)]
+    stubs = [rt.Track("D0", "F.Cu", 0.1, (5, 10), (5.4, 10)), rt.Track("D0", "F.Cu", 0.1, (14.6, 10), (15, 10))]
+    bd = _rt_board(pads, stubs, vias)
+    router = hsroute.Router(bd, hsroute.Settings(res=0.05))
+    done, why = hsroute._route_job(router, bd, ["D0"], ["In2.Cu", "B.Cu"], via_budget=2)
+    assert done, why
+    assert not done[0].vias

@@ -24,7 +24,7 @@ import os
 import shutil
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +37,7 @@ SQ2 = math.sqrt(2)
 # v175: tracks neck down this far round the balls (playbook: the footprint + about 1 mm). Beyond the outer ring's
 # dog-bone vias a full-width track has to thread between them, and zig-zags if it is not necked there.
 NECK_MARGIN = 1.3
+NECK_MERGE = 2.0  # mm: neck zones closer than this merge into one (v178)
 BREAKOUT_REACH = 2.5  # mm beyond the edge of a net's own pads where its escape layer may still be used (v176)
 
 
@@ -571,6 +572,7 @@ class Job:
     via: tuple[float, float] = (0.4, 0.2)
     layers: list[str] = field(default_factory=list)
     escape: list[str] = field(default_factory=list)  # breakout-only layers: a run there costs three times as much
+    via_budget: int | None = None  # the group's via limit per net (fan-out vias count): beyond it a via costs 20x
 
 
 class Router:
@@ -584,6 +586,18 @@ class Router:
         self.edge = float(R.get("min_copper_edge_clearance", 0.3))
         self.hole_to_hole = float(R.get("min_hole_to_hole", 0.25))
         self.min_track = float(R.get("min_track_width", 0.1))
+
+    def _neck_zone(self):
+        """Where tracks neck down: every ball field's box grown by NECK_MARGIN, with gaps narrower than NECK_MERGE
+        between them closed. v178: tau-zero's SoC and DRAM zones were 0.5 mm apart, and tracks crossing that gap
+        widened for half a millimetre and necked again (the "blobs" in run 4's pictures)."""
+        if getattr(self, "_nz", None) is None:
+            from shapely.geometry import Polygon
+            from shapely.ops import unary_union
+
+            u = unary_union([_neck_box(a) for a in self.arrs]) if self.arrs else Polygon()
+            self._nz = u.buffer(NECK_MERGE / 2, join_style=2).buffer(-NECK_MERGE / 2, join_style=2) if self.arrs else u
+        return self._nz
 
     def job_for(self, nets: list[str], layers: list[str]) -> Job:
         c = rt.net_class(self.bd.rules, nets[0])
@@ -613,7 +627,7 @@ class Router:
         from shapely.geometry import Point
 
         r = win.res * 0.75
-        bga = win.raster([_neck_box(a) for a in self.arrs])
+        bga = win.raster([self._neck_zone()])
         near = None
         if extra_w:
             near = win.raster([Point(p.x, p.y).buffer(1.0, 12) for p in self.bd.pads if p.net in job.nets])
@@ -647,7 +661,7 @@ class Router:
         if not self.st.breakout_only or not esc or len(esc) == len(layers):
             return free
 
-        zone = [_neck_box(a) for a in self.arrs]
+        zone = [self._neck_zone()]
         zone += [p.geom().buffer(BREAKOUT_REACH, 8) for p in self.bd.pads if p.net == net]
         allow = win.raster(zone).reshape(-1).astype(np.uint8)
         out = list(free)
@@ -724,6 +738,12 @@ class Router:
                                           "taken)", expansions=total_exp, seconds=round(time.time() - t0, 1))
             search = astar_cells if self.st.cells else astar
             st_ = self.st
+            if job.via_budget is not None:
+                # v178: the fan-out vias are the net's via budget (tau-zero run 4: 19 of 30 route-quality errors were
+                # nets over the group's 2 vias, the router adding layer changes on top of both fan-out vias)
+                own = sum(1 for v in bd.vias if v.net == net) + len(vias)
+                if own >= job.via_budget:
+                    st_ = replace(self.st, via_cost=self.st.via_cost * 20)
             if cost_field is not None:
                 # the following half: the exact search (it is not string-pulled off the band), kept to a corridor
                 # within 1 mm of its partner, which is where it belongs and what makes the exact search cheap
@@ -857,7 +877,7 @@ class Router:
             return []
         if job.neck >= job.width or not self.arrs:
             return [{"a": a, "b": b, "w": job.width, "layer": layer}]
-        field_ = unary_union([_neck_box(x) for x in self.arrs])
+        field_ = self._neck_zone()
         ln = LineString([a, b])
         inside = ln.intersection(field_)
         if inside.is_empty:
@@ -997,7 +1017,8 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
             snap = (list(bd.tracks), list(bd.vias))
             got, bad = [], []
             for ns, lay in order:
-                done, why = _route_job(router, bd, ns, lay, escape_of.get(name))
+                done, why = _route_job(router, bd, ns, lay, escape_of.get(name),
+                                       getattr(by.get(name), "max_vias", None))
                 if done:
                     for r in done:
                         _add_to_board(bd, r)
@@ -1079,25 +1100,26 @@ def _coupling(a: Result, b: Result, reach: float) -> float:
 
 
 def _route_job(router: Router, bd: rt.Board, ns: list[str], lay: list[str],
-               escape: list[str] | None = None) -> tuple[list[Result] | None, str]:
+               escape: list[str] | None = None, via_budget: int | None = None) -> tuple[list[Result] | None, str]:
     """Route one net, or a pair: one half with room for its partner, then the partner alongside it on the same
     layers. Both orders are tried when the first leaves the halves apart (their balls can swap sides between the two
     parts); the better-coupled result is kept."""
     lay = [L for L in (lay or []) if L in bd.copper] or [L for L in bd.copper if L not in rt.plane_layers(bd)]
     job = router.job_for(ns, lay)
     job.escape = list(escape or [])
+    job.via_budget = via_budget
     if len(ns) == 1:
         r1 = router.route_net(job)
         return ([r1], "") if r1.ok else (None, r1.why)
     best, why = None, ""
     reach = job.width + 2 * job.gap
     for first, second in ((ns[0], ns[1]), (ns[1], ns[0])):
-        j1 = Job([first, second], job.width, job.neck, job.clearance, job.gap, job.via, lay, job.escape)
+        j1 = Job([first, second], job.width, job.neck, job.clearance, job.gap, job.via, lay, job.escape, via_budget)
         r1 = router.route_net(j1)
         if not r1.ok:
             why = r1.why
             continue
-        j2 = Job([second], job.width, job.neck, job.clearance, job.gap, job.via, lay, job.escape)
+        j2 = Job([second], job.width, job.neck, job.clearance, job.gap, job.via, lay, job.escape, via_budget)
         r2 = router.route_net(j2, follow=r1)
         if not r2.ok:
             why = f"second half next to its partner: {r2.why}"
