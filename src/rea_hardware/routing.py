@@ -596,7 +596,9 @@ def unroute(pcb: str | Path, nets: list[str] | None = None, keep_zones: bool = T
                            capture_output=True, text=True, timeout=600)
     if p.returncode:
         raise RuntimeError(f"unroute failed: {p.stderr[-800:]}")
-    return int((p.stdout.strip() or "0").splitlines()[-1])
+    # the count is the last line that is a number: KiCad's Python can print a SWIG "memory leak of type 'PCB_VIA *'"
+    # warning at exit, after the board is saved (the studio VM, 5 Dec 2026)
+    return next((int(x) for x in reversed(p.stdout.split()) if x.isdigit()), 0)
 
 
 # --------------------------------------------------------------------------------------------------- fan-out

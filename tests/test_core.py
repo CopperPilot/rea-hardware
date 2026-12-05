@@ -4716,3 +4716,21 @@ def test_v176_inner_lanes_fan_out_every_ball_and_dram_orientation_is_checked():
                   "circle", "smd", ["F.Cu"]) for i in range(12) for j in range(12)]
     f = rt.orientation_findings(_rt_board(dram + soc))
     assert f and "U2" in f[0][1] and "rotate U2" in f[0][3]
+
+
+def test_v177_unroute_count_ignores_kicad_exit_warnings(tmp_path, monkeypatch):
+    import subprocess
+
+    from rea_hardware import route
+    from rea_hardware import routing as rt
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+
+    class R:
+        returncode, stderr = 0, ""
+        stdout = "978\nswig/python detected a memory leak of type 'PCB_VIA *', no destructor found.\n"
+    monkeypatch.setattr(route, "kicad_python", lambda: "python3")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: R())
+    assert rt.unroute(pcb) == 978
+
