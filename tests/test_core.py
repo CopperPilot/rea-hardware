@@ -4816,3 +4816,29 @@ def test_v179_routing_ratchet_restores_the_best_board(tmp_path, monkeypatch):
     assert run(rep(35, 30))[0] == ""  # within the slack: left alone
     pcb.write_text("better")
     assert run(rep(40, 20))[0] == "" and (tmp_path / "best-routing-main.kicad_pcb").read_text() == "better"
+
+
+def test_v180_custom_pads_have_their_copper():
+    from rea_hardware import routing as rt
+
+    # a USB-C VBUS pad drawn as a custom pad: a 5 um anchor plus a 0.6 x 1.3 mm polygon (TYPEC2 A4B9 on tau-zero)
+    p = rt.Pad("J1", "A4B9", "VBUS", 10, 10, 0.005, 0.005, 180, "custom", "smd", ["F.Cu"],
+               prims=[("poly", [(0.3, 0.65), (0.3, -0.65), (-0.3, -0.65), (-0.3, 0.65)], 0.1)])
+    x0, y0, x1, y1 = p.geom().bounds
+    assert abs((x1 - x0) - 0.7) < 0.01 and abs((y1 - y0) - 1.4) < 0.01
+
+
+def test_v180_a_pair_half_keeps_the_hole_clearance_from_its_partners_vias():
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    bd = _rt_board([], rules={"min_clearance": 0.09, "min_hole_clearance": 0.2})
+    router = hsroute.Router(bd, hsroute.Settings(res=0.025))
+    job = hsroute.Job(["N"], 0.1, 0.09, 0.09, 0.1, (0.25, 0.15), ["F.Cu"])
+    win = hsroute.Window(bd, (0, 0, 2, 2), ["F.Cu"], 0.025)
+    free = [np.ones(win.W * win.H, dtype=np.uint8).tobytes()]
+    partner = hsroute.Result("P", True, segments=[], vias=[{"x": 1.0, "y": 1.0, "size": 0.25, "drill": 0.15}])
+    out = np.frombuffer(router._minus_result(win, free, partner, job)[0], dtype=np.uint8).reshape(win.H, win.W)
+    import math
+    near = min(math.dist(win.xy(i, j), (1, 1)) for j in range(win.H) for i in range(win.W) if out[j, i])
+    assert near >= 0.15 / 2 + 0.2 + 0.1 / 2 - 1e-6  # drill radius + hole clearance + half the track

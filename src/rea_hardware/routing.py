@@ -73,11 +73,31 @@ class Pad:
     kind: str  # smd | thru_hole | np_thru_hole | connect
     layers: list[str]
     drill: float = 0.0
+    prims: list = field(default_factory=list)  # custom pads: ("poly", [(x, y)...], width) etc., in the pad's frame
 
     def geom(self, grow: float = 0.0):
         from shapely.affinity import rotate as srot
-        from shapely.geometry import Point, box
+        from shapely.affinity import translate
+        from shapely.geometry import Point, Polygon, box
+        from shapely.ops import unary_union
 
+        if self.shape == "custom" and self.prims:
+            # v180: a custom pad's copper is its primitives, not its anchor (TYPEC2's VBUS pads read as 5 um dots
+            # and hs-route ran HTX2_P straight across one: a short)
+            parts = [Point(0, 0).buffer(max(self.w, self.h) / 2, 8)]
+            for kind, data, width in self.prims:
+                if kind == "poly" and len(data) >= 3:
+                    parts.append(Polygon(data).buffer(width / 2, 4) if width else Polygon(data))
+                elif kind == "rect":
+                    (x0, y0), (x1, y1) = data
+                    parts.append(box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)).buffer(width / 2, 4))
+                elif kind == "circle":
+                    (cx, cy), (ex, ey) = data
+                    parts.append(Point(cx, cy).buffer(math.dist((cx, cy), (ex, ey)) + width / 2, 16))
+            g = translate(unary_union(parts), self.x, self.y)
+            if grow:
+                g = g.buffer(grow, 8)
+            return srot(g, -self.rot, origin=(self.x, self.y)) if self.rot % 360 else g
         if self.shape in ("circle",) or (self.shape == "oval" and abs(self.w - self.h) < 1e-6):
             return Point(self.x, self.y).buffer(self.w / 2 + grow, 16)
         if self.shape == "oval":
@@ -247,6 +267,29 @@ def net_class(rules: dict, net: str) -> dict:
                                    "via_drill": 0.3})
 
 
+def _primitives(pad) -> list:
+    """A custom pad's copper shapes (gr_poly, gr_rect, gr_circle), in the pad's own frame."""
+    prim = sx.child(pad, "primitives")
+    if prim is None:
+        return []
+    out = []
+    for q in prim[1:]:
+        if not isinstance(q, list) or not q:
+            continue
+        w = sx.num(sx.child(q, "width"), 1, 0.0)
+        if q[0] == "gr_poly":
+            pts = sx.child(q, "pts")
+            xy = [(float(t[1]), float(t[2])) for t in (pts or [])[1:] if isinstance(t, list) and t and t[0] == "xy"]
+            out.append(("poly", xy, w))
+        elif q[0] == "gr_rect":
+            a, b = sx.child(q, "start"), sx.child(q, "end")
+            out.append(("rect", ((sx.num(a, 1), sx.num(a, 2)), (sx.num(b, 1), sx.num(b, 2))), w))
+        elif q[0] == "gr_circle":
+            a, b = sx.child(q, "center"), sx.child(q, "end")
+            out.append(("circle", ((sx.num(a, 1), sx.num(a, 2)), (sx.num(b, 1), sx.num(b, 2))), w))
+    return out
+
+
 def load(pcb: str | Path, pro: str | Path | None = None) -> Board:
     pcb = Path(pcb)
     root = sx.load(pcb)
@@ -275,7 +318,7 @@ def load(pcb: str | Path, pro: str | Path | None = None) -> Board:
                             sx.num(size, 1), sx.num(size, 2, sx.num(size, 1)),
                             sx.num(pat, 3) if len(pat) > 3 else fr, str(p[3]) if len(p) > 3 else "rect",
                             str(p[2]) if len(p) > 2 else "smd",
-                            [str(x) for x in lay[1:]] if lay is not None else [], drill))
+                            [str(x) for x in lay[1:]] if lay is not None else [], drill, _primitives(p)))
     tracks = []
     for t in sx.children(root, "segment"):
         a, b = sx.child(t, "start"), sx.child(t, "end")
