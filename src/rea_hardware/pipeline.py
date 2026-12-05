@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v178"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v179"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -152,6 +152,7 @@ def _usage_stop(r) -> bool:
     return bool(getattr(r, "error", None)) and "usage" in (r.error or "").lower()
 
 
+RATCHET_SLACK = 2  # v179: high-speed nets a turn may lose (re-routing in progress) before the board is restored
 NO_GAIN_TURNS = 3  # v169: a design loop ends after this many fix turns in a row that make its gate results no better
 
 
@@ -855,6 +856,9 @@ class Pipeline:
             stages, only = None, ["system.valid", "inputs.present"]
         report = await self.gates(stages, only, board)
         self.rec.gate_round(stage, report)
+        ratchet_note = ""
+        if stage.startswith("electrical"):
+            ratchet_note, report = await self._routing_ratchet(stage, board, report, stages, only)
         if budget and not _usage_stop(r):
             self.budget.no_gain(budget, report)  # the result the fix turns must beat
         gate_args = " ".join(x for x in (f"--stage {','.join(stages)}" if stages else "",
@@ -884,6 +888,9 @@ class Pipeline:
             hint = self.__dict__.pop("_route_hint", "")
             fix = _render("fix", **self.kw(report=_short_report(_routing_focus(report) if hint else report),
                                            gate_args=gate_args))
+            if ratchet_note:
+                fix = ratchet_note + "\n\n" + fix
+                ratchet_note = ""
             if routed_note:
                 fix = routed_note + "\n\n" + fix
             if hint:
@@ -927,6 +934,8 @@ class Pipeline:
                 self._promote_event(stage, board)
             report = await self.gates(stages, only, board)
             self.rec.gate_round(stage, report)
+            if stage.startswith("electrical"):
+                ratchet_note, report = await self._routing_ratchet(stage, board, report, stages, only)
             if budget and not _usage_stop(r) and report["verdict"] != "PASS" \
                     and self.budget.no_gain(budget, report) >= NO_GAIN_TURNS:
                 # 4G phone y8s9479gqh42: every turn and autoroute touched the board, so `work_unchanged` never fired,
@@ -990,6 +999,48 @@ class Pipeline:
     def _promote_event(self, stage: str, board: str | None) -> None:
         for x in _promote_staged(self.ws, board):
             self.rec.event(stage, "staged_promoted", **x)
+
+    async def _routing_ratchet(self, stage: str, board: str | None, report: dict, stages, only) -> tuple[str, dict]:
+        """v179: keep the best routed board of this loop. After each electrical turn, a board with fewer high-speed
+        nets routed (board.routing_plan's hs_routed) and no fewer route-quality errors than the best so far goes back
+        to the best one, and the next prompt says so. Tau-zero runs 3 and 4: fix turns ripped up routed, coupled
+        DQS pairs and CKE nets to make room and ended lower (45 -> 37, 36 -> 28 high-speed nets)."""
+        bid = board or "main"
+        routed = rq = None
+        for r in report.get("results", []):
+            if r.get("id") == "board.routing_plan":
+                v = (r.get("metrics") or {}).get(f"hs_routed:{bid}")
+                routed = int(v) if isinstance(v, int | float) else routed
+            if r.get("id") == "board.route_quality":
+                rq = sum(1 for f in r.get("findings", []) if f.get("severity") == "error")
+        if routed is None:
+            return "", report
+        from . import kicad
+
+        spec = load_spec(self.ws)
+        proj = kicad.find_projects(self.ws, spec.product.slug, [b.id for b in spec.sub_boards]).get(bid)
+        if proj is None or not proj.pcb.exists():
+            return "", report
+        best = self.__dict__.setdefault("_ratchet", {}).get(bid)
+        keep = self.run_dir / f"best-routing-{bid}.kicad_pcb"
+        rq = rq or 0
+        if best is None or routed > best["routed"] or (routed == best["routed"] and rq < best["rq"]):
+            shutil.copy2(proj.pcb, keep)
+            self._ratchet[bid] = {"routed": routed, "rq": rq}
+            return "", report
+        if routed < best["routed"] - RATCHET_SLACK and rq >= best["rq"]:
+            shutil.copy2(proj.pcb, self.run_dir / f"rejected-routing-{bid}-{int(time.time())}.kicad_pcb")
+            shutil.copy2(keep, proj.pcb)
+            self.rec.event(stage, "routing_ratchet", board=bid, routed=routed, best=best["routed"], rq=rq,
+                           best_rq=best["rq"])
+            report = await self.gates(stages, only, board)
+            self.rec.gate_round(stage, report)
+            return (f"The pipeline put the board back to its best routing so far: your last turn left {routed} "
+                    f"high-speed nets routed against {best['routed']} before, with no fewer route-quality errors "
+                    f"({rq} vs {best['rq']}). Do not rip up routed, passing nets to make room; route the missing ones "
+                    "around them, and rip up only a net that blocks a ball outright (`rea-hw unroute --nets`), then "
+                    "route both again in the same turn."), report
+        return "", report
 
     async def _autoroute(self, stage: str, board: str | None, report: dict) -> str:
         """v141: route a board with FreeRouting before its agent's fix turn, when the DRC shows many unconnected

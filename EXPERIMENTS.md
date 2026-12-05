@@ -4658,3 +4658,17 @@ after the board was saved, and `unroute` parsed that last line as its count. The
   force a rotation.
 - **Via errors:** after the branch fix, the 22 via errors become 10 real ones (extra layer changes on byte-lane nets).
 - **Calibration:** unchanged. All four Antmicro boards pass, and the bad ones fail.
+
+## v179: a routing ratchet: a turn that loses routed nets gets the best board back (5 Dec)
+
+**Problem.** Fix turns ripped up routed, passing high-speed nets to make room for others and ended lower:
+- tau-zero run 3 (v175): 45 -> 37 high-speed nets;
+- run 4 (v177): 36 -> 28 in the first fix round. It ripped up the coupled DQS2/DQS3 pairs and both CKE nets, and
+  route-quality errors went from 18 to 26.
+
+**Change.** After every electrical turn, the pipeline keeps the board with the most high-speed nets routed
+(`board.routing_plan`'s hs_routed; fewer route-quality errors break ties) as `rea/runs/<run>/best-routing-<board>.kicad_pcb`.
+- **Restore:** a turn that leaves more than `RATCHET_SLACK` = 2 nets fewer, with no fewer route-quality errors, gets
+  the best board back. Its own board is kept as `rejected-routing-*`.
+- **Gates:** they run again on the restored board.
+- **Prompt:** the next fix prompt opens with why ("do not rip up routed, passing nets to make room").

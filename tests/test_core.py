@@ -4781,3 +4781,38 @@ def test_v178_router_spends_no_via_beyond_the_budget():
     done, why = hsroute._route_job(router, bd, ["D0"], ["In2.Cu", "B.Cu"], via_budget=2)
     assert done, why
     assert not done[0].vias
+
+
+def test_v179_routing_ratchet_restores_the_best_board(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from rea_hardware import kicad
+    from rea_hardware import pipeline as pl
+
+    pcb = tmp_path / "b.kicad_pcb"
+    monkeypatch.setattr(pl, "load_spec", lambda ws: SimpleNamespace(product=SimpleNamespace(slug="b"), sub_boards=[]))
+    monkeypatch.setattr(kicad, "find_projects", lambda ws, slug, subs: {"main": SimpleNamespace(pcb=pcb)})
+    events = []
+
+    def rep(routed, rq):
+        return {"results": [{"id": "board.routing_plan", "metrics": {"hs_routed:main": routed}, "findings": []},
+                            {"id": "board.route_quality", "metrics": {},
+                             "findings": [{"severity": "error", "message": "x"}] * rq}]}
+
+    async def gates(*a, **k):
+        return rep(36, 18)
+
+    me = SimpleNamespace(run_dir=tmp_path, ws=tmp_path, gates=gates,
+                         rec=SimpleNamespace(event=lambda *a, **k: events.append((a, k)), gate_round=lambda *a: None))
+    run = lambda report: asyncio.run(pl.Pipeline._routing_ratchet(me, "electrical", None, report, None, None))  # noqa: E731
+    pcb.write_text("good routing")
+    assert run(rep(36, 18))[0] == ""  # the best so far is kept
+    pcb.write_text("ripped up")
+    note, report = run(rep(28, 26))  # tau-zero run 4's fix round: 36 -> 28 nets, 18 -> 26 errors
+    assert "put the board back" in note and pcb.read_text() == "good routing"
+    assert events and events[-1][0][1] == "routing_ratchet"
+    pcb.write_text("re-routing in progress")
+    assert run(rep(35, 30))[0] == ""  # within the slack: left alone
+    pcb.write_text("better")
+    assert run(rep(40, 20))[0] == "" and (tmp_path / "best-routing-main.kicad_pcb").read_text() == "better"
