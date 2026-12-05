@@ -61,6 +61,7 @@ class Settings:
     cells: bool = True  # v173: one A* state per cell (astar_cells), not per (cell, direction)
     greed: float = 1.8  # weighted A*: heuristic x this (paths within a few % of optimal, far fewer expansions)
     breakout_only: bool = os.environ.get("REA_HSROUTE_BREAKOUT", "1") != "0"  # escape layers near pads only
+    exact_escapes: bool = os.environ.get("REA_HSROUTE_ESCAPES", "1") != "0"  # v181: exact inner-layer BGA escapes
     pair_discount: float = 0.3  # cost factor for the N half on cells at the pair pitch from P
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
 
@@ -550,6 +551,22 @@ def terminals(bd: rt.Board, net: str, layers: list[str]) -> list[Terminal]:
                 for L in layers:
                     if L in bd.span(v):
                         t.points.append((L, v.x, v.y))
+    # v181: a dangling end of the net's own track (an exact escape out of a ball field, or a partial route) is where
+    # the route continues: a point of the part it leads to
+    ends: dict[tuple, int] = {}
+    own = [tr for tr in bd.tracks if tr.net == net and tr.layer in layers]
+    for tr in own:
+        for q in (tr.a, tr.b):
+            k = (tr.layer, round(q[0], 3), round(q[1], 3))
+            ends[k] = ends.get(k, 0) + 1
+    anchors = {(round(v.x, 3), round(v.y, 3)) for v in vias} | {(round(p.x, 3), round(p.y, 3)) for p in bd.pads
+                                                                 if p.net == net}
+    for (L, x, y), n in ends.items():
+        if n != 1 or (x, y) in anchors:
+            continue
+        near = min(((math.dist((x, y), (p.x, p.y)), p.ref) for p in bd.pads if p.net == net), default=None)
+        if near and near[0] <= 8.0 and near[1] in out:
+            out[near[1]].points.append((L, x, y))
     return [t for t in out.values()]
 
 
@@ -1065,6 +1082,9 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
             log(f"  {name}: written to the board ({len(group_results)} nets)")
     if report["failed"] and not dry_run and results:
         _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
+    if report["failed"] and not dry_run and st.exact_escapes and plan:
+        _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, results, report, uids, t0, max_seconds,
+                             log)
     report["seconds"] = round(time.time() - t0, 1)
     if dry_run or not results:
         return report
@@ -1152,6 +1172,62 @@ def _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_
     if tried:
         log(f"  rip-up and retry: {gained} more nets routed ({tried} failed nets tried)")
         report["negotiation"] = {"tried": tried, "gained": gained}
+
+
+def _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, results, report, uids, t0, max_seconds,
+                         log) -> None:
+    """v181: a net still failing gets exact BGA escapes (``escape_route``: on its ball row or column, checked with exact
+    geometry, where the grid router cannot see a 5 um slot), on its planned layer or, failing that, another inner
+    signal layer; then it routes from the escape ends. Kept only if it connects: nothing routed before is touched."""
+    from . import escape_route
+
+    job_of = {n: (name, ns, lay) for name, ns, lay in jobs for n in ns}
+    inner = [L for L in bd.copper[1:-1] if L not in rt.plane_layers(bd)] + [bd.copper[-1]]
+    gained = 0
+    for f in list(report["failed"]):
+        if max_seconds and time.time() - t0 > 2.0 * max_seconds:
+            break
+        name, ns, lay = job_of.get(f["nets"][0], (f["group"], f["nets"], None))
+        o = next((x for x in plan.get("order") or [] if x.get("group") == name), None)
+        if o is None:
+            continue
+        snap = (list(bd.tracks), list(bd.vias))
+        tries = [list(o.get("layers") or [])] + [[L] for L in inner if L not in (o.get("layers") or [])]
+        ok = False
+        for layers in tries:
+            sub = {"order": [{**o, "layers": layers}]}
+            g = [by[name]] if name in by else []
+            escs = [e for e in escape_route.plan_escapes(bd, g, sub) if e.net in ns]
+            if not escs:
+                continue
+            for e in escs:
+                for a, b in zip(e.pts, e.pts[1:], strict=False):
+                    bd.tracks.append(rt.Track(e.net, e.layer, e.width, tuple(a), tuple(b)))
+            use = list(dict.fromkeys([*(lay or []), *layers]))
+            done, _why = _route_job(router, bd, ns, use, escape_of.get(name), getattr(by.get(name), "max_vias", None))
+            if done:
+                esc_items = escape_route.write_escapes(pcb, rt.Board(bd.path, bd.copper, [], [], [], [], None, {},
+                                                                      bd.stack), escs)
+                for r in done:
+                    _add_to_board(bd, r)
+                    results.append(r)
+                    report["routed"].append({"group": name, "net": r.net, "length": r.length, "vias": len(r.vias),
+                                             "seconds": r.seconds})
+                w = _write(pcb, done)
+                for n in ns:
+                    w.setdefault(n, set()).update(esc_items)
+                uids.update(w)
+                report["failed"] = [x for x in report["failed"] if x is not f]
+                gained += len(ns)
+                log(f"  exact escapes: {', '.join(map(hispeed.bare, ns))} routed (escape on {', '.join(layers)})")
+                ok = True
+                break
+            bd.tracks, bd.vias = list(snap[0]), list(snap[1])
+        if not ok:
+            bd.tracks, bd.vias = snap
+    if gained:
+        log(f"  exact escapes: {gained} more nets routed")
+        report["escapes"] = gained
 
 
 def _coupling(a: Result, b: Result, reach: float) -> float:

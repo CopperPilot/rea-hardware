@@ -34,6 +34,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from pathlib import Path
 
 import yaml
@@ -677,6 +678,12 @@ def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2
     # other parts' copper on any layer (a through via touches all of them): bottom-side decoupling under the BGA
     others = [q for q in bd.pads if q.ref != ref]
     geoms = [q.geom() for q in others]
+    # v181: other nets' tracks too (a through via meets every layer). On a partly routed board the fan-out put DQ11's
+    # via on a GND track and CA1's on the ODT track: shorts (Antmicro lpddr4-testbed bench)
+    from shapely.geometry import LineString
+
+    others += [SimpleNamespace(net=t.net) for t in bd.tracks]
+    geoms += [LineString([t.a, t.b]).buffer(t.w / 2, 4) for t in bd.tracks]
     tree = STRtree(geoms) if geoms else None
     hole_to_hole = float(R.get("min_hole_to_hole", 0.25))
 
