@@ -235,7 +235,7 @@ def format_report(report: dict, verbose: bool = False) -> str:
     lines = [f"verdict: {report['verdict']}  {report['counts']}"]
     for r in report["results"]:
         lines.append(f"[{r['status']:5}] {r['id']:22} {r['title']} ({r['seconds']}s)")
-        show = [f for f in r["findings"] if verbose or f["severity"] == "error" or r["status"] in ("SKIP", "ERROR")]
+        show = [f for f in r["findings"] if verbose or f["severity"] in ("error", "note") or r["status"] in ("SKIP", "ERROR")]
         for f in show[:12]:
             where = f" @ {f['where']}" if f["where"] else ""
             fix = f"\n          fix: {f['fix']}" if f.get("fix") and f["severity"] == "error" and r["status"] != "ERROR" else ""

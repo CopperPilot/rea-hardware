@@ -54,9 +54,11 @@
   rules and layers (one track per channel between fan-out vias, hole-to-copper counted). `board.routing_plan`:
   `rea/routing-plan.yaml` routes every group, on signal layers next to a plane, its steps are done in order
   (plan, planes, fanout, critical, tune, rest, pours, review) and every group's copper stays on its planned
-  layers. `board.route_quality`: high-speed nets are octilinear, without acute bends or staircases, at most 6
-  bends per 10 mm, at most 2x the shortest path, pair halves on the same layers and side by side for 80% of
-  their length outside the ball field, within the group's via limit.
+  layers. `board.route_quality` (calibrated on boards routed by Antmicro): high-speed nets are octilinear or arcs, without
+  acute bends, hairpins or tall single tuning teeth, at most 2.5x the shortest path, one width change at the ball
+  field's edge; a lane keeps 70% of its copper on one layer with equal vias per net; pair halves on the same layers
+  and side by side for half their length outside the ball field. Failing groups are drawn in
+  `build/rea/routing/<group>.png`: look at the picture before fixing.
 - `mech.meshes`: every enclosure part loads, each body watertight, assembled size within max(1 mm, 4%) of
   the envelope. `mech.openings`: a ray at each display/button/port/switch/sensor/led feature centre reaches
   2.5 mm inside the product without hitting a shell/door part. `mech.assembly` / `integration.assembly`:

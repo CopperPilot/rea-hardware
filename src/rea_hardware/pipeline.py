@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v175"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v176"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -209,11 +209,18 @@ class FixBudget:
         failing gates nor the fewest errors this loop has had."""
         fails = sum(1 for r in report.get("results", []) if r.get("status") in ("FAIL", "ERROR"))
         errs = sum(sum(1 for f in r.get("findings", []) if f.get("severity") == "error") for r in report.get("results", []))
+        # v176: high-speed nets routed (board.routing_plan) are progress too. While the plan's critical step is open,
+        # every newly routed net adds length/skew findings, so the error count rises as the routing advances.
+        routed = sum(int(v) for r in report.get("results", []) for k, v in (r.get("metrics") or {}).items()
+                     if k.startswith("hs_routed:") and isinstance(v, int | float))
         data = self.load()
         e = data.setdefault(key, {"turns": 0, "ended": None})
         best = e.get("best")
-        gain = best is None or fails < best[0] or errs < best[1]
-        e["best"] = [fails, errs] if best is None else [min(fails, best[0]), min(errs, best[1])]
+        if best is not None and len(best) < 3:
+            best = [*best, 0]
+        gain = best is None or fails < best[0] or errs < best[1] or routed > best[2]
+        e["best"] = [fails, errs, routed] if best is None else [min(fails, best[0]), min(errs, best[1]),
+                                                               max(routed, best[2])]
         e["no_gain"] = 0 if gain else int(e.get("no_gain") or 0) + 1
         self._save(data)
         return e["no_gain"]
@@ -707,6 +714,29 @@ def _git_commit(ws: Path, msg: str) -> None:
         return
 
 
+TUNE_FINDINGS = re.compile(r"ohm|skew|longer than|shorter than|lengths spread|ps\b|serpentine|delay", re.I)
+
+
+def _routing_focus(report: dict) -> dict:
+    """The gate report for a board whose routing plan has not reached 'tune': length, skew and impedance findings of
+    half-routed high-speed groups are the tune step's work, so they are folded into one line. v176: on tau-zero each
+    fix prompt listed ~50 of them while the plan was at 'critical', and the agent chased skew on nets that were not
+    connected yet."""
+    out = []
+    for r in report.get("results", []):
+        if r.get("id") not in ("board.high_speed", "board.ddr"):
+            out.append(r)
+            continue
+        keep = [f for f in r.get("findings", []) if not TUNE_FINDINGS.search(str(f.get("message", "")))]
+        held = len(r.get("findings", [])) - len(keep)
+        if held:
+            keep.append({"severity": "note", "message": f"{held} length, skew and impedance findings are held back "
+                         "until the routing plan's 'critical' step is done (they are the 'tune' step's work)",
+                         "where": "", "fix": ""})
+        out.append({**r, "findings": keep})
+    return {**report, "results": out}
+
+
 def _short_report(report: dict, limit: int = 40) -> str:
     text = G.format_report({**report, "results": [r for r in report["results"] if r["status"] not in ("PASS", "SKIP")]})
     lines = text.splitlines()
@@ -851,11 +881,17 @@ class Pipeline:
                     self.rec.gate_round(stage, report)
                     if report["verdict"] == "PASS":
                         break
-            fix = _render("fix", **self.kw(report=_short_report(report), gate_args=gate_args))
+            hint = self.__dict__.pop("_route_hint", "")
+            fix = _render("fix", **self.kw(report=_short_report(_routing_focus(report) if hint else report),
+                                           gate_args=gate_args))
             if routed_note:
                 fix = routed_note + "\n\n" + fix
-            hint = self.__dict__.pop("_route_hint", "")
             if hint:
+                # v176: the routing plan is open; FreeRouting waits for its 'tune' step (tau-zero study: the prompt
+                # offered FreeRouting next to a hint saying the pipeline would not autoroute)
+                fix = re.sub(r"If a change needs re-routing, `[^`]*` \(FreeRouting\) is available, and ",
+                             "High-speed nets are routed with `rea-hw hs-route` in the plan's order; FreeRouting "
+                             "comes only after the plan's 'tune' step. Also, ", fix)
                 fix = hint + "\n\n" + fix
             if r.error and "usage" not in r.error.lower():
                 # The hosted turn died (often context pressure on long sessions). Continue in a fresh session

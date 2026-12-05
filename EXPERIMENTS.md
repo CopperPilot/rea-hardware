@@ -4557,3 +4557,72 @@ ring's dog-bone vias, which stand up to 0.46 mm beyond the balls, past the 0.8 m
 |---|---|---|
 | 0.8 mm | 37 | 2 |
 | 1.3 mm | 29 | 1 |
+
+## v176: routing quality measured against professional boards; the router and plan fixes a Claude-agent study found (5 Dec)
+
+**Study 1: a Claude agent routes tau-zero through the pipeline.** The latest studio board, with all copper removed,
+went through `rea-hw build --agent claude --resume` locally (Sonnet 5.5; traces in
+/media/NG/hs-routing-2026-12-04/study-claude):
+- **Background tasks:** Claude Code moved `hs-route` into the background and ended its turn to wait. Each early end
+  was a pipeline fix round: 3 rounds in 60 s, `fix_no_gain` at 160 s, with the router still running.
+- **Router bug:** with the harness fixed, hs-route's own new vias broke the hole-to-copper rule. They landed
+  0.15-0.16 mm from neighbouring balls (rule 0.20), and DRC rolled back 30 of 32 nets.
+- **Unreachable plan layers:** the drafted plan put BYTE1 on F.Cu only, but its SoC balls are rings 3-4 with fan-out
+  vias.
+- **Fan-out:** it gave one half of a pair a via and not the other.
+- **Fix prompts:** they listed about 50 length and impedance findings during the 'critical' step and offered
+  FreeRouting. The agent wrote blockers and stopped.
+
+**Study 2: what good routing is.** I measured four open boards routed by Antmicro (lpddr4-testbed,
+lpddr4-test-board, rdimm-ddr4-tester, jetson-orin-baseboard; Apache-2.0) against our autorouted RK3588, tau-zero's
+studio board, and our router on the stripped lpddr4-testbed:
+- **The old gate:** v175's `board.route_quality` flagged 70-100% of the nets on every Antmicro board, as many as on
+  the RK3588. It read arc corners as odd angles, counted meander bends as "bends per 10 mm", and called tuning
+  bumps staircases.
+- **What separates good from bad:**
+  - odd-angle length (0% vs up to 81%);
+  - a lane on one layer (73-100% vs 32-66%);
+  - equal vias per net;
+  - each pair half beside its partner (60-100% vs 0-30%);
+  - one width change at the field edge (0-2 vs up to 6);
+  - no hairpins or isolated tall "teeth".
+- **What does not separate them:** bends per 10 mm, meander share (good boards reach 55-85%) and a flat 3 W spacing
+  (Antmicro packs LPDDR4 lanes at about 1 W, with meander legs at 1.2-2.5 W).
+
+**Changes:**
+- **Metrics:** `routing_metrics.py` covers chains, arcs, U-turns (serpentine groups vs isolated hairpins and teeth),
+  width jumps, detour without meanders, and spacing and cohesion.
+- **The gate:** `board.route_quality` is rebuilt on these metrics with calibrated thresholds. Every net of the four
+  Antmicro boards passes, and all three bad boards fail
+  (/media/NG/hs-routing-2026-12-04/reference/calib/gatecheck.py).
+- **Pictures:** every group with a route-quality error is drawn to `build/rea/routing/<group>.png`, and the finding
+  names the picture (`routing_render.py`, PIL).
+- **Router:**
+  - a new via keeps the hole clearance from other copper;
+  - tracks neck down inside the package's bounding box plus 1.3 mm, so they no longer toggle width in an LPDDR4's
+    empty middle;
+  - escape layers are usable only in the neck box and within 2.5 mm of the net's pads (`Settings.breakout_only`).
+- **Fan-out:**
+  - both halves of a pair get a via when either needs one;
+  - every ball of a lane planned on an inner layer gets a via (`lane_via_nets`), as Antmicro does.
+- **Plan:**
+  - the draft never puts a lane on the BGA's own outer layer when some of its balls are below the surface rings;
+  - the longest lanes take the inner layers first, and overlapping lanes avoid sharing a layer;
+  - `check_plan` flags groups planned on layers their balls cannot reach;
+  - `orientation_findings` warns when a rectangular-pitch BGA (LPDDR4 0.8 x 0.65 mm) does not point its wide
+    channels at its partner. Tau-zero's UD1 does not.
+- **Pipeline:**
+  - Claude agents run with background tasks off and long Bash timeouts;
+  - routed high-speed nets count as progress for `fix_no_gain`;
+  - while the plan is before 'tune', length, skew and impedance findings are folded into one note, and the
+    FreeRouting line is replaced.
+- **Skill:** the measured rules (spacing, serpentine form, arcs, look at the picture, DRAM orientation) replace the
+  3 W and 25% rules.
+
+**Results:**
+- **Tau-zero, full automatic flow** (new plan draft, lane fan-out, hs-route; 0.20 mm hole rule): 34 of 75
+  high-speed nets routed and kept. v175 kept about 2 on the same board (30 rolled back).
+- **Our router on the stripped lpddr4-testbed:** gate errors went from 7 to 4, and lanes from 55% to 60-70% on
+  their layer. Antmicro's own routing scores 0 errors.
+- **Next:** route a lane as a ribbon (escape-channel order, constant pitch), equal via counts, a meander generator for
+  the tune step, and pair coupling.

@@ -4527,3 +4527,192 @@ def test_v174_fanout_stubs_are_not_routes():
     assert rt.hs_routed(bd, [g]) == (0, 1)
     bd.tracks.append(rt.Track("DQ0", "In2.Cu", 0.1, (ball.x + 0.325, ball.y + 0.325), (30, 12)))
     assert rt.hs_routed(bd, [g]) == (1, 1)
+
+
+def test_v176_router_vias_keep_hole_clearance_from_copper():
+    import math
+
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    # tau-zero study: hs-route placed vias whose drill sat 0.15-0.16 mm from a neighbouring ball (rule 0.20); KiCad
+    # flagged hole_clearance and the DRC step rolled back 30 of 32 nets. A via's drill keeps the hole clearance from
+    # other nets' copper, not only its pad the copper clearance.
+    pads = [rt.Pad("U1", "1", "A", 5, 5, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"]),
+            rt.Pad("U1", "2", "B", 6, 5, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"])]
+    bd = _rt_board(pads, rules={"min_clearance": 0.09, "min_via_diameter": 0.25, "min_through_hole_diameter": 0.15,
+                                "min_hole_clearance": 0.2,
+                                "classes": {"Default": {"name": "Default", "track_width": 0.1, "clearance": 0.09,
+                                                        "via_diameter": 0.25, "via_drill": 0.15}}})
+    router = hsroute.Router(bd, hsroute.Settings(res=0.025))
+    job = router.job_for(["A"], ["F.Cu", "B.Cu"])
+    win = hsroute.Window(bd, (4, 4, 7, 6), ["F.Cu", "B.Cu"], 0.025)
+    _, via_ok = router._free(win, job, {"A"})
+    ok = [(i, j) for j in range(win.H) for i in range(win.W) if via_ok[j * win.W + i]]
+    near = min(math.dist(win.xy(i, j), (6, 5)) for i, j in ok) - 0.15  # from pad B's edge to the via centre
+    assert near >= 0.15 / 2 + 0.2 - 1e-6  # drill radius + hole clearance (the pad rule alone allowed 0.215)
+
+
+def test_v176_fanout_gives_both_halves_of_a_pair_a_via():
+    from rea_hardware import routing as rt
+
+    # HTX2_N sits in the surface ring, HTX2_P one ring deeper: both get a via, so the pair leaves on one layer
+    def net(i, j):
+        return {(1, 2): "HTX2_N", (2, 2): "HTX2_P"}.get((i, j), "GND" if min(i, j, 7 - i, 7 - j) >= 2 else f"S{i}_{j}")
+
+    bd = _rt_board(_bga(n=8, net=net), rules={"min_clearance": 0.09, "min_via_diameter": 0.25,
+                                              "min_through_hole_diameter": 0.15, "min_via_annular_width": 0.05})
+    fp = rt.fanout_plan(bd, "U1", "dogbone", 2)
+    got = {v["net"] for v in fp["vias"]}
+    assert {"HTX2_P", "HTX2_N"} <= got
+    assert "S1_3" not in got  # an unpaired surface-ring signal still escapes on top
+
+
+def test_v176_plan_puts_groups_on_layers_their_balls_reach():
+    from types import SimpleNamespace
+
+    from rea_hardware import routing as rt
+
+    # a lane whose balls are deep in the BGA cannot be planned on the BGA's own outer layer (tau-zero BYTE1 on F.Cu)
+    def net(i, j):
+        return {(3, 3): "DQ8", (3, 4): "DQ9"}.get((i, j), f"S{i}_{j}")
+
+    pads = _bga(n=8, net=net)
+    pads += [rt.Pad("U2", "1", "DQ8", 30, 12, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+             rt.Pad("U2", "2", "DQ9", 30, 13, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"])]
+    bd = _rt_board(pads, copper=("F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"))
+    g = SimpleNamespace(name="DDR_BYTE1", nets=["DQ8", "DQ9"], kind="length_match", max_vias=2)
+    assert {n for _, _, n in rt.deep_balls(bd, g.nets)} == {"DQ8", "DQ9"}
+    plan = {"order": [{"group": "DDR_BYTE1", "layers": ["F.Cu"], "escape_layers": []}],
+            "steps": {}, "escape": [{"ref": "U1", "surface_rings": 2}]}
+    msgs = [m for sev, m, _, _ in rt.check_plan(plan, bd, [g]) if sev == "error"]
+    assert any("below the surface rings" in m for m in msgs)
+    plan["order"][0]["layers"] = ["B.Cu"]
+    assert not any("below the surface rings" in m for _, m, _, _ in rt.check_plan(plan, bd, [g]))
+
+
+def test_v176_routing_progress_is_a_gain_and_tune_findings_wait(tmp_path):
+    from rea_hardware import pipeline as pl
+
+    b = pl.FixBudget(tmp_path)
+
+    def rep(errs, routed):
+        return {"results": [{"id": "board.ddr", "status": "FAIL", "metrics": {},
+                             "findings": [{"severity": "error", "message": "x"}] * errs},
+                            {"id": "board.routing_plan", "status": "FAIL", "metrics": {"hs_routed:main": routed},
+                             "findings": []}]}
+
+    assert b.no_gain("electrical", rep(20, 10)) == 0
+    # more nets routed means more length findings: still progress
+    assert b.no_gain("electrical", rep(40, 30)) == 0
+    assert b.no_gain("electrical", rep(40, 30)) == 1
+    r = {"results": [{"id": "board.ddr", "status": "FAIL", "metrics": {}, "findings": [
+        {"severity": "error", "message": "6 DDR nets have no routed track: ['DDR_DQ5']", "where": "", "fix": ""},
+        {"severity": "error", "message": "DDR_DQ0 is 161.5 ps longer than DQS DDR_DQS0", "where": "", "fix": ""},
+        {"severity": "error", "message": "DDR_CA2 64 ohm on F.Cu", "where": "", "fix": ""}]}]}
+    f = pl._routing_focus(r)["results"][0]["findings"]
+    assert [x["severity"] for x in f] == ["error", "note"] and "no routed track" in f[0]["message"]
+    assert "2 length, skew and impedance findings" in f[1]["message"]
+
+
+def _rq(tracks, pads, nets, kind="length_match", copper=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"), vias=()):
+    from types import SimpleNamespace
+
+    from rea_hardware import routing as rt
+
+    bd = _rt_board(pads, tracks, vias, copper=copper)
+    g = SimpleNamespace(name="G", nets=nets, kind=kind, max_vias=None)
+    return [(s, m) for s, m, _, _ in rt.quality_findings(rt.quality(bd, [g]), [g])]
+
+
+def _serp(x0, y, n, amp, pitch, w=0.1, net="D0", layer="In2.Cu"):
+    """A straight run with ``n`` serpentine bumps (alternating U-turns) of ``amp`` mm, legs ``pitch`` mm apart."""
+    from rea_hardware import routing as rt
+
+    pts, x = [(x0, y)], x0 + 1.0
+    pts.append((x, y))
+    for k in range(n):
+        s = 1 if k % 2 == 0 else -1
+        pts += [(x, y + s * amp), (x + pitch, y + s * amp), (x + pitch, y)]
+        x += pitch
+        pts.append((x + pitch, y))
+        x += pitch
+    pts.append((x + 1.0, y))
+    return [rt.Track(net, layer, w, a, b) for a, b in zip(pts, pts[1:], strict=False) if a != b]
+
+
+def test_v176_route_quality_accepts_arcs_and_serpentines():
+    from rea_hardware import routing as rt
+
+    # rounded corners (arc chords, as routing.load reads KiCad arcs) and a tuned serpentine are good routing
+    pads = [rt.Pad("U1", "1", "D0", 0, 0, 0.3, 0.3, 0, "rect", "smd", ["In2.Cu"]),
+            rt.Pad("U2", "1", "D0", 20, 0, 0.3, 0.3, 0, "rect", "smd", ["In2.Cu"])]
+    tr = _serp(0, 0, 6, 0.6, 0.3)
+    tr[-1] = rt.Track("D0", "In2.Cu", 0.1, tr[-1].a, (20, 0))
+    found = _rq(tr, pads, ["D0"])
+    assert not [m for s, m in found if s == "error"], found
+    arc = [rt.Track("D0", "In2.Cu", 0.1, (0, 0), (5, 0)), rt.Track("D0", "In2.Cu", 0.1, (5, 0), (5.7, 0.3), uuid="u:arc"),
+           rt.Track("D0", "In2.Cu", 0.1, (5.7, 0.3), (6, 1), uuid="u:arc"), rt.Track("D0", "In2.Cu", 0.1, (6, 1), (6, 8))]
+    pads2 = [pads[0], rt.Pad("U2", "1", "D0", 6, 8, 0.3, 0.3, 0, "rect", "smd", ["In2.Cu"])]
+    assert not [m for s, m in _rq(arc, pads2, ["D0"]) if s == "error"]
+
+
+def test_v176_route_quality_flags_teeth_width_toggling_split_lanes_and_uneven_vias():
+    from rea_hardware import routing as rt
+
+    pads = [rt.Pad("U1", "1", "D0", 0, 0, 0.3, 0.3, 0, "rect", "smd", ["In2.Cu"]),
+            rt.Pad("U2", "1", "D0", 20, 0, 0.3, 0.3, 0, "rect", "smd", ["In2.Cu"])]
+    # one tall tooth (RK3588's autorouted "tuning"): up 3 mm, over, back down
+    tooth = [rt.Track("D0", "In2.Cu", 0.1, a, b) for a, b in
+             [((0, 0), (8, 0)), ((8, 0), (8, 3)), ((8, 3), (8.3, 3)), ((8.3, 3), (8.3, 0)), ((8.3, 0), (20, 0))]]
+    assert any("tall bumps" in m for s, m in _rq(tooth, pads, ["D0"]) if s == "error")
+    # the width toggles along the run (tau-zero: neck, widen, neck ...)
+    tog = [rt.Track("D0", "In2.Cu", 0.15 if k % 2 else 0.09, (k * 2.0, 0), (k * 2.0 + 2.0, 0)) for k in range(10)]
+    assert any("width changes" in m for s, m in _rq(tog, pads, ["D0"]) if s == "error")
+    # a lane of 4 nets, two of them on another layer, with uneven vias
+    lp, lt, lv = [], [], []
+    for i in range(4):
+        n = f"DQ{i}"
+        y = i * 0.3
+        lp += [rt.Pad("U1", str(i), n, 0, y, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"]),
+               rt.Pad("U2", str(i), n, 20, y, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"])]
+        lt.append(rt.Track(n, "In2.Cu" if i < 2 else "B.Cu", 0.1, (0, y), (20, y)))
+        lv += [rt.Via(n, 0, y, 0.4, 0.2)] * (1 if i < 2 else 3)
+    found = [m for s, m in _rq(lt, lp, ["DQ?"], vias=lv) if s == "error"]
+    assert any("main layer" in m for m in found) and any("via counts differ" in m for m in found)
+
+
+def test_v176_failing_groups_are_drawn(tmp_path):
+    from types import SimpleNamespace
+
+    from rea_hardware import routing as rt
+    from rea_hardware import routing_render as rr
+
+    pads = [rt.Pad("U1", "1", "D0", 0, 0, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"])]
+    bd = _rt_board(pads, [rt.Track("D0", "F.Cu", 0.1, (0, 0), (5, 2))])
+    out = rr.render_groups(bd, [SimpleNamespace(name="B0", nets=["D0"])], tmp_path)
+    assert out and out[0].name == "B0.png" and out[0].stat().st_size > 200
+
+
+def test_v176_inner_lanes_fan_out_every_ball_and_dram_orientation_is_checked():
+    from types import SimpleNamespace
+
+    from rea_hardware import routing as rt
+
+    # DQ0 sits in the surface ring: no via by the ring rule, a via when its lane is planned on an inner layer
+    pads = _bga(n=8, net=lambda i, j: "DQ0" if (i, j) == (1, 3) else ("GND" if min(i, j, 7 - i, 7 - j) >= 2
+                                                                     else f"S{i}_{j}"))
+    bd = _rt_board(pads, rules={"min_clearance": 0.09, "min_via_diameter": 0.25, "min_through_hole_diameter": 0.15,
+                                "min_via_annular_width": 0.05})
+    g = SimpleNamespace(name="BYTE0", nets=["DQ0"], kind="length_match", max_vias=2)
+    plan = {"order": [{"group": "BYTE0", "layers": ["In2.Cu"]}]}
+    assert "DQ0" not in {v["net"] for v in rt.fanout_plan(bd, "U1", "dogbone", 2)["vias"]}
+    vn = rt.lane_via_nets(bd, plan, [g])
+    assert vn == {"DQ0"} and "DQ0" in {v["net"] for v in rt.fanout_plan(bd, "U1", "dogbone", 2, via_nets=vn)["vias"]}
+    # a 0.8 x 0.65 mm DRAM whose wide channels run along Y, beside a SoC along X: warned
+    dram = [rt.Pad("U2", f"{i}-{j}", f"N{i}_{j}", 30 + i * 0.8, 10 + j * 0.65, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"])
+            for i in range(6) for j in range(10)]
+    soc = [rt.Pad("U1", f"{i}-{j}", f"N{i}_{j}" if i < 6 else f"X{i}_{j}", 10 + i * 0.65, 10 + j * 0.65, 0.3, 0.3, 0,
+                  "circle", "smd", ["F.Cu"]) for i in range(12) for j in range(12)]
+    f = rt.orientation_findings(_rt_board(dram + soc))
+    assert f and "U2" in f[0][1] and "rotate U2" in f[0][3]
