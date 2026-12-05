@@ -42,6 +42,11 @@ AGENTS: dict[str, AgentSpec] = {
         description="Claude Code over ACP (needs Node and a Claude login).",
         mode_option="mode",
         mode_value="bypassPermissions",
+        # v176: a long command (hs-route, gates) must finish inside the turn. Claude Code moves commands past its 2-min
+        # Bash timeout to the background and ends the turn to wait; each early end is a pipeline fix round, and the
+        # tau-zero study lost its three rounds in 60 s with the router still running (fix_no_gain at 160 s).
+        env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": "2400000",
+             "BASH_MAX_TIMEOUT_MS": "2700000"},
     ),
     "codex": AgentSpec(
         name="codex",

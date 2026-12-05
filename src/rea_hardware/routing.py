@@ -601,7 +601,8 @@ def unroute(pcb: str | Path, nets: list[str] | None = None, keep_zones: bool = T
 
 # --------------------------------------------------------------------------------------------------- fan-out
 def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2, via: float | None = None,
-                drill: float | None = None, nets: list[str] | None = None, vip_fallback: bool = False) -> dict:
+                drill: float | None = None, nets: list[str] | None = None, vip_fallback: bool = False,
+                via_nets: set[str] | None = None) -> dict:
     """Where the fan-out vias and stubs of one BGA go. ``style``: dogbone | vip | auto (dog-bone when the via fits
     between four balls, else via-in-pad). Signal balls in the outer ``surface_rings`` rings get no via: they escape on
     the top layer. Ground and power balls always get a via (to their plane). Dog-bone vias point away from the
@@ -652,11 +653,17 @@ def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2
     vias, stubs, skipped = [], [], []
     cx, cy = arr.centre
     want = set(hispeed.match(sorted(bd.nets()), nets)) if nets else None
+    # v176: both halves of a differential pair leave the same way. A pair with one ball in the surface rings and one
+    # deeper got a via on one half only (tau-zero HTX2_P/N), so the halves could never run together on one layer.
+    deep = {p.net for p in arr.pads if p.net and arr.ring[id(p)] >= surface_rings}
+    pp, _ = hispeed.pairs(sorted({p.net for p in arr.pads if p.net and net_kind(p.net) == "signal"}))
+    partner = {a: b for a, b in pp} | {b: a for a, b in pp}
     for p in arr.pads:
         k = net_kind(p.net)
         if k == "nc" or (want is not None and p.net not in want):
             continue
-        if k == "signal" and arr.ring[id(p)] < surface_rings:
+        if k == "signal" and arr.ring[id(p)] < surface_rings and partner.get(p.net) not in deep \
+                and p.net not in (via_nets or ()):
             continue
         if style == "vip":
             cands = [(p.x, p.y)]
@@ -681,13 +688,77 @@ def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2
     return {"ref": ref, "style": style, "via": [via, drill], "vias": vias, "stubs": stubs, "skipped": skipped}
 
 
+def axis_pitches(a: Array) -> tuple[float, float]:
+    """(pitch along X, pitch along Y) of an area array: an LPDDR4 FBGA-200 is 0.8 x 0.65 mm, not square."""
+    def step(vals):
+        v = sorted({round(x, 3) for x in vals})
+        d = [round(b - c, 3) for c, b in zip(v, v[1:], strict=False) if b - c > 0.2]
+        return min(d) if d else a.pitch
+
+    rot = [(p.x, p.y) for p in a.pads]
+    return step(x for x, _ in rot), step(y for _, y in rot)
+
+
+def orientation_findings(bd: Board) -> list[tuple[str, str, str, str]]:
+    """A rectangular-pitch BGA whose wide channels (between its rows of fan-out vias) do not point at the part it
+    talks to: every track to that part must cross the tight direction. v176: Antmicro routes its LPDDR4 lanes out
+    along the package's 0.8 mm direction (0.25 mm between vias at a 0.20 mm hole rule); tau-zero's DRAM faces its
+    SoC with the 0.65 mm direction (0.10 mm between vias), and its byte lanes never fitted."""
+    arrs = arrays(bd)
+    out = []
+    for a in arrs:
+        px, py = axis_pitches(a)
+        if abs(px - py) < 0.05:
+            continue
+        mine = {p.net for p in a.pads if p.net and net_kind(p.net) == "signal"}
+        best, other = 0, None
+        for b in arrs:
+            if b is a:
+                continue
+            n = len(mine & {p.net for p in b.pads})
+            if n > best:
+                best, other = n, b
+        if other is None or best < 8:
+            continue
+        dx, dy = other.centre[0] - a.centre[0], other.centre[1] - a.centre[1]
+        along_x = abs(dx) >= abs(dy)
+        wide_toward = py > px if along_x else px > py  # rows spaced wide = channels running toward the partner
+        if not wide_toward:
+            tight, wide = (py, px) if along_x else (px, py)
+            out.append(("warning", f"{a.ref}'s balls are {px:g} mm apart along X and {py:g} mm along Y; {other.ref} "
+                        f"({best} shared nets) lies along {'X' if along_x else 'Y'}, so every track between them "
+                        f"crosses {a.ref}'s tight {tight:g} mm rows instead of running down its {wide:g} mm channels",
+                        a.ref, f"rotate {a.ref} by 90 degrees so its wide channels point at {other.ref} (then re-plan "
+                        "the lanes), or plan the lanes around the package"))
+    return out
+
+
+def lane_via_nets(bd: Board, plan: dict | None, groups: list) -> set[str]:
+    """Nets whose planned layers do not include the BGA's own outer layer: every ball of theirs gets a fan-out via,
+    surface rings too, so the whole lane leaves on its inner layer (v176; Antmicro's LPDDR4 boards give every DQ ball
+    a via, while our surface-ring rule split each lane over F.Cu and an inner layer: 55% on the main layer)."""
+    if not plan:
+        return set()
+    arrs = arrays(bd)
+    sides = set(_array_side(bd, arrs).values())
+    nets = sorted(bd.nets())
+    out: set[str] = set()
+    for o in plan.get("order") or []:
+        g = next((x for x in groups if x.name == o.get("group")), None)
+        layers = set(o.get("layers") or [])
+        if g is None or not layers or layers & sides:
+            continue
+        out |= set(hispeed.match(nets, g.nets))
+    return out
+
+
 def fanout(pcb: str | Path, ref: str, style: str = "auto", surface_rings: int = 2, via: float | None = None,
            drill: float | None = None, nets: list[str] | None = None, stub_width: float | None = None,
-           vip_fallback: bool = False) -> dict:
+           vip_fallback: bool = False, via_nets: set[str] | None = None) -> dict:
     """Place the fan-out of ``fanout_plan`` on the board (text edit of the s-expression, like ``tune``)."""
     pcb = Path(pcb)
     bd = load(pcb)
-    plan = fanout_plan(bd, ref, style, surface_rings, via, drill, nets, vip_fallback)
+    plan = fanout_plan(bd, ref, style, surface_rings, via, drill, nets, vip_fallback, via_nets)
     w = stub_width or float(bd.rules.get("min_track_width", 0.1))
     items = [via_sexpr(v["net"], v["x"], v["y"], v["size"], v["drill"]) for v in plan["vias"]]
     items += [segment_sexpr(s["net"], s["a"], s["b"], w, s["layer"]) for s in plan["stubs"]]
@@ -1022,57 +1093,96 @@ def pair_quality(bd: Board, p: str, n: str, gap_rule: float | None = None, arrs=
     return out
 
 
+NECK_ZONE_MARGIN = 1.0  # mm round a ball field's bounding box: breakout and neck-down copper (v176)
+
+
+def neck_zone(arrs: list[Array], margin: float = NECK_ZONE_MARGIN):
+    """``in_zone(x, y)``: inside an area-array part's bounding box grown by ``margin``. Escape copper there is the
+    breakout's (necked, dense), not the route's. A box, not the balls' union: an LPDDR4's empty middle is part of it,
+    so a route crossing the package necks once and widens once (v176)."""
+    from shapely.geometry import Point, box
+    from shapely.ops import unary_union
+    from shapely.prepared import prep
+
+    if not arrs:
+        return lambda x, y: False
+    z = prep(unary_union([box(*a.bbox).buffer(margin, join_style=2) for a in arrs]))
+    return lambda x, y: z.contains(Point(x, y))
+
+
+def _is_pair_group(g, members: list[str]) -> bool:
+    prs, lone = hispeed.pairs(members)
+    return g.kind == "diff_pairs" or (bool(prs) and not lone)
+
+
 def quality(bd: Board, groups: list) -> dict:
-    """Route-quality numbers for every high-speed group (and the board as a whole)."""
+    """Route-quality numbers for every high-speed group (v176: ``routing_metrics``, calibrated on Antmicro's boards).
+    Per net: odd-angle length, acute bends, staircases, hairpins, teeth, width jumps, detour (meanders removed),
+    meander structure. Per group: main-layer share, via spread, and for pairs the share of each half's length that
+    runs beside its partner (within 3 W)."""
+    from . import routing_metrics as rm
+
     arrs = arrays(bd)
+    zone = neck_zone(arrs)
     nets = sorted(bd.nets())
     out = {"groups": {}, "board": {}}
     for g in groups:
         members = hispeed.match(nets, g.nets)
-        gq = {"kind": g.kind, "nets": {}, "pairs": []}
+        is_pairs = _is_pair_group(g, members)
+        gq = {"kind": g.kind, "nets": {}, "pairs": [], "is_pairs": is_pairs}
         for m in members:
-            q = net_quality(bd, m, arrs)
-            gq["nets"][m] = q.__dict__
-        if g.kind == "diff_pairs":
+            gq["nets"][m] = rm.net_metrics(bd, m, zone).__dict__
+        routed = [m for m in members if gq["nets"][m]["length"] > 0.3]
+        if is_pairs:
             prs, _ = hispeed.pairs(members)
-            gap = None
             for pp, nn in prs:
-                c = net_class(bd.rules, pp)
-                gap = float(c.get("diff_pair_gap") or 0) or None
-                gq["pairs"].append(pair_quality(bd, pp, nn, gap, arrs))
-        vias = [gq["nets"][m]["vias"] for m in members if gq["nets"][m]["length"] > 0]
+                if pp not in routed or nn not in routed:
+                    continue
+                sp = rm.spacing(bd, [pp, nn], zone)
+                lp, ln = gq["nets"][pp]["length"], gq["nets"][nn]["length"]
+                gq["pairs"].append({"p": pp, "n": nn, "skew_mm": round(abs(lp - ln), 3),
+                                    "layers_p": sorted(gq["nets"][pp]["layers"]),
+                                    "layers_n": sorted(gq["nets"][nn]["layers"]),
+                                    "coupled": min((sp.get(x) or {}).get("share_mate_3w", 0.0) for x in (pp, nn))
+                                    if sp else None})
+        vias = [gq["nets"][m]["vias"] for m in routed]
         gq["via_spread"] = (max(vias) - min(vias)) if vias else 0
         lay = Counter()
-        for m in members:
-            for t in bd.tracks:
-                if t.net == m:
-                    lay[t.layer] += t.length
+        for m in routed:
+            for L, v in gq["nets"][m]["layers"].items():
+                lay[L] += v
         tot = sum(lay.values())
         gq["main_layer"] = lay.most_common(1)[0][0] if lay else None
         gq["main_layer_share"] = round(lay.most_common(1)[0][1] / tot, 3) if tot else None
+        gq["routed"] = len(routed)
         out["groups"][g.name] = gq
-    # the whole board: how much of it looks autorouted
     tot = Counter()
+    from . import routing_metrics as rm2
+
     for t in bd.tracks:
         mid = ((t.a[0] + t.b[0]) / 2, (t.a[1] + t.b[1]) / 2)
-        if in_bga(arrs, *mid):
+        if zone(*mid):
             continue
         tot["segments"] += 1
         tot["length"] += t.length
-        if _off45(t.a, t.b):
+        if rm2.off_octilinear(t):
             tot["off45"] += 1
             tot["off45_mm"] += t.length
     out["board"] = {k: round(v, 2) for k, v in tot.items()}
     return out
 
 
-# thresholds (playbook section 9; starting values, see EXPERIMENTS.md v170)
-HS_MAX_BENDS = 6.0  # per 10 mm outside the ball field
-HS_MAX_DETOUR = 2.0  # routed length (meanders excluded) over the octilinear MST of the pads (warn above 1.5)
-HS_WARN_DETOUR = 1.5
-PAIR_MIN_COUPLED = 0.8
-GROUP_MIN_LAYER_SHARE = 0.9
-MEANDER_MAX_SHARE = 0.25
+# thresholds (v176): calibrated so every net of Antmicro's lpddr4-testbed, lpddr4-test-board, rdimm-ddr4-tester and
+# jetson-orin-baseboard passes, and our autorouted RK3588, tau-zero's studio board and our router on the stripped
+# testbed fail (study: /media/NG/hs-routing-2026-12-04/reference, EXPERIMENTS.md v176)
+OFF45_MAX_SHARE = 0.02  # good boards: 0% on every net; autorouted: up to 81%
+HS_WARN_DETOUR = 1.6  # good: <= 1.35 on DDR, up to 1.93 on PCIe around a placement obstacle
+HS_MAX_DETOUR = 2.5  # ours: 2.0-2.3 on loops round the DRAM
+MAX_WIDTH_JUMPS = 2  # good: 0-2 per net; ours: up to 6 (neck, widen, neck...)
+PAIR_MIN_COUPLED = 0.5  # share of each half beside its partner (3 W): good 0.6-1.0, ours 0-0.3
+PAIR_WARN_COUPLED = 0.7
+GROUP_MIN_LAYER_SHARE = 0.7  # a lane on its main layer: good 0.73-1.0, ours 0.32-0.66
+GROUP_MAX_VIA_SPREAD = 1  # good: equal via counts; ours: 0-4 in one lane
 
 
 def quality_findings(q: dict, groups: list) -> list[tuple[str, str, str, str]]:
@@ -1081,57 +1191,116 @@ def quality_findings(q: dict, groups: list) -> list[tuple[str, str, str, str]]:
     by = {g.name: g for g in groups}
     for name, gq in q["groups"].items():
         g = by.get(name)
-        routed = {n: d for n, d in gq["nets"].items() if d["length"] > 0}
+        routed = {n: d for n, d in gq["nets"].items() if d["length"] > 0.3}
+        img = f" (picture: build/rea/routing/{name}.png)"
         for n, d in routed.items():
             b = hispeed.bare(n)
-            if d["off45"]:
-                out.append(("error", f"{b}: {d['off45']} track segments at angles other than 0/45/90 degrees", name,
-                            "re-route it with `rea-hw hs-route` (octilinear) or straighten the run"))
+            if d["off45_mm"] > OFF45_MAX_SHARE * max(d["out_length"], 1.0):
+                out.append(("error", f"{b}: {d['off45_mm']:.1f} mm in {d['off45']} segments at angles other than "
+                            f"0/45/90 degrees{img}", name, "re-route it with `rea-hw hs-route` (octilinear; arcs are "
+                            "fine) or straighten the run"))
             if d["acute"]:
-                out.append(("error", f"{b}: {d['acute']} acute bends (sharper than 90 degrees)", name,
-                            "re-route with two 45-degree bends instead"))
+                out.append(("error", f"{b}: {d['acute']} acute bends (sharper than 90 degrees){img}", name,
+                            "re-route with two 45-degree bends or an arc instead"))
+            if d["teeth"]:
+                out.append(("error", f"{b}: {d['teeth']} isolated tall bumps (a single U-turn taller than 15 W acts "
+                            f"as a stub){img}", name, "tune with a serpentine of several small bumps in the lane's "
+                            "tuning zone (`length-tune` skill), not one tall tooth"))
+            if d["hairpins"]:
+                out.append(("error", f"{b}: {d['hairpins']} hairpins (the track turns back on itself outside a "
+                            f"serpentine){img}", name, "rip it up (`rea-hw unroute --nets`) and route it again"))
+            if d["width_jumps"] > MAX_WIDTH_JUMPS:
+                out.append(("error", f"{b}: the width changes {d['width_jumps']} times outside the ball field (neck "
+                            f"down once inside it, widen once at its edge){img}", name,
+                            "re-route it in one width outside the ball field"))
             if d["staircases"]:
-                out.append(("error", f"{b}: {d['staircases']} staircase runs (3+ short segments with alternating "
-                            "turns: an autorouted look)", name, "rip it up (`rea-hw unroute --nets`) and route it "
-                            "again with `rea-hw hs-route`"))
-            if d["bends_per_10mm"] > HS_MAX_BENDS:
-                out.append(("error", f"{b}: {d['bends_per_10mm']} bends per 10 mm (at most {HS_MAX_BENDS:g} for a "
-                            "high-speed net)", name, "route it straighter: fewer, longer segments"))
-            if d["detour"] and HS_WARN_DETOUR < d["detour"] <= HS_MAX_DETOUR:
-                out.append(("warning", f"{b}: routed length is {d['detour']}x the shortest octilinear path "
-                            "(meanders excluded)", name, ""))
+                out.append(("warning", f"{b}: {d['staircases']} staircase runs (3+ short segments turning "
+                            "left/right/left)", name, ""))
             if d["detour"] and d["detour"] > HS_MAX_DETOUR:
                 out.append(("error", f"{b}: routed length is {d['detour']}x the shortest octilinear path (meanders "
-                            f"excluded; at most {HS_MAX_DETOUR:g})", name, "it wanders: re-route on its planned layer"))
-            if d["length"] and d["meander_mm"] / d["length"] > MEANDER_MAX_SHARE:
-                out.append(("warning", f"{b}: {d['meander_mm']} mm of {d['length']} mm is serpentine (over "
-                            f"{MEANDER_MAX_SHARE:.0%}): the topology, not the tuning, is wrong", name, ""))
+                            f"excluded; at most {HS_MAX_DETOUR:g}): it loops or wanders{img}", name,
+                            "rip it up and route it on its planned layer along the direct corridor"))
+            elif d["detour"] and d["detour"] > HS_WARN_DETOUR:
+                out.append(("warning", f"{b}: routed length is {d['detour']}x the shortest octilinear path "
+                            "(meanders excluded)", name, ""))
             if g is not None and g.max_vias is not None and d["vias"] > g.max_vias:
                 out.append(("error", f"{b}: {d['vias']} vias (the group allows {g.max_vias})", name, ""))
-        if len(routed) >= 2 and gq["via_spread"]:
-            out.append(("warning", f"via counts differ by {gq['via_spread']} inside the group (equal via counts keep "
-                        "delays equal)", name, ""))
-        if gq["main_layer_share"] is not None and len(routed) >= 3 and gq["main_layer_share"] < GROUP_MIN_LAYER_SHARE:
-            out.append(("warning", f"only {gq['main_layer_share']:.0%} of the group's length is on its main layer "
-                        f"{gq['main_layer']} (a byte lane or bus stays on one layer)", name, ""))
+        if len(routed) >= 2 and gq["via_spread"] > GROUP_MAX_VIA_SPREAD:
+            out.append(("error", f"via counts differ by {gq['via_spread']} inside the group: every net of a lane takes "
+                        f"the same layer changes{img}", name, "route the lane's nets the same way (same layers, same "
+                        "via count)"))
+        elif len(routed) >= 2 and gq["via_spread"]:
+            out.append(("warning", f"via counts differ by {gq['via_spread']} inside the group", name, ""))
+        if gq["main_layer_share"] is not None and len(routed) >= 3 and not gq.get("is_pairs") \
+                and gq["main_layer_share"] < GROUP_MIN_LAYER_SHARE:
+            out.append(("error", f"only {gq['main_layer_share']:.0%} of the group's copper is on its main layer "
+                        f"{gq['main_layer']} (a byte lane or bus runs on one layer, apart from its breakout){img}",
+                        name, "rip up the nets that left the layer and route them on it"))
         for pq in gq["pairs"]:
-            b = hispeed.bare(pq["p"])
-            if not pq["layers_p"] or not pq["layers_n"]:
-                continue
+            b = f"{hispeed.bare(pq['p'])}/{hispeed.bare(pq['n'])}"
             if pq["layers_p"] != pq["layers_n"]:
-                out.append(("error", f"{b}/{hispeed.bare(pq['n'])}: the halves run on different layers "
-                            f"({','.join(pq['layers_p'])} vs {','.join(pq['layers_n'])})", name,
+                out.append(("error", f"{b}: the halves run on different layers ({','.join(pq['layers_p'])} vs "
+                            f"{','.join(pq['layers_n'])}){img}", name,
                             "route the pair together: `rea-hw hs-route --nets <P>,<N>` routes both as one pair"))
-            if pq["coupled"] is not None and pq["coupled"] < PAIR_MIN_COUPLED:
-                out.append(("error", f"{b}/{hispeed.bare(pq['n'])}: the halves run side by side for only "
-                            f"{pq['coupled']:.0%} of the length outside the ball field (at least "
-                            f"{PAIR_MIN_COUPLED:.0%})", name, "route the pair together with `rea-hw hs-route`"))
+            c = pq["coupled"]
+            if c is not None and c < PAIR_MIN_COUPLED:
+                out.append(("error", f"{b}: the halves run side by side for only {c:.0%} of their length outside the "
+                            f"ball field (at least {PAIR_MIN_COUPLED:.0%}){img}", name,
+                            "route the pair together with `rea-hw hs-route`"))
+            elif c is not None and c < PAIR_WARN_COUPLED:
+                out.append(("warning", f"{b}: the halves run side by side for {c:.0%} of their length", name, ""))
     return out
 
 
 # --------------------------------------------------------------------------------------------------- plan
 def plan_path(ws: Path, board: str = "main") -> Path:
     return Path(ws) / "rea" / (PLAN_FILE if board == "main" else f"routing-plan-{board}.yaml")
+
+
+def mst_octile_pads(bd: Board, nets: list[str]) -> float:
+    """Sum over ``nets`` of each net's shortest octilinear tree through its pads: a lane's routed length, roughly."""
+    from .routing_metrics import mst_octile
+
+    want = set(hispeed.match(sorted(bd.nets()), nets))
+    by = defaultdict(list)
+    for p in bd.pads:
+        if p.net in want:
+            by[p.net].append((p.x, p.y))
+    return sum(mst_octile(v) for v in by.values())
+
+
+def deep_balls(bd: Board, nets: list[str], surface_rings: dict[str, int] | int = 2,
+               arrs: list | None = None) -> list[tuple[str, str, str]]:
+    """(ref, ball, net) of the group's BGA balls that cannot escape on the BGA's own outer layer: balls deeper than the
+    surface rings (they leave through their fan-out via), and the surface-ring half of a pair whose other half is
+    deep (fan-out gives both halves a via). v176: the drafted plan put tau-zero's BYTE1 on F.Cu only while its SoC
+    balls were rings 3-4, so hs-route could never reach them ("cannot be reached on F.Cu", 32 of 44 failures)."""
+    arrs = arrays(bd) if arrs is None else arrs
+    want = set(hispeed.match(sorted(bd.nets()), nets))
+    out = []
+    for a in arrs:
+        sr = surface_rings.get(a.ref, 2) if isinstance(surface_rings, dict) else surface_rings
+        deep = {p.net for p in a.pads if p.net and a.ring[id(p)] >= sr}
+        pp, _ = hispeed.pairs(sorted({p.net for p in a.pads if p.net}))
+        partner = {x: y for x, y in pp} | {y: x for x, y in pp}
+        for p in a.pads:
+            if p.net in want and (a.ring[id(p)] >= sr or partner.get(p.net) in deep):
+                out.append((a.ref, p.num, p.net))
+    return out
+
+
+def _array_side(bd: Board, arrs: list) -> dict[str, str]:
+    """The outer copper layer each BGA's balls sit on."""
+    return {a.ref: (bd.copper[0] if any(p.on(bd.copper[0]) for p in a.pads) else bd.copper[-1]) for a in arrs}
+
+
+def _group_box(bd: Board, nets: list[str], arrs: list):
+    want = set(hispeed.match(sorted(bd.nets()), nets))
+    pts = [(p.x, p.y) for a in arrs for p in a.pads if p.net in want]
+    if not pts:
+        return None
+    xs, ys = [x for x, _ in pts], [y for _, y in pts]
+    return min(xs), min(ys), max(xs), max(ys)
 
 
 def draft_plan(bd: Board, groups: list, board: str = "main") -> dict:
@@ -1175,7 +1344,38 @@ def draft_plan(bd: Board, groups: list, board: str = "main") -> dict:
         return int(m.group(1)) if m else None
 
     lanes = sorted({x for g in groups if rank(g) == 2 and (x := lane_of(g.name)) is not None})
-    lane_layer = {x: lane_layers[i % len(lane_layers)] for i, x in enumerate(lanes)}
+    # v176: a lane goes on a layer all its balls can reach (a lane with a ball below the surface rings never gets the
+    # BGA's own outer layer), and lanes that share a layer should not overlap on the board.
+    arrs = arrays(bd)
+    side = set(_array_side(bd, arrs).values())
+    lane_nets = defaultdict(list)
+    for g in groups:
+        if rank(g) == 2 and lane_of(g.name) is not None:
+            lane_nets[lane_of(g.name)] += list(g.nets)
+    lane_layer: dict[int, str] = {}
+    boxes: dict[int, tuple | None] = {}
+
+    def overlap(b1, b2) -> float:
+        if not b1 or not b2:
+            return 0.0
+        w = min(b1[2], b2[2]) - max(b1[0], b2[0])
+        h = min(b1[3], b2[3]) - max(b1[1], b2[1])
+        return max(w, 0.0) * max(h, 0.0)
+
+    # The longest lanes (those that cross under the far package) choose first and take the inner layers; a layer
+    # holds at most its share of lanes, and lanes that overlap on the board do not share one. On tau-zero this puts
+    # the two far-side bytes on In2 and the two near-side bytes on B.Cu, which routed 34 nets against 27-29 for a
+    # count-balanced assignment (bench F1 vs T0/T1, 5 Dec).
+    est = {x: mst_octile_pads(bd, lane_nets[x]) for x in lanes}
+    cap = -(-len(lanes) // max(1, len(lane_layers)))
+    for x in sorted(lanes, key=lambda y: -est[y]):
+        boxes[x] = _group_box(bd, lane_nets[x], arrs)
+        deep = bool(deep_balls(bd, lane_nets[x], 2, arrs))
+        cands = [L for L in lane_layers if not (deep and L in side)] or lane_layers
+        lane_layer[x] = min(cands, key=lambda L: (
+            sum(overlap(boxes[x], boxes[y]) for y, M in lane_layer.items() if M == L) > 0.01,
+            sum(1 for y, M in lane_layer.items() if M == L) >= cap,
+            cands.index(L)))
     for g in sorted(groups, key=lambda g: (rank(g), lane_of(g.name) or 0, "DQS" not in g.name.upper())):
         r = rank(g)
         if r <= 1:
@@ -1186,8 +1386,14 @@ def draft_plan(bd: Board, groups: list, board: str = "main") -> dict:
         else:
             layer = (outer_good or good or sig or ["F.Cu"])[0]
             why = "differential pairs on an outer layer over ground, no vias"
-        breakout = [] if layer == bd.copper[0] else [bd.copper[0]]  # parts and balls sit on top: escape there
-        order.append({"group": g.name, "layers": [layer], "escape_layers": breakout, "why": why})
+        layers = [layer]
+        if r > 2 and layer in side and deep_balls(bd, list(g.nets), 2, arrs):
+            other = [L for L in outer_good + inner_good if L not in side]
+            if other:
+                layers.append(other[0])
+                why += f"; some balls are below the surface rings, so it breaks out through their vias to {other[0]}"
+        breakout = [] if bd.copper[0] in layers else [bd.copper[0]]  # parts and balls sit on top: escape there
+        order.append({"group": g.name, "layers": layers, "escape_layers": breakout, "why": why})
     roles = {L: ("plane" if L in planes else "signal") for L in bd.copper}
     return {
         "board": board,
@@ -1235,12 +1441,23 @@ def check_plan(plan: dict | None, bd: Board, groups: list) -> list[tuple[str, st
     if (steps.get("planes") or {}).get("done") and not planes:
         out.append(("error", "step 'planes' is done but no layer carries a plane zone", "steps", "pour the planes"))
     arrs = arrays(bd)
+    out += orientation_findings(bd)
+    side = _array_side(bd, arrs)
+    rings = {e.get("ref"): int(e.get("surface_rings", 2)) for e in (plan.get("escape") or []) if e.get("ref")}
     for o in order:
         name = o.get("group")
         g = next((x for x in groups if x.name == name), None)
         if g is None:
             continue
         allowed = set(o.get("layers") or []) | set(o.get("escape_layers") or [])
+        main = set(o.get("layers") or [])
+        stuck = [(ref, ball, n) for ref, ball, n in deep_balls(bd, list(g.nets), rings, arrs) if main <= {side[ref]}]
+        if main and stuck:
+            show = ", ".join(f"{hispeed.bare(n)} ({ref} {ball})" for ref, ball, n in stuck[:6])
+            out.append(("error", f"{name} is planned only on {', '.join(sorted(main))}, but {len(stuck)} of its balls are "
+                        f"below the surface rings and leave through a fan-out via, so they cannot reach that layer: "
+                        f"{show}", name, "plan this group on an inner layer or the far outer layer (its vias reach "
+                        "every layer), or move those signals to surface balls"))
         for L in o.get("layers") or []:
             if L not in bd.copper:
                 out.append(("error", f"{name}: layer {L} is not on this board", "order", ""))

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import heapq
 import math
+import os
 import shutil
 import tempfile
 import time
@@ -36,6 +37,16 @@ SQ2 = math.sqrt(2)
 # v175: tracks neck down this far round the balls (playbook: the footprint + about 1 mm). Beyond the outer ring's
 # dog-bone vias a full-width track has to thread between them, and zig-zags if it is not necked there.
 NECK_MARGIN = 1.3
+BREAKOUT_REACH = 2.5  # mm beyond the edge of a net's own pads where its escape layer may still be used (v176)
+
+
+def _neck_box(a):
+    """Where a track may neck down: the ball field's bounding box grown by NECK_MARGIN. v176: the union of the balls
+    (as before) has holes, such as an LPDDR4's empty middle, so a track crossing the package necked, widened and
+    necked again (tau-zero: up to 6 width changes per net; good boards change width once at the field edge)."""
+    from shapely.geometry import box
+
+    return box(*a.bbox).buffer(NECK_MARGIN, join_style=2)
 
 
 @dataclass
@@ -48,6 +59,7 @@ class Settings:
     max_expansions: int = 3_000_000
     cells: bool = True  # v173: one A* state per cell (astar_cells), not per (cell, direction)
     greed: float = 1.8  # weighted A*: heuristic x this (paths within a few % of optimal, far fewer expansions)
+    breakout_only: bool = os.environ.get("REA_HSROUTE_BREAKOUT", "1") != "0"  # escape layers near pads only
     pair_discount: float = 0.3  # cost factor for the N half on cells at the pair pitch from P
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
 
@@ -601,7 +613,7 @@ class Router:
         from shapely.geometry import Point
 
         r = win.res * 0.75
-        bga = win.raster([a.region(NECK_MARGIN) for a in self.arrs])
+        bga = win.raster([_neck_box(a) for a in self.arrs])
         near = None
         if extra_w:
             near = win.raster([Point(p.x, p.y).buffer(1.0, 12) for p in self.bd.pads if p.net in job.nets])
@@ -619,10 +631,29 @@ class Router:
         vd, vh = job.via
         via_ok = np.ones((win.H, win.W), dtype=bool)
         for L in self.bd.copper:
-            via_ok &= free_space(win, self.bd, L, skip, vd / 2 + job.clearance + r,
+            # v176: the via's drill keeps the hole clearance from other copper too (tau-zero study: vias placed
+            # 0.15-0.16 mm from neighbouring balls against a 0.20 mm rule, and DRC rolled back 30 of 32 nets)
+            via_ok &= free_space(win, self.bd, L, skip, max(vd / 2 + job.clearance, vh / 2 + self.hole_clr) + r,
                                  max(vd / 2 + self.hole_clr, vh / 2 + self.hole_to_hole) + r, self.edge + vd / 2 + r)
         self._bga = bga
         return [f.astype(np.uint8).tobytes() for f in frees], via_ok.astype(np.uint8).tobytes()
+
+    def _breakout_only(self, win: Window, free: list[bytes], job: Job, layers: list[str], net: str) -> list[bytes]:
+        """An escape layer is for the breakout only: inside a ball field's neck box or within BREAKOUT_REACH of the
+        net's own pads. v176: as a mere 3x cost, the router ran long stretches on F.Cu and Antmicro's stripped
+        lpddr4-testbed came back with 55% of each lane on its planned layer (Antmicro's own: 74%, the rest the
+        breakout)."""
+        esc = [i for i, L in enumerate(layers) if L in job.escape]
+        if not self.st.breakout_only or not esc or len(esc) == len(layers):
+            return free
+
+        zone = [_neck_box(a) for a in self.arrs]
+        zone += [p.geom().buffer(BREAKOUT_REACH, 8) for p in self.bd.pads if p.net == net]
+        allow = win.raster(zone).reshape(-1).astype(np.uint8)
+        out = list(free)
+        for i in esc:
+            out[i] = (np.frombuffer(free[i], dtype=np.uint8) & allow).tobytes()
+        return out
 
     def route_net(self, job: Job, others_done: list[Result] | None = None, follow: Result | None = None) -> Result:
         """Route one net (``job.nets[0]``) tree-wise over its terminals."""
@@ -649,6 +680,7 @@ class Router:
             free = self._minus_result(win, free, follow, job)
             free = self._corridor(win, free, follow, job)
             via_free = self._via_minus(win, via_free, follow, job)
+        free = self._breakout_only(win, free, job, layers, net)
         terms = terminals(bd, net, layers)
         if len(terms) < 2:
             return Result(net, False, "fewer than two parts to connect on the allowed layers "
@@ -825,7 +857,7 @@ class Router:
             return []
         if job.neck >= job.width or not self.arrs:
             return [{"a": a, "b": b, "w": job.width, "layer": layer}]
-        field_ = unary_union([x.region(NECK_MARGIN) for x in self.arrs])
+        field_ = unary_union([_neck_box(x) for x in self.arrs])
         ln = LineString([a, b])
         inside = ln.intersection(field_)
         if inside.is_empty:

@@ -74,6 +74,11 @@ planned layers. `board.route_quality` fails geometry an engineer would not draw.
   Power and ground balls take a via but no channel.
 - **Neck down** to the board minimum only inside the ball field, and widen to the class width at its edge
   (`hs-route` does this). JLCPCB accepts 3 mil (0.075 mm) in BGA fan-outs; the project minimum is the floor here.
+- Rectangular-pitch packages (an LPDDR4 FBGA-200 is 0.8 × 0.65 mm) have wide channels in one direction only.
+  The wide direction should point at the part the lanes go to; `board.routing_plan` warns when it does not
+  (rotate the DRAM 90°).
+- Give every ball of a lane that is planned on an inner layer a fan-out via, outer rings included, so the lane
+  leaves on one layer (`{rhw} fanout` does this when the plan exists).
 - If `escape` says a BGA does not escape, the fix is one of:
   - move signals to other balls;
   - add a layer;
@@ -95,8 +100,9 @@ planned layers. `board.route_quality` fails geometry an engineer would not draw.
    one layer, straight from SoC to DRAM, with ≥ 5W from CK to anything else.
 2. **Each byte lane:**
    - The DQS pair goes first, short and symmetric.
-   - Then the DQ/DM bits go beside it in the same corridor, in ball order, evenly spaced (3W edge to edge), with no
-     crossings.
+   - Then the DQ/DM bits go beside it in the same corridor, in ball order, as a ribbon at a steady pitch, with no
+     crossings. Inside a lane, about 1 W edge to edge is normal (Antmicro's LPDDR4 lanes run at 0.75-1.1 W). Keep
+     2-3 W between lanes and to other nets.
    - Bits may be swapped *within* a byte if the SoC allows; CA bits never.
 3. **HDMI TMDS** (100 Ω diff), then **USB2** (90 Ω), then **SDIO** (clock first).
 
@@ -118,15 +124,21 @@ planned layers. `board.route_quality` fails geometry an engineer would not draw.
   the ones you want redone.
 - **Pairs:**
   - both halves on the same layer, with the same via transitions, symmetric breakouts and a constant gap;
-  - spacing to other nets ≥ 3 × the pair gap;
+  - spacing to other nets ≥ 2-3 × the pair gap;
   - a via pair gets a GND via within 1.3 mm.
-- **Geometry** (checked by `board.route_quality`):
-  - only 0/45/90° tracks, no acute bends, and no 90° corners on high-speed nets (use two 45s);
-  - no staircases (runs of short segments turning left/right/left);
-  - at most 6 bends per 10 mm;
-  - routed length (serpentines excluded) at most 2× the shortest octilinear path (warning above 1.5×);
-  - no tracks wandering diagonally across a ball field;
-  - no layer hops to dodge a short obstacle.
+- **Geometry** (`board.route_quality`, calibrated in v176 so every net of four boards routed by Antmicro passes):
+  - only 0/45/90° straight tracks; arcs are fine (professional boards round corners and meanders); no acute bends;
+  - a lane stays on one layer (at least 70% of its copper) and every net of it has the same vias;
+  - each half of a pair runs beside its partner (within 3 W) for at least half its length; good boards: 60-100%;
+  - no loops or hairpins: routed length without meanders at most 2.5× the shortest octilinear path (warning
+    above 1.6×);
+  - the width changes once at the ball field's edge (neck inside, widen outside), not on and off along the run;
+  - no isolated tall "teeth" as tuning: a single bump taller than 15 W is a stub;
+  - staircases are a warning.
+- **Look at it.** When `board.route_quality` fails, it draws every failing group in
+  `build/rea/routing/<group>.png` (the group's nets in colour, everything else grey). Open the picture before you
+  change anything, and again before you mark `critical` done. Good routing looks like parallel ribbons on one layer,
+  bending together, with any serpentines grouped in one tuning zone.
 
 ## 5. Tuning (only after the topology is final)
 
@@ -137,13 +149,13 @@ planned layers. `board.route_quality` fails geometry an engineer would not draw.
   - CK and DQS P/N within 1 ps (0.15 mm);
   - DQS ≤ CK;
   - never across byte lanes.
-- Serpentines:
-  - at most 25% of a net's length (aim for 15%);
-  - legs ≥ 3W apart (4W preferred), amplitude 3-10W, 45° corners;
-  - outside the ball field, at least 1.5 mm after the via;
-  - in one or two places, aligned across the lane, near where the mismatch comes from;
+- Serpentines (what Antmicro's LPDDR4/DDR4 boards do):
+  - several small bumps in a row, in one tuning zone per lane just outside the ball field, aligned across the lane;
+  - legs 1.2-2.5 W apart edge to edge (at least the clearance), amplitude 3-15 W, rounded or 45° corners;
+  - a well-tuned net can be 20-55% serpentine: judge the form and the place, not the share;
+  - never one tall tooth;
   - for a pair, fix intra-pair skew with a small bump on the short leg, at the bend that caused it.
-- If a net needs more than that, its topology is wrong: re-route it. Do not pile up bumps.
+- If a net's topology wanders (detour warning) re-route it before you tune it.
 
 ## 6. The rest, then pours
 

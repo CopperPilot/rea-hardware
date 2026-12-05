@@ -73,6 +73,8 @@ def routing_plan_gate(ctx: Context, res: GateResult) -> None:
                 r.warn(msg, where)
         nxt = rt.plan_progress(plan)
         res.metrics[f"next_step:{bid}"] = nxt or "done"
+        # v176: routing progress, so a fix turn that routes more high-speed nets counts as a gain (FixBudget.no_gain)
+        res.metrics[f"hs_routed:{bid}"] = rt.hs_routed(bd, groups)[0]
         if plan is not None and nxt:
             r.info(f"next step of the routing plan: {nxt} ({rt.STEP_TEXT.get(nxt, '')})")
         if plan is not None and nxt and nxt not in ("review",):
@@ -103,11 +105,22 @@ def route_quality_gate(ctx: Context, res: GateResult) -> None:
         res.metrics[f"groups:{bid}"] = {k: {"main_layer": v["main_layer"], "main_layer_share": v["main_layer_share"],
                                             "pairs": v["pairs"], "via_spread": v["via_spread"]}
                                         for k, v in q["groups"].items()}
-        for sev, msg, where, fix in rt.quality_findings(q, groups):
+        findings = rt.quality_findings(q, groups)
+        for sev, msg, where, fix in findings:
             if sev == "error":
                 r.error(msg, where, fix)
             else:
                 r.warn(msg, where)
+        # v176: a picture of every group with an error, so the agent can look at what the numbers say
+        bad = {where for sev, _, where, _ in findings if sev == "error"}
+        if bad:
+            from .. import routing_render
+
+            try:
+                pics = routing_render.render_groups(bd, groups, ctx.workspace / "build" / "rea" / "routing", only=bad)
+                res.metrics[f"pictures:{bid}"] = [str(p.relative_to(ctx.workspace)) for p in pics]
+            except Exception as exc:  # noqa: BLE001 - a picture is a help, never a gate failure
+                res.metrics[f"pictures:{bid}"] = f"failed: {type(exc).__name__}: {exc}"[:200]
         b = q["board"]
         if b.get("length") and b.get("off45_mm", 0) / b["length"] > 0.02:
             r.warn(f"{b.get('off45', 0)} track segments ({b.get('off45_mm', 0):.0f} mm, "

@@ -535,15 +535,25 @@ def cmd_fanout(a) -> int:
     from . import routing as rt
 
     refs = a.refs.split(",")
+    via_nets: set[str] = set()
+    try:  # v176: lanes planned on an inner layer get a via on every ball (surface rings too)
+        ws = _ws_of(Path(a.pcb), getattr(a, "workspace", None))
+        bid = getattr(a, "board", None) or "main"
+        via_nets = rt.lane_via_nets(rt.load(Path(a.pcb)), rt.load_plan(ws, bid), _groups_for(ws, bid))
+    except Exception:  # noqa: BLE001 - no workspace or plan: the plain ring rule
+        via_nets = set()
     for ref in refs:
         try:
             out = rt.fanout(a.pcb, ref, a.style, a.surface_rings, a.via, a.drill,
-                            [x for x in (a.nets or "").split(",") if x] or None, vip_fallback=a.vip_fallback)
+                            [x for x in (a.nets or "").split(",") if x] or None, vip_fallback=a.vip_fallback,
+                            via_nets=via_nets)
         except ValueError as e:
             print(str(e))
             return 2
         print(f"{ref}: {out['style']} fan-out, {out['added']['vias']} vias ({out['via'][0]}/{out['via'][1]} mm) and "
-              f"{out['added']['stubs']} stubs; signal balls in the outer {a.surface_rings} rings escape on the top layer")
+              f"{out['added']['stubs']} stubs; signal balls in the outer {a.surface_rings} rings escape on the top layer"
+              + (f" (except the {len(via_nets)} nets of lanes planned on an inner layer: every ball has a via)"
+                 if via_nets else ""))
         if out["skipped"]:
             print(f"  no room for a via at {len(out['skipped'])} balls: {', '.join(out['skipped'][:20])} (a part under "
                   "the ball field blocks them: move it, or --vip-fallback if the fab fills and caps vias)")
