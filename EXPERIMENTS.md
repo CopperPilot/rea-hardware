@@ -4626,3 +4626,11 @@ studio board, and our router on the stripped lpddr4-testbed:
   their layer. Antmicro's own routing scores 0 errors.
 - **Next:** route a lane as a ribbon (escape-channel order, constant pitch), equal via counts, a meander generator for
   the tune step, and pair coupling.
+
+## v177: `unroute` survives KiCad's exit warning (5 Dec)
+
+**Problem.** On the content studio's VM, the studio's first "rebuild with unroute" request stopped tau-zero's build and
+then failed. KiCad's Python printed `swig/python detected a memory leak of type 'PCB_VIA *', no destructor found.`
+after the board was saved, and `unroute` parsed that last line as its count. The board had been stripped.
+
+**Change.** The count is now the last number in the script's output.
