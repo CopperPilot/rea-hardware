@@ -39,6 +39,7 @@ SQ2 = math.sqrt(2)
 # dog-bone vias a full-width track has to thread between them, and zig-zags if it is not necked there.
 NECK_MARGIN = 1.3
 NECK_MERGE = 2.0  # mm: neck zones closer than this merge into one (v178)
+NECK_BRIDGE = 2.5  # mm: a full-width run shorter than this between necked runs is necked too (v182)
 DETOUR_SLACK = 2.0  # mm a lane connection may exceed detour_cap x its octilinear distance (breakout jogs; v182)
 BREAKOUT_REACH = 2.5  # mm beyond the edge of a net's own pads where its escape layer may still be used (v176)
 
@@ -1046,8 +1047,60 @@ class Router:
             if k + 1 < len(runs):
                 x, y = xy[-1]
                 vias.append({"x": x, "y": y, "size": job.via[0], "drill": job.via[1]})
-        # snap the ends onto the pad / via centres they started and ended at (a grid cell is within res/2)
+        # v182: a short full-width stretch between two necked ones stays necked (a route skirting a ball field's edge
+        # went neck-full-neck-full: tau-zero's HDMI pairs changed width 3-5 times; narrowing never costs clearance)
+        if job.neck < job.width and len(segs) > 2:
+            runs_, cur = [], [0]
+            for q in range(1, len(segs)):
+                if segs[q]["w"] == segs[cur[0]]["w"] and segs[q]["layer"] == segs[cur[0]]["layer"]:
+                    cur.append(q)
+                else:
+                    runs_.append(cur)
+                    cur = [q]
+            runs_.append(cur)
+            for r_i in range(1, len(runs_) - 1):
+                run = runs_[r_i]
+                if segs[run[0]]["w"] != job.width:
+                    continue
+                before, after = segs[runs_[r_i - 1][0]], segs[runs_[r_i + 1][0]]
+                if before["w"] == job.neck and after["w"] == job.neck and before["layer"] == after["layer"] == \
+                        segs[run[0]]["layer"]:
+                    if sum(math.dist(segs[q]["a"], segs[q]["b"]) for q in run) < NECK_BRIDGE:
+                        for q in run:
+                            segs[q]["w"] = job.neck
+            # and a necked dip between two full-width runs (a route passing a ball field's neck margin, not entering
+            # the field) is widened where the full width clears the real copper
+            for r_i in range(1, len(runs_) - 1):
+                run = runs_[r_i]
+                if segs[run[0]]["w"] != job.neck:
+                    continue
+                before, after = segs[runs_[r_i - 1][0]], segs[runs_[r_i + 1][0]]
+                lay_ = segs[run[0]]["layer"]
+                if before["w"] == after["w"] == job.width and before["layer"] == after["layer"] == lay_ \
+                        and self._clears([segs[q] for q in run], job.width, lay_, set(job.nets)):
+                    for q in run:
+                        segs[q]["w"] = job.width
         return segs, vias
+
+    def _clears(self, segs, w: float, layer: str, nets: set[str]) -> bool:
+        """Do these segments, at width ``w``, clear every other net's copper and hole on ``layer`` (exact)?"""
+        from shapely.geometry import LineString, Point
+
+        lines = [LineString([s_["a"], s_["b"]]) for s_ in segs if math.dist(s_["a"], s_["b"]) > 1e-6]
+        if not lines:
+            return True
+        env = lines[0].envelope
+        for ln in lines[1:]:
+            env = env.union(ln.envelope)
+        env = env.buffer(w / 2 + max(self.min_clr, self.hole_clr) + 0.3)
+        for g in _copper(self.bd, layer, nets):
+            if g.intersects(env) and any(ln.distance(g) < w / 2 + self.min_clr - 1e-4 for ln in lines):
+                return False
+        for x, y, r in _holes(self.bd, nets):
+            pt = Point(x, y)
+            if env.contains(pt) and any(ln.distance(pt) < r + w / 2 + self.hole_clr - 1e-4 for ln in lines):
+                return False
+        return True
 
     def _split(self, a, b, layer: str, job: Job) -> list[dict]:
         from shapely.geometry import LineString
