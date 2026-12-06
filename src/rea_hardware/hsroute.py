@@ -21,6 +21,7 @@ from __future__ import annotations
 import heapq
 import math
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -38,6 +39,7 @@ SQ2 = math.sqrt(2)
 # dog-bone vias a full-width track has to thread between them, and zig-zags if it is not necked there.
 NECK_MARGIN = 1.3
 NECK_MERGE = 2.0  # mm: neck zones closer than this merge into one (v178)
+DETOUR_SLACK = 2.0  # mm a lane connection may exceed detour_cap x its octilinear distance (breakout jogs; v182)
 BREAKOUT_REACH = 2.5  # mm beyond the edge of a net's own pads where its escape layer may still be used (v176)
 
 
@@ -62,10 +64,16 @@ class Settings:
     greed: float = 1.8  # weighted A*: heuristic x this (paths within a few % of optimal, far fewer expansions)
     breakout_only: bool = os.environ.get("REA_HSROUTE_BREAKOUT", "1") != "0"  # escape layers near pads only
     exact_escapes: bool = os.environ.get("REA_HSROUTE_ESCAPES", "1") != "0"  # v181: exact inner-layer BGA escapes
-    via_hard: bool = os.environ.get("REA_HSROUTE_VIA_HARD", "0") == "1"  # v182: no via past a net's via budget
+    # v182: no via past a net's via budget: "lanes" (default) for DDR byte lanes and their DQS pairs (a lane takes
+    # the same two fan-out vias on every net, or the net stays unrouted for the next step), "1" everywhere, "0" never
+    via_hard_mode: str = os.environ.get("REA_HSROUTE_VIA_HARD", "lanes")
+    carve: bool = os.environ.get("REA_HSROUTE_CARVE", "1") != "0"  # v182: exact BGA channels opened in the grid
+    margin_k: float = float(os.environ.get("REA_HSROUTE_MARGIN", "0.75"))  # grid safety margin, in cells
+    detour_cap: float = float(os.environ.get("REA_HSROUTE_DETOUR_CAP", "1.6"))  # v182: lane nets; 0 = off
     escapes_first: bool = os.environ.get("REA_HSROUTE_ESCAPES_FIRST", "0") == "1"  # v182: every ball's escape planned
     # before any route (shortest way out of the field), the routes join escape ends
     pair_discount: float = 0.3  # cost factor for the N half on cells at the pair pitch from P
+    lane_discount: float = float(os.environ.get("REA_HSROUTE_LANE_DISCOUNT", "0.6"))  # v182: byte-lane ribbon; 1 = off
     field_cost: float = float(os.environ.get("REA_HSROUTE_FIELD_COST", "1"))  # v182: track inside a ball field, away
     # from the net's own balls, costs this many times its length: a route leaves the field by the shortest way
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
@@ -615,6 +623,10 @@ class Router:
         self.hole_to_hole = float(R.get("min_hole_to_hole", 0.25))
         self.min_track = float(R.get("min_track_width", 0.1))
 
+    def _hard(self, net: str) -> bool:
+        m = self.st.via_hard_mode
+        return m == "1" or (m == "lanes" and net in getattr(self, "hard_nets", set()))
+
     def _neck_zone(self):
         """Where tracks neck down: every ball field's box grown by NECK_MARGIN, with gaps narrower than NECK_MERGE
         between them closed. v178: tau-zero's SoC and DRAM zones were 0.5 mm apart, and tracks crossing that gap
@@ -654,7 +666,7 @@ class Router:
         is right beside the start."""
         from shapely.geometry import Point
 
-        r = win.res * 0.75
+        r = win.res * self.st.margin_k
         bga = win.raster([self._neck_zone()])
         near = None
         if extra_w:
@@ -680,6 +692,77 @@ class Router:
         self._bga = bga
         return [f.astype(np.uint8).tobytes() for f in frees], via_ok.astype(np.uint8).tobytes()
 
+    def _carve(self, win: Window, free: list[bytes], job: Job, skip: set[str]) -> list[bytes]:
+        """v182: open the BGA channels the grid cannot see. Between dog-bone vias every ball row and column is a
+        channel with 5 um (0.65 mm pitch) to 80 um (0.8 mm) to spare at a 0.20 mm hole rule: less than the grid's
+        cell plus safety margin, so the raster shows them shut. Each channel piece (ball to ball along a row or
+        column, on the cell row or column nearest it) is checked against the real copper and holes with exact
+        geometry; where a necked track fits, that one line of cells is made free. The track is then drawn on cell
+        centres that passed the exact check. Tau-zero bench: at a 0.13 mm hole rule (channels the grid can see) 62
+        nets routed against 43 at 0.20 mm."""
+        from shapely.geometry import LineString, Point, box
+        from shapely.strtree import STRtree
+
+        wb = box(win.x0, win.y0, win.x0 + win.W * win.res, win.y0 + win.H * win.res)
+        hw = job.neck / 2
+        holes = [(x, y, r) for x, y, r in _holes(self.bd, skip) if wb.buffer(1).contains(Point(x, y))]
+        hole_g = [Point(x, y).buffer(r, 12) for x, y, r in holes]
+        out = list(free)
+        snaps: dict = {}
+        self._snaps = snaps
+        for li, L in enumerate(win.layers):
+            cop = [g for g in _copper(self.bd, L, skip) if g.intersects(wb.buffer(1))]
+            geoms = cop + hole_g
+            if not geoms:
+                continue
+            need = [hw + self.min_clr] * len(cop) + [hw + self.hole_clr] * len(hole_g)
+            tree = STRtree(geoms)
+            arr = bytearray(free[li])
+            opened = 0
+            for a in self.arrs:
+                xs = sorted({round(p.x, 4) for p in a.pads})
+                ys = sorted({round(p.y, 4) for p in a.pads})
+                x0, y0, x1, y1 = a.bbox
+                m = 0.6
+                for horiz, coords, along in ((True, ys, [x0 - m, *xs, x1 + m]), (False, xs, [y0 - m, *ys, y1 + m])):
+                    for c in coords:
+                        # the cell row/column nearest the channel; the exact check is done where the track will be
+                        if horiz:
+                            j = int(round((c - win.y0) / win.res))
+                            if not 0 <= j < win.H:
+                                continue
+                            cc = win.y0 + j * win.res
+                        else:
+                            i = int(round((c - win.x0) / win.res))
+                            if not 0 <= i < win.W:
+                                continue
+                            cc = win.x0 + i * win.res
+                        for u, v in zip(along, along[1:], strict=False):
+                            # exact check on the channel's own centre line; a run drawn on the nearest cell line is
+                            # snapped onto it in _emit
+                            ln = LineString([(u, c), (v, c)] if horiz else [(c, u), (c, v)])
+                            if not ln.intersects(wb):
+                                continue
+                            ok = True
+                            for k in tree.query(ln.buffer(hw + max(self.min_clr, self.hole_clr) + 0.05)):
+                                if ln.distance(geoms[int(k)]) < need[int(k)] - 1e-4:
+                                    ok = False
+                                    break
+                            if not ok:
+                                continue
+                            snaps.setdefault((li, horiz, j if horiz else i), c)
+                            if horiz:
+                                for ii in range(max(0, int(math.ceil((u - win.x0) / win.res))),
+                                                min(win.W, int(math.floor((v - win.x0) / win.res)) + 1)):
+                                    arr[j * win.W + ii] = 1
+                            else:
+                                for jj in range(max(0, int(math.ceil((u - win.y0) / win.res))),
+                                                min(win.H, int(math.floor((v - win.y0) / win.res)) + 1)):
+                                    arr[jj * win.W + i] = 1
+                            opened += 1
+            out[li] = bytes(arr)
+        return out
+
     def _breakout_only(self, win: Window, free: list[bytes], job: Job, layers: list[str], net: str) -> list[bytes]:
         """An escape layer is for the breakout only: inside a ball field's neck box or within BREAKOUT_REACH of the
         net's own pads. v176: as a mere 3x cost, the router ran long stretches on F.Cu and Antmicro's stripped
@@ -697,7 +780,8 @@ class Router:
             out[i] = (np.frombuffer(free[i], dtype=np.uint8) & allow).tobytes()
         return out
 
-    def route_net(self, job: Job, others_done: list[Result] | None = None, follow: Result | None = None) -> Result:
+    def route_net(self, job: Job, others_done: list[Result] | None = None, follow: Result | None = None,
+                  lane_follow: Result | None = None) -> Result:
         """Route one net (``job.nets[0]``) tree-wise over its terminals."""
         t0 = time.time()
         net = job.nets[0]
@@ -718,6 +802,9 @@ class Router:
         if len(job.nets) == 2 and follow is None:
             extra = job.width + job.gap + 2 * self.st.res  # room for the partner (and the grid margin) outside ball fields
         free, via_free = self._free(win, job, skip, extra)
+        self._snaps = None
+        if self.st.carve and self.arrs:
+            free = self._carve(win, free, job, skip)
         if follow is not None:  # the partner's copper is an obstacle; cells at the pair pitch from it are cheap
             free = self._minus_result(win, free, follow, job)
             free = self._corridor(win, free, follow, job)
@@ -734,6 +821,13 @@ class Router:
         segs, vias = [], []
         total_exp = 0
         cost_field = self._pitch_field(win, follow, job) if follow is not None else None
+        discount = self.st.pair_discount
+        if follow is None and lane_follow is not None and self.st.lane_discount < 1.0:
+            # v182 (literature review C3): a byte lane runs as a ribbon. Each net is drawn to the lane pitch beside the
+            # lane-mate routed before it (bus order, outermost first), so the lane bends together and its nets do not
+            # cut across one another (tau-zero: 62 of 76 blocks of failed lane nets were lane-mates' tracks)
+            cost_field = self._pitch_field(win, lane_follow, job, pitch=job.width + max(job.clearance, job.width))
+            discount = self.st.lane_discount
         field_mask = None
         if self.st.field_cost > 1.0 and self.arrs:
             # v182: tau-zero's lanes ran along the DRAM's ball columns on In2/In3 and left it on the far side, walling
@@ -782,16 +876,16 @@ class Router:
                 own = sum(1 for v in bd.vias if v.net == net) + len(vias)
                 if own >= job.via_budget:
                     st_ = replace(self.st, via_cost=self.st.via_cost * 20)
-                    if self.st.via_hard:
+                    if self._hard(net):
                         # v182: no new via at all past the budget (a net with 4-6 vias fails the gate anyway; it
                         # is better left for rip-up and retry to find room on its layer)
                         via_free = bytes(len(via_free)) if via_free is not None else via_free
-            if cost_field is not None:
+            if follow is not None:
                 # the following half: the exact search (it is not string-pulled off the band), kept to a corridor
                 # within 1 mm of its partner, which is where it belongs and what makes the exact search cheap
                 search = astar
             path, n = search(win, [bytes(f) for f in fr], starts, goals, gpts, st_, via_free, layer_cost,
-                            cost_field, self.st.pair_discount if cost_field else 1.0, field_mask, self.st.field_cost)
+                            cost_field, discount if cost_field else 1.0, field_mask, self.st.field_cost)
             total_exp += n
             if path is not None and job.via_budget is not None:
                 # v182: one search can add several vias; past the budget, search again with vias at 20x (and, with
@@ -801,15 +895,26 @@ class Router:
                 if own + nv > job.via_budget and st_.via_cost == self.st.via_cost:
                     st2 = replace(self.st, via_cost=self.st.via_cost * 20)
                     p2, n2 = search(win, [bytes(f) for f in fr], starts, goals, gpts, st2, via_free, layer_cost,
-                                    cost_field, self.st.pair_discount if cost_field else 1.0, field_mask,
+                                    cost_field, discount if cost_field else 1.0, field_mask,
                                     self.st.field_cost)
                     total_exp += n2
                     if p2 is not None:
                         path = p2
                         nv = sum(1 for a_, b_ in zip(path, path[1:], strict=False) if a_[0] != b_[0])
-                if own + nv > job.via_budget and self.st.via_hard:
+                if own + nv > job.via_budget and self._hard(net):
                     return Result(net, False, f"no route to {tgt.ref} within the group's {job.via_budget} vias "
                                               f"({', '.join(layers)})", expansions=total_exp,
+                                  seconds=round(time.time() - t0, 1))
+            if path is not None and self._hard(net) and self.st.detour_cap:
+                # v182 (literature review C5): a lane net forced round a fence has no cost bound and comes back as a
+                # loop (tau-zero: 2.6-3.5x); past the cap it fails honestly and rip-up gets a go at its blockers
+                plen = sum(math.hypot(b_[1] - a_[1], b_[2] - a_[2]) for a_, b_ in zip(path, path[1:], strict=False))
+                (sx, sy), (gx, gy) = path[0][1:], path[-1][1:]
+                dx, dy = abs(gx - sx), abs(gy - sy)
+                octile = max(dx, dy) + (SQ2 - 1) * min(dx, dy)
+                if plen * win.res > self.st.detour_cap * octile * win.res + DETOUR_SLACK:
+                    return Result(net, False, f"only a detour of {plen / max(octile, 1):.1f}x to {tgt.ref} "
+                                              f"(at most {self.st.detour_cap}x)", expansions=total_exp,
                                   seconds=round(time.time() - t0, 1))
             if path is None:
                 why = "search limit reached" if n > self.st.max_expansions else "no free path on the allowed layers"
@@ -817,7 +922,7 @@ class Router:
                               seconds=round(time.time() - t0, 1))
             tree += path
             connected.append(tgt)
-            if cost_field is None:
+            if follow is None:
                 pull_fr = fr
             else:  # the half following its partner is string-pulled only along the pair band (it stays coupled)
                 # and in its breakout, within 1 mm of the pair's pads
@@ -841,7 +946,7 @@ class Router:
         from shapely.geometry import LineString, Point
 
         out = []
-        r = win.res * 0.75
+        r = win.res * self.st.margin_k
         for li, L in enumerate(win.layers):
             geoms = [LineString([s["a"], s["b"]]).buffer(s["w"] / 2 + job.width / 2 + job.gap * 0.98 - r, 6)
                      for s in other.segments if s["layer"] == L]
@@ -887,7 +992,7 @@ class Router:
         through them all)."""
         from shapely.geometry import LineString, Point
 
-        r = win.res * 0.75
+        r = win.res * self.st.margin_k
         vd, vh = job.via
         geoms = [LineString([s["a"], s["b"]]).buffer(s["w"] / 2 + max(vd / 2 + job.clearance, vh / 2 + self.hole_clr)
                                                      + r, 6) for s in other.segments]
@@ -900,11 +1005,11 @@ class Router:
             arr &= ~win.raster(geoms)
         return arr.astype(np.uint8).tobytes()
 
-    def _pitch_field(self, win: Window, other: Result, job: Job) -> list[bytes]:
+    def _pitch_field(self, win: Window, other: Result, job: Job, pitch: float | None = None) -> list[bytes]:
         """Cells whose distance to the partner's centre line is the pair pitch (within a cell): cheap to run on."""
         from shapely.geometry import LineString
 
-        pitch = job.width + job.gap
+        pitch = pitch or job.width + job.gap
         out = []
         for L in win.layers:
             lines = [LineString([s["a"], s["b"]]) for s in other.segments if s["layer"] == L]
@@ -926,6 +1031,16 @@ class Router:
             if pull:  # a half following its partner keeps the path A* found along the pair band
                 pts = _simplify(pts, bytes(fr[ly]), win.W)
             xy = [win.xy(i, j) for i, j in pts]
+            snaps = getattr(self, "_snaps", None)
+            if snaps:  # v182: a run along a carved BGA channel goes on the channel's exact centre line
+                xy = [list(q) for q in xy]
+                for q in range(len(pts) - 1):
+                    (i1, j1), (i2, j2) = pts[q], pts[q + 1]
+                    if j1 == j2 and (ly, True, j1) in snaps:
+                        xy[q][1] = xy[q + 1][1] = snaps[(ly, True, j1)]
+                    elif i1 == i2 and (ly, False, i1) in snaps:
+                        xy[q][0] = xy[q + 1][0] = snaps[(ly, False, i1)]
+                xy = [tuple(q) for q in xy]
             for a, b in zip(xy, xy[1:], strict=False):
                 segs += self._split(a, b, layers[ly], job)
             if k + 1 < len(runs):
@@ -1053,6 +1168,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 # a bus is routed in ball order across the lane, so neighbours stay neighbours
                 jobs += [(name, [n], lay) for n in _bus_order(bd, members)]
     router = Router(bd, st)
+    router.hard_nets = {n for name, ns, _ in jobs for n in ns if _is_lane(name)}
     first_escapes: dict[str, list] = {}
     if st.escapes_first and plan and not dry_run:
         from . import escape_route
@@ -1096,9 +1212,13 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
         for attempt in range(3):  # rip up the group and route its failures first (a cheap negotiation)
             snap = (list(bd.tracks), list(bd.vias))
             got, bad = [], []
+            prev = None  # the lane-mate routed last (ribbon, v182)
+            lane = _is_lane(name) and getattr(by.get(name), "kind", "") != "diff_pairs"
             for ns, lay in order:
                 done, why = _route_job(router, bd, ns, lay, escape_of.get(name),
-                                       getattr(by.get(name), "max_vias", None))
+                                       getattr(by.get(name), "max_vias", None), prev if lane else None)
+                if done and lane and len(done) == 1:
+                    prev = done[0]
                 if done:
                     for r in done:
                         _add_to_board(bd, r)
@@ -1149,6 +1269,20 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
     if report["failed"] and not dry_run and st.exact_escapes and plan:
         _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, results, report, uids, t0, max_seconds,
                              log)
+    if report["failed"] and os.environ.get("REA_HSROUTE_DIAG") == "1":
+        # v182 diagnosis: what fences each net that still failed (literature review P0)
+        job_of = {n: (nm, ns, ly) for nm, ns, ly in jobs for n in ns}
+        tot: dict = {}
+        for f in report["failed"]:
+            k: dict = {}
+            b = _blockers(router, bd, job_of, set(f["nets"]), results, pre_items, by, escape_of, k)
+            for kk, vv in k.items():
+                tot[kk] = tot.get(kk, 0) + vv
+            log(f"  diag: {', '.join(map(hispeed.bare, f['nets']))}: blocked by "
+                f"{', '.join(f'{v} {kk}' for kk, v in k.items()) or 'nothing found'}"
+                f" ({', '.join(sorted(map(hispeed.bare, b)))})")
+        report["diag"] = tot
+        log(f"  diag total: {tot}")
     if first_escapes:
         routed_set = {r.net for r in results}
         for n, es in first_escapes.items():
@@ -1250,8 +1384,15 @@ def _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_
         report["negotiation"] = {"tried": tried, "gained": gained}
 
 
-def _blockers(router, bd, job_of, fnets, results, pre_items, by, escape_of) -> set[str]:
-    """Nets routed in this run whose copper the failed nets' unobstructed route runs into."""
+def _is_lane(group: str) -> bool:
+    """A DDR byte lane or its strobe (DQ/DM bits, DQS pair): the groups held to their fan-out vias (v182)."""
+    return bool(re.search(r"BYTE|DQS|(?<![A-Z])DQ\d|LANE", (group or "").upper()))
+
+
+def _blockers(router, bd, job_of, fnets, results, pre_items, by, escape_of, kinds: dict | None = None) -> set[str]:
+    """Nets routed in this run whose copper the failed nets' unobstructed route runs into. ``kinds`` (if given)
+    counts what was hit: "track" or "via" (a via the router added), and "none" when even the unobstructed route fails
+    (the fan-out and the board itself wall the ball in)."""
     from shapely.geometry import LineString, Point
 
     name, ns, lay = job_of.get(sorted(fnets)[0], (None, None, None))
@@ -1265,6 +1406,8 @@ def _blockers(router, bd, job_of, fnets, results, pre_items, by, escape_of) -> s
     finally:
         bd.tracks, bd.vias = snap
     if not done:
+        if kinds is not None:
+            kinds["none"] = kinds.get("none", 0) + 1
         return set()
     out = set()
     clr = router.min_clr
@@ -1278,17 +1421,19 @@ def _blockers(router, bd, job_of, fnets, results, pre_items, by, escape_of) -> s
                 reach = sg.get("w", 0.1) / 2 + clr + 0.1
                 for so in r.segments:
                     if so.get("layer") == sg.get("layer") and a.distance(LineString([so["a"], so["b"]])) < reach:
-                        hit = True
+                        hit = "track"
                         break
                 if not hit:
                     for v in r.vias:
                         if a.distance(Point(v["x"], v["y"])) < reach + 0.15:
-                            hit = True
+                            hit = "via"
                             break
                 if hit:
                     break
             if hit:
                 out.add(r.net)
+                if kinds is not None:
+                    kinds[hit] = kinds.get(hit, 0) + 1
                 break
     return out
 
@@ -1412,7 +1557,8 @@ def _coupling(a: Result, b: Result, reach: float) -> float:
 
 
 def _route_job(router: Router, bd: rt.Board, ns: list[str], lay: list[str],
-               escape: list[str] | None = None, via_budget: int | None = None) -> tuple[list[Result] | None, str]:
+               escape: list[str] | None = None, via_budget: int | None = None,
+               lane_prev: Result | None = None) -> tuple[list[Result] | None, str]:
     """Route one net, or a pair: one half with room for its partner, then the partner alongside it on the same
     layers. Both orders are tried when the first leaves the halves apart (their balls can swap sides between the two
     parts); the better-coupled result is kept."""
@@ -1421,7 +1567,7 @@ def _route_job(router: Router, bd: rt.Board, ns: list[str], lay: list[str],
     job.escape = list(escape or [])
     job.via_budget = via_budget
     if len(ns) == 1:
-        r1 = router.route_net(job)
+        r1 = router.route_net(job, lane_follow=lane_prev)
         return ([r1], "") if r1.ok else (None, r1.why)
     best, why = None, ""
     reach = job.width + 2 * job.gap
