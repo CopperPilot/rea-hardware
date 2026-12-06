@@ -22,6 +22,9 @@ from . import hispeed
 from . import routing as rt
 
 ESC_MARGIN = 0.5  # mm past the ball field's edge where an escape ends
+AWAY_COST = 1.5  # mm an escape leaving the field away from the net's other end counts extra (v182)
+NARROW_COST = float(__import__("os").environ.get("REA_ESC_NARROW_COST", "3.0"))  # mm: escaping across a
+# rectangular-pitch BGA's narrow channels counts this much extra (v182)
 TOL = 1e-4  # mm of rounding tolerance in the exact checks
 
 
@@ -72,8 +75,11 @@ def _clear(path, net: str, w: float, obs, tree, clr: float, hole_clr: float) -> 
     return True
 
 
-def plan_escapes(bd: rt.Board, groups: list, plan: dict, skip_nets: set[str] | None = None) -> list[Escape]:
-    """Escapes for every ball of every planned group whose planned layers are not the BGA's own outer layer."""
+def plan_escapes(bd: rt.Board, groups: list, plan: dict, skip_nets: set[str] | None = None,
+                 direction: dict | None = None) -> list[Escape]:
+    """Escapes for every ball of every planned group whose planned layers are not the BGA's own outer layer.
+    ``direction`` {ref: (dx, dy)}: at that part, only escapes leaving its ball field that way (the rescue tries
+    each in turn); elsewhere the shortest way out first, toward the net's other end breaking ties."""
     from shapely.strtree import STRtree
 
     arrs = rt.arrays(bd)
@@ -115,16 +121,28 @@ def plan_escapes(bd: rt.Board, groups: list, plan: dict, skip_nets: set[str] | N
         tx, ty = (sum(x for x, _ in far) / len(far) - b.x, sum(y for _, y in far) / len(far) - b.y) if far else (0, 0)
         tn = math.hypot(tx, ty) or 1.0
         out = []
+        px, py = pitches[a.ref]
         for L in layers:
             for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if direction and a.ref in direction and (dx, dy) != tuple(direction[a.ref]):
+                    continue
                 e = (x1 + ESC_MARGIN if dx > 0 else x0 - ESC_MARGIN if dx < 0 else b.x,
                      y1 + ESC_MARGIN if dy > 0 else y0 - ESC_MARGIN if dy < 0 else b.y)
                 path = [(v.x, v.y), (b.x, b.y), e]
                 if _clear(path, net, w, obs_by[L], trees[L], clr, hole_clr):
                     toward = (dx * tx + dy * ty) / tn
-                    out.append((-toward, math.dist((b.x, b.y), e), layers.index(L), L, path))
+                    # v182: the shortest way out of the field first (a long escape walls in the balls it passes),
+                    # with leaving away from the net's other end worth AWAY_COST mm
+                    # v182: along the wide channels first (between via columns 0.8 mm apart a track has 80 um to
+                    # spare; between rows 0.65 mm apart, 5 um): Antmicro's LPDDR4 lanes leave that way and turn
+                    # outside the field
+                    perp, other = (py, px) if dx else (px, py)
+                    narrow = NARROW_COST if perp < other - 0.05 else 0.0
+                    out.append((math.dist((b.x, b.y), e) + AWAY_COST * (1 - toward) + narrow, layers.index(L), L,
+                                path))
         return sorted(out)
 
+    pitches = {a.ref: rt.axis_pitches(a) for a in arrs}
     cands = [(options(*x), x) for x in want]
     placed: list[Escape] = []
     from shapely.geometry import LineString
