@@ -4842,3 +4842,57 @@ def test_v180_a_pair_half_keeps_the_hole_clearance_from_its_partners_vias():
     import math
     near = min(math.dist(win.xy(i, j), (1, 1)) for j in range(win.H) for i in range(win.W) if out[j, i])
     assert near >= 0.15 / 2 + 0.2 + 0.1 / 2 - 1e-6  # drill radius + hole clearance + half the track
+
+
+def test_v182_carving_opens_a_bga_channel_the_grid_cannot_see():
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    # tau-zero's DRAM rows: 0.65 mm pitch, dog-bone vias half a pitch off the balls, 0.25/0.15 vias, 0.09 track and
+    # clearance, 0.20 hole rule: a track on a ball row clears the vias by 5 um, which the 25 um grid shows as shut
+    pads = _bga("U1", n=8, pitch=0.65, x0=10.0, y0=10.0)
+    vias = [rt.Via(p.net, p.x + 0.325, p.y + 0.325, 0.25, 0.15) for p in pads]
+    bd = _rt_board(pads, vias=vias, rules={"min_clearance": 0.09, "min_track_width": 0.09, "min_hole_clearance": 0.2})
+    job = hsroute.Job(["N"], 0.09, 0.09, 0.09, 0.0, (0.25, 0.15), ["In2.Cu"])
+    row = 10.0 + 3 * 0.65  # a ball row (empty on In2: the balls are on F.Cu)
+
+    def free_on_row(carve):
+        router = hsroute.Router(bd, hsroute.Settings(res=0.025, carve=carve))
+        win = hsroute.Window(bd, (9.0, 9.0, 16.0, 16.0), ["In2.Cu"], 0.025, origin=(10.0, 10.0))
+        free, _ = router._free(win, job, {"N"})
+        if carve:
+            free = router._carve(win, free, job, {"N"})
+        a = np.frombuffer(free[0], dtype=np.uint8).reshape(win.H, win.W)
+        j = win.cell(12.0, row)[1]
+        i0, i1 = win.cell(10.5, row)[0], win.cell(14.0, row)[0]
+        return a[j, i0:i1].min()
+
+    assert free_on_row(False) == 0  # the plain raster: the channel is cut at every via
+    assert free_on_row(True) == 1  # opened end to end after the exact check
+
+
+def test_v182_byte_lanes_are_held_to_their_fanout_vias():
+    from rea_hardware import hsroute
+
+    assert hsroute._is_lane("DDR_BYTE0") and hsroute._is_lane("DDR_DQS1") and hsroute._is_lane("DQS0")
+    assert not any(hsroute._is_lane(g) for g in ("DDR_CA", "DDR_CK", "DDR_CKE", "DDR_CTRL", "HDMI_TMDS", "USB_DIFF"))
+    bd = _rt_board([])
+    r = hsroute.Router(bd, hsroute.Settings(via_hard_mode="lanes"))
+    r.hard_nets = {"DDR_DQ0"}
+    assert r._hard("DDR_DQ0") and not r._hard("DDR_CA0")
+    assert hsroute.Router(bd, hsroute.Settings(via_hard_mode="0"))._hard("DDR_DQ0") is False
+
+
+def test_v182_escapes_leave_by_the_shortest_way_out():
+    from rea_hardware import escape_route
+    from rea_hardware import routing as rt
+
+    # a ball one row in from the bottom edge of a field: its escape goes down (short), not across the field
+    # toward its far end on the left (tau-zero: long escapes walled in the balls they passed)
+    pads = _bga("U1", n=8, pitch=0.8, x0=20.0, y0=10.0, net=lambda i, j: "D" if (i, j) == (4, 6) else f"S{i}_{j}")
+    pads.append(rt.Pad("U2", "1", "D", 5.0, 12.8, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"]))
+    vias = [rt.Via("D", 20.0 + 4 * 0.8 + 0.4, 10.0 + 6 * 0.8 + 0.4, 0.25, 0.15)]
+    bd = _rt_board(pads, vias=vias, rules={"min_clearance": 0.09, "min_track_width": 0.09, "min_hole_clearance": 0.2})
+    g = SimpleNamespace(name="G", nets=["D"])
+    esc = escape_route.plan_escapes(bd, [g], {"order": [{"group": "G", "layers": ["In2.Cu"]}]})
+    assert esc and esc[0].pts[-1][1] > 10.0 + 7 * 0.8  # it ends below the field

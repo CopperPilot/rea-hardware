@@ -4694,3 +4694,60 @@ after the board was saved, and `unroute` parsed that last line as its count. The
   rolled back every run).
 - **Pairs:** all four DQS pairs and the HDMI and USB pairs route.
 - **Rip-up and retry:** it adds 2 nets. Most failures are blocked (corridor capacity), not crowded out.
+
+## v182: exact BGA channels in the router, DDR lanes held to their fan-out vias, escape rescue (6 Dec)
+
+Iterated on a local bench (`/media/NG/hs-routing-2026-12-04/routebench`): stripped tau-zero plus Antmicro's LPDDR4
+testbed. Each run is the pipeline's own flow (draft plan, fan-out, hs-route), scored on routed nets, route-quality
+errors, KiCad DRC errors on high-speed nets and rollbacks. Includes the unreleased v181 changes (fan-out vias clear
+existing tracks; exact escapes as a rescue; a dangling track end of the net is a terminal).
+
+**Problem** (tau-zero, 0.20 mm hole rule, v180: 40/75 routed):
+- **Hidden channels:** the failed DRAM balls were walled in. Between dog-bone vias every ball row is a channel with
+  5 um to spare (0.65 mm pitch) and every column one with 80 um (0.8 mm). The grid (25 um cells, 19 um safety margin)
+  shows the rows shut. At a 0.13 mm hole rule, where the grid can see them, the same code routed 62/75.
+- **Fencing:** with the rows shut, lanes squeezed out through the few wide columns and fenced each other off. A
+  diagnosis (route each failed net without this run's routes, see what it hits) found 62 of 76 blocks were tracks,
+  mostly the failed net's own lane-mates and DDR control nets. Only 8 were router-added vias.
+- **Via inflation:** forcing nets through cost layer changes. 55/75 routed came with 18-19 nets at 3-6 vias, failing
+  the gate's equal-vias rule.
+
+**Changes:**
+- **Channel carving** (`Router._carve`): each BGA channel piece (ball to ball along a row or column) is checked against
+  the real copper and holes with exact geometry. Where a necked track fits, that line of cells is made free, and
+  `_emit` snaps a run along it onto the channel's exact centre line.
+- **Lane via budget** (`Settings.via_hard_mode`, default `lanes`): DDR byte lanes and their DQS pairs never add a via
+  past their fan-out vias. A net that would is left unrouted for rip-up or the agent. One search could add several
+  vias at once; a path over budget is searched again with vias at 20x.
+- **Detour cap:** a lane connection longer than 1.6x its octilinear distance plus 2 mm fails instead of looping.
+- **Rip-up targets the real blockers** (`_blockers`): the failed net is routed without this run's routes, and the
+  nets its path runs into are ripped up (at most 10).
+- **Rescue:** a failed net tries every other signal layer whole (two vias), then exact escapes in every direction
+  per part.
+- **Neck fixes:** a short full-width run between necked runs stays necked. A necked dip between full runs (a route
+  passing a field's neck margin) is widened where an exact check says it clears.
+- **Bench options, off by default:** escapes planned first, in-field travel cost, ribbon follow for lanes. Each was
+  measured and did not help.
+- **Diagnosis:** `REA_HSROUTE_DIAG=1` logs what fences each failed net.
+
+**Bench** (tau-zero / Antmicro testbed, routed nets and route-quality errors; KiCad DRC 0 errors on high-speed nets
+throughout):
+
+| Variant | tau-zero | testbed |
+|---|---|---|
+| v180 | 40/75 | 25/30, 7 DRC errors |
+| v181 escape rescue | 53/75, 35 errors | 26/30 |
+| Blocker-aware rip-up, soft vias | 55/75, 40 errors | 28/30 |
+| Lanes held to 2 vias, detour cap | 43/75, 15 errors | 27/30, 6 errors |
+| **Channel carving, neck fixes (v182)** | **65/75, 14 errors, 7 min** | 27/30, 6 errors |
+| Same with soft vias everywhere | 70/75, 35 errors | — |
+
+Physical variants (bench only):
+- 0.13 mm hole rule: 62/75 before carving. Not buildable at JLCPCB, which publishes 0.20 mm.
+- DQ bit swap within each byte: +8 before carving, -4 after.
+- 0.10 mm drill vias: +2.
+- DRAM rotated 90°: +3. Rotated 270°: 0.
+- Grid margin 0.4-0.6 cell: ±3, with DRC rollbacks.
+
+The literature review (Kahng/Lienig, Yan/Ma/Wong, TI SPRAAR7J) is at
+`/media/NG/hs-routing-2026-12-04/literature-review/REPORT.md`.
