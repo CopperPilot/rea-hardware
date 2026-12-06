@@ -74,7 +74,7 @@ class Settings:
     escapes_first: bool = os.environ.get("REA_HSROUTE_ESCAPES_FIRST", "0") == "1"  # v182: every ball's escape planned
     # before any route (shortest way out of the field), the routes join escape ends
     pair_discount: float = 0.3  # cost factor for the N half on cells at the pair pitch from P
-    lane_discount: float = float(os.environ.get("REA_HSROUTE_LANE_DISCOUNT", "0.6"))  # v182: byte-lane ribbon; 1 = off
+    lane_discount: float = float(os.environ.get("REA_HSROUTE_LANE_DISCOUNT", "1.0"))  # v182: byte-lane ribbon (off: 63 vs 65 routed)
     field_cost: float = float(os.environ.get("REA_HSROUTE_FIELD_COST", "1"))  # v182: track inside a ball field, away
     # from the net's own balls, costs this many times its length: a route leaves the field by the shortest way
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
