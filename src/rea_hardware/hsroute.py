@@ -1221,7 +1221,12 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 # a bus is routed in ball order across the lane, so neighbours stay neighbours
                 jobs += [(name, [n], lay) for n in _bus_order(bd, members)]
     router = Router(bd, st)
-    router.hard_nets = {n for name, ns, _ in jobs for n in ns if _is_lane(name)}
+    # by group membership, not job name: with --nets every job is "(nets)" and the agent's re-route of byte-lane nets
+    # on several layers came back with 3-6 vias each (agent check, 6 Dec)
+    router.hard_nets = {n for g in groups if _is_lane(g.name) for n in hispeed.match(all_nets, g.nets)}
+    for g in groups:
+        for n in hispeed.match(all_nets, g.nets):
+            by.setdefault(f"net:{n}", g)
     first_escapes: dict[str, list] = {}
     if st.escapes_first and plan and not dry_run:
         from . import escape_route
@@ -1269,7 +1274,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
             lane = _is_lane(name) and getattr(by.get(name), "kind", "") != "diff_pairs"
             for ns, lay in order:
                 done, why = _route_job(router, bd, ns, lay, escape_of.get(name),
-                                       getattr(by.get(name), "max_vias", None), prev if lane else None)
+                                       _vb(by, name, ns), prev if lane else None)
                 if done and lane and len(done) == 1:
                     prev = done[0]
                 if done:
@@ -1411,7 +1416,7 @@ def _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_
             order.append((name, ns, lay))
         new, ok = [], True
         for name, ns, lay in order:
-            done, _why = _route_job(router, bd, ns, lay, escape_of.get(name), getattr(by.get(name), "max_vias", None))
+            done, _why = _route_job(router, bd, ns, lay, escape_of.get(name), _vb(by, name, ns))
             if not done:
                 ok = False
                 break
@@ -1437,6 +1442,12 @@ def _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_
         report["negotiation"] = {"tried": tried, "gained": gained}
 
 
+def _vb(by: dict, name: str, ns: list[str]) -> int | None:
+    """The via budget of a job's group; for --nets jobs ("(nets)"), the group of its first net (v182)."""
+    g = by.get(name) or by.get(f"net:{ns[0]}")
+    return getattr(g, "max_vias", None)
+
+
 def _is_lane(group: str) -> bool:
     """A DDR byte lane or its strobe (DQ/DM bits, DQS pair): the groups held to their fan-out vias (v182)."""
     return bool(re.search(r"BYTE|DQS|(?<![A-Z])DQ\d|LANE", (group or "").upper()))
@@ -1455,7 +1466,7 @@ def _blockers(router, bd, job_of, fnets, results, pre_items, by, escape_of, kind
     bd.tracks = [t for t in snap[0] if id(t) in pre_items or t.net in fnets]
     bd.vias = [v for v in snap[1] if id(v) in pre_items or v.net in fnets]
     try:
-        done, _ = _route_job(router, bd, ns, lay, escape_of.get(name), getattr(by.get(name), "max_vias", None))
+        done, _ = _route_job(router, bd, ns, lay, escape_of.get(name), _vb(by, name, ns))
     finally:
         bd.tracks, bd.vias = snap
     if not done:
@@ -1511,7 +1522,7 @@ def _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, res
         esc_l = list(escape_of.get(name) or [])
         main = [L for L in (lay or []) if L not in esc_l]
         for L in [x for x in inner if x not in main]:
-            done, _why = _route_job(router, bd, ns, [L, *esc_l], esc_l, getattr(by.get(name), "max_vias", None))
+            done, _why = _route_job(router, bd, ns, [L, *esc_l], esc_l, _vb(by, name, ns))
             if not done:
                 continue
             for r in done:
@@ -1557,7 +1568,7 @@ def _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, res
             done = None
             for use in (list(dict.fromkeys([*layers, *esc_l])), list(dict.fromkeys([*(lay or []), *layers]))):
                 done, _why = _route_job(router, bd, ns, use, escape_of.get(name),
-                                        getattr(by.get(name), "max_vias", None))
+                                        _vb(by, name, ns))
                 if done:
                     break
             if done:

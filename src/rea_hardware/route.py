@@ -189,7 +189,10 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
                "--router.fanout.max_passes=1",
                "--gui.enabled=false"]
         if ignore_classes:
-            cmd[3:3] = ["-inc", ",".join(ignore_classes)]
+            # v182: after the jar path (at a fixed index 3 it landed between "-jar" and the jar once "-Xmx" was added,
+            # and java took "-inc" for the jar: every route with high-speed classes ignored failed)
+            j = cmd.index("-jar") + 2
+            cmd[j:j] = ["-inc", ",".join(ignore_classes)]
         if memory:
             from .acp.client import memory_capped
 

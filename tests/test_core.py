@@ -4896,3 +4896,31 @@ def test_v182_escapes_leave_by_the_shortest_way_out():
     g = SimpleNamespace(name="G", nets=["D"])
     esc = escape_route.plan_escapes(bd, [g], {"order": [{"group": "G", "layers": ["In2.Cu"]}]})
     assert esc and esc[0].pts[-1][1] > 10.0 + 7 * 0.8  # it ends below the field
+
+
+def test_v182_freerouting_gets_the_ignored_classes_after_its_jar(monkeypatch, tmp_path):
+    import subprocess as sp
+
+    from rea_hardware import route as R
+
+    seen = []
+
+    def fake_run(cmd, *a, **k):
+        seen.append(list(cmd))
+        if "export" in cmd:
+            Path(cmd[4]).write_text("dsn")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(R, "kicad_python", lambda: "python3")
+    monkeypatch.setattr(R, "java", lambda: "java")
+    monkeypatch.setattr(R, "freerouting_jar", lambda: Path("/x/freerouting.jar"))
+    monkeypatch.setattr(sp, "run", fake_run)
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("")
+    try:
+        R.route(pcb, ignore_classes=["HS_DDR", "HS_USB"])
+    except Exception:  # noqa: BLE001  (no session file from the fake: only the command line matters)
+        pass
+    fr = next(c for c in seen if "-jar" in c)
+    assert fr[fr.index("-jar") + 1] == "/x/freerouting.jar"  # the jar right after -jar (agent check, 6 Dec)
+    assert fr[fr.index("-inc") + 1] == "HS_DDR,HS_USB"
