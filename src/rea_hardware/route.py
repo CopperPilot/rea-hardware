@@ -206,9 +206,12 @@ def dsn_rules(dsn: str, rules: dict) -> tuple[str, dict[float, float]]:
     return out, sizes
 
 
-def strip_violations(pro: str | Path, pcb: str | Path, min_track: float | None = None) -> int:
+def strip_violations(pro: str | Path, pcb: str | Path, min_track: float | None = None,
+                     keep: set[str] | None = None) -> int:
     """Remove every track and via KiCad's DRC flags as an error, and every track below the minimum width: what an
-    external router left that the board's rules do not allow. The completion router reconnects the nets."""
+    external router left that the board's rules do not allow. The completion router reconnects the nets. ``keep``:
+    uuids that are never removed (the copper on the board before the external router ran: 7 Dec, the pipeline's
+    re-sized net classes made the planned high-speed routing read as violations and it went with the rest)."""
     from . import routing as rt
 
     pro, pcb = Path(pro), Path(pcb)
@@ -226,7 +229,7 @@ def strip_violations(pro: str | Path, pcb: str | Path, min_track: float | None =
            for it in v.get("items", []) if it.get("uuid") in ours}
     mt = min_track if min_track is not None else float(bd.rules.get("min_track_width", 0.0))
     bad |= {t.uuid for t in bd.tracks if t.w < mt - 1e-6}
-    return rt.remove_items(pcb, {b for b in bad if b})
+    return rt.remove_items(pcb, {b for b in bad if b and b not in (keep or set())})
 
 
 def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900) -> dict:
@@ -455,6 +458,8 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             out["plane_taps"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
         pristine = Path(td) / "pristine.kicad_pcb"
         shutil.copy2(cp_pcb, pristine)
+        _b0 = rt.load(cp_pcb)
+        pre_uuids = {t.uuid for t in _b0.tracks} | {v.uuid for v in _b0.vias}
         score0 = before["unconnected"] + before["errors"]
         # First keep every existing track. If those block the router (fixed vias and stubs it cannot move round:
         # RK3588's 199 dangling fan-out vias gave 2040 such violations and FreeRouting escaped no BGA pin), try again
@@ -475,7 +480,7 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                 continue
             # v183: what FreeRouting left against the rules goes, and our completion router joins every net's
             # remaining pieces with exact geometry (tau-zero: 384 -> 126 unconnected, 0 DRC errors)
-            out["stripped"] = strip_violations(cp_pro, cp_pcb)
+            out["stripped"] = strip_violations(cp_pro, cp_pcb, keep=pre_uuids)
             out["completion"] = complete_rest(cp_pcb, groups)
             after = drc_counts(cp_pro, cp_pcb, Path(td) / f"drc-after-{int(clear)}.json")
             att = {"clear": clear, "after": after, "blocked": r.get("blocked", 0),
