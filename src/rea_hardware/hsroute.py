@@ -1427,12 +1427,15 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
     if report["failed"] and not dry_run and st.exact_escapes and plan:
         _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, results, report, uids, t0, max_seconds,
                              log)
-    if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_QUEUE", "1") != "0":
+    if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_QUEUE", "0") != "0":
         _ripup_queue(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0,
                      float(os.environ.get("REA_HSROUTE_QUEUE_SECONDS", "600")), log)
     if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_LANE_REORDER", "1") != "0":
         _reorder_lanes(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
-    if report["failed"] and os.environ.get("REA_HSROUTE_DIAG", "1") != "0":
+    # the per-net diagnosis routes each failed net once more: on for high-speed groups, opt-in for completion runs
+    # of the whole rest of the board (tau-zero: 50+ failures, most of a 25 min pass)
+    diag_default = "0" if router.complete_nets else "1"
+    if report["failed"] and os.environ.get("REA_HSROUTE_DIAG", diag_default) != "0":
         # v183: every net that still fails says why, by name (v182 had this behind REA_HSROUTE_DIAG=1). The agents'
         # traces (7 Dec) show one string, "walled in by other copper", sending them into 20-60 min of blind --layers
         # retries; one of them rebuilt this neighbour table by hand and still had no next step.
