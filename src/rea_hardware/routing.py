@@ -819,6 +819,143 @@ def fanout(pcb: str | Path, ref: str, style: str = "auto", surface_rings: int = 
     return plan
 
 
+def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = False,
+               reach: tuple[float, ...] = (0.3, 0.45, 0.6, 0.8, 1.0, 1.3)) -> dict:
+    """v183: a via to its plane for every surface pad of a plane net (GND and the rails poured on an inner layer).
+
+    Tau-zero after the In4 power split (7 Dec): 151 power and the GND items still unconnected were mostly decoupling
+    and regulator pads with no via, so the plane under them could not reach them. For each such pad without a via of
+    its net close by, try spots round the pad (8 directions, growing distance) that lie inside its net's inner-layer
+    zone and clear every other net's copper on every layer (copper clearance and hole clearance, exact geometry);
+    place the via and a short stub on the pad's layer. Returns {"vias": [...], "skipped": [(ref.pad, net), ...]}."""
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    pcb = Path(pcb)
+    bd = load(pcb)
+    root = sx.load(pcb)
+    zones = hispeed.load_zones(root, bd.copper)
+    inner = bd.copper[1:-1]
+    region: dict[str, list] = {}
+    for L, net, poly, rule in zones:
+        if not rule and net and L in inner:
+            region.setdefault(net, []).append(poly)
+    want = set(hispeed.match(sorted(bd.nets()), nets)) if nets else set(region)
+    regions = {n: unary_union(v).buffer(-0.3) for n, v in region.items() if n in want}
+    R = bd.rules
+    drill = float(R.get("min_through_hole_diameter", 0.2))
+    via = max(float(R.get("min_via_diameter", 0.4)), drill + 2 * float(R.get("min_via_annular_width", 0.05)))
+    clr, hole_clr = float(R.get("min_clearance", 0.1)), float(R.get("min_hole_clearance", 0.25))
+    h2h = float(R.get("min_hole_to_hole", 0.25))
+    w = max(float(R.get("min_track_width", 0.1)), 0.2)
+    arr_refs = {a.ref for a in arrays(bd)}
+    obs, onet, olay = [], [], []
+    for q in bd.pads:
+        obs.append(q.geom())
+        onet.append(q.net)
+        olay.append(None if q.kind in ("thru_hole", "np_thru_hole") else set(q.layers))
+    for t in bd.tracks:
+        obs.append(LineString([t.a, t.b]).buffer(t.w / 2, 4))
+        onet.append(t.net)
+        olay.append({t.layer})
+    holes = [((v.x, v.y), v.drill) for v in bd.vias] + [((q.x, q.y), q.drill) for q in bd.pads if q.drill]
+    for v in bd.vias:
+        obs.append(Point(v.x, v.y).buffer(v.size / 2, 12))
+        onet.append(v.net)
+        olay.append(None)
+    tree = STRtree(obs)
+    added, skipped = [], []
+
+    def ok_via(c: Point, net: str) -> bool:
+        for (hx, hy), hd in holes:
+            if math.dist((c.x, c.y), (hx, hy)) < hd / 2 + drill / 2 + h2h - 1e-6:
+                return False
+        for i in tree.query(c.buffer(via / 2 + max(clr, hole_clr) + 0.05)):
+            if onet[int(i)] == net and net:
+                continue
+            d = obs[int(i)].distance(c)
+            if d < via / 2 + clr - 1e-6 or d < drill / 2 + hole_clr - 1e-6:
+                return False
+        return all(c.distance(Point(x, y)) >= via + clr - 1e-6 for x, y, _ in added_pts)
+
+    def ok_stub(seg, layer: str, net: str, width: float | None = None) -> bool:
+        width = width or w
+        g = seg.buffer(width / 2, 4)
+        for i in tree.query(g.buffer(clr)):
+            k = int(i)
+            if onet[k] == net and net:
+                continue
+            if olay[k] is not None and layer not in olay[k]:
+                continue
+            if obs[k].distance(seg) < width / 2 + clr - 1e-6:
+                return False
+        return True
+
+    added_pts: list = []
+    tied: list = []
+    for p in bd.pads:
+        if p.net not in regions or p.kind != "smd" or p.ref in arr_refs:
+            continue
+        reg = regions[p.net]
+        pg = p.geom()
+        if any(v.net == p.net and pg.distance(Point(v.x, v.y)) < 1.0 for v in bd.vias) or any(
+                n == p.net and pg.distance(Point(x, y)) < 1.0 for x, y, n in added_pts):
+            continue
+        layer = "F.Cu" if "F.Cu" in p.layers else "B.Cu"
+        ext = max(p.w, p.h) / 2
+        best = None
+        for r in reach:
+            for k in range(8):
+                a = k * math.pi / 4
+                c = Point(p.x + (ext + via / 2 + r) * math.cos(a), p.y + (ext + via / 2 + r) * math.sin(a))
+                if not reg.contains(c) or not ok_via(c, p.net):
+                    continue
+                seg = LineString([(p.x, p.y), (c.x, c.y)])
+                if ok_stub(seg, layer, p.net):
+                    best = (c, seg)
+                    break
+            if best:
+                break
+        if best is None:
+            # under a BGA there is no room for a via of its own: tie the pad to the nearest via of its net (a ball's
+            # fan-out via), if the straight stub is clear (decoupling between via rows)
+            near = sorted(((pg.distance(Point(v.x, v.y)), i) for i, v in enumerate(bd.vias) if v.net == p.net))
+            tie = None
+            for d, i in near[:4]:
+                v = bd.vias[i]
+                if d > 1.6:
+                    break
+                seg = LineString([(p.x, p.y), (v.x, v.y)])
+                tie = next(({"net": p.net, "pad": f"{p.ref}.{p.num}", "via": (v.x, v.y), "layer": layer, "w": ww}
+                            for ww in (w, float(R.get("min_track_width", 0.1))) if ok_stub(seg, layer, p.net, ww)),
+                           None)
+                if tie:
+                    break
+            if tie:
+                tied.append(tie)
+            else:
+                skipped.append((f"{p.ref}.{p.num}", hispeed.bare(p.net)))
+            continue
+        c, seg = best
+        added_pts.append((c.x, c.y, p.net))
+        holes.append(((c.x, c.y), drill))
+        added.append({"net": p.net, "x": round(c.x, 4), "y": round(c.y, 4), "pad": f"{p.ref}.{p.num}", "layer": layer})
+    items = []
+    if not dry_run and added:
+        for a in added:
+            q = next(pp for pp in bd.pads if f"{pp.ref}.{pp.num}" == a["pad"])
+            items.append(via_sexpr(a["net"], a["x"], a["y"], via, drill))
+            items.append(segment_sexpr(a["net"], (q.x, q.y), (a["x"], a["y"]), w, a["layer"]))
+    if not dry_run and tied:
+        for a in tied:
+            q = next(pp for pp in bd.pads if f"{pp.ref}.{pp.num}" == a["pad"])
+            items.append(segment_sexpr(a["net"], (q.x, q.y), a["via"], a["w"], a["layer"]))
+    if not dry_run and (added or tied):
+        insert_items(pcb, items)
+    return {"vias": added, "tied": tied, "skipped": skipped}
+
+
 def _new_uuid() -> str:
     import uuid
 

@@ -32,6 +32,7 @@ import numpy as np
 
 from . import hispeed
 from . import routing as rt
+from . import sexpr as sx
 
 DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]  # index = 45-degree steps
 SQ2 = math.sqrt(2)
@@ -590,6 +591,89 @@ def terminals(bd: rt.Board, net: str, layers: list[str]) -> list[Terminal]:
     return [t for t in out.values()]
 
 
+def islands(bd: rt.Board, net: str, zones: list | None = None) -> list[dict]:
+    """v183: the net's connected pieces: pads, vias and tracks that touch, joined through the net's inner-layer zones
+    (a plane connects every via and through-hole pad of the net inside its outline). Each piece: {"pads", "vias",
+    "tracks"} (lists of the board's objects). One piece = the net is complete."""
+    from shapely.geometry import LineString, Point
+
+    pads = [p for p in bd.pads if p.net == net]
+    vias = [v for v in bd.vias if v.net == net]
+    tracks = [t for t in bd.tracks if t.net == net]
+    items = [("p", p) for p in pads] + [("v", v) for v in vias] + [("t", t) for t in tracks]
+    parent = list(range(len(items)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def join(i, j):
+        a, b = find(i), find(j)
+        if a != b:
+            parent[a] = b
+
+    geo = []
+    for kind, o in items:
+        if kind == "p":
+            geo.append(o.geom())
+        elif kind == "v":
+            geo.append(Point(o.x, o.y).buffer(o.size / 2, 8))
+        else:
+            geo.append(LineString([o.a, o.b]).buffer(max(o.w / 2, 0.005), 4))
+
+    def layers_of(kind, o):
+        if kind == "p":
+            return set(bd.copper) if o.kind == "thru_hole" else {L for L in bd.copper if o.on(L)}
+        if kind == "v":
+            return set(bd.span(o))
+        return {o.layer}
+
+    lay = [layers_of(k, o) for k, o in items]
+    from shapely.strtree import STRtree
+
+    tree = STRtree(geo) if geo else None
+    for i in range(len(items)):
+        for j in tree.query(geo[i].buffer(0.002)) if tree is not None else []:
+            j = int(j)
+            if j > i and lay[i] & lay[j] and geo[i].distance(geo[j]) < 0.002:
+                join(i, j)
+    for L, zn, poly, rule in zones or []:  # inner planes and outer pours alike (DRC after the refill is the judge)
+        if rule or zn != net:
+            continue
+        inside = [i for i, (k, o) in enumerate(items) if L in lay[i] and k != "t" and poly.contains(geo[i].centroid)]
+        for i in inside[1:]:
+            join(inside[0], i)
+    groups: dict[int, dict] = {}
+    for i, (k, o) in enumerate(items):
+        g = groups.setdefault(find(i), {"pads": [], "vias": [], "tracks": []})
+        g[{"p": "pads", "v": "vias", "t": "tracks"}[k]].append(o)
+    return [g for g in groups.values() if g["pads"]] + [g for g in groups.values() if not g["pads"] and g["vias"]]
+
+
+def island_terminals(bd: rt.Board, net: str, layers: list[str], zones: list | None = None) -> list[Terminal]:
+    """One terminal per connected piece of the net (``islands``), with every pad, via and track point of the piece on
+    the allowed layers: completion routes only join pieces, never re-route what is already connected."""
+    out = []
+    for k, g in enumerate(islands(bd, net, zones)):
+        pts = []
+        for p in g["pads"]:
+            pts += [(L, p.x, p.y) for L in layers if p.on(L) or p.kind == "thru_hole"]
+        for v in g["vias"]:
+            pts += [(L, v.x, v.y) for L in layers if L in bd.span(v)]
+        for t in g["tracks"]:
+            if t.layer in layers:
+                pts += [(t.layer, t.a[0], t.a[1]), (t.layer, t.b[0], t.b[1])]
+        if not pts:
+            continue
+        cx = sum(x for _, x, _ in pts) / len(pts)
+        cy = sum(y for _, _, y in pts) / len(pts)
+        ref = g["pads"][0].ref if g["pads"] else f"island{k}"
+        out.append(Terminal(f"{ref}#{k}", pts, (cx, cy)))
+    return out
+
+
 def _ordered(terms: list[Terminal]) -> list[Terminal]:
     """Route the two farthest-apart terminals first, then attach the rest nearest-first (a short tree)."""
     if len(terms) <= 2:
@@ -616,6 +700,8 @@ class Router:
     def __init__(self, bd: rt.Board, st: Settings | None = None):
         self.bd = bd
         self.st = st or Settings()
+        self.complete_nets: set[str] = set()  # v183: nets routed island to island (``route_groups(complete=True)``)
+        self.zones: list = []
         self.arrs = rt.arrays(bd)
         R = bd.rules
         self.min_clr = float(R.get("min_clearance", 0.1))
@@ -811,7 +897,8 @@ class Router:
             free = self._corridor(win, free, follow, job)
             via_free = self._via_minus(win, via_free, follow, job)
         free = self._breakout_only(win, free, job, layers, net)
-        terms = terminals(bd, net, layers)
+        terms = (island_terminals(bd, net, layers, self.zones) if net in self.complete_nets
+                 else terminals(bd, net, layers))
         if len(terms) < 2:
             return Result(net, False, "fewer than two parts to connect on the allowed layers "
                                       f"({', '.join(layers)}); fan the BGA out first")
@@ -1177,7 +1264,8 @@ def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
 
 def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: list[str] | None = None,
                  nets: list[str] | None = None, layers: list[str] | None = None, st: Settings | None = None,
-                 verify: bool = True, dry_run: bool = False, log=print, max_seconds: float | None = 600) -> dict:
+                 verify: bool = True, dry_run: bool = False, log=print, max_seconds: float | None = 600,
+                 complete: bool = False) -> dict:
     """Route high-speed groups (in the plan's order) or some nets, on the board, in place.
 
     ``only``: group names (or parts of them); ``nets``: net names/globs (pairs found by name); ``layers``
@@ -1221,6 +1309,15 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 # a bus is routed in ball order across the lane, so neighbours stay neighbours
                 jobs += [(name, [n], lay) for n in _bus_order(bd, members)]
     router = Router(bd, st)
+    if complete and nets:
+        # v183 completion: the rest of the board. Each net joins its unconnected pieces (planes count as connections);
+        # a net in one piece is done. Nets with copper are not skipped: completing them is the point.
+        router.zones = hispeed.load_zones(sx.load(pcb), bd.copper)
+        router.complete_nets = {n for _, ns, _ in jobs for n in ns}
+        done_nets = {n for n in router.complete_nets if len(islands(bd, n, router.zones)) < 2}
+        jobs = [j for j in jobs if not set(j[1]) <= done_nets]
+        routed_already = set()
+        log(f"  completion: {len(jobs)} nets have pieces to join, {len(done_nets)} already whole")
     # by group membership, not job name: with --nets every job is "(nets)" and the agent's re-route of byte-lane nets
     # on several layers came back with 3-6 vias each (agent check, 6 Dec)
     router.hard_nets = {n for g in groups if _is_lane(g.name) for n in hispeed.match(all_nets, g.nets)}
@@ -1327,6 +1424,9 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
     if report["failed"] and not dry_run and st.exact_escapes and plan:
         _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, results, report, uids, t0, max_seconds,
                              log)
+    if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_QUEUE", "1") != "0":
+        _ripup_queue(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0,
+                     float(os.environ.get("REA_HSROUTE_QUEUE_SECONDS", "600")), log)
     if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_LANE_REORDER", "1") != "0":
         _reorder_lanes(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
     if report["failed"] and os.environ.get("REA_HSROUTE_DIAG", "1") != "0":
@@ -1536,6 +1636,87 @@ def _reorder_lanes(pcb, bd, router, jobs, by, escape_of, results, report, uids, 
         log(f"  lane re-order: {g} routed {len(routed_now)}/{len(gnets)} in order '{label}' (was {len(before)})")
     if gained:
         report["lane_reorder"] = {"gained": gained}
+
+
+RIP_LIMIT = 3  # times one net may be ripped up by the queue (history: stops two nets from trading places forever)
+
+
+def _ripup_queue(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, budget, log) -> None:
+    """v183: rip-up and re-route with a queue (the negotiation the literature review ranked first).
+
+    The rest of tau-zero (7 Dec): 47 of 51 failures were "fenced" by nets routed earlier in the same pass. One-net
+    rip-up (``_negotiate``) keeps an attempt only if every ripped net routes again, so with crowded neighbours it
+    never moves. Here a failed net rips up the nets in its way (``_blockers``), routes, and the ripped nets route
+    again; those that cannot go back on the queue. A move is kept when the run's routed count does not drop and the
+    failed net got through; each net may be ripped ``RIP_LIMIT`` times. Stops when a full pass gains nothing or the
+    time budget is spent."""
+    job_of = {n: (name, ns, lay) for name, ns, lay in jobs for n in ns}
+    ripped: dict[str, int] = {}
+    t_start = time.time()
+    gained_total = moves = 0
+    for _pass in range(4):
+        gained = 0
+        for f in list(report["failed"]):
+            if time.time() - t_start > budget:
+                break
+            if f not in report["failed"]:
+                continue
+            fnets = set(f["nets"])
+            k: dict = {}
+            blockers = _blockers(router, bd, job_of, fnets, results, pre_items, by, escape_of, k)
+            for n in list(blockers):
+                blockers |= set(job_of.get(n, (None, [n], None))[1])
+            blockers -= fnets
+            if not blockers or any(ripped.get(n, 0) >= RIP_LIMIT for n in blockers) or len(blockers) > 8:
+                continue
+            before = len({r.net for r in results})
+            snap = (list(bd.tracks), list(bd.vias), list(results))
+            bd.tracks = [t for t in bd.tracks if not (t.net in blockers and id(t) not in pre_items)]
+            bd.vias = [v for v in bd.vias if not (v.net in blockers and id(v) not in pre_items)]
+            name, ns, lay = job_of[sorted(fnets)[0]]
+            done, _why = _route_job(router, bd, ns, lay, escape_of.get(name), _vb(by, name, ns))
+            if not done:
+                bd.tracks, bd.vias, _ = snap
+                continue
+            for r in done:
+                _add_to_board(bd, r)
+            new, lost, seen = list(done), [], set()
+            for n in sorted(blockers):
+                j = job_of.get(n)
+                if j is None or tuple(j[1]) in seen:
+                    continue
+                seen.add(tuple(j[1]))
+                d2, w2 = _route_job(router, bd, j[1], j[2], escape_of.get(j[0]), _vb(by, j[0], j[1]))
+                if d2:
+                    for r in d2:
+                        _add_to_board(bd, r)
+                    new += d2
+                else:
+                    lost.append((j, w2))
+            after = before - len(blockers) + len({r.net for r in new})
+            if after < before:
+                bd.tracks, bd.vias, _ = snap
+                continue
+            for n in blockers:
+                ripped[n] = ripped.get(n, 0) + 1
+            rt.remove_items(pcb, set().union(*(uids.pop(n, set()) for n in blockers)))
+            uids.update(_write(pcb, new))
+            results[:] = [r for r in results if r.net not in blockers] + new
+            got = {r.net for r in new}
+            report["routed"] = [x for x in report["routed"] if x["net"] not in blockers] + [
+                {"group": job_of[r.net][0], "net": r.net, "length": r.length, "vias": len(r.vias), "seconds": r.seconds}
+                for r in new]
+            report["failed"] = [x for x in report["failed"] if not set(x["nets"]) & got and x is not f] + [
+                {"group": j[0], "nets": j[1], "why": f"ripped up for {', '.join(map(hispeed.bare, sorted(fnets)))}: {w2}"}
+                for j, w2 in lost]
+            gained += after - before
+            moves += 1
+        gained_total += gained
+        if gained <= 0 or time.time() - t_start > budget:
+            break
+    if moves:
+        log(f"  rip-up queue: {moves} moves, {gained_total:+d} nets routed ({round(time.time() - t_start)} s)")
+        report["ripup_queue"] = {"moves": moves, "gained": gained_total}
 
 
 def _vb(by: dict, name: str, ns: list[str]) -> int | None:
