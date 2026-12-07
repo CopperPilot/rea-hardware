@@ -905,7 +905,17 @@ class Router:
         if len(terms) < 2:
             return Result(net, False, "fewer than two parts to connect on the allowed layers "
                                       f"({', '.join(layers)}); fan the BGA out first")
-        terms = _ordered(terms)
+        partial = net in self.complete_nets
+        if partial:
+            # v183 completion: grow from the net's biggest piece (its plane body) and join each other piece nearest
+            # first; a piece that cannot be reached is reported, not a reason to give up on the rest (tau-zero +1V8:
+            # one walled-in pull-up of 22 pieces failed the whole net)
+            root = max(terms, key=lambda t: len(t.points))
+            terms = [root] + sorted((t for t in terms if t is not root),
+                                    key=lambda t: math.dist(t.centre, root.centre))
+        else:
+            terms = _ordered(terms)
+        skipped: list[str] = []
         li = {L: i for i, L in enumerate(layers)}
         layer_cost = [3.0 if L in job.escape else self.st.layer_cost.get(L, 1.0) for L in layers]
         tree: list[tuple[int, int, int]] = []
@@ -945,6 +955,9 @@ class Router:
                     goals.add((li[L] * win.H + j) * win.W + i)
                     gpts.append((i, j))
             if not goals:
+                if partial:
+                    skipped.append(f"{tgt.ref}: on none of the layers")
+                    continue
                 return Result(net, False, f"{tgt.ref}'s pad is on none of the layers {', '.join(layers)} and has no "
                                           "via there")
             # the pad and via cells themselves may sit inside their own inflated copper: free them
@@ -956,6 +969,9 @@ class Router:
                 jj, ii = divmod(rem, win.W)
                 self._open(fr[ly], win, ii, jj)
             if not _reachable(win, fr, via_free, starts, goals):
+                if partial:
+                    skipped.append(f"{tgt.ref}: walled in")
+                    continue
                 return Result(net, False, f"{tgt.ref} cannot be reached on {', '.join(layers)}: its pad or via is walled "
                                           "in by other copper (a ball without a fan-out via, or a corridor already "
                                           "taken)", expansions=total_exp, seconds=round(time.time() - t0, 1))
@@ -1009,6 +1025,9 @@ class Router:
                                   seconds=round(time.time() - t0, 1))
             if path is None:
                 why = "search limit reached" if n > self.st.max_expansions else "no free path on the allowed layers"
+                if partial:
+                    skipped.append(f"{tgt.ref}: {why}")
+                    continue
                 return Result(net, False, f"{why} to {tgt.ref} ({', '.join(layers)})", expansions=total_exp,
                               seconds=round(time.time() - t0, 1))
             tree += path
@@ -1026,7 +1045,13 @@ class Router:
             segs += s2
             vias += v2
         length = sum(math.dist(s["a"], s["b"]) for s in segs)
-        return Result(net, True, "", segs, vias, round(length, 3), round(time.time() - t0, 1), total_exp)
+        if partial and skipped and not segs:
+            return Result(net, False, f"no piece could be joined ({'; '.join(skipped[:4])})", expansions=total_exp,
+                          seconds=round(time.time() - t0, 1))
+        res = Result(net, True, "", segs, vias, round(length, 3), round(time.time() - t0, 1), total_exp)
+        if skipped:
+            res.why = f"joined {len(connected) - 1} pieces; left {len(skipped)}: {'; '.join(skipped[:4])}"
+        return res
 
     def _open(self, fr: bytearray, win: Window, i: int, j: int, rad: int = 2) -> None:
         for y in range(max(0, j - rad), min(win.H, j + rad + 1)):
