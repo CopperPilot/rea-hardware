@@ -167,6 +167,96 @@ def fit_heap(heap: str, limit: int | None = None) -> str:
     return f"{max(256, limit // 2 // 1024 ** 2)}m"
 
 
+def _board_rules(pcb: Path) -> dict:
+    pro = pcb.with_suffix(".kicad_pro")
+    try:
+        return json.loads(pro.read_text())["board"]["design_settings"]["rules"]
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def dsn_rules(dsn: str, rules: dict) -> tuple[str, dict[float, float]]:
+    """v183: make FreeRouting keep rules it does not model. Returns the patched DSN and {drawn via mm: real via mm}.
+
+    - Hole clearance: FreeRouting knows copper clearance only, and ignores a via_wire clearance class. Each via
+      padstack is drawn larger by what the hole rule asks beyond the copper clearance (0.25/0.15 mm vias, 0.20 mm hole
+      rule, 0.09 mm clearance: drawn 0.37 mm), so its copper clearance from the drawn ring is the hole clearance from
+      the drill; the vias go back to their real size on import.
+    - KiCad's export gives smd-to-smd a clearance of a quarter of the rule (22.5 um on tau-zero): set it to the rule.
+    Tau-zero (7 Dec): 587 DRC errors from FreeRouting's copper before, 6 after (with automatic neck-down off)."""
+    clr_um = float(rules.get("min_clearance", 0.1)) * 1000
+    hole_um = float(rules.get("min_hole_clearance", 0.25)) * 1000
+    sizes: dict[float, float] = {}
+
+    def stack(m):
+        block = m.group(0)
+        head = re.match(r'\(padstack "Via\[\d-\d\]_(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)_um"', block.strip())
+        if not head:
+            return block
+        d, h = float(head.group(1)), float(head.group(2))
+        grow = max(0.0, hole_um - (d - h) / 2 - clr_um)
+        if grow <= 0:
+            return block
+        d2 = round(d + 2 * grow)
+        sizes[round(d2 / 1000, 4)] = round(d / 1000, 4)
+        return re.sub(r"\(circle (\S+) " + re.escape(head.group(1)) + r"\)", lambda q: f"(circle {q.group(1)} {d2})", block)
+
+    out = re.sub(r'\(padstack "Via\[[^"]*"\s*(?:\((?:[^()]|\([^()]*\))*\)\s*)*\)', stack, dsn)
+    out = re.sub(r"\(clearance [\d.]+ \(type smd_smd\)\)", f"(clearance {clr_um:g} (type smd_smd))", out)
+    return out, sizes
+
+
+def strip_violations(pro: str | Path, pcb: str | Path, min_track: float | None = None) -> int:
+    """Remove every track and via KiCad's DRC flags as an error, and every track below the minimum width: what an
+    external router left that the board's rules do not allow. The completion router reconnects the nets."""
+    from . import routing as rt
+
+    pro, pcb = Path(pro), Path(pcb)
+    with tempfile.TemporaryDirectory(prefix="rea-strip-") as td:
+        out = Path(td) / "drc.json"
+        subprocess.run(["kicad-cli", "pcb", "drc", "--refill-zones", "--format", "json", "-o", str(out), str(pcb)],
+                       capture_output=True, timeout=1800)
+        try:
+            data = json.loads(out.read_text())
+        except (OSError, ValueError):
+            return 0
+    bd = rt.load(pcb)
+    ours = {t.uuid for t in bd.tracks} | {v.uuid for v in bd.vias}
+    bad = {it.get("uuid") for v in data.get("violations", []) if v.get("severity") == "error"
+           for it in v.get("items", []) if it.get("uuid") in ours}
+    mt = min_track if min_track is not None else float(bd.rules.get("min_track_width", 0.0))
+    bad |= {t.uuid for t in bd.tracks if t.w < mt - 1e-6}
+    return rt.remove_items(pcb, {b for b in bad if b})
+
+
+def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900) -> dict:
+    """v183: join the remaining pieces of every net that is not high-speed (signals and power alike; planes count
+    as connections) with hs-route in completion mode, on every signal layer. Returns routed/failed counts."""
+    from . import hispeed, hsroute
+    from . import routing as rt
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    hs = {n for g in groups for n in hispeed.match(sorted(bd.nets()), g.nets)}
+    cnt: dict[str, int] = {}
+    for p in bd.pads:
+        if p.net:
+            cnt[p.net] = cnt.get(p.net, 0) + 1
+    others = sorted(n for n, c in cnt.items() if c >= 2 and n not in hs)
+    if not others:
+        return {"routed": 0, "failed": 0}
+    sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    arr = {p.net for a in rt.arrays(bd) for p in a.pads if p.net}
+    routed = failed = 0
+    for part in ([n for n in others if n in arr], [n for n in others if n not in arr]):  # BGA nets first
+        if part:
+            r = hsroute.route_groups(pcb, groups, None, nets=[hispeed.bare(n) for n in part], layers=sig,
+                                     max_seconds=max_seconds / 2, complete=True, log=lambda *a: None)
+            routed += len(r.get("routed", []))
+            failed += len(r.get("failed", []))
+    return {"routed": routed, "failed": failed}
+
+
 def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int = 1800, refill: bool = False,
           memory: str | None = None, ignore_classes: list[str] | None = None) -> dict:
     """Route ``pcb`` in place. Returns {unrouted, violations, seconds, log}. ``memory`` runs FreeRouting in a
@@ -181,12 +271,16 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
                            capture_output=True, text=True, timeout=1800)
         if p.returncode:
             raise RuntimeError(f"DSN export failed: {p.stderr[-800:]}")
+        patched, via_sizes = dsn_rules(dsn.read_text(), _board_rules(pcb))
+        dsn.write_text(patched)
         # Cap the heap: uncapped, FreeRouting reached 7.5 GB on retro i7 and the OOM killer took it (2 Nov).
         cmd = [java(), "-Xmx" + fit_heap(os.environ.get("REA_ROUTE_HEAP", "3g")), "-jar", str(freerouting_jar()), "-de", str(dsn), "-do", str(ses),
                f"--router.autorouter.max_passes={passes}", f"--router.job_timeout={_hms(max(60, timeout - 120))}",
                # one BGA fan-out pass: RK3588's first escaped 1691 pins in 7 min, two more took 43 min for 969 more
                # and left no time to route (11 Nov)
                "--router.fanout.max_passes=1",
+               # v183: no automatic neck-down at pins (it drew 0.067 mm tracks against tau-zero's 0.09 mm minimum)
+               "--router.automatic_neckdown=false",
                "--gui.enabled=false"]
         if ignore_classes:
             # v182: after the jar path (at a fixed index 3 it landed between "-jar" and the jar once "-Xmx" was added,
@@ -205,6 +299,12 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
                            capture_output=True, text=True, timeout=900)
         if p.returncode:
             raise RuntimeError(f"SES import failed: {p.stderr[-800:]}")
+        if via_sizes:  # the vias drawn larger for FreeRouting go back to their real size
+            txt = pcb.read_text()
+            for drawn, real in via_sizes.items():
+                txt = re.sub(r"(\(via\b[^()]*(?:\([^()]*\)[^()]*)*?\(size )" + re.escape(f"{drawn:g}") + r"\)",
+                             lambda m: m.group(1) + f"{real:g})", txt)
+            pcb.write_text(txt)
     m = re.findall(r"completed in ([\d.]+) seconds.*?\((\d+) unrouted and (\d+) violations\)", log)
     out = {"unrouted": unrouted(log), "violations": int(m[-1][2]) if m else None,
            "seconds": float(m[-1][0]) if m else None, "log": log[-3000:], "blocked": preexisting_violations(log)}
@@ -345,6 +445,14 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
         # routed first, by plan, with `rea-hw hs-route`; FreeRouting gets the rest around them
         ignore = hs_classes(cp_pro)
         out["ignored_classes"] = ignore
+        # v183: every surface pad of a plane net gets its via to the plane first (tau-zero: 126 vias, +3V3 30 -> 0)
+        from . import routing as rt
+
+        try:
+            taps = rt.plane_taps(cp_pcb)
+            out["plane_taps"] = {"vias": len(taps["vias"]), "tied": len(taps["tied"]), "skipped": len(taps["skipped"])}
+        except Exception as exc:  # noqa: BLE001 - a board the tap search cannot read still routes
+            out["plane_taps"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
         pristine = Path(td) / "pristine.kicad_pcb"
         shutil.copy2(cp_pcb, pristine)
         score0 = before["unconnected"] + before["errors"]
@@ -365,6 +473,10 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                 out.setdefault("attempts", []).append({"clear": clear, "error": f"{type(exc).__name__}: {exc}"[:600]})
                 out["error"] = out["attempts"][-1]["error"]
                 continue
+            # v183: what FreeRouting left against the rules goes, and our completion router joins every net's
+            # remaining pieces with exact geometry (tau-zero: 384 -> 126 unconnected, 0 DRC errors)
+            out["stripped"] = strip_violations(cp_pro, cp_pcb)
+            out["completion"] = complete_rest(cp_pcb, groups)
             after = drc_counts(cp_pro, cp_pcb, Path(td) / f"drc-after-{int(clear)}.json")
             att = {"clear": clear, "after": after, "blocked": r.get("blocked", 0),
                    "router": {k: r.get(k) for k in ("unrouted", "violations", "seconds")}}
