@@ -175,13 +175,14 @@ def _board_rules(pcb: Path) -> dict:
         return {}
 
 
-def dsn_rules(dsn: str, rules: dict) -> tuple[str, dict[float, float]]:
+def dsn_rules(dsn: str, rules: dict) -> tuple[str, dict[float, tuple[float, float]]]:
     """v183: make FreeRouting keep rules it does not model. Returns the patched DSN and {drawn via mm: real via mm}.
 
     - Hole clearance: FreeRouting knows copper clearance only, and ignores a via_wire clearance class. Each via
       padstack is drawn larger by what the hole rule asks beyond the copper clearance (0.25/0.15 mm vias, 0.20 mm hole
       rule, 0.09 mm clearance: drawn 0.37 mm), so its copper clearance from the drawn ring is the hole clearance from
-      the drill; the vias go back to their real size on import.
+      the drill; the vias go back to their real size and drill on import (KiCad's session import takes the size from
+    the padstack but the drill from the net's class: a re-sized class gave 0.25 mm vias with 0.33 mm drills).
     - KiCad's export gives smd-to-smd a clearance of a quarter of the rule (22.5 um on tau-zero): set it to the rule.
     Tau-zero (7 Dec): 587 DRC errors from FreeRouting's copper before, 6 after (with automatic neck-down off)."""
     clr_um = float(rules.get("min_clearance", 0.1)) * 1000
@@ -198,7 +199,7 @@ def dsn_rules(dsn: str, rules: dict) -> tuple[str, dict[float, float]]:
         if grow <= 0:
             return block
         d2 = round(d + 2 * grow)
-        sizes[round(d2 / 1000, 4)] = round(d / 1000, 4)
+        sizes[round(d2 / 1000, 4)] = (round(d / 1000, 4), round(h / 1000, 4))
         return re.sub(r"\(circle (\S+) " + re.escape(head.group(1)) + r"\)", lambda q: f"(circle {q.group(1)} {d2})", block)
 
     out = re.sub(r'\(padstack "Via\[[^"]*"\s*(?:\((?:[^()]|\([^()]*\))*\)\s*)*\)', stack, dsn)
@@ -315,9 +316,10 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
             raise RuntimeError(f"SES import failed: {p.stderr[-800:]}")
         if via_sizes:  # the vias drawn larger for FreeRouting go back to their real size
             txt = pcb.read_text()
-            for drawn, real in via_sizes.items():
-                txt = re.sub(r"(\(via\b[^()]*(?:\([^()]*\)[^()]*)*?\(size )" + re.escape(f"{drawn:g}") + r"\)",
-                             lambda m: m.group(1) + f"{real:g})", txt)
+            for drawn, (real, drill) in via_sizes.items():
+                txt = re.sub(r"(\(via\b[^()]*(?:\([^()]*\)[^()]*)*?\(size )" + re.escape(f"{drawn:g}")
+                             + r"\)(\s*\(drill )[\d.]+\)",
+                             lambda m: m.group(1) + f"{real:g})" + m.group(2) + f"{drill:g})", txt)
             pcb.write_text(txt)
     m = re.findall(r"completed in ([\d.]+) seconds.*?\((\d+) unrouted and (\d+) violations\)", log)
     out = {"unrouted": unrouted(log), "violations": int(m[-1][2]) if m else None,
