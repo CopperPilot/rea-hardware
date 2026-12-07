@@ -229,7 +229,18 @@ def strip_violations(pro: str | Path, pcb: str | Path, min_track: float | None =
            for it in v.get("items", []) if it.get("uuid") in ours}
     mt = min_track if min_track is not None else float(bd.rules.get("min_track_width", 0.0))
     bad |= {t.uuid for t in bd.tracks if t.w < mt - 1e-6}
-    return rt.remove_items(pcb, {b for b in bad if b and b not in (keep or set())})
+    if keep:  # by geometry: the session import gives every track and via a new uuid
+        kept = {t.uuid for t in bd.tracks if copper_key(t) in keep} | {v.uuid for v in bd.vias if copper_key(v) in keep}
+        bad -= kept
+    return rt.remove_items(pcb, {b for b in bad if b})
+
+
+def copper_key(o) -> tuple:
+    """A track's or via's identity across a FreeRouting round trip (net, layer and ends to 1 um)."""
+    if hasattr(o, "a"):
+        a, b = sorted([(round(o.a[0], 3), round(o.a[1], 3)), (round(o.b[0], 3), round(o.b[1], 3))])
+        return ("t", o.net, o.layer, a, b)
+    return ("v", o.net, round(o.x, 3), round(o.y, 3))
 
 
 def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900) -> dict:
@@ -459,7 +470,7 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
         pristine = Path(td) / "pristine.kicad_pcb"
         shutil.copy2(cp_pcb, pristine)
         _b0 = rt.load(cp_pcb)
-        pre_uuids = {t.uuid for t in _b0.tracks} | {v.uuid for v in _b0.vias}
+        pre_uuids = {copper_key(t) for t in _b0.tracks} | {copper_key(v) for v in _b0.vias}
         score0 = before["unconnected"] + before["errors"]
         # First keep every existing track. If those block the router (fixed vias and stubs it cannot move round:
         # RK3588's 199 dangling fan-out vias gave 2040 such violations and FreeRouting escaped no BGA pin), try again
