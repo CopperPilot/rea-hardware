@@ -963,6 +963,156 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
     return {"vias": added, "tied": tied, "skipped": skipped}
 
 
+_FILLS = r"""
+import json, sys, pcbnew
+b = pcbnew.LoadBoard(sys.argv[1])
+pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+mm = pcbnew.ToMM
+out = []
+for z in b.Zones():
+    if z.GetIsRuleArea() or not z.GetNetname():
+        continue
+    for L in z.GetLayerSet().CuStack():
+        sp = z.GetFilledPolysList(L)
+        for i in range(sp.OutlineCount()):
+            o = sp.Outline(i)
+            out.append([z.GetNetname(), b.GetLayerName(L), [(mm(o.CPoint(j).x), mm(o.CPoint(j).y)) for j in range(o.PointCount())]])
+json.dump(out, open(sys.argv[2], "w"))
+"""
+
+
+def filled_zones(pcb: str | Path) -> list[tuple]:
+    """The zones' filled islands after a refill, as ``hispeed.load_zones`` tuples (layer, net, polygon, ""): what is
+    really connected, where the outline would join pieces a route has cut apart."""
+    import subprocess
+    import tempfile
+
+    from shapely.geometry import Polygon
+
+    from .route import kicad_python
+
+    pcb = Path(pcb)
+    with tempfile.TemporaryDirectory(prefix="rea-fills-") as td:
+        sc, js, cp = Path(td) / "f.py", Path(td) / "f.json", Path(td) / pcb.name
+        sc.write_text(_FILLS)
+        cp.write_bytes(pcb.read_bytes())
+        if pcb.with_suffix(".kicad_pro").exists():
+            (Path(td) / (pcb.stem + ".kicad_pro")).write_bytes(pcb.with_suffix(".kicad_pro").read_bytes())
+        subprocess.run([kicad_python(), str(sc), str(cp), str(js)], capture_output=True, timeout=1800)
+        data = json.loads(js.read_text()) if js.exists() else []
+    out = []
+    for net, L, pts in data:
+        if len(pts) >= 3:
+            g = Polygon(pts).buffer(0)
+            if not g.is_empty:
+                out.append((L, net, g, ""))
+    return out
+
+
+def stitch_pours(pcb: str | Path, dry_run: bool = False, min_area: float = 0.5) -> dict:
+    """v183: a via in every zone island that has none of its net: an outer-layer GND pour cut into pieces by routing
+    is only connected if a via ties each piece to the plane (tau-zero, 7 Dec: 9 GND items left after routing, all
+    B.Cu/F.Cu pour islands). Fills the zones (KiCad), then for each filled island of a plane net with no via or
+    through-hole pad of its net inside, places a via at the first point (grid search from the island's centre) that
+    lies inside the net's inner-layer zone and clears every other net's copper (copper and hole clearance)."""
+    import subprocess
+    import tempfile
+
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    from .route import kicad_python
+
+    pcb = Path(pcb)
+    with tempfile.TemporaryDirectory(prefix="rea-stitch-") as td:
+        sc, js = Path(td) / "f.py", Path(td) / "f.json"
+        sc.write_text(_FILLS)
+        cp = Path(td) / pcb.name
+        cp.write_bytes(pcb.read_bytes())
+        for ext in (".kicad_pro",):
+            if pcb.with_suffix(ext).exists():
+                (Path(td) / (pcb.stem + ext)).write_bytes(pcb.with_suffix(ext).read_bytes())
+        subprocess.run([kicad_python(), str(sc), str(cp), str(js)], capture_output=True, timeout=1800)
+        fills = json.loads(js.read_text()) if js.exists() else []
+    bd = load(pcb)
+    root = sx.load(pcb)
+    inner = bd.copper[1:-1]
+    region: dict[str, list] = {}
+    for L, net, poly, rule in hispeed.load_zones(root, bd.copper):
+        if not rule and net and L in inner:
+            region.setdefault(net, []).append(poly)
+    regions = {n: unary_union(v).buffer(-0.3) for n, v in region.items()}
+    R = bd.rules
+    drill = float(R.get("min_through_hole_diameter", 0.2))
+    via = max(float(R.get("min_via_diameter", 0.4)), drill + 2 * float(R.get("min_via_annular_width", 0.05)))
+    clr, hole_clr = float(R.get("min_clearance", 0.1)), float(R.get("min_hole_clearance", 0.25))
+    h2h = float(R.get("min_hole_to_hole", 0.25))
+    obs, onet = [], []
+    for q in bd.pads:
+        obs.append(q.geom())
+        onet.append(q.net)
+    for t in bd.tracks:
+        obs.append(LineString([t.a, t.b]).buffer(t.w / 2, 4))
+        onet.append(t.net)
+    for v in bd.vias:
+        obs.append(Point(v.x, v.y).buffer(v.size / 2, 12))
+        onet.append(v.net)
+    tree = STRtree(obs)
+    holes = [((v.x, v.y), v.drill) for v in bd.vias] + [((q.x, q.y), q.drill) for q in bd.pads if q.drill]
+    added: list[dict] = []
+    skipped = 0
+    for net, L, pts in fills:
+        if net not in regions or len(pts) < 3:
+            continue
+        isl = Polygon(pts).buffer(0)
+        if isl.area < min_area:
+            continue
+        mine = [Point(v.x, v.y) for v in bd.vias if v.net == net] + [
+            Point(q.x, q.y) for q in bd.pads if q.net == net and q.kind == "thru_hole"] + [
+            Point(a["x"], a["y"]) for a in added if a["net"] == net]
+        if any(isl.contains(m) for m in mine):
+            continue
+        spot = isl.buffer(-(via / 2 + 0.02))
+        if spot.is_empty:
+            skipped += 1
+            continue
+        c = spot.representative_point()
+        cands = [c]
+        x0, y0, x1, y1 = spot.bounds
+        k = 0.05  # islands between connector pins are under a millimetre wide
+        xs = [x0 + k * i for i in range(int((x1 - x0) / k) + 1)]
+        ys = [y0 + k * j for j in range(int((y1 - y0) / k) + 1)]
+        cands += sorted((Point(x, y) for x in xs for y in ys), key=lambda q: q.distance(c))
+        done = False
+        for q in cands[:20000]:
+            if not spot.contains(q) or not regions[net].contains(q):
+                continue
+            if any(math.dist((q.x, q.y), hp) < hd / 2 + drill / 2 + h2h - 1e-6 for hp, hd in holes):
+                continue
+            ok = True
+            for i in tree.query(q.buffer(via / 2 + max(clr, hole_clr) + 0.05)):
+                if onet[int(i)] == net:
+                    continue
+                d = obs[int(i)].distance(q)
+                if d < via / 2 + clr - 1e-6 or d < drill / 2 + hole_clr - 1e-6:
+                    ok = False
+                    break
+            if ok:
+                added.append({"net": net, "x": round(q.x, 4), "y": round(q.y, 4), "layer": L})
+                holes.append(((q.x, q.y), drill))
+                obs.append(q.buffer(via / 2, 12))
+                onet.append(net)
+                tree = STRtree(obs)
+                done = True
+                break
+        if not done:
+            skipped += 1
+    if added and not dry_run:
+        insert_items(pcb, [via_sexpr(a["net"], a["x"], a["y"], via, drill) for a in added])
+    return {"vias": added, "skipped": skipped}
+
+
 def _new_uuid() -> str:
     import uuid
 

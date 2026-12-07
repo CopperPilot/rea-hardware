@@ -1268,7 +1268,7 @@ def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
 def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: list[str] | None = None,
                  nets: list[str] | None = None, layers: list[str] | None = None, st: Settings | None = None,
                  verify: bool = True, dry_run: bool = False, log=print, max_seconds: float | None = 600,
-                 complete: bool = False) -> dict:
+                 complete: bool = False, zones: list | None = None) -> dict:
     """Route high-speed groups (in the plan's order) or some nets, on the board, in place.
 
     ``only``: group names (or parts of them); ``nets``: net names/globs (pairs found by name); ``layers``
@@ -1312,7 +1312,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 # a bus is routed in ball order across the lane, so neighbours stay neighbours
                 jobs += [(name, [n], lay) for n in _bus_order(bd, members)]
     router = Router(bd, st)
-    router.zones = hispeed.load_zones(sx.load(pcb), bd.copper)
+    router.zones = zones if zones is not None else hispeed.load_zones(sx.load(pcb), bd.copper)
     if complete and nets:
         # v183 completion: the rest of the board. Each net joins its unconnected pieces (planes count as connections);
         # a net in one piece is done. Nets with copper are not skipped: completing them is the point.

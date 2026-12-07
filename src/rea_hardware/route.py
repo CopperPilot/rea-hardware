@@ -265,8 +265,11 @@ def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900) -> di
     routed = failed = 0
     for part in ([n for n in others if n in arr], [n for n in others if n not in arr]):  # BGA nets first
         if part:
+            # filled copper, not outlines: a GND pour island that routing cut off holds a pad the outline would
+            # count as connected (tau-zero: 9 GND items left)
             r = hsroute.route_groups(pcb, groups, None, nets=[hispeed.bare(n) for n in part], layers=sig,
-                                     max_seconds=max_seconds / 2, complete=True, log=lambda *a: None)
+                                     max_seconds=max_seconds / 2, complete=True, log=lambda *a: None,
+                                     zones=rt.filled_zones(pcb))
             routed += len(r.get("routed", []))
             failed += len(r.get("failed", []))
     return {"routed": routed, "failed": failed}
@@ -495,6 +498,11 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             # remaining pieces with exact geometry (tau-zero: 384 -> 126 unconnected, 0 DRC errors)
             out["stripped"] = strip_violations(cp_pro, cp_pcb, keep=pre_uuids)
             out["completion"] = complete_rest(cp_pcb, groups)
+            try:  # the pours stage: a via into every pour island that routing cut off from its plane
+                st_ = rt.stitch_pours(cp_pcb)
+                out["stitched"] = {"vias": len(st_["vias"]), "skipped": st_["skipped"]}
+            except Exception as exc:  # noqa: BLE001
+                out["stitched"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             after = drc_counts(cp_pro, cp_pcb, Path(td) / f"drc-after-{int(clear)}.json")
             att = {"clear": clear, "after": after, "blocked": r.get("blocked", 0),
                    "router": {k: r.get(k) for k in ("unrouted", "violations", "seconds")}}
