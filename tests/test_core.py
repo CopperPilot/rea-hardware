@@ -4933,3 +4933,74 @@ def test_v182_freerouting_gets_the_ignored_classes_after_its_jar(monkeypatch, tm
     fr = next(c for c in seen if "-jar" in c)
     assert fr[fr.index("-jar") + 1] == "/x/freerouting.jar"  # the jar right after -jar (agent check, 6 Dec)
     assert fr[fr.index("-inc") + 1] == "HS_DDR,HS_USB"
+
+
+def test_v183_impedance_is_measured_to_the_real_planes():
+    from rea_hardware import hispeed
+
+    # tau-zero's JLC 3313 stackup: In2 sits 0.55 mm from In1 (GND) and 0.17 mm from In3, a signal layer. Before v183
+    # In3 counted as a plane and a 0.09 mm track read ~77 ohm; a field solve gives ~99 ohm.
+    st = hispeed.Stack(copper=["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"],
+                       cu_t={"F.Cu": 0.035, "B.Cu": 0.035, "In1.Cu": 0.0152, "In2.Cu": 0.0152, "In3.Cu": 0.0152,
+                             "In4.Cu": 0.0152},
+                       gaps=[(0.0994, 4.05), (0.55, 4.6), (0.1704, 4.2), (0.55, 4.6), (0.0994, 4.05)])
+    st.planes = {"In1.Cu": object(), "In4.Cu": object()}
+    assert hispeed.reference_layers(st, "In2.Cu") == ["In1.Cu", "In4.Cu"]
+    assert 88 < hispeed.z0(st, "In2.Cu", 0.09) < 102
+    # JLC 1080C: 0.075 mm cores put each inner signal layer next to its plane: ~55 ohm at 0.09 mm (field solve 54.6)
+    st.gaps = [(0.0764, 3.91), (0.075, 4.6), (1.1208, 4.53), (0.075, 4.6), (0.0764, 3.91)]
+    assert 51 < hispeed.z0(st, "In2.Cu", 0.09) < 58
+    assert hispeed.z0(st, "In2.Cu", 0.11) < 50.5
+
+
+def test_v183_islands_count_pieces_and_routed_means_connected():
+    from types import SimpleNamespace
+
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    # a CA net reaches one SoC ball and the DRAM's two channel balls; per part the DRAM was one terminal, so the route
+    # stopped at its first ball and the net read as routed (KiCad: 25 of tau-zero's high-speed nets open)
+    pads = [rt.Pad("U1", "A1", "CA0", 10, 10, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"]),
+            rt.Pad("U2", "A1", "CA0", 20, 10, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"]),
+            rt.Pad("U2", "B1", "CA0", 20, 14, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"])]
+    bd = _rt_board(pads, [rt.Track("CA0", "F.Cu", 0.1, (10, 10), (20, 10))])
+    assert len(hsroute.islands(bd, "CA0")) == 2
+    g = SimpleNamespace(name="CA", nets=["CA0"], kind="length_match", max_vias=3)
+    assert rt.hs_routed(bd, [g]) == (0, 1)
+    assert len(hsroute.island_terminals(bd, "CA0", ["F.Cu"])) == 2
+    bd.tracks.append(rt.Track("CA0", "F.Cu", 0.1, (20, 10), (20, 14)))
+    assert rt.hs_routed(bd, [g]) == (1, 1)
+    # a plane joins every via of its net inside its outline
+    from shapely.geometry import box
+
+    vias = [rt.Via("P", 5, 5, 0.4, 0.2), rt.Via("P", 30, 30, 0.4, 0.2)]
+    bd2 = _rt_board([rt.Pad("C1", "1", "P", 5, 5, 0.5, 0.5, 0, "rect", "smd", ["F.Cu"]),
+                     rt.Pad("C2", "1", "P", 30, 30, 0.5, 0.5, 0, "rect", "smd", ["F.Cu"])], [], vias)
+    assert len(hsroute.islands(bd2, "P")) == 2
+    assert len(hsroute.islands(bd2, "P", [("In1.Cu", "P", box(0, 0, 40, 40), "")])) == 1
+
+
+def test_v183_breakout_gives_each_ball_one_exit_and_each_channel_one_track():
+    from rea_hardware import breakout
+    from rea_hardware import routing as rt
+
+    # a 6x6 field, every signal ball with a dog-bone via: the plan never puts two exits through one ball position of
+    # a layer (one track per channel between via rows), and gets every ball out with three routing layers
+    pads = _bga(n=6, pitch=0.8, net=lambda i, j: f"S{i}_{j}")
+    pads += [rt.Pad("U9", "1", f"S{i}_{j}", 40, 5 + i + j * 0.1, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"])
+             for i in range(6) for j in range(6)]
+    vias = [rt.Via(p.net, p.x + 0.4, p.y + 0.4, 0.4, 0.2) for p in pads if p.ref == "U1"]
+    stubs = [rt.Track(p.net, "F.Cu", 0.1, (p.x, p.y), (p.x + 0.4, p.y + 0.4)) for p in pads if p.ref == "U1"]
+    bd = _rt_board(pads, stubs, vias, copper=("F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "B.Cu"))
+    rep = breakout.plan_breakout(bd, [], None)
+    assert rep.wanted == 36
+    used = set()
+    for e in rep.escapes:
+        (bx, by), end = e.pts[1], e.pts[2]
+        steps = max(1, round(math.dist((bx, by), end) / 0.8))
+        for k in range(steps):
+            cell = (e.layer, round(bx + (end[0] - bx) * k / steps, 2), round(by + (end[1] - by) * k / steps, 2))
+            assert cell not in used
+            used.add(cell)
+    assert len(rep.escapes) >= 30
