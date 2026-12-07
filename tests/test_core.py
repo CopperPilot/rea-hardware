@@ -4525,7 +4525,16 @@ def test_v174_fanout_stubs_are_not_routes():
     bd = _rt_board(pads, [stub])
     g = SimpleNamespace(name="B0", nets=["DQ0"], kind="length_match", max_vias=2)
     assert rt.hs_routed(bd, [g]) == (0, 1)
-    bd.tracks.append(rt.Track("DQ0", "In2.Cu", 0.1, (ball.x + 0.325, ball.y + 0.325), (30, 12)))
+    # v183: routed means connected. A long escape that ends short of U2 is not a route (tau-zero's breakout escapes
+    # read as 72 of 75 nets routed while KiCad found 73 open) ...
+    end = (ball.x + 0.325, ball.y + 0.325)
+    bd.vias.append(rt.Via("DQ0", end[0], end[1], 0.25, 0.15, ("F.Cu", "B.Cu")))
+    bd.tracks.append(rt.Track("DQ0", "In2.Cu", 0.1, end, (20, 12)))
+    assert rt.hs_routed(bd, [g]) == (0, 1)
+    # ... and the route that reaches U2's pad (through the fan-out via, then In2, then a via up to F.Cu) is
+    bd.tracks.append(rt.Track("DQ0", "In2.Cu", 0.1, (20, 12), (29, 12)))
+    bd.vias.append(rt.Via("DQ0", 29, 12, 0.25, 0.15, ("F.Cu", "B.Cu")))
+    bd.tracks.append(rt.Track("DQ0", "F.Cu", 0.1, (29, 12), (30, 12)))
     assert rt.hs_routed(bd, [g]) == (1, 1)
 
 

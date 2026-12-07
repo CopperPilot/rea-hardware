@@ -897,7 +897,10 @@ class Router:
             free = self._corridor(win, free, follow, job)
             via_free = self._via_minus(win, via_free, follow, job)
         free = self._breakout_only(win, free, job, layers, net)
-        terms = (island_terminals(bd, net, layers, self.zones) if net in self.complete_nets
+        # v183: one terminal per unconnected piece of the net, not per part. Per part, the DRAM's channel A and B
+        # balls of a CA net (and a USB-C connector's A6/B6 pins) were one terminal: the route reached one of them and
+        # the net counted as done; KiCad found 25 of tau-zero's "routed" high-speed nets open (7 Dec).
+        terms = (island_terminals(bd, net, layers, self.zones) if os.environ.get("REA_HSROUTE_PART_TERMS") != "1"
                  else terminals(bd, net, layers))
         if len(terms) < 2:
             return Result(net, False, "fewer than two parts to connect on the allowed layers "
@@ -1309,10 +1312,10 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 # a bus is routed in ball order across the lane, so neighbours stay neighbours
                 jobs += [(name, [n], lay) for n in _bus_order(bd, members)]
     router = Router(bd, st)
+    router.zones = hispeed.load_zones(sx.load(pcb), bd.copper)
     if complete and nets:
         # v183 completion: the rest of the board. Each net joins its unconnected pieces (planes count as connections);
         # a net in one piece is done. Nets with copper are not skipped: completing them is the point.
-        router.zones = hispeed.load_zones(sx.load(pcb), bd.copper)
         router.complete_nets = {n for _, ns, _ in jobs for n in ns}
         done_nets = {n for n in router.complete_nets if len(islands(bd, n, router.zones)) < 2}
         jobs = [j for j in jobs if not set(j[1]) <= done_nets]
@@ -1983,19 +1986,13 @@ def _route_job(router: Router, bd: rt.Board, ns: list[str], lay: list[str],
 
 
 def routed_nets(bd: rt.Board) -> set[str]:
-    """Nets with copper beyond their fan-out: a fan-out stub (a short track from a ball to its via) is not a
-    route."""
-    arrs = rt.arrays(bd)
-    balls = {(round(p.x, 3), round(p.y, 3)) for a in arrs for p in a.pads}
-    length: dict[str, float] = {}
-    for t in bd.tracks:
-        if not t.net:
-            continue
-        stub = t.length < 0.8 and ((round(t.a[0], 3), round(t.a[1], 3)) in balls
-                                   or (round(t.b[0], 3), round(t.b[1], 3)) in balls)
-        if not stub:
-            length[t.net] = length.get(t.net, 0.0) + t.length
-    return {n for n, L in length.items() if L > 0.3}
+    """Nets whose pads are already one connected piece (v183: connectivity; a breakout escape or a partial route is
+    not a route, and hs-route continues from its dangling end)."""
+    out = set()
+    for n in {t.net for t in bd.tracks if t.net}:
+        if len({p.ref for p in bd.pads if p.net == n}) >= 2 and len(islands(bd, n)) == 1:
+            out.add(n)
+    return out
 
 
 def r1_layers(r: Result) -> list[str]:
