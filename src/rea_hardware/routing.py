@@ -860,6 +860,7 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
         onet.append(t.net)
         olay.append({t.layer})
     holes = [((v.x, v.y), v.drill) for v in bd.vias] + [((q.x, q.y), q.drill) for q in bd.pads if q.drill]
+    own_holes = [(v.x, v.y, v.net) for v in bd.vias]  # a stub may end on a via of its own net
     for v in bd.vias:
         obs.append(Point(v.x, v.y).buffer(v.size / 2, 12))
         onet.append(v.net)
@@ -889,6 +890,12 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
             if olay[k] is not None and layer not in olay[k]:
                 continue
             if obs[k].distance(seg) < width / 2 + clr - 1e-6:
+                return False
+        # a hole keeps the hole clearance from the stub, not just the copper clearance from its pad (7 Dec: a GND
+        # stub 0.175 mm from HTX1_P's via drill against a 0.20 mm rule)
+        for (hx, hy), hd in holes:
+            if hd and seg.distance(Point(hx, hy)) < hd / 2 + width / 2 + hole_clr - 1e-6 and not any(
+                    math.dist((hx, hy), (x, y)) < 1e-3 for x, y, n in added_pts + own_holes if n == net):
                 return False
         return True
 
