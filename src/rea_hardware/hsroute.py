@@ -1327,20 +1327,24 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
     if report["failed"] and not dry_run and st.exact_escapes and plan:
         _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, results, report, uids, t0, max_seconds,
                              log)
-    if report["failed"] and os.environ.get("REA_HSROUTE_DIAG") == "1":
-        # v182 diagnosis: what fences each net that still failed (literature review P0)
+    if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_LANE_REORDER", "1") != "0":
+        _reorder_lanes(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
+    if report["failed"] and os.environ.get("REA_HSROUTE_DIAG", "1") != "0":
+        # v183: every net that still fails says why, by name (v182 had this behind REA_HSROUTE_DIAG=1). The agents'
+        # traces (7 Dec) show one string, "walled in by other copper", sending them into 20-60 min of blind --layers
+        # retries; one of them rebuilt this neighbour table by hand and still had no next step.
         job_of = {n: (nm, ns, ly) for nm, ns, ly in jobs for n in ns}
         tot: dict = {}
+        report["diagnosis"] = []
         for f in report["failed"]:
             k: dict = {}
             b = _blockers(router, bd, job_of, set(f["nets"]), results, pre_items, by, escape_of, k)
             for kk, vv in k.items():
                 tot[kk] = tot.get(kk, 0) + vv
-            log(f"  diag: {', '.join(map(hispeed.bare, f['nets']))}: blocked by "
-                f"{', '.join(f'{v} {kk}' for kk, v in k.items()) or 'nothing found'}"
-                f" ({', '.join(sorted(map(hispeed.bare, b)))})")
+            d = _diagnose(bd, router, f, b, k)
+            report["diagnosis"].append(d)
+            log(f"  why {', '.join(map(hispeed.bare, f['nets']))}: {d['cause']}; next: {d['next']}")
         report["diag"] = tot
-        log(f"  diag total: {tot}")
     if first_escapes:
         routed_set = {r.net for r in results}
         for n, es in first_escapes.items():
@@ -1442,6 +1446,98 @@ def _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_
         report["negotiation"] = {"tried": tried, "gained": gained}
 
 
+def _reorder_lanes(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds,
+                   log) -> None:
+    """v183: a byte lane whose own bits fence each other routes again as a whole, in another order.
+
+    Tau-zero (7 Dec diagnosis, default on): every DDR net still failing after rip-up was "fenced by" lane-mates of the
+    same byte (DQ17/18/20/21/23/DM2 by DQ16, DQ19 and DQS2, routed before them). One-net rip-up cannot fix that: freeing
+    one bit walls in the next, and its all-or-nothing keep throws the attempt away. Here the lane's routed nets come
+    up together and the lane routes in a few orders (failed bits first, reversed, by ball position across and along the
+    field); the order that routes the most of the lane is kept, if it beats what the lane had."""
+    by_group: dict[str, list] = {}
+    for name, ns, lay in jobs:
+        by_group.setdefault(name, []).append((name, ns, lay))
+    failed_groups = {f["group"] for f in report["failed"] if _is_lane(f["group"])}
+    gained = 0
+    for g in sorted(failed_groups):
+        if max_seconds and time.time() - t0 > 2.0 * max_seconds:
+            break
+        gjobs = list(by_group.get(g, []))
+        fn0 = {n for f in report["failed"] if f["group"] == g for n in f["nets"]}
+        # the lane's strobe and the nets the diagnosis finds in the way come up too (7 Dec: byte 2 was fenced by
+        # DQS2, CA2 and ODT0 as much as by its own bits)
+        job_of = {n: j for j in jobs for n in j[1]}
+        extra: set[str] = set()
+        m = re.search(r"(\d+)$", g)
+        for name2, js in by_group.items():
+            if m and name2 != g and "DQS" in name2.upper() and name2.endswith(m.group(1)):
+                extra |= {n for _, ns, _ in js for n in ns}
+        for n in sorted(fn0):
+            extra |= _blockers(router, bd, job_of, {n}, results, pre_items, by, escape_of)
+        extra -= {n for _, ns, _ in gjobs for n in ns}
+        if len(extra) <= 8:
+            seen = {tuple(j[1]) for j in gjobs}
+            for n in sorted(extra):
+                j = job_of.get(n)
+                if j and tuple(j[1]) not in seen:
+                    seen.add(tuple(j[1]))
+                    gjobs.append(j)
+        gnets = {n for _, ns, _ in gjobs for n in ns}
+        before = {r.net for r in results if r.net in gnets}
+        fnets = {n for f in report["failed"] if f["group"] == g for n in f["nets"]}
+
+        def anchor(ns):
+            pts = [(p.x, p.y) for p in bd.pads if p.net in ns]
+            return (sum(x for x, _ in pts) / len(pts), sum(y for _, y in pts) / len(pts)) if pts else (0.0, 0.0)
+
+        base = list(gjobs)
+        orders = {
+            "failed first": sorted(base, key=lambda j: (not (set(j[1]) & fnets), base.index(j))),
+            "reversed": base[::-1],
+            "by y": sorted(base, key=lambda j: anchor(j[1])[1]),
+            "by -y": sorted(base, key=lambda j: -anchor(j[1])[1]),
+            "by x": sorted(base, key=lambda j: anchor(j[1])[0]),
+            "by -x": sorted(base, key=lambda j: -anchor(j[1])[0]),
+        }
+        snap = (list(bd.tracks), list(bd.vias))
+        best = (len(before), None, None)
+        for label, order in orders.items():
+            bd.tracks = [t for t in snap[0] if not (t.net in gnets and id(t) not in pre_items)]
+            bd.vias = [v for v in snap[1] if not (v.net in gnets and id(v) not in pre_items)]
+            new = []
+            for name, ns, lay in order:
+                done, _why = _route_job(router, bd, ns, lay, escape_of.get(name), _vb(by, name, ns))
+                for r in done or []:
+                    _add_to_board(bd, r)
+                    new.append(r)
+            if len({r.net for r in new}) > best[0]:
+                best = (len({r.net for r in new}), label, new)
+        bd.tracks, bd.vias = snap
+        if best[1] is None:
+            continue
+        _, label, new = best
+        bd.tracks = [t for t in snap[0] if not (t.net in gnets and id(t) not in pre_items)]
+        bd.vias = [v for v in snap[1] if not (v.net in gnets and id(v) not in pre_items)]
+        for r in new:
+            _add_to_board(bd, r)
+        rt.remove_items(pcb, set().union(*(uids.pop(n, set()) for n in before)))
+        uids.update(_write(pcb, new))
+        results[:] = [r for r in results if r.net not in gnets] + new
+        routed_now = {r.net for r in new}
+        grp = {n: j[0] for j in gjobs for n in j[1]}
+        report["routed"] = [x for x in report["routed"] if x["net"] not in gnets] + [
+            {"group": grp.get(r.net, g), "net": r.net, "length": r.length, "vias": len(r.vias), "seconds": r.seconds}
+            for r in new]
+        report["failed"] = [x for x in report["failed"] if not set(x["nets"]) & gnets] + [
+            {"group": nm, "nets": ns, "why": "lost its place when the lane routed again in a new order"}
+            for nm, ns, _ in gjobs if not set(ns) <= routed_now]
+        gained += len(routed_now) - len(before)
+        log(f"  lane re-order: {g} routed {len(routed_now)}/{len(gnets)} in order '{label}' (was {len(before)})")
+    if gained:
+        report["lane_reorder"] = {"gained": gained}
+
+
 def _vb(by: dict, name: str, ns: list[str]) -> int | None:
     """The via budget of a job's group; for --nets jobs ("(nets)"), the group of its first net (v182)."""
     g = by.get(name) or by.get(f"net:{ns[0]}")
@@ -1500,6 +1596,55 @@ def _blockers(router, bd, job_of, fnets, results, pre_items, by, escape_of, kind
                     kinds[hit] = kinds.get(hit, 0) + 1
                 break
     return out
+
+
+def _neighbours(bd, net: str, reach: float = 1.0) -> list[dict]:
+    """Other nets' vias round the net's own fan-out vias: what a walled-in ball is walled in by."""
+    own = [v for v in bd.vias if v.net == net]
+    out = []
+    for v in own:
+        for o in bd.vias:
+            if o.net == net:
+                continue
+            d = math.dist((v.x, v.y), (o.x, o.y))
+            if d < reach:
+                out.append({"net": hispeed.bare(o.net) or "?", "at": [round(o.x, 2), round(o.y, 2)],
+                            "dist": round(d, 2), "from": [round(v.x, 2), round(v.y, 2)]})
+    return sorted(out, key=lambda x: x["dist"])[:6]
+
+
+_PLANE_NET = re.compile(r"(^|/)(GND|VSS|\+|VDD|VCC)", re.I)
+
+
+def _diagnose(bd, router, f: dict, blockers: set[str], kinds: dict) -> dict:
+    """One failed net (or pair): cause, the copper responsible, and the next step that could change the outcome."""
+    nets = f["nets"]
+    name = ", ".join(map(hispeed.bare, nets))
+    if kinds.get("none"):
+        nb = [x for n in nets for x in _neighbours(bd, n)]
+        shareable = [x for x in nb if _PLANE_NET.search(x["net"])]
+        walls = ", ".join(f"{x['net']} via {x['dist']} mm at ({x['at'][0]}, {x['at'][1]})" for x in nb[:4])
+        nxt = []
+        if shareable:
+            nxt.append(f"share or move the {', '.join(sorted({x['net'] for x in shareable}))} fan-out via"
+                       f"{'s' if len(shareable) > 1 else ''} next to it (`rea-hw fanout --share`)")
+        nxt.append("move the part with its fan-out, or plan the group on a layer its ball reaches")
+        return {"nets": [hispeed.bare(n) for n in nets], "cause": "static",
+                "detail": f"fails even with nothing else routed: the ball's via is walled in by {walls or 'pads'}",
+                "neighbours": nb, "blockers": [], "next": "; or ".join(nxt),
+                "reason": f.get("why", "")}
+    if blockers:
+        bl = sorted(map(hispeed.bare, blockers))
+        return {"nets": [hispeed.bare(n) for n in nets], "cause": f"fenced by {', '.join(bl[:6])}"
+                + (f" (+{len(bl) - 6})" if len(bl) > 6 else ""),
+                "detail": f"routes alone; this run's {', '.join(f'{v} {k}' for k, v in kinds.items())} hits are in the way",
+                "neighbours": [], "blockers": bl,
+                "next": f"route {name} before {bl[0]} (`rea-hw hs-route --nets {hispeed.bare(nets[0])},{bl[0]}`), "
+                        f"or move {bl[0]} to another planned layer", "reason": f.get("why", "")}
+    return {"nets": [hispeed.bare(n) for n in nets], "cause": f.get("why", "unknown"),
+            "detail": "routes alone and hits nothing routed in this run: a budget limit (via budget or detour cap)",
+            "neighbours": [], "blockers": [], "next": "check the via budget / detour cap in the reason, or re-plan "
+            "its layer", "reason": f.get("why", "")}
 
 
 def _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, results, report, uids, t0, max_seconds,

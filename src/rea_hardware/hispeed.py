@@ -209,33 +209,68 @@ def load_stack(root) -> Stack:
             pending = []
         elif typ in ("prepreg", "core"):
             pending.append((th, sx.num(sx.child(layer, "epsilon_r"), 1, 4.1)))
+    try:
+        st.planes = load_planes(root, st.copper)
+    except Exception:  # noqa: BLE001 - impedance still works without zones (every neighbour counts as a plane)
+        st.planes = {}
     return st
 
 
-def _geometry(st: Stack, layer: str) -> tuple[str, float, float, float] | None:
-    """(kind, h_or_b, t, er) for a copper layer: microstrip over the next plane, or stripline between two."""
-    if layer not in st.copper or not st.gaps:
+def _span(st: Stack, a: str, b: str) -> tuple[float, float]:
+    """Dielectric thickness and its weighted epsilon_r between copper layers ``a`` and ``b`` (inner copper on the way
+    counts as thickness)."""
+    i, j = sorted((st.copper.index(a), st.copper.index(b)))
+    h = er_h = 0.0
+    for k in range(i, j):
+        g, e = st.gaps[k]
+        h += g
+        er_h += g * e
+        if k + 1 < j:
+            h += st.cu_t.get(st.copper[k + 1], 0.0152)
+    return h, (er_h / h if h else 4.1)
+
+
+def _geometry(st: Stack, layer: str) -> tuple | None:
+    """("microstrip", h, t, er) over the nearest plane, or ("stripline", h1, h2, t, er) between the nearest plane on
+    each side.
+
+    v183: measured to the real planes (``reference_layers``). Before, an inner layer was a stripline between its two
+    copper neighbours, so tau-zero's In2 counted the signal layer In3 (0.17 mm away) as its plane: 76-78 ohm reported
+    for a 0.09 mm track that is really ~100 ohm (0.55 mm core to In1, 1.29 mm to In4). Calibrated against a 2-D field
+    solve of 12 JLCPCB six-layer stackups: within 3 ohm on most, 6 ohm worst (trace-review/STACKUP.md, 7 Dec)."""
+    if layer not in st.copper or not st.gaps or len(st.gaps) != len(st.copper) - 1:
+        return None
+    t = st.cu_t.get(layer, 0.035)
+    refs = [r for r in reference_layers(st, layer) if r in st.copper and r != layer]
+    if not refs:
         return None
     i = st.copper.index(layer)
-    t = st.cu_t.get(layer, 0.035)
-    if i == 0:
-        h, er = st.gaps[0]
-        return "microstrip", h, t, er
-    if i == len(st.copper) - 1:
-        h, er = st.gaps[-1]
-        return "microstrip", h, t, er
-    (h1, e1), (h2, e2) = st.gaps[i - 1], st.gaps[i]
-    return "stripline", h1 + h2 + t, t, (h1 * e1 + h2 * e2) / (h1 + h2)
+    above = [r for r in refs if st.copper.index(r) < i]
+    below = [r for r in refs if st.copper.index(r) > i]
+    if above and below:
+        h1, e1 = _span(st, layer, above[0])
+        h2, e2 = _span(st, layer, below[0])
+        if i in (0, len(st.copper) - 1):
+            return "microstrip", min(h1, h2), t, e1 if h1 <= h2 else e2
+        return "stripline", h1, h2, t, (h1 * e1 + h2 * e2) / (h1 + h2)
+    h, er = _span(st, layer, refs[0])
+    return "microstrip", h, t, er
+
+
+def _zsym(b: float, w: float, t: float, er: float) -> float:
+    return 60 / math.sqrt(er) * math.log(4 * b / (0.67 * math.pi * (0.8 * w + t)))
 
 
 def z0(st: Stack, layer: str, w: float) -> float | None:
     g = _geometry(st, layer)
     if g is None or w <= 0:
         return None
-    kind, h, t, er = g
-    if kind == "microstrip":
+    if g[0] == "microstrip":
+        _, h, t, er = g
         return 87 / math.sqrt(er + 1.41) * math.log(5.98 * h / (0.8 * w + t))
-    return 60 / math.sqrt(er) * math.log(4 * h / (0.67 * math.pi * (0.8 * w + t)))
+    _, h1, h2, t, er = g
+    a, b = _zsym(2 * h1 + t, w, t, er), _zsym(2 * h2 + t, w, t, er)
+    return 2 * a * b / (a + b)
 
 
 def zdiff(st: Stack, layer: str, w: float, gap: float) -> float | None:
@@ -243,10 +278,9 @@ def zdiff(st: Stack, layer: str, w: float, gap: float) -> float | None:
     z = z0(st, layer, w)
     if g is None or z is None:
         return None
-    kind, h, _, _ = g
-    if kind == "microstrip":
-        return 2 * z * (1 - 0.48 * math.exp(-0.96 * gap / h))
-    return 2 * z * (1 - 0.347 * math.exp(-2.9 * gap / h))
+    if g[0] == "microstrip":
+        return 2 * z * (1 - 0.48 * math.exp(-0.96 * gap / g[1]))
+    return 2 * z * (1 - 0.347 * math.exp(-2.9 * gap / (2 * min(g[1], g[2]) + g[3])))
 
 
 def bare(net: str) -> str:
