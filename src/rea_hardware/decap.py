@@ -84,13 +84,13 @@ def audit(bd: rt.Board, limit: float = LIMIT_MM) -> DecapReport:
         b = min(balls[rail], key=lambda q: math.dist((q[2], q[3]), (rp.x, rp.y)))
         fp = bd.footprints.get(ref, (0, 0, 0, "F.Cu"))
         c = Cap(ref, rail, fp[3], fp[0], fp[1], fp[2], b, math.dist((b[2], b[3]), (rp.x, rp.y)))
-        rep.caps.append(c)
         # a cap right at another IC's pin of the rail (a regulator's output, an LDO) is that part's: leave it
         if any(q.net == rail and q.ref not in arr_refs and q.ref[:1] in "UQL" and
                math.dist((q.x, q.y), (rp.x, rp.y)) <= limit for q in bd.pads):
             rep.serving[ref] = next(q.ref for q in bd.pads if q.net == rail and q.ref not in arr_refs and
                                     q.ref[:1] in "UQL" and math.dist((q.x, q.y), (rp.x, rp.y)) <= limit)
             continue
+        rep.caps.append(c)
         if c.dist > limit:
             rep.far.append(c)
     rep.far.sort(key=lambda c: -c.dist)

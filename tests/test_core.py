@@ -5004,3 +5004,26 @@ def test_v183_breakout_gives_each_ball_one_exit_and_each_channel_one_track():
             assert cell not in used
             used.add(cell)
     assert len(rep.escapes) >= 30
+
+
+def test_v183_decoupling_audit_flags_far_caps_and_leaves_regulator_caps():
+    from rea_hardware import decap
+    from rea_hardware import routing as rt
+
+    # a 10x10 BGA at (10..15.85, 10..15.85) with +0V9_VDD_CPU on the centre ball; three 0402 caps on the bottom
+    pads = _bga(net=lambda i, j: "+0V9_VDD_CPU" if (i, j) == (5, 5) else ("GND" if (i + j) % 3 == 0 else f"S{i}_{j}"))
+
+    def cap(ref, x, y):
+        return [rt.Pad(ref, "1", "+0V9_VDD_CPU", x, y, 0.56, 0.62, 0, "rect", "smd", ["B.Cu"]),
+                rt.Pad(ref, "2", "GND", x + 0.96, y, 0.56, 0.62, 0, "rect", "smd", ["B.Cu"])]
+
+    pads += cap("C1", 13.5, 14.0)  # 0.9 mm from the ball: fine
+    pads += cap("C2", 40.0, 30.0)  # far away: flagged
+    pads += cap("C3", 50.0, 10.0)  # beside the regulator's output pin: the regulator's cap, left alone
+    pads.append(rt.Pad("U5", "3", "+0V9_VDD_CPU", 50.0, 11.0, 0.3, 0.6, 0, "rect", "smd", ["F.Cu"]))
+    bd = _rt_board(pads)
+    bd.footprints = {r: (x, y, 0.0, "B.Cu") for r, x, y in (("C1", 13.98, 14), ("C2", 40.48, 30), ("C3", 50.48, 10))}
+    rep = decap.audit(bd)
+    assert {c.ref for c in rep.caps} == {"C1", "C2"}
+    assert [c.ref for c in rep.far] == ["C2"] and rep.far[0].ball[:2] == ("U1", "5-5")
+    assert rep.serving == {"C3": "U5"}

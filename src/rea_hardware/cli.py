@@ -531,6 +531,17 @@ def cmd_escape(a) -> int:
     return 1 if e["problems"] else 0
 
 
+def cmd_place_decaps(a) -> int:
+    """v183: decoupling caps next to their rail's balls (decap.py). Run after fan-out, before routing."""
+    from . import decap
+
+    rep = decap.place(a.pcb, limit=a.limit, dry_run=a.dry_run)
+    print(rep.summary(a.limit))
+    if a.dry_run:
+        print("(dry run: nothing moved)")
+    return 0
+
+
 def cmd_fanout(a) -> int:
     from . import routing as rt
 
@@ -1048,6 +1059,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--nets", help="only these nets (globs)")
     s.add_argument("--vip-fallback", action="store_true", help="via in the pad where no dog-bone fits (filled vias)")
     s.set_defaults(fn=cmd_fanout)
+
+    s = sub.add_parser("place-decaps", help="move decoupling caps far from their BGA rail's balls next to them")
+    s.add_argument("pcb")
+    s.add_argument("--limit", type=float, default=3.0, help="move caps further than this from their rail's ball (mm)")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_place_decaps)
 
     s = sub.add_parser("routing-plan", help="draft (--write) or check rea/routing-plan.yaml: order, layers, steps")
     s.add_argument("pcb")

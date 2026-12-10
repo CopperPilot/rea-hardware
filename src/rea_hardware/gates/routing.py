@@ -3,6 +3,7 @@ high-speed routing looks like an engineer drew it. See ``rea_hardware.routing`` 
 
 from __future__ import annotations
 
+from .. import hispeed
 from . import Context, GateResult, NotApplicable, gate
 from .electrical import per_board
 
@@ -49,6 +50,34 @@ def routability_gate(ctx: Context, res: GateResult) -> None:
                            f"{', '.join(blockers[:12])}", a.ref,
                            "move bottom-side parts that sit under the ball field off its fan-out grid "
                            "(small decoupling caps between via rows are fine)")
+
+    per_board(ctx, res, one)
+
+
+@gate("board.decoupling", "electrical",
+      "Every decoupling cap on a BGA rail sits within a few mm of a ball of its rail")
+def decoupling_gate(ctx: Context, res: GateResult) -> None:
+    """v183 (tau-zero, 8 Dec): 28 of the 29 SoC/DRAM caps were 4-32 mm from their rail's balls; nothing said so.
+    A cap that far adds the trace's inductance to its own, and an inner-layer power island under the balls cannot
+    reach it (25 of the board's 93 unconnected items). Warning above 3 mm, error above 10 mm."""
+    from .. import decap
+    from .. import routing as rt
+
+    def one(r, bid, proj, bs, layers):
+        if not proj.pcb.exists():
+            raise NotApplicable("no board yet")
+        bd = rt.load(proj.pcb, proj.pro)
+        if not rt.arrays(bd):
+            raise NotApplicable("no BGA or other area-array part")
+        rep = decap.audit(bd)
+        res.metrics[f"decoupling:{bid}"] = {"caps": len(rep.caps), "far": len(rep.far),
+                                            "worst_mm": round(max((c.dist for c in rep.caps), default=0), 1)}
+        fix = ("`rea-hw place-decaps` moves them to the nearest free spot round their balls (before routing), "
+               "or move them by hand: bottom side under or beside the ball field, rail pad next to a rail via")
+        for c in rep.far:
+            msg = (f"{c.ref} ({hispeed.bare(c.rail)}) is {c.dist:.1f} mm from {c.ball[0]}.{c.ball[1]}, the nearest "
+                   f"ball of its rail")
+            (r.error if c.dist > 10 else r.warn)(msg, c.ref, fix)
 
     per_board(ctx, res, one)
 
