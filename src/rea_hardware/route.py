@@ -467,11 +467,14 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
         # v183: every surface pad of a plane net gets its via to the plane first (tau-zero: 126 vias, +3V3 30 -> 0)
         from . import routing as rt
 
+        tm = out["timing"] = {}
+        t1 = time.time()
         try:
             taps = rt.plane_taps(cp_pcb)
             out["plane_taps"] = {"vias": len(taps["vias"]), "tied": len(taps["tied"]), "skipped": len(taps["skipped"])}
         except Exception as exc:  # noqa: BLE001 - a board the tap search cannot read still routes
             out["plane_taps"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+        tm["plane_taps"] = round(time.time() - t1)
         pristine = Path(td) / "pristine.kicad_pcb"
         shutil.copy2(cp_pcb, pristine)
         _b0 = rt.load(cp_pcb)
@@ -487,6 +490,7 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                 break  # never rip up a board with planned high-speed routing on it
             if clear:
                 shutil.copy2(pristine, cp_pcb)
+            t1 = time.time()
             try:
                 r = _route_env(cp_pcb, heap, passes=passes, timeout=timeout, refill=True, memory=memory, clear=clear,
                                ignore_classes=ignore)
@@ -496,13 +500,20 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                 continue
             # v183: what FreeRouting left against the rules goes, and our completion router joins every net's
             # remaining pieces with exact geometry (tau-zero: 384 -> 126 unconnected, 0 DRC errors)
+            tm["freerouting"] = round(time.time() - t1)
+            t1 = time.time()
             out["stripped"] = strip_violations(cp_pro, cp_pcb, keep=pre_uuids)
+            tm["strip"] = round(time.time() - t1)
+            t1 = time.time()
             out["completion"] = complete_rest(cp_pcb, groups)
+            tm["completion"] = round(time.time() - t1)
+            t1 = time.time()
             try:  # the pours stage: a via into every pour island that routing cut off from its plane
                 st_ = rt.stitch_pours(cp_pcb)
                 out["stitched"] = {"vias": len(st_["vias"]), "skipped": st_["skipped"]}
             except Exception as exc:  # noqa: BLE001
                 out["stitched"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+            tm["stitch"] = round(time.time() - t1)
             after = drc_counts(cp_pro, cp_pcb, Path(td) / f"drc-after-{int(clear)}.json")
             att = {"clear": clear, "after": after, "blocked": r.get("blocked", 0),
                    "router": {k: r.get(k) for k in ("unrouted", "violations", "seconds")}}
