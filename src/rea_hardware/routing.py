@@ -820,7 +820,7 @@ def fanout(pcb: str | Path, ref: str, style: str = "auto", surface_rings: int = 
 
 
 def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = False,
-               reach: tuple[float, ...] = (0.3, 0.45, 0.6, 0.8, 1.0, 1.3)) -> dict:
+               reach: tuple[float, ...] = (0.3, 0.45, 0.6, 0.8, 1.0, 1.3), escape_power: bool = True) -> dict:
     """v183: a via to its plane for every surface pad of a plane net (GND and the rails poured on an inner layer).
 
     Tau-zero after the In4 power split (7 Dec): 151 power and the GND items still unconnected were mostly decoupling
@@ -878,6 +878,8 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
             d = obs[int(i)].distance(c)
             if d < via / 2 + clr - 1e-6 or d < drill / 2 + hole_clr - 1e-6:
                 return False
+        if any(n != net and g.distance(c) < via / 2 + clr - 1e-6 for g, n, _L in added_segs):
+            return False
         return all(c.distance(Point(x, y)) >= via + clr - 1e-6 for x, y, _ in added_pts)
 
     def ok_stub(seg, layer: str, net: str, width: float | None = None) -> bool:
@@ -891,6 +893,9 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
                 continue
             if obs[k].distance(seg) < width / 2 + clr - 1e-6:
                 return False
+        for g2, n2, L2 in added_segs:  # this pass's own stubs and vias
+            if n2 != net and (L2 is None or L2 == layer) and g2.distance(seg) < width / 2 + clr - 1e-6:
+                return False
         # a hole keeps the hole clearance from the stub, not just the copper clearance from its pad (7 Dec: a GND
         # stub 0.175 mm from HTX1_P's via drill against a 0.20 mm rule)
         for (hx, hy), hd in holes:
@@ -900,11 +905,28 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
         return True
 
     added_pts: list = []
+    added_segs: list = []  # (geometry, net, layer or None for a via) placed by this pass
     tied: list = []
+    # v183 (10 Dec): a power pin of a fine-pitch part with no plane to reach also gets its stub and via first.
+    # Tau-zero's PMIC (U2, 0.4 mm QFN): its +5V, +1V8 and VDD_SYS pins had no via, and the signals routed before them
+    # took the only way out, between the pins (7 +5V items left unconnected).
+    fine: set[int] = set()
+    if escape_power and not nets:
+        rail = re.compile(r"(^|/)(\+|VDD|VCC|VBUS)|_?5V\b", re.I)
+        by_ref: dict[str, list] = defaultdict(list)
+        for q in bd.pads:
+            by_ref[q.ref].append(q)
+        for ref, qs in by_ref.items():
+            if ref in arr_refs:
+                continue
+            for q in qs:
+                if (q.net and rail.search(q.net) and q.kind == "smd"
+                        and any(o is not q and o.net != q.net and math.dist((o.x, o.y), (q.x, q.y)) < 0.65 for o in qs)):
+                    fine.add(id(q))
     for p in bd.pads:
-        if p.net not in regions or p.kind != "smd" or p.ref in arr_refs:
+        if (p.net not in regions and id(p) not in fine) or p.kind != "smd" or p.ref in arr_refs:
             continue
-        reg = regions[p.net]
+        reg = regions.get(p.net)
         pg = p.geom()
         if any(v.net == p.net and pg.distance(Point(v.x, v.y)) < 1.0 for v in bd.vias) or any(
                 n == p.net and pg.distance(Point(x, y)) < 1.0 for x, y, n in added_pts):
@@ -912,18 +934,22 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
         layer = "F.Cu" if "F.Cu" in p.layers else "B.Cu"
         ext = max(p.w, p.h) / 2
         best = None
-        for r in reach:
-            for k in range(8):
-                a = k * math.pi / 4
-                c = Point(p.x + (ext + via / 2 + r) * math.cos(a), p.y + (ext + via / 2 + r) * math.sin(a))
-                if not reg.contains(c) or not ok_via(c, p.net):
-                    continue
-                seg = LineString([(p.x, p.y), (c.x, c.y)])
-                if ok_stub(seg, layer, p.net):
-                    best = (c, seg)
-                    break
+        for reg in ([reg, None] if reg is not None and id(p) in fine else [reg]):  # its plane, else a plain escape
             if best:
                 break
+            for r in reach:
+                for k in range(8 if reg is not None else 16):
+                    a = k * math.pi / (4 if reg is not None else 8)
+                    c = Point(p.x + (ext + via / 2 + r) * math.cos(a), p.y + (ext + via / 2 + r) * math.sin(a))
+                    if (reg is not None and not reg.contains(c)) or not ok_via(c, p.net):
+                        continue
+                    seg = LineString([(p.x, p.y), (c.x, c.y)])
+                    sw = max(min(w, min(p.w, p.h)), float(R.get("min_track_width", 0.1))) if reg is None else w
+                    if ok_stub(seg, layer, p.net, sw):
+                        best = (c, seg, sw)
+                        break
+                if best:
+                    break
         if best is None:
             # under a BGA there is no room for a via of its own: tie the pad to the nearest via of its net (a ball's
             # fan-out via), if the straight stub is clear (decoupling between via rows)
@@ -941,19 +967,23 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
                     break
             if tie:
                 tied.append(tie)
+                added_segs.append((LineString([(p.x, p.y), tie["via"]]).buffer(tie["w"] / 2, 4), p.net, layer))
             else:
                 skipped.append((f"{p.ref}.{p.num}", hispeed.bare(p.net)))
             continue
-        c, seg = best
+        c, seg, sw = best
+        added_segs.append((seg.buffer(sw / 2, 4), p.net, layer))
+        added_segs.append((c.buffer(via / 2, 12), p.net, None))
         added_pts.append((c.x, c.y, p.net))
         holes.append(((c.x, c.y), drill))
-        added.append({"net": p.net, "x": round(c.x, 4), "y": round(c.y, 4), "pad": f"{p.ref}.{p.num}", "layer": layer})
+        added.append({"net": p.net, "x": round(c.x, 4), "y": round(c.y, 4), "pad": f"{p.ref}.{p.num}", "layer": layer,
+                      "w": sw})
     items = []
     if not dry_run and added:
         for a in added:
             q = next(pp for pp in bd.pads if f"{pp.ref}.{pp.num}" == a["pad"])
             items.append(via_sexpr(a["net"], a["x"], a["y"], via, drill))
-            items.append(segment_sexpr(a["net"], (q.x, q.y), (a["x"], a["y"]), w, a["layer"]))
+            items.append(segment_sexpr(a["net"], (q.x, q.y), (a["x"], a["y"]), a.get("w", w), a["layer"]))
     if not dry_run and tied:
         for a in tied:
             q = next(pp for pp in bd.pads if f"{pp.ref}.{pp.num}" == a["pad"])
