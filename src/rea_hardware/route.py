@@ -472,6 +472,20 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
         from . import routing as rt
 
         tm = out["timing"] = {}
+        # v183 (10 Dec): decoupling caps next to their balls first, after the high-speed routing has its channels and
+        # before anything else is routed (tau-zero: 27 of 28 SoC/DRAM caps 4-32 mm away; placed here, 21 moved,
+        # power items 25 -> 6-10 with high-speed unchanged; placed before hs-route they cost it 2 nets)
+        from . import decap
+
+        if os.environ.get("REA_PLACE_DECAPS", "1") != "0":
+            t1 = time.time()
+            try:
+                dr = decap.place(cp_pcb)
+                out["decaps"] = {"far": len(dr.far), "moved": len(dr.moved), "kept": len(dr.stuck),
+                                 "summary": dr.summary()[:3000]}
+            except Exception as exc:  # noqa: BLE001
+                out["decaps"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+            tm["decaps"] = round(time.time() - t1)
         t1 = time.time()
         try:
             taps = rt.plane_taps(cp_pcb)
