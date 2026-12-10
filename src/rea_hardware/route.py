@@ -244,9 +244,13 @@ def copper_key(o) -> tuple:
     return ("v", o.net, round(o.x, 3), round(o.y, 3))
 
 
-def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900) -> dict:
+POWER_NET = re.compile(r"(^|/)(\+|VDD|VCC|VBUS)|_?5V\b|-(LX|SW)\d*\)$", re.I)
+
+
+def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only: re.Pattern | None = None) -> dict:
     """v183: join the remaining pieces of every net that is not high-speed (signals and power alike; planes count
-    as connections) with hs-route in completion mode, on every signal layer. Returns routed/failed counts."""
+    as connections) with hs-route in completion mode, on every signal layer. Returns routed/failed counts.
+    ``only``: just the nets it matches (the power-first pass)."""
     from . import hispeed, hsroute
     from . import routing as rt
 
@@ -257,7 +261,7 @@ def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900) -> di
     for p in bd.pads:
         if p.net:
             cnt[p.net] = cnt.get(p.net, 0) + 1
-    others = sorted(n for n, c in cnt.items() if c >= 2 and n not in hs)
+    others = sorted(n for n, c in cnt.items() if c >= 2 and n not in hs and (only is None or only.search(n)))
     if not others:
         return {"routed": 0, "failed": 0}
     sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
@@ -475,6 +479,16 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
         except Exception as exc:  # noqa: BLE001 - a board the tap search cannot read still routes
             out["plane_taps"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
         tm["plane_taps"] = round(time.time() - t1)
+        # v183: power before signals. Tau-zero (8 Dec): FreeRouting ran its signals between the 0.4 mm pins of the
+        # PMIC (U2) before any power copper existed and sealed its +5V, +1V8 and VDD_SYS pins in; the completion
+        # router then found every piece walled in. Rails (and switch nodes) are joined first, FreeRouting routes round.
+        if os.environ.get("REA_POWER_FIRST", "1") != "0":
+            t1 = time.time()
+            try:
+                out["power_first"] = complete_rest(cp_pcb, groups, max_seconds=600, only=POWER_NET)
+            except Exception as exc:  # noqa: BLE001
+                out["power_first"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+            tm["power_first"] = round(time.time() - t1)
         pristine = Path(td) / "pristine.kicad_pcb"
         shutil.copy2(cp_pcb, pristine)
         _b0 = rt.load(cp_pcb)

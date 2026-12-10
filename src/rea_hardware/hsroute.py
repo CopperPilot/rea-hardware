@@ -1811,18 +1811,48 @@ def _blockers(router, bd, job_of, fnets, results, pre_items, by, escape_of, kind
 
 
 def _neighbours(bd, net: str, reach: float = 1.0) -> list[dict]:
-    """Other nets' vias round the net's own fan-out vias: what a walled-in ball is walled in by."""
-    own = [v for v in bd.vias if v.net == net]
-    out = []
-    for v in own:
-        for o in bd.vias:
-            if o.net == net:
+    """Other nets' copper round the net's own vias and pads: what a walled-in piece is walled in by. v183: pads and
+    tracks too, and only round the piece (tau-zero's PMIC: the old via-only search listed vias from across the board
+    for a QFN pin that FreeRouting's tracks had sealed in, and told the agent to share BGA fan-out vias)."""
+    from shapely.geometry import LineString, Point
+
+    allL = set(bd.copper)
+
+    def players(p):
+        return allL if p.kind == "thru_hole" or "*.Cu" in p.layers else {L for L in bd.copper if p.on(L)}
+
+    own = [(Point(v.x, v.y).buffer(v.size / 2, 8), (v.x, v.y), "via", allL) for v in bd.vias if v.net == net]
+    arr = {a.ref for a in rt.arrays(bd)}
+    own += [(p.geom(), (p.x, p.y), f"{p.ref}.{p.num}", players(p)) for p in bd.pads if p.net == net and p.ref not in arr]
+    if not own:
+        return []
+    others = []
+    for o in bd.vias:
+        if o.net != net:
+            others.append((Point(o.x, o.y).buffer(o.size / 2, 8), "via", (o.x, o.y), o.net, allL))
+    for t in bd.tracks:
+        if t.net != net:
+            others.append((LineString([t.a, t.b]).buffer(t.w / 2, 4), f"track {t.layer}", t.a, t.net, {t.layer}))
+    for q in bd.pads:
+        if q.net != net and q.net:
+            others.append((q.geom(), f"pad {q.ref}.{q.num}", (q.x, q.y), q.net, players(q)))
+    from shapely.strtree import STRtree
+
+    tree = STRtree([g for g, *_ in others])
+    lim = 0.45 if any(k != "via" for _g, _a, k, _l in own) else reach
+    out, seen = [], set()
+    for g, at, what, layers in own:
+        for i in tree.query(g.buffer(lim)):
+            og, kind, oat, onet, olayers = others[i]
+            if not (layers & olayers):
                 continue
-            d = math.dist((v.x, v.y), (o.x, o.y))
-            if d < reach:
-                out.append({"net": hispeed.bare(o.net) or "?", "at": [round(o.x, 2), round(o.y, 2)],
-                            "dist": round(d, 2), "from": [round(v.x, 2), round(v.y, 2)]})
-    return sorted(out, key=lambda x: x["dist"])[:6]
+            d = g.distance(og)
+            key = (onet, kind, round(oat[0], 2), round(oat[1], 2))
+            if d < lim and key not in seen:
+                seen.add(key)
+                out.append({"net": hispeed.bare(onet) or "?", "what": kind, "at": [round(oat[0], 2), round(oat[1], 2)],
+                            "dist": round(d if what != "via" else math.dist(at, oat), 2), "from": what})
+    return sorted(out, key=lambda x: x["dist"])[:8]
 
 
 _PLANE_NET = re.compile(r"(^|/)(GND|VSS|\+|VDD|VCC)", re.I)
@@ -1835,14 +1865,19 @@ def _diagnose(bd, router, f: dict, blockers: set[str], kinds: dict) -> dict:
     if kinds.get("none"):
         nb = [x for n in nets for x in _neighbours(bd, n)]
         shareable = [x for x in nb if _PLANE_NET.search(x["net"])]
-        walls = ", ".join(f"{x['net']} via {x['dist']} mm at ({x['at'][0]}, {x['at'][1]})" for x in nb[:4])
+        walls = ", ".join(f"{x['net']} {x.get('what', 'via')} {x['dist']} mm from {x.get('from', 'its via')}"
+                          for x in nb[:4])
         nxt = []
-        if shareable:
+        tracks = sorted({x["net"] for x in nb if str(x.get("what", "")).startswith("track")})
+        if tracks:
+            nxt.append(f"route it before {', '.join(tracks[:4])} (their tracks seal it in: rip them up near it, route "
+                       "this first, re-route them)")
+        if shareable and not tracks:
             nxt.append(f"share or move the {', '.join(sorted({x['net'] for x in shareable}))} fan-out via"
                        f"{'s' if len(shareable) > 1 else ''} next to it (`rea-hw fanout --share`)")
         nxt.append("move the part with its fan-out, or plan the group on a layer its ball reaches")
         return {"nets": [hispeed.bare(n) for n in nets], "cause": "static",
-                "detail": f"fails even with nothing else routed: the ball's via is walled in by {walls or 'pads'}",
+                "detail": f"fails even without this run's other routes: walled in by {walls or 'pads'}",
                 "neighbours": nb, "blockers": [], "next": "; or ".join(nxt),
                 "reason": f.get("why", "")}
     if blockers:
