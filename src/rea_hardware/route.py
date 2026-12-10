@@ -15,6 +15,7 @@ programs; neither is redistributed.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -277,6 +278,110 @@ def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only:
             routed += len(r.get("routed", []))
             failed += len(r.get("failed", []))
     return {"routed": routed, "failed": failed}
+
+
+def ripup_rest(pcb: str | Path, groups: list, keep: set | None = None, max_seconds: float = 900,
+               max_blockers: int = 4, log=None, only: list[str] | None = None) -> dict:
+    """v183 (10 Dec): rip-up and re-route for what completion could not join.
+
+    Tau-zero after the router step: 50 signal nets left, every one "walled in" by tracks FreeRouting had laid (20 of
+    them U1 balls whose channel a FreeRouting track took). The completion router cannot move another net's copper, so
+    for each such net: remove the routed copper of the (at most ``max_blockers``) signal nets whose tracks hug its
+    stuck piece, join the stuck net, re-join the ripped nets, and keep the move only if more of those nets are whole
+    than before. Copper in ``keep`` (geometry keys: what was there before routing, high-speed and power) is never
+    ripped, nor are high-speed or power nets. Returns {"tried", "kept", "gained", "seconds"}."""
+    from . import hispeed, hsroute
+    from . import routing as rt
+
+    pcb = Path(pcb)
+    t0 = time.time()
+    keep = keep or set()
+    say = log or (lambda *a: None)
+    bd = rt.load(pcb)
+    hs = {n for g in groups for n in hispeed.match(sorted(bd.nets()), g.nets)}
+    sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    zones = rt.filled_zones(pcb)
+    cnt: dict[str, int] = {}
+    for p in bd.pads:
+        if p.net:
+            cnt[p.net] = cnt.get(p.net, 0) + 1
+
+    def movable(n: str) -> bool:
+        return bool(n) and n not in hs and not POWER_NET.search(n) and not re.search(r"(^|/)GND$", n)
+
+    def opened(b, nets) -> int:  # open joins left: what KiCad counts as unconnected items, near enough
+        return sum(len(hsroute.islands(b, n, zones)) - 1 for n in nets)
+
+    balls_of: dict[str, list] = {}
+    for arr in rt.arrays(bd):
+        for p in arr.pads:
+            if p.net:
+                balls_of.setdefault(p.net, []).append((p.x, p.y))
+
+    def fanout(o) -> bool:  # a ball's own dog-bone stub or via stays; anything else a router laid may move
+        own = balls_of.get(o.net, [])
+        if hasattr(o, "a"):
+            return o.length < 0.8 and any(min(math.dist(o.a, b), math.dist(o.b, b)) < 0.01 for b in own)
+        return any(math.dist((o.x, o.y), b) < 0.8 for b in own)
+
+    todo = sorted(n for n, c in cnt.items() if c >= 2 and movable(n) and len(hsroute.islands(bd, n, zones)) > 1)
+    if only:
+        todo = [n for n in todo if hispeed.bare(n) in only]
+    out = {"tried": 0, "kept": 0, "gained": 0, "open_before": len(todo)}
+    snap = pcb.with_suffix(".ripup-snap")
+    for n in todo:
+        if time.time() - t0 > max_seconds:
+            break
+        bd = rt.load(pcb)
+        if len(hsroute.islands(bd, n, zones)) <= 1:
+            continue  # joined by an earlier move
+        isl = hsroute.islands(bd, n, zones)
+        walls = [x for x in hsroute._neighbours(bd, n, pieces=isl)  # round every piece: either end may be sealed
+                 if str(x.get("what", "")).startswith(("track", "via"))]
+        by_bare = {hispeed.bare(o): o for o in bd.nets()}
+        blockers = []
+        for x in sorted(walls, key=lambda x: x["dist"]):  # nearest first
+            o = by_bare.get(x["net"])
+            if o and o != n and movable(o) and o not in blockers:
+                blockers.append(o)
+        blockers = blockers[:max_blockers]
+        if not blockers:
+            continue
+        nets = [n] + blockers
+        before = opened(bd, nets)
+        uu = {t.uuid for t in bd.tracks if t.net in blockers and copper_key(t) not in keep and t.uuid
+              and not fanout(t)}
+        uu |= {v.uuid for v in bd.vias if v.net in blockers and copper_key(v) not in keep and v.uuid
+               and not fanout(v)}
+        if not uu:
+            continue
+        out["tried"] += 1
+        shutil.copy2(pcb, snap)
+        best = (before, None)
+        # the ripped nets first and the stuck one last, the stuck one first, then one at a time
+        for order in ([blockers, [n]], [[n], blockers], [[x] for x in blockers] + [[n]]):
+            shutil.copy2(snap, pcb)
+            rt.remove_items(pcb, uu)
+            for part in order:
+                hsroute.route_groups(pcb, groups, None, nets=[hispeed.bare(x) for x in part], layers=sig,
+                                     max_seconds=60, complete=True, log=lambda *a: None, zones=zones)
+            after = opened(rt.load(pcb), nets)
+            if after < best[0]:
+                best = (after, pcb.read_bytes())
+            if after == 0:
+                break
+        say(f"  try {hispeed.bare(n)} | rip {', '.join(map(hispeed.bare, blockers))} ({len(uu)} items) | open "
+            f"{before} -> {best[0]}")
+        if best[1] is not None:
+            pcb.write_bytes(best[1])
+            out["kept"] += 1
+            out["gained"] += before - best[0]
+            say(f"rip-up: {hispeed.bare(n)} past {', '.join(map(hispeed.bare, blockers))}: {before} -> {best[0]} open")
+        else:
+            shutil.copy2(snap, pcb)
+    snap.unlink(missing_ok=True)
+    out["seconds"] = round(time.time() - t0)
+    return out
 
 
 def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int = 1800, refill: bool = False,

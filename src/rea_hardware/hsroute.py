@@ -1810,7 +1810,7 @@ def _blockers(router, bd, job_of, fnets, results, pre_items, by, escape_of, kind
     return out
 
 
-def _neighbours(bd, net: str, reach: float = 1.0) -> list[dict]:
+def _neighbours(bd, net: str, reach: float = 1.0, pieces: list | None = None) -> list[dict]:
     """Other nets' copper round the net's own vias and pads: what a walled-in piece is walled in by. v183: pads and
     tracks too, and only round the piece (tau-zero's PMIC: the old via-only search listed vias from across the board
     for a QFN pin that FreeRouting's tracks had sealed in, and told the agent to share BGA fan-out vias)."""
@@ -1821,9 +1821,16 @@ def _neighbours(bd, net: str, reach: float = 1.0) -> list[dict]:
     def players(p):
         return allL if p.kind == "thru_hole" or "*.Cu" in p.layers else {L for L in bd.copper if p.on(L)}
 
-    own = [(Point(v.x, v.y).buffer(v.size / 2, 8), (v.x, v.y), "via", allL) for v in bd.vias if v.net == net]
-    arr = {a.ref for a in rt.arrays(bd)}
-    own += [(p.geom(), (p.x, p.y), f"{p.ref}.{p.num}", players(p)) for p in bd.pads if p.net == net and p.ref not in arr]
+    if pieces:  # v183: round the stuck pieces only (islands): a BGA ball, its via and dog-bone included
+        own = [(Point(v.x, v.y).buffer(v.size / 2, 8), (v.x, v.y), "via", allL) for g in pieces for v in g["vias"]]
+        own += [(p.geom(), (p.x, p.y), f"{p.ref}.{p.num}", players(p)) for g in pieces for p in g["pads"]]
+        own += [(LineString([t.a, t.b]).buffer(t.w / 2, 4), t.a, f"track {t.layer}", {t.layer})
+                for g in pieces for t in g["tracks"]]
+    else:
+        own = [(Point(v.x, v.y).buffer(v.size / 2, 8), (v.x, v.y), "via", allL) for v in bd.vias if v.net == net]
+        arr = {a.ref for a in rt.arrays(bd)}
+        own += [(p.geom(), (p.x, p.y), f"{p.ref}.{p.num}", players(p)) for p in bd.pads
+                if p.net == net and p.ref not in arr]
     if not own:
         return []
     others = []
@@ -1839,7 +1846,7 @@ def _neighbours(bd, net: str, reach: float = 1.0) -> list[dict]:
     from shapely.strtree import STRtree
 
     tree = STRtree([g for g, *_ in others])
-    lim = 0.45 if any(k != "via" for _g, _a, k, _l in own) else reach
+    lim = 0.45 if pieces or any(k != "via" for _g, _a, k, _l in own) else reach
     out, seen = [], set()
     for g, at, what, layers in own:
         for i in tree.query(g.buffer(lim)):
@@ -1852,7 +1859,7 @@ def _neighbours(bd, net: str, reach: float = 1.0) -> list[dict]:
                 seen.add(key)
                 out.append({"net": hispeed.bare(onet) or "?", "what": kind, "at": [round(oat[0], 2), round(oat[1], 2)],
                             "dist": round(d if what != "via" else math.dist(at, oat), 2), "from": what})
-    return sorted(out, key=lambda x: x["dist"])[:8]
+    return sorted(out, key=lambda x: x["dist"])[:24 if pieces else 8]
 
 
 _PLANE_NET = re.compile(r"(^|/)(GND|VSS|\+|VDD|VCC)", re.I)
@@ -1863,7 +1870,12 @@ def _diagnose(bd, router, f: dict, blockers: set[str], kinds: dict) -> dict:
     nets = f["nets"]
     name = ", ".join(map(hispeed.bare, nets))
     if kinds.get("none"):
-        nb = [x for n in nets for x in _neighbours(bd, n)]
+        nb = []
+        for n in nets:
+            ids = [int(k) for k in re.findall(r"#(\d+): walled in", f.get("why", ""))]
+            isl = islands(bd, n, getattr(router, "zones", None)) if ids else []
+            pieces = [isl[k] for k in ids if k < len(isl)]
+            nb += _neighbours(bd, n, pieces=pieces or None)
         shareable = [x for x in nb if _PLANE_NET.search(x["net"])]
         walls = ", ".join(f"{x['net']} {x.get('what', 'via')} {x['dist']} mm from {x.get('from', 'its via')}"
                           for x in nb[:4])
