@@ -5059,3 +5059,19 @@ def test_v183_escape_flags_no_layer_headroom_for_memory_lanes():
     if u1(six)["escape_headroom"] <= 0:
         assert flagged(six)
     assert not flagged(ten)
+
+
+def test_v183_bit_swap_moves_the_dram_labels_on_its_sheet(tmp_path):
+    from rea_hardware import hsroute
+
+    soc = ('(kicad_sch (symbol (property "Reference" "U1")) (global_label "DDR_DQ21" (at 1 2 0)) '
+           '(global_label "DDR_DQ23" (at 1 3 0)))')
+    dram = ('(kicad_sch (symbol (property "Reference" "UD1")) (global_label "DDR_DQ21" (at 5 2 180)) '
+            '(global_label "DDR_DQ23" (at 5 3 180)))')
+    (tmp_path / "soc.kicad_sch").write_text(soc)
+    (tmp_path / "mem.kicad_sch").write_text(dram)
+    out = hsroute.swap_bits_in_schematic(tmp_path, "UD1", [{"a_net": "/DDR_DQ21", "b_net": "DDR_DQ23"}])
+    assert out == ["mem.kicad_sch: UD1 pins of DDR_DQ21 and DDR_DQ23 swapped"]
+    t = (tmp_path / "mem.kicad_sch").read_text()
+    assert t.index('"DDR_DQ23" (at 5 2') < t.index('"DDR_DQ21" (at 5 3')  # the DRAM's pins traded nets
+    assert (tmp_path / "soc.kicad_sch").read_text() == soc  # the SoC side is untouched

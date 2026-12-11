@@ -1457,6 +1457,8 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                      float(os.environ.get("REA_HSROUTE_QUEUE_SECONDS", "600")), log)
     if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_LANE_REORDER", "1") != "0":
         _reorder_lanes(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
+    if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_BIT_SWAP", "0") != "0":
+        _swap_bits(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
     # the per-net diagnosis routes each failed net once more: on for high-speed groups, opt-in for completion runs
     # of the whole rest of the board (tau-zero: 50+ failures, most of a 25 min pass)
     diag_default = "0" if router.complete_nets else "1"
@@ -1667,6 +1669,187 @@ def _reorder_lanes(pcb, bd, router, jobs, by, escape_of, results, report, uids, 
         log(f"  lane re-order: {g} routed {len(routed_now)}/{len(gnets)} in order '{label}' (was {len(before)})")
     if gained:
         report["lane_reorder"] = {"gained": gained}
+
+
+_BIT = re.compile(r"(^|_)DQ\d+$", re.I)  # a data bit (not DQS, not DM): the ones a byte may swap among themselves
+
+_SWAP_PCB = r"""
+import json, sys, pcbnew
+b = pcbnew.LoadBoard(sys.argv[1])
+for sw in json.load(open(sys.argv[2])):
+    fp = b.FindFootprintByReference(sw["ref"])
+    nets = {k: b.FindNet(v) for k, v in (("a", sw["a_net"]), ("b", sw["b_net"]))}
+    for pad in fp.Pads():
+        if pad.GetNumber() == sw["a_ball"]:
+            pad.SetNet(nets["b"])
+        elif pad.GetNumber() == sw["b_ball"]:
+            pad.SetNet(nets["a"])
+    for t in b.GetTracks():
+        p = t.GetPosition() if t.Type() == pcbnew.PCB_VIA_T else None
+        pts = [p] if p is not None else [t.GetStart(), t.GetEnd()]
+        near = lambda xy: any(abs(pcbnew.ToMM(q.x) - xy[0]) < 0.005 and abs(pcbnew.ToMM(q.y) - xy[1]) < 0.005 for q in pts)
+        if any(near(xy) for xy in sw["a_copper"]) and t.GetNetname() == sw["a_net"]:
+            t.SetNet(nets["b"])
+        elif any(near(xy) for xy in sw["b_copper"]) and t.GetNetname() == sw["b_net"]:
+            t.SetNet(nets["a"])
+b.Save(sys.argv[1])
+"""
+
+
+def swap_bits_in_schematic(sch_dir: Path, ref: str, swaps: list[dict]) -> list[str]:
+    """v183: the schematic side of a DQ bit swap. On the sheet that holds ``ref`` (the DRAM), each swapped net has one
+    label at the DRAM pin; swapping the two labels' text moves the connections exactly as the board's pads moved.
+    Returns what it changed (or why it could not)."""
+    out = []
+    sheets = [p for p in sorted(Path(sch_dir).glob("*.kicad_sch")) if f'(property "Reference" "{ref}"' in p.read_text()]
+    if len(sheets) != 1:
+        return [f"{ref}: on {len(sheets)} sheets; swap the labels by hand: {swaps}"]
+    sh = sheets[0]
+    text = sh.read_text()
+    for sw in swaps:
+        a, b = hispeed.bare(sw["a_net"]), hispeed.bare(sw["b_net"])
+        pat = lambda n: re.compile(r'\((global_label|label|hierarchical_label) "' + re.escape(n) + r'"')
+        if len(pat(a).findall(text)) != 1 or len(pat(b).findall(text)) != 1:
+            out.append(f"{sh.name}: {a} / {b} not one label each; swap them by hand")
+            continue
+        text = pat(a).sub(lambda m: f'({m.group(1)} "\x00SWAP\x00"', text)
+        text = pat(b).sub(lambda m: f'({m.group(1)} "{a}"', text)
+        text = text.replace('"\x00SWAP\x00"', f'"{b}"')
+        out.append(f"{sh.name}: {ref} pins of {a} and {b} swapped")
+    sh.write_text(text)
+    return out
+
+
+def _swap_bits(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log) -> None:
+    """v183 (11 Dec): DQ bit swapping within a byte, driven by the router.
+
+    Tau-zero on 10 layers: DQ21 and DQ29 failed in every run, fenced only by their own byte-mates. The SoC's ball order
+    does not follow the DRAM's, so on one layer one bit has to cross the others; a fixed swap table (from straight
+    lines between the balls) only moved the failure to DQ20/DQ23, because real routes bend round the fan-out. LPDDR4
+    lets the data bits of a byte be swapped (DQS and DM stay). For a bit still failing, its DRAM ball trades nets with
+    a byte-mate's (nearest first), the byte routes again, and the swap is kept only if the byte routes more nets. The
+    board's pads and fan-out copper move with it; the schematic follows (``swap_bits_in_schematic``)."""
+    by_group: dict[str, list] = {}
+    for name, ns, lay in jobs:
+        by_group.setdefault(name, []).append((name, ns, lay))
+    arr_size = {a.ref: len(a.pads) for a in rt.arrays(bd)}
+    swaps_done = []
+    for g in sorted({f["group"] for f in report["failed"] if _is_lane(f["group"])}):
+        if max_seconds and time.time() - t0 > 2.5 * max_seconds:
+            break
+        m = re.search(r"(\d+)$", g)
+        gjobs = list(by_group.get(g, []))
+        for name2, js in by_group.items():
+            if m and name2 != g and "DQS" in name2.upper() and name2.endswith(m.group(1)):
+                gjobs += js
+        gnets = {n for _, ns, _ in gjobs for n in ns}
+        bits = sorted(n for n in gnets if _BIT.search(hispeed.bare(n)))
+        for fn in sorted({n for f in report["failed"] if f["group"] == g for n in f["nets"]} & set(bits)):
+            if {r.net for r in results} >= {fn}:
+                continue
+            ends = [p for p in bd.pads if p.net == fn and p.ref in arr_size]
+            if len({p.ref for p in ends}) < 2:
+                continue
+            dram = min({p.ref for p in ends}, key=lambda r: arr_size[r])
+            pa = next(p for p in ends if p.ref == dram)
+            mates = []
+            for n2 in bits:
+                if n2 == fn:
+                    continue
+                pb = next((p for p in bd.pads if p.net == n2 and p.ref == dram), None)
+                if pb:
+                    mates.append((math.dist((pa.x, pa.y), (pb.x, pb.y)), n2, pb))
+            before = len({r.net for r in results if r.net in gnets})
+
+            def fanout_copper(p):
+                ts = [t for t in bd.tracks if id(t) in pre_items and t.length < 0.8 and t.net == p.net
+                      and min(math.dist(t.a, (p.x, p.y)), math.dist(t.b, (p.x, p.y))) < 0.01]
+                ends_ = [t.b if math.dist(t.a, (p.x, p.y)) < 0.01 else t.a for t in ts] + [(p.x, p.y)]
+                vs = [v for v in bd.vias if v.net == p.net and any(math.dist((v.x, v.y), e) < 0.01 for e in ends_)]
+                return ts, vs
+
+            def swap(pa_, pb_):
+                ca, cb = fanout_copper(pa_), fanout_copper(pb_)
+                na, nb = pa_.net, pb_.net
+                pa_.net, pb_.net = nb, na
+                for o in ca[0] + ca[1]:
+                    o.net = nb
+                for o in cb[0] + cb[1]:
+                    o.net = na
+                return ca, cb
+
+            snap = (list(bd.tracks), list(bd.vias))
+            kept = False
+            for _d, n2, pb in sorted(mates, key=lambda x: x[0])[:4]:
+                a_net, b_net = pa.net, pb.net
+                ca, cb = swap(pa, pb)
+                # keep the byte's other routes; only the failed bit and the mate it trades balls with route again, in
+                # both orders (a whole-byte re-route without the breakout and rescue passes routes far fewer: 5-7/11)
+                keep_r = [r for r in results if r.net in gnets and r.net not in (fn, n2)]
+                base_t = [t for t in snap[0] if not (t.net in (fn, n2) and id(t) not in pre_items)]
+                base_v = [v for v in snap[1] if not (v.net in (fn, n2) and id(v) not in pre_items)]
+                pair_jobs = [j for j in gjobs if fn in j[1] or n2 in j[1]]
+                best_new: list = []
+                for order in (pair_jobs, pair_jobs[::-1]):
+                    bd.tracks, bd.vias = list(base_t), list(base_v)
+                    cand = []
+                    for name, ns, lay in order:
+                        done, _w = _route_job(router, bd, ns, lay, escape_of.get(name), _vb(by, name, ns))
+                        for r in done or []:
+                            _add_to_board(bd, r)
+                            cand.append(r)
+                    if len(cand) > len(best_new):
+                        best_new = cand
+                    if len(cand) == len(pair_jobs):
+                        break
+                bd.tracks, bd.vias = list(base_t), list(base_v)
+                for r in best_new:
+                    _add_to_board(bd, r)
+                new = keep_r + best_new
+                got = {r.net for r in new}
+                log(f"  bit swap try: {hispeed.bare(fn)} with {hispeed.bare(n2)} ({dram}.{pa.num}/{pb.num}): "
+                    f"{len(got)}/{len(gnets)} routed (was {before}); open: "
+                    f"{', '.join(sorted(hispeed.bare(x) for x in gnets - got))}")
+                if len(got) > before:
+                    rec = {"ref": dram, "a_ball": pa.num, "b_ball": pb.num, "a_net": a_net, "b_net": b_net,
+                           "a_copper": [list(t.a) for t in ca[0]] + [list(t.b) for t in ca[0]] + [[v.x, v.y] for v in ca[1]],
+                           "b_copper": [list(t.a) for t in cb[0]] + [list(t.b) for t in cb[0]] + [[v.x, v.y] for v in cb[1]],
+                           "group": g}
+                    old = {r.net for r in results if r.net in gnets}
+                    rt.remove_items(pcb, set().union(*(uids.pop(n, set()) for n in old)))
+                    import json as _json
+                    import subprocess
+                    import tempfile
+
+                    from .route import kicad_python
+
+                    with tempfile.TemporaryDirectory(prefix="rea-swap-") as td:
+                        (Path(td) / "s.py").write_text(_SWAP_PCB)
+                        (Path(td) / "s.json").write_text(_json.dumps([rec]))
+                        subprocess.run([kicad_python(), str(Path(td) / "s.py"), str(pcb), str(Path(td) / "s.json")],
+                                       capture_output=True, timeout=600)
+                    uids.update(_write(pcb, new))
+                    results[:] = [r for r in results if r.net not in gnets] + new
+                    report["routed"] = [x for x in report["routed"] if x["net"] not in gnets] + [
+                        {"group": g, "net": r.net, "length": r.length, "vias": len(r.vias), "seconds": r.seconds}
+                        for r in new]
+                    report["failed"] = [x for x in report["failed"] if not set(x["nets"]) & gnets] + [
+                        {"group": nm, "nets": ns, "why": "still fenced after a bit swap"}
+                        for nm, ns, _ in gjobs if not set(ns) <= got]
+                    swaps_done.append(rec)
+                    log(f"  bit swap: {dram}.{pa.num} {hispeed.bare(a_net)} <-> {dram}.{pb.num} {hispeed.bare(b_net)}: "
+                        f"{g} routes {len(got)}/{len(gnets)} (was {before})")
+                    kept = True
+                    break
+                swap(pa, pb)  # undo
+            if not kept:
+                bd.tracks, bd.vias = snap
+    if swaps_done:
+        report["bit_swaps"] = [{k: v for k, v in sw.items() if not k.endswith("_copper")} for sw in swaps_done]
+        sch = swap_bits_in_schematic(Path(pcb).parent, swaps_done[0]["ref"], swaps_done)
+        report["bit_swaps_schematic"] = sch
+        for line in sch:
+            log(f"  {line}")
 
 
 RIP_LIMIT = 3  # times one net may be ripped up by the queue (history: stops two nets from trading places forever)
