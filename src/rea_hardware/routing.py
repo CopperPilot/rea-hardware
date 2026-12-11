@@ -31,6 +31,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import math
+import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -988,6 +989,13 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
     centre: dict[str, tuple] = {}
     if escape_power and not nets:
         rail = re.compile(r"(^|/)(\+|VDD|VCC|VBUS)|_?5V\b", re.I)
+        # v183 (11 Dec): opt-in, the signal pins of fine-pitch ICs too (tau-zero 10L: the PMIC's PMU_SCK, AP_RESET_N,
+        # GPO, RTCLDO were sealed in the same way its power pins had been)
+        sig_too = os.environ.get("REA_FINE_ESCAPE", "0") != "0"
+        touched = {t.net for t in bd.tracks} | {v.net for v in bd.vias}
+        cnt: dict[str, int] = defaultdict(int)
+        for q in bd.pads:
+            cnt[q.net] += 1
         by_ref: dict[str, list] = defaultdict(list)
         for q in bd.pads:
             by_ref[q.ref].append(q)
@@ -996,7 +1004,9 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
                 continue
             centre[ref] = (sum(q.x for q in qs) / len(qs), sum(q.y for q in qs) / len(qs))
             for q in qs:
-                if (q.net and rail.search(q.net) and q.kind == "smd"
+                if (q.net and q.kind == "smd" and (rail.search(q.net) or (
+                        sig_too and ref.startswith("U") and net_kind(q.net) == "signal" and q.net not in touched
+                        and cnt[q.net] >= 2 and not q.net.lower().startswith("unconnected")))
                         and any(o is not q and o.net != q.net and math.dist((o.x, o.y), (q.x, q.y)) < 0.65 for o in qs)):
                     fine.add(id(q))
     for p in bd.pads:
