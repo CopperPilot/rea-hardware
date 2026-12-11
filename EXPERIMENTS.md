@@ -4751,3 +4751,48 @@ Physical variants (bench only):
 
 The literature review (Kahng/Lienig, Yan/Ma/Wong, TI SPRAAR7J) is at
 `/media/NG/hs-routing-2026-12-04/literature-review/REPORT.md`.
+
+## v183: the whole board, not just the high-speed groups (7-11 Dec)
+
+Bench as v182 (`/media/NG/hs-routing-2026-12-04/routebench`), now scoring the whole board with the pipeline's own
+router step (`autoroute_board`): KiCad DRC unconnected items by kind, DRC errors, high-speed nets connected
+(islands, not copper length: v182's "routed" counted a net with copper as routed, and 65/75 was really ~50).
+FreeRouting is not deterministic: identical runs differ by up to 5 unconnected items, so every claim below rests on
+two or three runs.
+
+**Decisions taken with the user:** JLC 1080C 6-layer stackup first, then 10 layers when 6 stalled; In4 (In5 on 10
+layers) a split power plane; decoupling caps, passives and ESD arrays may move or rotate; UD1 may slide; DQ bits may
+swap within a byte; GND/power vias may be shared.
+
+**Changes:**
+- Connectivity by islands (`hsroute.islands`), completion mode joins every reachable piece of every net.
+- Impedance to the real planes (asymmetric stripline), `plane_taps` (pad-to-plane vias), `stitch_pours`.
+- FreeRouting DSN fixes (via padstacks inflated for the hole rule, smd-smd clearance, no neck-down, real via size and
+  drill restored after import, strip only what FreeRouting added).
+- `decap.py` + gate `board.decoupling` + `rea-hw place-decaps`: caps next to their rail's balls, placed by the
+  router step after hs-route (before it they cost 2 DDR nets).
+- Power rails joined before FreeRouting; fine-pitch power pins escape straight out of their package.
+- Diagnosis names the copper round the stuck piece itself (either end), not vias from across the board.
+- `routing.escape` reports layer headroom and warns when the SoC escape leaves no layer for the memory lanes.
+- 10-layer boards: JLC profile, scaffold stack (S G S S G P S S G S); the plan escapes one ring on top when two
+  inner layers are spare; serial pairs may use the command-bus inner layer.
+- `placefix.py` + `rea-hw place-fix`: ESD arrays face their connectors, passives leave fine-pitch ICs' escape zones.
+- hs-route recovery: via flip for walled lane bits (no gain measured), last resort routes a still-failing lane bit on
+  every signal layer (DQ20/21/29: connected, 1-2 extra vias, delay to match).
+- Measured and kept opt-in: rip-up of FreeRouting copper (`ripup_rest`), reserved breakout exits, surface stubs,
+  fine-pitch signal escapes, router-driven DQ bit swap, channel-only routing in ball fields.
+
+**Bench** (tau-zero; unconnected items / high-speed nets connected; DRC errors 0 throughout):
+
+| Variant | unconnected (signal/power) | HS |
+|---|---|---|
+| 6 layers, 7 Dec (auto5) | 93 (64/25) | 62/75 |
+| 6 layers, caps after hs-route + power first (x2) | 76-81 (66-70/6-10) | 62/75 |
+| 6 layers, rip-up / reserved exits / 4-30 FreeRouting passes | 80-97 | 62/75 |
+| 10 layers (x2) | 40-44 (36/2-6) | 70/75 |
+| 10 layers, ring-2 vias + serial pairs on In7 (x2) | 24-31 (21-27/1) | 70/75 |
+| **10 layers, + place-fix + last resort (x2)** | **26-28 (24-25/0)** | **73/75** |
+
+Antmicro's testbed: 27/30 throughout (its 5 DRC errors are in Antmicro's file). Still open on tau-zero: USB3 (the
+Wi-Fi chip antenna sits between the USB-C connector and its ESD array) and ~24 signal links at the PMIC, the 40-pin
+header, the SPI flash and the Ethernet ESD parts.
