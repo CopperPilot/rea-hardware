@@ -1483,6 +1483,10 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                      float(os.environ.get("REA_HSROUTE_QUEUE_SECONDS", "600")), log)
     if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_LANE_REORDER", "1") != "0":
         _reorder_lanes(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
+    if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_VIA_FLIP", "1") != "0":
+        _flip_vias(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
+    if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_LAST_RESORT", "1") != "0":
+        _last_resort(pcb, bd, router, jobs, by, escape_of, results, report, uids, t0, max_seconds, log)
     if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_BIT_SWAP", "0") != "0":
         _swap_bits(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
     # the per-net diagnosis routes each failed net once more: on for high-speed groups, opt-in for completion runs
@@ -1876,6 +1880,139 @@ def _swap_bits(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_
         report["bit_swaps_schematic"] = sch
         for line in sch:
             log(f"  {line}")
+
+
+def _flip_vias(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log) -> None:
+    """v183 (11 Dec): a failed lane bit's fan-out via moves to another diagonal of its ball.
+
+    Tau-zero 10L: DQ20/21/29 failed in every run, walled in at their SoC balls: the dog-bone via pointed where the
+    byte's ribbon passes. Bit swaps, a second layer and channel-only routing all measured worse or equal. Here each
+    other diagonal of the ball that is legal (copper, hole and hole-to-hole clearance) is tried; the net routes alone
+    and the first position that gets it through is kept (board edited: old via and stub out, new ones in)."""
+    from shapely.geometry import LineString, Point
+
+    R = bd.rules
+    clr = float(R.get("min_clearance", 0.1))
+    hole_clr = float(R.get("min_hole_clearance", 0.25))
+    h2h = float(R.get("min_hole_to_hole", 0.25))
+    arr_refs = {a.ref for a in rt.arrays(bd)}
+    job_of = {n: j for j in jobs for n in j[1]}
+    done_any = []
+    for f in list(report["failed"]):
+        if max_seconds and time.time() - t0 > 2.5 * max_seconds:
+            break
+        if not _is_lane(f["group"]) or len(f["nets"]) != 1:
+            continue
+        fn = f["nets"][0]
+        j = job_of.get(fn)
+        if j is None:
+            continue
+        got = None
+        for p in [q for q in bd.pads if q.net == fn and q.ref in arr_refs]:
+            v = next((v for v in bd.vias if v.net == fn and id(v) in pre_items
+                      and 0.2 < math.dist((v.x, v.y), (p.x, p.y)) < 0.8), None)
+            if v is None:
+                continue
+            stub = next((t for t in bd.tracks if t.net == fn and id(t) in pre_items and
+                         {tuple(map(lambda c: round(c, 3), t.a)), tuple(map(lambda c: round(c, 3), t.b))} ==
+                         {(round(p.x, 3), round(p.y, 3)), (round(v.x, 3), round(v.y, 3))}), None)
+            if stub is None:
+                continue
+            ox, oy = v.x - p.x, v.y - p.y
+            for sx, sy in ((-1, 1), (1, -1), (-1, -1)):
+                nx, ny = p.x + sx * ox, p.y + sy * oy
+                c = Point(nx, ny)
+                bad = False
+                for o in bd.vias:
+                    if o is v:
+                        continue
+                    dd = math.dist((o.x, o.y), (nx, ny))
+                    if dd < o.drill / 2 + v.drill / 2 + h2h or (o.net != fn and dd < o.size / 2 + v.size / 2 + clr):
+                        bad = True
+                        break
+                if bad:
+                    continue
+                for q in bd.pads:
+                    if q.net != fn and q.geom().distance(c) < max(v.size / 2 + clr, v.drill / 2 + hole_clr):
+                        bad = True
+                        break
+                if bad:
+                    continue
+                seg = LineString([(p.x, p.y), (nx, ny)])
+                for t in bd.tracks:
+                    if t.net != fn and (LineString([t.a, t.b]).distance(c) < max(v.size / 2, v.drill / 2 + hole_clr
+                                                                               - clr) + t.w / 2 + clr - 1e-6
+                                        or (t.layer == stub.layer and LineString([t.a, t.b]).distance(seg)
+                                            < t.w / 2 + stub.w / 2 + clr - 1e-6)):
+                        bad = True
+                        break
+                if bad:
+                    continue
+                old = (v.x, v.y, stub.a, stub.b)
+                v.x, v.y = nx, ny
+                stub.a, stub.b = (p.x, p.y), (nx, ny)
+                res, _w = _route_job(router, bd, j[1], j[2], escape_of.get(j[0]), _vb(by, j[0], j[1]))
+                if res:
+                    got = (v, stub, res, p)
+                    break
+                v.x, v.y, stub.a, stub.b = old
+            if got:
+                break
+        if not got:
+            log(f"  via flip: {hispeed.bare(fn)}: no other diagonal gets it out")
+            continue
+        v, stub, res, p = got
+        rt.remove_items(pcb, {v.uuid, stub.uuid})
+        rt.insert_items(pcb, [rt.via_sexpr(fn, v.x, v.y, v.size, v.drill),
+                              rt.segment_sexpr(fn, stub.a, stub.b, stub.w, stub.layer)])
+        for r in res:
+            _add_to_board(bd, r)
+        uids.update(_write(pcb, res))
+        results.extend(res)
+        report["routed"].extend({"group": f["group"], "net": r.net, "length": r.length, "vias": len(r.vias),
+                                 "seconds": r.seconds} for r in res)
+        report["failed"] = [x for x in report["failed"] if x is not f]
+        done_any.append(hispeed.bare(fn))
+        log(f"  via flip: {hispeed.bare(fn)}: {p.ref}.{p.num}'s via to the other diagonal, routed")
+    if done_any:
+        report["via_flips"] = done_any
+
+
+def _last_resort(pcb, bd, router, jobs, by, escape_of, results, report, uids, t0, max_seconds, log) -> None:
+    """v183 (11 Dec): a lane bit that every other step failed routes with every signal layer allowed.
+
+    Tau-zero 10L: DQ21/DQ29 stayed open after re-ordering, bit swaps, via flips, a second layer for the whole byte
+    (worse: 4 open) and channel-only routing (worse: 6 open). An open bit is a dead board; a bit with a via pair more
+    than its byte-mates is a delay to match. The extra layers are given to that one net only; the report and the
+    quality gate name it (its via count differs from the byte's)."""
+    sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    job_of = {n: j for j in jobs for n in j[1]}
+    rescued = []
+    for f in list(report["failed"]):
+        if max_seconds and time.time() - t0 > 3.0 * max_seconds:
+            break
+        if not _is_lane(f["group"]) or len(f["nets"]) != 1:
+            continue
+        j = job_of.get(f["nets"][0])
+        if j is None:
+            continue
+        lay = list(j[2]) + [L for L in sig if L not in j[2]]
+        res, why = _route_job(router, bd, j[1], lay, escape_of.get(j[0]), None)
+        if not res:
+            log(f"  last resort: {hispeed.bare(f['nets'][0])} fails on every layer too ({why})")
+            continue
+        for r in res:
+            _add_to_board(bd, r)
+        uids.update(_write(pcb, res))
+        results.extend(res)
+        report["routed"].extend({"group": f["group"], "net": r.net, "length": r.length, "vias": len(r.vias),
+                                 "seconds": r.seconds, "extra_layers": True} for r in res)
+        report["failed"] = [x for x in report["failed"] if x is not f]
+        rescued.append(hispeed.bare(f["nets"][0]))
+        log(f"  last resort: {hispeed.bare(f['nets'][0])} routed with every signal layer: {len(res[0].vias)} via(s) "
+            "of its own beyond its fan-out (its byte-mates use their planned layer only); match its delay")
+    if rescued:
+        report["extra_layer_nets"] = rescued
 
 
 RIP_LIMIT = 3  # times one net may be ripped up by the queue (history: stops two nets from trading places forever)
