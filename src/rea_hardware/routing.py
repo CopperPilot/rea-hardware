@@ -911,6 +911,7 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
     # Tau-zero's PMIC (U2, 0.4 mm QFN): its +5V, +1V8 and VDD_SYS pins had no via, and the signals routed before them
     # took the only way out, between the pins (7 +5V items left unconnected).
     fine: set[int] = set()
+    centre: dict[str, tuple] = {}
     if escape_power and not nets:
         rail = re.compile(r"(^|/)(\+|VDD|VCC|VBUS)|_?5V\b", re.I)
         by_ref: dict[str, list] = defaultdict(list)
@@ -919,6 +920,7 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
         for ref, qs in by_ref.items():
             if ref in arr_refs:
                 continue
+            centre[ref] = (sum(q.x for q in qs) / len(qs), sum(q.y for q in qs) / len(qs))
             for q in qs:
                 if (q.net and rail.search(q.net) and q.kind == "smd"
                         and any(o is not q and o.net != q.net and math.dist((o.x, o.y), (q.x, q.y)) < 0.65 for o in qs)):
@@ -937,9 +939,15 @@ def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = F
         for reg in ([reg, None] if reg is not None and id(p) in fine else [reg]):  # its plane, else a plain escape
             if best:
                 break
+            if reg is None:  # a fine-pitch pin escapes straight out of its package, never in front of its neighbours
+                cx, cy = centre[p.ref]
+                ddx, ddy = p.x - cx, p.y - cy
+                angles = [0.0 if ddx >= 0 else math.pi] if abs(ddx) >= abs(ddy) else [
+                    math.pi / 2 if ddy >= 0 else -math.pi / 2]
+            else:
+                angles = [k * math.pi / 4 for k in range(8)]
             for r in reach:
-                for k in range(8 if reg is not None else 16):
-                    a = k * math.pi / (4 if reg is not None else 8)
+                for a in angles:
                     c = Point(p.x + (ext + via / 2 + r) * math.cos(a), p.y + (ext + via / 2 + r) * math.sin(a))
                     if (reg is not None and not reg.contains(c)) or not ok_via(c, p.net):
                         continue
