@@ -531,6 +531,18 @@ def cmd_escape(a) -> int:
     return 1 if e["problems"] else 0
 
 
+def cmd_place_fix(a) -> int:
+    """v183: open escape room before routing: ESD arrays face their connectors, passives leave fine-pitch ICs'
+    escape zones (placefix.py). Run after fan-out, before hs-route."""
+    from . import placefix
+
+    rep = placefix.run(a.pcb, dry_run=a.dry_run)
+    print(rep.summary())
+    if a.dry_run:
+        print("(dry run: nothing moved)")
+    return 0
+
+
 def cmd_place_decaps(a) -> int:
     """v183: decoupling caps next to their rail's balls (decap.py). Run after fan-out, before routing."""
     from . import decap
@@ -1068,6 +1080,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--nets", help="only these nets (globs)")
     s.add_argument("--vip-fallback", action="store_true", help="via in the pad where no dog-bone fits (filled vias)")
     s.set_defaults(fn=cmd_fanout)
+
+    s = sub.add_parser("place-fix", help="move/rotate passives and ESD arrays to open escape room (before routing)")
+    s.add_argument("pcb")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_place_fix)
 
     s = sub.add_parser("place-decaps", help="move decoupling caps far from their BGA rail's balls next to them")
     s.add_argument("pcb")
