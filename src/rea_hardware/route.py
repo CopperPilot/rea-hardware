@@ -248,6 +248,13 @@ def copper_key(o) -> tuple:
 POWER_NET = re.compile(r"(^|/)(\+|VDD|VCC|VBUS)|_?5V\b|-(LX|SW)\d*\)$", re.I)
 
 
+def hispeed_match(pcb, g) -> list[str]:
+    from . import hispeed
+    from . import routing as rt
+
+    return hispeed.match(sorted(rt.load(pcb).nets()), g.nets)
+
+
 def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only: re.Pattern | None = None) -> dict:
     """v183: join the remaining pieces of every net that is not high-speed (signals and power alike; planes count
     as connections) with hs-route in completion mode, on every signal layer. Returns routed/failed counts.
@@ -591,6 +598,13 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             except Exception as exc:  # noqa: BLE001
                 out["decaps"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             tm["decaps"] = round(time.time() - t1)
+        if os.environ.get("REA_SURFACE_STUBS", "0") != "0":
+            # v183: the outer-ring balls' way out of the package, before FreeRouting lays tracks along its edge
+            try:
+                hs_all = {n for g in groups for n in hispeed_match(cp_pcb, g)}
+                out["surface_stubs"] = rt.surface_stubs(cp_pcb, skip_nets=hs_all)
+            except Exception as exc:  # noqa: BLE001
+                out["surface_stubs"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
         t1 = time.time()
         try:
             taps = rt.plane_taps(cp_pcb)

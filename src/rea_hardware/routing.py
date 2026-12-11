@@ -840,6 +840,59 @@ def fanout(pcb: str | Path, ref: str, style: str = "auto", surface_rings: int = 
     return plan
 
 
+def surface_stubs(pcb: str | Path, skip_nets: set[str] | None = None, past: float = 0.35,
+                  dry_run: bool = False) -> dict:
+    """v183 (11 Dec): reserve the way out of every outer-ring signal ball of an area array before the bulk router runs.
+
+    Tau-zero 10L: of the 16 signal nets left, 6 were U1's outer-row balls (A12, A14, A16, A19, G21: no via, they
+    leave on the top layer) sealed by FreeRouting tracks laid along the package edge before anything reached them.
+    For each such ball still bare (no copper of its net touches it), a top-layer stub runs straight out of the field
+    to ``past`` mm beyond its edge, if it clears every other net's copper. Returns {"stubs": n, "skipped": [...]}."""
+    from shapely.geometry import LineString, Point
+
+    pcb = Path(pcb)
+    bd = load(pcb)
+    R = bd.rules
+    clr = float(R.get("min_clearance", 0.1))
+    hole_clr = float(R.get("min_hole_clearance", 0.25))
+    w = float(R.get("min_track_width", 0.1))
+    skip = skip_nets or set()
+    top = bd.copper[0]
+    obs = [(q.geom(), q.net) for q in bd.pads if q.on(top)]
+    obs += [(LineString([t.a, t.b]).buffer(t.w / 2, 4), t.net) for t in bd.tracks if t.layer == top]
+    obs += [(Point(v.x, v.y).buffer(v.size / 2, 12), v.net) for v in bd.vias]
+    from shapely.strtree import STRtree
+
+    tree = STRtree([g for g, _ in obs])
+    touched = {t.net for t in bd.tracks} | {v.net for v in bd.vias}
+    items, skipped, n = [], [], 0
+    for a in arrays(bd):
+        x0, y0, x1, y1 = a.bbox
+        for p in a.pads:
+            if a.ring.get(id(p)) != 0 or not p.net or p.net in skip or net_kind(p.net) != "signal":
+                continue
+            if p.net in touched or not p.on(top):
+                continue
+            d = {(-1, 0): p.x - x0, (1, 0): x1 - p.x, (0, -1): p.y - y0, (0, 1): y1 - p.y}
+            (dx, dy), _ = min(d.items(), key=lambda kv: kv[1])
+            e = (x0 - past if dx < 0 else x1 + past if dx > 0 else p.x,
+                 y0 - past if dy < 0 else y1 + past if dy > 0 else p.y)
+            seg = LineString([(p.x, p.y), e])
+            g = seg.buffer(w / 2 + clr - 1e-6, 4)
+            if any(obs[k][1] != p.net and g.intersects(obs[k][0]) for k in tree.query(g)) or any(
+                    v.net != p.net and seg.distance(Point(v.x, v.y)) < v.drill / 2 + hole_clr + w / 2 - 1e-6
+                    for v in bd.vias) or any(
+                    q.drill and q.net != p.net and seg.distance(Point(q.x, q.y)) < q.drill / 2 + hole_clr + w / 2 - 1e-6
+                    for q in bd.pads):
+                skipped.append(f"{a.ref}.{p.num}")
+                continue
+            items.append(segment_sexpr(p.net, (p.x, p.y), e, w, top))
+            n += 1
+    if items and not dry_run:
+        insert_items(pcb, items)
+    return {"stubs": n, "skipped": skipped}
+
+
 def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = False,
                reach: tuple[float, ...] = (0.3, 0.45, 0.6, 0.8, 1.0, 1.3), escape_power: bool = True) -> dict:
     """v183: a via to its plane for every surface pad of a plane net (GND and the rails poured on an inner layer).
