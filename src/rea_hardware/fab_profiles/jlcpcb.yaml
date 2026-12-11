@@ -10,7 +10,10 @@ sources:
   dimensions: https://jlcpcb.com/help/article/pcb-dimensions
   assembly_files: https://jlcpcb.com/help/article/how-to-generate-the-bom-and-centroid-file-from-kicad
 pcb:
-  layers_allowed: [1, 2, 4, 6, 8]
+  # 1-32 layers and controlled impedance on 4-32 (capabilities page, read 11 Dec 2026). 10 layers and up: JLC reviews the
+  # stack-up (submit it with the order); no 10-layer table is published, so a 10-layer impedance build is confirmed at
+  # quote. v183: tau-zero (SoC + LPDDR4) needs 10 (see routing.escape's layer headroom).
+  layers_allowed: [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]
   thickness_mm_options: [0.4, 0.6, 0.8, 1.0, 1.2, 1.6, 2.0]
   min_track_mm: {two_layer: 0.10, multilayer: 0.09}
   min_clearance_mm: {two_layer: 0.10, multilayer: 0.09}
