@@ -577,6 +577,27 @@ def escape(bd: Board, groups: list | None = None) -> dict:
         if not dog_ok:
             out["notes"].append(f"{a.ref}: a {via_d}/{drill} mm via does not fit between four {b} mm balls: fan out "
                                 "with via-in-pad (filled and capped)")
+    # v183 (11 Dec): layer headroom. Tau-zero's SoC escape needed both inner signal layers of its 6-layer stack, the
+    # same layers its LPDDR4 lanes cross to the DRAM on; every route from the SoC to the board edges then had to cross
+    # that corridor too. No router setting moved it (rip-up, reserved exits, 4-30 FreeRouting passes: 66-76 signal
+    # links left). With 2 more signal layers (10 layers, 2 inner layers spare) it fell to 36, high-speed 62 -> 70/75.
+    arrs = arrays(bd)
+    for row in out["arrays"]:
+        used, inner_n = row["layers_used_for_escape"], row["inner_signal_layers"]
+        if used is None:
+            continue
+        row["escape_headroom"] = inner_n - used
+        mem = [b.ref for b in arrs if b.ref != row["ref"] and len(
+            {p.net for p in b.pads if p.net} & {p.net for a in arrs if a.ref == row["ref"] for p in a.pads}
+            & hs_nets) >= 16]
+        if inner_n - used <= 0 and mem:
+            out["notes"].append(
+                f"{row['ref']}: its escape needs {used} of the {inner_n} inner signal layer(s), the same layers the "
+                f"memory lanes to {', '.join(mem)} must cross, and every other route out of {row['ref']} crosses them "
+                "too: no layer is left for the crossing. Expect the whole-board routing to stall well short of done "
+                "(tau-zero, 6 layers: 66-76 links left whatever the router did; 10 layers with 2 spare inner layers: "
+                "36). Add two signal layers (each next to a plane) before routing, or ask for them if the stackup is "
+                "fixed by the spec")
     return out
 
 

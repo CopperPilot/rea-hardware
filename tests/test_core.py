@@ -5027,3 +5027,35 @@ def test_v183_decoupling_audit_flags_far_caps_and_leaves_regulator_caps():
     assert {c.ref for c in rep.caps} == {"C1", "C2"}
     assert [c.ref for c in rep.far] == ["C2"] and rep.far[0].ball[:2] == ("U1", "5-5")
     assert rep.serving == {"C3": "U5"}
+
+
+def test_v183_escape_flags_no_layer_headroom_for_memory_lanes():
+    from types import SimpleNamespace
+
+    from rea_hardware import routing as rt
+
+    # an SoC (8 signal rings deep) and a DRAM sharing 20 high-speed nets: with two inner signal layers the SoC's escape
+    # uses both and the lanes have none to cross on (tau-zero's 6-layer stall); with four there is headroom
+    def board(copper, planes):
+        ring = lambda i, j: min(i, j, 15 - i, 15 - j)
+        soc = _bga("U1", n=16, x0=10.0, y0=10.0,
+                   net=lambda i, j: "GND" if ring(i, j) > 3 else (f"D{i}_{j}" if (i + j) % 3 else f"S{i}_{j}"))
+        dram = _bga("U2", n=10, x0=30.0, y0=12.0, net=lambda i, j: f"D{i}_{j}")
+        bd = _rt_board(soc + dram, copper=copper, rules={"min_hole_clearance": 0.2, "min_clearance": 0.09,
+                                                         "min_track_width": 0.09, "min_via_diameter": 0.25,
+                                                         "min_through_hole_diameter": 0.15,
+                                                         "min_via_annular_width": 0.05})
+        bd.power_layers = set(planes)
+        return bd
+
+    groups = [SimpleNamespace(name="DDR", kind="length_match", nets=[f"D{i}_{j}" for i in range(10) for j in range(10)],
+                              board="main")]
+    six = rt.escape(board(("F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"), ["In1.Cu", "In4.Cu"]), groups)
+    ten = rt.escape(board(("F.Cu",) + tuple(f"In{i}.Cu" for i in range(1, 9)) + ("B.Cu",),
+                          ["In1.Cu", "In4.Cu", "In5.Cu", "In8.Cu"]), groups)
+    u1 = lambda e: next(r for r in e["arrays"] if r["ref"] == "U1")
+    assert u1(ten)["escape_headroom"] > u1(six)["escape_headroom"]
+    flagged = lambda e: any("no layer is left for the crossing" in n for n in e["notes"])
+    if u1(six)["escape_headroom"] <= 0:
+        assert flagged(six)
+    assert not flagged(ten)
