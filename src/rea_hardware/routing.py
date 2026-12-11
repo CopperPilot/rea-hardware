@@ -1803,6 +1803,12 @@ def draft_plan(bd: Board, groups: list, board: str = "main") -> dict:
             if other:
                 layers.append(other[0])
                 why += f"; some balls are below the surface rings, so it breaks out through their vias to {other[0]}"
+        if r >= 3 and cmd_layer in inner_good and cmd_layer not in layers and len(sig) >= 6:
+            # v183 (11 Dec): tau-zero 10L: USB0/USB3 planned on F.Cu/B.Cu only were walled in at the SoC and the
+            # USB-C connector, where both outer layers are full. The command bus layer is free away from the
+            # memory corridor, and a stripline next to a plane suits a USB 2.0 / TMDS pair as well
+            layers.append(cmd_layer)
+            why += f"; {cmd_layer} (the command bus layer, used only between the SoC and the DRAM) where the outer layers are full"
         breakout = [] if bd.copper[0] in layers else [bd.copper[0]]  # parts and balls sit on top: escape there
         order.append({"group": g.name, "layers": layers, "escape_layers": breakout, "why": why})
     roles = {L: ("plane" if L in planes else "signal") for L in bd.copper}
