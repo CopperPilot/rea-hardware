@@ -5075,3 +5075,15 @@ def test_v183_bit_swap_moves_the_dram_labels_on_its_sheet(tmp_path):
     t = (tmp_path / "mem.kicad_sch").read_text()
     assert t.index('"DDR_DQ23" (at 5 2') < t.index('"DDR_DQ21" (at 5 3')  # the DRAM's pins traded nets
     assert (tmp_path / "soc.kicad_sch").read_text() == soc  # the SoC side is untouched
+
+
+def test_v183_placefix_finds_board_style_passive_refs_and_fine_pitch():
+    from rea_hardware import placefix
+    from rea_hardware import routing as rt
+
+    # tau-zero names its PMIC caps CP6/CS7 and inductors LP1: the first pattern (letter then digit) missed them all
+    assert all(placefix.PASSIVE.match(r) for r in ("C40", "CP6", "CS7", "LP1", "RS8", "FB2"))
+    assert not any(placefix.PASSIVE.match(r) for r in ("U2", "J1", "ED15", "Q3"))
+    assert placefix.ESD.match("ED15") and not placefix.ESD.match("U2")
+    qfn = [rt.Pad("U2", str(i), f"N{i}", 10 + 0.4 * i, 10, 0.2, 0.6, 0, "rect", "smd", ["F.Cu"]) for i in range(5)]
+    assert abs(placefix._pitch(qfn) - 0.4) < 1e-9
