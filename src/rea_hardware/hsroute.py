@@ -76,6 +76,9 @@ class Settings:
     # before any route (shortest way out of the field), the routes join escape ends
     pair_discount: float = 0.3  # cost factor for the N half on cells at the pair pitch from P
     lane_discount: float = float(os.environ.get("REA_HSROUTE_LANE_DISCOUNT", "1.0"))  # v182: byte-lane ribbon (off: 63 vs 65 routed)
+    # v183 (11 Dec): inside a ball field a track keeps to the channels (0/90 degrees) except next to its own ball and via;
+    # tau-zero 10L: DQ21's only channel out of U1 was cut by a byte-mate running at 45 degrees through the via field
+    field_ortho: bool = os.environ.get("REA_HSROUTE_FIELD_ORTHO", "0") != "0"
     field_cost: float = float(os.environ.get("REA_HSROUTE_FIELD_COST", "1"))  # v182: track inside a ball field, away
     # from the net's own balls, costs this many times its length: a route leaves the field by the shortest way
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
@@ -202,7 +205,7 @@ def free_space(win: Window, bd: rt.Board, layer: str, skip: set[str], infl: floa
 def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], goals: set[int],
           goal_pts: list[tuple[int, int]], st: Settings, via_free: bytes | None, layer_cost: list[float],
           cost_field: list[bytes] | None = None, discount: float = 1.0,
-          field_mask: bytes | None = None, field_k: float = 1.0) -> tuple[list[tuple[int, int, int]] | None, int]:
+          field_mask: bytes | None = None, field_k: float = 1.0, diag_block: bytes | None = None) -> tuple[list[tuple[int, int, int]] | None, int]:
     """A* on (layer, x, y, dir). ``free[ly]`` is a bytes raster (1 = free) per layer; goals are flat cell ids
     ``(ly*H + y)*W + x``. Returns the path of (layer, x, y) cells and the number of expansions."""
     W, H = win.W, win.H
@@ -262,6 +265,8 @@ def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], go
             if not fr[ri]:
                 continue
             if dx and dy and not (fr[y * W + nx] or fr[ny * W + x]):
+                continue
+            if dx and dy and diag_block is not None and (diag_block[ri] or diag_block[y * W + x]):
                 continue  # no diagonal squeeze between two blocked cells
             turn = (nd - d) % 8
             c = ln * lc
@@ -309,7 +314,7 @@ def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], go
 def astar_cells(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], goals: set[int],
                 goal_pts: list[tuple[int, int]], st: Settings, via_free: bytes | None, layer_cost: list[float],
                 cost_field: list[bytes] | None = None, discount: float = 1.0,
-          field_mask: bytes | None = None, field_k: float = 1.0) -> tuple[list[tuple[int, int, int]] | None, int]:
+          field_mask: bytes | None = None, field_k: float = 1.0, diag_block: bytes | None = None) -> tuple[list[tuple[int, int, int]] | None, int]:
     """A* with one state per cell (v173): the direction a cell was reached from is kept beside it and the bend cost
     is charged from that. Not exactly optimal for bend counts (a cell is settled by its first cheap arrival), but
     about eight times fewer states than ``astar``; string pulling straightens what is left."""
@@ -373,6 +378,8 @@ def astar_cells(win: Window, free: list[bytes], starts: list[tuple[int, int, int
             if not fr[ri]:
                 continue
             if dx and dy and not (fr[y * W + nx] or fr[ny * W + x]):
+                continue
+            if dx and dy and diag_block is not None and (diag_block[ri] or diag_block[y * W + x]):
                 continue
             ni = ly * HW + ri
             if ni in closed:
@@ -513,7 +520,16 @@ def _dogleg(a, b, first_diag: bool):
     return [a, mid, b] if mid not in (a, b) else [a, b]
 
 
-def _simplify(pts: list[tuple[int, int]], fr: bytes, W: int) -> list[tuple[int, int]]:
+def _diag_ok(a, b, W: int, block: bytes | None) -> bool:
+    """A 45-degree segment may not run through ``block`` (the ball-field interior, v183)."""
+    if block is None or a[0] == b[0] or a[1] == b[1]:
+        return True
+    n = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
+    sx, sy = (b[0] - a[0]) // n, (b[1] - a[1]) // n
+    return not any(block[(a[1] + k * sy) * W + a[0] + k * sx] for k in range(n + 1))
+
+
+def _simplify(pts: list[tuple[int, int]], fr: bytes, W: int, block: bytes | None = None) -> list[tuple[int, int]]:
     """Pull the string: replace runs of corners by a straight octilinear line or one dogleg where that is free.
     This is what turns a staircase into one 45-degree run."""
     if len(pts) <= 2:
@@ -525,13 +541,13 @@ def _simplify(pts: list[tuple[int, int]], fr: bytes, W: int) -> list[tuple[int, 
         best_path = [pts[i + 1]]
         for j in range(len(pts) - 1, i + 1, -1):
             a, b = pts[i], pts[j]
-            if _octi_ok(a, b) and _line_free(fr, W, a, b):
+            if _octi_ok(a, b) and _line_free(fr, W, a, b) and _diag_ok(a, b, W, block):
                 best, best_path = j, [b]
                 break
             done = False
             for fd in (True, False):
                 dl = _dogleg(a, b, fd)
-                if all(_line_free(fr, W, p, q) for p, q in zip(dl, dl[1:], strict=False)):
+                if all(_line_free(fr, W, p, q) and _diag_ok(p, q, W, block) for p, q in zip(dl, dl[1:], strict=False)):
                     # a dogleg replaces >= 2 corners only if it saves bends
                     if j - i >= 3:
                         best, best_path = j, dl[1:]
@@ -939,6 +955,15 @@ class Router:
             own += [Point(v.x, v.y).buffer(0.7, 8) for v in bd.vias if v.net in job.nets]
             fm = self._bga.reshape(win.H, win.W).astype(bool) & ~win.raster(own).reshape(win.H, win.W).astype(bool)
             field_mask = fm.astype(np.uint8).tobytes()
+        diag_block = None
+        if self.st.field_ortho and self.arrs and getattr(self, "_bga", None) is not None:
+            from shapely.geometry import Point
+
+            own = [Point(p.x, p.y).buffer(0.7, 8) for p in bd.pads if p.net in job.nets]
+            own += [Point(v.x, v.y).buffer(0.7, 8) for v in bd.vias if v.net in job.nets]
+            db = self._bga.reshape(win.H, win.W).astype(bool) & ~win.raster(own).reshape(win.H, win.W).astype(bool)
+            diag_block = db.astype(np.uint8).tobytes()
+        self._diag_block = diag_block
         # copper already placed by this net (fan-out stubs etc.) counts as connected
         connected = [terms[0]]
         for tgt in terms[1:]:
@@ -992,7 +1017,8 @@ class Router:
                 # within 1 mm of its partner, which is where it belongs and what makes the exact search cheap
                 search = astar
             path, n = search(win, [bytes(f) for f in fr], starts, goals, gpts, st_, via_free, layer_cost,
-                            cost_field, discount if cost_field else 1.0, field_mask, self.st.field_cost)
+                            cost_field, discount if cost_field else 1.0, field_mask, self.st.field_cost,
+                            diag_block=diag_block)
             total_exp += n
             if path is not None and job.via_budget is not None:
                 # v182: one search can add several vias; past the budget, search again with vias at 20x (and, with
@@ -1003,7 +1029,7 @@ class Router:
                     st2 = replace(self.st, via_cost=self.st.via_cost * 20)
                     p2, n2 = search(win, [bytes(f) for f in fr], starts, goals, gpts, st2, via_free, layer_cost,
                                     cost_field, discount if cost_field else 1.0, field_mask,
-                                    self.st.field_cost)
+                                    self.st.field_cost, diag_block=diag_block)
                     total_exp += n2
                     if p2 is not None:
                         path = p2
@@ -1145,7 +1171,7 @@ class Router:
         runs = _polyline(path)
         for k, (ly, pts) in enumerate(runs):
             if pull:  # a half following its partner keeps the path A* found along the pair band
-                pts = _simplify(pts, bytes(fr[ly]), win.W)
+                pts = _simplify(pts, bytes(fr[ly]), win.W, getattr(self, "_diag_block", None))
             xy = [win.xy(i, j) for i, j in pts]
             snaps = getattr(self, "_snaps", None)
             if snaps:  # v182: a run along a carved BGA channel goes on the channel's exact centre line

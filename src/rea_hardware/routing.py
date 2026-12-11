@@ -1815,8 +1815,12 @@ def draft_plan(bd: Board, groups: list, board: str = "main") -> dict:
     return {
         "board": board,
         "stackup": {L: {"role": roles[L], "reference": adjacent_plane(L)} for L in bd.copper},
+        # v183 (11 Dec): with two inner signal layers to spare, only the outer ring escapes on top and ring 2 takes
+        # vias too: tau-zero 10L, signal links left 32-36 -> 23-25 over three runs (ring 2's top-layer channels between
+        # ring-1 balls were the ones the other nets' fan-out vias and tracks closed)
         "escape": [{"ref": a["ref"], "pitch": a["pitch"], "style": "dogbone" if a["dog_bone_fits"] else "vip",
-                    "surface_rings": 2, "via": a["via"]} for a in esc["arrays"]],
+                    "surface_rings": 1 if (a.get("escape_headroom") or 0) >= 2 else 2, "via": a["via"]}
+                   for a in esc["arrays"]],
         "problems": esc["problems"],
         "order": order,
         "steps": {s: {"done": False, "note": STEP_TEXT[s]} for s in STEPS},

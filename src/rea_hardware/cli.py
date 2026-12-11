@@ -553,16 +553,24 @@ def cmd_fanout(a) -> int:
         via_nets = rt.lane_via_nets(rt.load(Path(a.pcb)), rt.load_plan(ws, bid), _groups_for(ws, bid))
     except Exception:  # noqa: BLE001 - no workspace or plan: the plain ring rule
         via_nets = set()
+    plan_rings: dict[str, int] = {}
+    try:  # v183: the plan's escape entry says how many rings escape on top (1 when two inner layers are spare)
+        for e in (rt.load_plan(_ws_of(Path(a.pcb), getattr(a, "workspace", None)), getattr(a, "board", None) or "main")
+                  or {}).get("escape") or []:
+            plan_rings[e.get("ref")] = int(e.get("surface_rings", 2))
+    except Exception:  # noqa: BLE001
+        plan_rings = {}
     for ref in refs:
+        rings = a.surface_rings if a.surface_rings is not None else plan_rings.get(ref, 2)
         try:
-            out = rt.fanout(a.pcb, ref, a.style, a.surface_rings, a.via, a.drill,
+            out = rt.fanout(a.pcb, ref, a.style, rings, a.via, a.drill,
                             [x for x in (a.nets or "").split(",") if x] or None, vip_fallback=a.vip_fallback,
                             via_nets=via_nets)
         except ValueError as e:
             print(str(e))
             return 2
         print(f"{ref}: {out['style']} fan-out, {out['added']['vias']} vias ({out['via'][0]}/{out['via'][1]} mm) and "
-              f"{out['added']['stubs']} stubs; signal balls in the outer {a.surface_rings} rings escape on the top layer"
+              f"{out['added']['stubs']} stubs; signal balls in the outer {rings} rings escape on the top layer"
               + (f" (except the {len(via_nets)} nets of lanes planned on an inner layer: every ball has a via)"
                  if via_nets else ""))
         if out["skipped"]:
@@ -1053,7 +1061,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("pcb")
     s.add_argument("refs", help="comma-separated references, e.g. U1,UD1")
     s.add_argument("--style", choices=["auto", "dogbone", "vip"], default="auto")
-    s.add_argument("--surface-rings", type=int, default=2, help="outer rings whose signal balls escape on top (no via)")
+    s.add_argument("--surface-rings", type=int, default=None,
+                   help="outer rings whose signal balls escape on top (no via); default: the routing plan's (1 or 2)")
     s.add_argument("--via", type=float, help="via diameter (default: the board minimum)")
     s.add_argument("--drill", type=float, help="via drill (default: the board minimum)")
     s.add_argument("--nets", help="only these nets (globs)")
