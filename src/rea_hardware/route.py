@@ -248,6 +248,31 @@ def copper_key(o) -> tuple:
 POWER_NET = re.compile(r"(^|/)(\+|VDD|VCC|VBUS)|_?5V\b|-(LX|SW)\d*\)$", re.I)
 
 
+def critical_nets(pcb) -> set[str]:
+    """Signal nets with a pin on a fine-pitch (<= 0.5 mm) IC or on a BGA's outer ring."""
+    import math as _m
+
+    from . import routing as rt
+
+    bd = rt.load(pcb)
+    out: set[str] = set()
+    arrs = rt.arrays(bd)
+    arr_refs = {a.ref for a in arrs}
+    for a in arrs:
+        out |= {p.net for p in a.pads if p.net and a.ring.get(id(p)) == 0 and rt.net_kind(p.net) == "signal"}
+    by: dict[str, list] = {}
+    for p in bd.pads:
+        by.setdefault(p.ref, []).append(p)
+    for ref, ps in by.items():
+        if ref in arr_refs or not ref.upper().startswith("U") or len(ps) < 8:
+            continue
+        pitch = min((_m.dist((p.x, p.y), (q.x, q.y)) for i, p in enumerate(ps) for q in ps[i + 1:]
+                     if _m.dist((p.x, p.y), (q.x, q.y)) > 0.05), default=9)
+        if pitch <= 0.5 + 1e-6:
+            out |= {p.net for p in ps if p.net and rt.net_kind(p.net) == "signal"}
+    return {n for n in out if not n.lower().startswith("unconnected")}
+
+
 def hispeed_match(pcb, g) -> list[str]:
     from . import hispeed
     from . import routing as rt
@@ -255,7 +280,8 @@ def hispeed_match(pcb, g) -> list[str]:
     return hispeed.match(sorted(rt.load(pcb).nets()), g.nets)
 
 
-def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only: re.Pattern | None = None) -> dict:
+def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only: re.Pattern | None = None,
+                  nets_only: set[str] | None = None) -> dict:
     """v183: join the remaining pieces of every net that is not high-speed (signals and power alike; planes count
     as connections) with hs-route in completion mode, on every signal layer. Returns routed/failed counts.
     ``only``: just the nets it matches (the power-first pass)."""
@@ -269,7 +295,8 @@ def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only:
     for p in bd.pads:
         if p.net:
             cnt[p.net] = cnt.get(p.net, 0) + 1
-    others = sorted(n for n, c in cnt.items() if c >= 2 and n not in hs and (only is None or only.search(n)))
+    others = sorted(n for n, c in cnt.items() if c >= 2 and n not in hs and (only is None or only.search(n))
+                    and (nets_only is None or n in nets_only))
     if not others:
         return {"routed": 0, "failed": 0}
     sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
@@ -598,6 +625,16 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             except Exception as exc:  # noqa: BLE001
                 out["decaps"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             tm["decaps"] = round(time.time() - t1)
+        if os.environ.get("REA_CRITICAL_FIRST", "0") != "0":
+            # v183: signal nets with a pin where space runs out first (a fine-pitch IC's pin, a BGA's outer-ring
+            # ball) are joined before FreeRouting, as power is (tau-zero 10L: the PMIC's, U1's outer row's and the
+            # header's nets were the ones left)
+            t1 = time.time()
+            try:
+                out["critical_first"] = complete_rest(cp_pcb, groups, max_seconds=600, nets_only=critical_nets(cp_pcb))
+            except Exception as exc:  # noqa: BLE001
+                out["critical_first"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+            tm["critical_first"] = round(time.time() - t1)
         if os.environ.get("REA_SURFACE_STUBS", "0") != "0":
             # v183: the outer-ring balls' way out of the package, before FreeRouting lays tracks along its edge
             try:
