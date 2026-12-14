@@ -40,8 +40,10 @@ FUSE = re.compile(r"^(F|XS|Y|X)\d", re.I)  # fuses and crystals are passives too
 
 
 def pushable(ref: str) -> bool:
-    """Parts the user lets placement move a few mm (11 Dec: passives and ESD arrays; fuses are passives)."""
-    return bool(PASSIVE.match(ref) or ESD.match(ref) or FUSE.match(ref))
+    """Parts the user lets placement move a few mm (11 Dec: passives and ESD arrays; fuses are passives), plus the
+    refs in REA_MOVABLE (14 Dec, Aditya: the Wi-Fi module U60 may move 1.5-3 mm)."""
+    extra = {r.strip() for r in os.environ.get("REA_MOVABLE", "").split(",") if r.strip()}
+    return bool(PASSIVE.match(ref) or ESD.match(ref) or FUSE.match(ref) or ref in extra)
 FINE_PITCH = 0.5
 EXIT_REACH = 1.2  # mm: each data pin of a moved ESD array needs its own way out this far (``_Placer._exits``)
 TRIAL_REACH = 6.0  # mm round the ESD array: the pads its pair trial routes between
@@ -397,7 +399,7 @@ def orient_esd(pl: _Placer, rep: FixReport) -> None:
 
 IC_GAP = 2.5  # mm a fine-pitch IC's pins keep from a BGA's fan-out (``clear_ics_from_fields``)
 IC_REACH = 4.0  # mm an IC group may slide
-IC_ALONE_REACH = 1.5  # mm an IC may slide without its passives (they stay within ~1.5 mm of where they were to it)
+IC_ALONE_REACH = float(os.environ.get("REA_IC_ALONE_REACH", "1.5"))  # mm an IC may slide without its passives
 
 
 def ic_group(pl: _Placer, ic: str) -> list[str]:
@@ -536,7 +538,8 @@ def _slide(pl, rep, ic, group, hull, keep_out, now, reach, gap) -> bool:
             for h in sorted(push):
                 hp = pl.pads_by[h]
                 got = pl.spot(h, lambda pos, hp=hp: sum(math.dist(pos[id(q)], (q.x, q.y)) for q in hp),
-                              forbid=keep_out, radius=4.0)
+                              forbid=keep_out, radius=4.0, rotations=(0.0,) if len(hp) > 8 else (0.0, 90.0, 180.0, 270.0),
+                              step=0.1 if len(hp) <= 8 else 0.25)
                 if got is None:
                     pushed_ok = False
                     break
