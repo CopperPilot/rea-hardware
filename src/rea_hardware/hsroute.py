@@ -761,6 +761,7 @@ class Router:
         # cost; the caller rips up the nets the route crosses (``negotiate_open``)
         self.soft_ids: set[int] = set()
         self.soft_k: float = SOFT_K
+        self.avoid: list | None = None  # regions through traffic stays out of (None: REA_AVOID)
         self.soft_table: list[float] | None = None  # PathFinder: cost factor per soft level (1 + history)
         self.soft_hist = None  # PathFinder: (origin x, origin y, res, {layer: uint8 grid of conflicts})
         self.soft_cells: list = []  # (layer, x, y) of soft cells the last routes went through
@@ -771,6 +772,25 @@ class Router:
         self.edge = float(R.get("min_copper_edge_clearance", 0.3))
         self.hole_to_hole = float(R.get("min_hole_to_hole", 0.25))
         self.min_track = float(R.get("min_track_width", 0.1))
+
+    def _avoid(self, win: Window, free: list[bytes], job: Job) -> list[bytes]:
+        """v183 (14 Dec): regions (x0, y0, x1, y1) that nets with no pad inside stay out of (the agent's "keep the
+        through traffic out of here"). Tau-zero: 147 mm of copper in the PMIC's area belonged to 26 nets passing
+        through, the USB pairs among them, while the nets that end there had no room."""
+        regions = self.avoid if self.avoid is not None else _env_regions()
+        if not regions:
+            return free
+        from shapely.geometry import Point, box
+
+        mine = [Point(p.x, p.y) for p in self.bd.pads if p.net in job.nets]
+        shut = [box(*r) for r in regions if not any(box(*r).buffer(0.3).contains(q) for q in mine)]
+        if not shut:
+            return free
+        m = win.raster(shut).reshape(-1).astype(bool)
+        if not m.any():
+            return free
+        keep = (~m).astype(np.uint8)
+        return [(np.frombuffer(f, dtype=np.uint8) & keep).tobytes() for f in free]
 
     def _hist_window(self, win: Window, layer: str) -> np.ndarray:
         ox, oy, res, grids = self.soft_hist
@@ -995,6 +1015,7 @@ class Router:
             free = self._corridor(win, free, follow, job)
             via_free = self._via_minus(win, via_free, follow, job)
         free = self._breakout_only(win, free, job, layers, net)
+        free = self._avoid(win, free, job)
         # v183: one terminal per unconnected piece of the net, not per part. Per part, the DRAM's channel A and B
         # balls of a CA net (and a USB-C connector's A6/B6 pins) were one terminal: the route reached one of them and
         # the net counted as done; KiCad found 25 of tau-zero's "routed" high-speed nets open (7 Dec).
@@ -1680,6 +1701,16 @@ def _crossed(bd: rt.Board, r: Result, nets: set[str], clr: float, pre_items: set
 PF_ITERS = int(os.environ.get("REA_PF_ITERS", "6"))  # PathFinder rounds
 PF_PRES0 = float(os.environ.get("REA_PF_PRES0", "4"))  # present-congestion factor of round 1 (doubles each round)
 PF_HIST_K = float(os.environ.get("REA_PF_HIST", "0.5"))  # extra cost per past conflict in a cell
+
+
+def _env_regions() -> list[tuple]:
+    """REA_AVOID="x0,y0,x1,y1;x0,y0,x1,y1" (mm)."""
+    out = []
+    for part in os.environ.get("REA_AVOID", "").split(";"):
+        v = [float(t) for t in part.split(",") if t.strip()]
+        if len(v) == 4:
+            out.append((min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])))
+    return out
 
 
 def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, log=print,

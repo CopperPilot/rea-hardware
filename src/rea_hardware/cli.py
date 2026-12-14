@@ -644,9 +644,16 @@ def cmd_routing_plan(a) -> int:
     return 0
 
 
+def _set_avoid(a) -> None:
+    if getattr(a, "avoid", None):
+        os.environ["REA_AVOID"] = a.avoid
+
+
 def cmd_hs_route(a) -> int:
     from . import hsroute
     from . import routing as rt
+
+    _set_avoid(a)
 
     pcb = Path(a.pcb)
     ws = _ws_of(pcb, a.workspace)
@@ -702,10 +709,27 @@ def cmd_bridge(a) -> int:
     return 0
 
 
+def cmd_via_spots(a) -> int:
+    """Where a through via of a net fits near a point, on every layer (openfix.via_spots)."""
+    from . import openfix
+
+    x, y = (float(v) for v in a.near.split(","))
+    spots = openfix.via_spots(Path(a.pcb), a.net, x, y, radius=a.radius, count=a.count)
+    if a.json:
+        print(json.dumps(spots))
+    elif not spots:
+        print(f"no legal through-via spot for {a.net} within {a.radius} mm of ({x}, {y})")
+    else:
+        for s_ in spots:
+            print(f"via {a.net} at ({s_['x']}, {s_['y']}) - {s_['dist_mm']} mm away, {s_['size']}/{s_['drill']} mm")
+    return 0 if spots else 1
+
+
 def cmd_join(a) -> int:
     """Join named open nets, letting only the nets you name make way (openfix.join); kept only if it helps."""
     from . import openfix
 
+    _set_avoid(a)
     pcb = Path(a.pcb)
     groups = _groups_for(_ws_of(pcb, a.workspace), a.board)
     mm = a.may_move
@@ -1178,6 +1202,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-verify", action="store_true", help="skip the DRC check and roll-back")
     s.add_argument("--max-seconds", type=float, default=600, help="stop starting new groups after this long "
                    "(default 600); each group is on the board as soon as it is routed, so run again to go on")
+    s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
     s.set_defaults(fn=cmd_hs_route)
 
     s = sub.add_parser("why-open", help="each open net: what is in the way (movable nets by name, or fixed copper) "
@@ -1199,6 +1224,16 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_bridge)
 
+    s = sub.add_parser("via-spots", help="where a through via of a net fits near a point (clear on every layer, "
+                       "exact rules), nearest first")
+    s.add_argument("pcb")
+    s.add_argument("--net", required=True)
+    s.add_argument("--near", required=True, help="x,y in mm")
+    s.add_argument("--radius", type=float, default=2.0)
+    s.add_argument("--count", type=int, default=8)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_via_spots)
+
     s = sub.add_parser("join", help="join named open nets; only the nets you name (--may-move, or 'auto') make way; "
                        "kept only if fewer joins stay open, DRC-checked")
     s.add_argument("pcb")
@@ -1209,6 +1244,7 @@ def main(argv: list[str] | None = None) -> int:
                    "signal net; omit for a plain route")
     s.add_argument("--layers", help="layers to use, e.g. In2.Cu,In3.Cu (default: every signal layer)")
     s.add_argument("--max-seconds", type=float, default=600)
+    s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
     s.set_defaults(fn=cmd_join)
 
     s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")

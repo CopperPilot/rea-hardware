@@ -466,3 +466,44 @@ def bridge(pcb: str | Path, nets: list[str] | None = None, max_gap: float = BRID
             out["rolled_back"] = sorted(hispeed.bare(x) for x in undo)
         out["kept"] = True
     return out
+
+
+def via_spots(pcb: str | Path, net: str, x: float, y: float, radius: float = 2.0, count: int = 8,
+              size: float | None = None, drill: float | None = None) -> list[dict]:
+    """v183 (14 Dec): where a through via of ``net`` fits near (x, y): clear of every other net's copper and holes on
+    every layer (exact rules: clearance, hole clearance, hole-to-hole, board edge). The agent's first run placed vias
+    by hand in the dense area and shorted inner-layer tracks each time. Nearest first; each with the free layers'
+    distance to the nearest other copper."""
+    import numpy as np
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    full = next((n for n in bd.nets() if hispeed.bare(n) == net or n == net), net)
+    router = hsroute.Router(bd, hsroute.Settings())
+    c = rt.net_class(bd.rules, full)
+    vd = size or float(c.get("via_diameter") or bd.rules.get("min_via_diameter", 0.4))
+    vh = drill or float(c.get("via_drill") or bd.rules.get("min_through_hole_diameter", 0.2))
+    layers = list(bd.copper)
+    win = hsroute.Window(bd, (x - radius, y - radius, x + radius, y + radius), layers, 0.025)
+    job = hsroute.Job([full], router.min_track, router.min_track, router.min_clr, 0.0, (vd, vh), layers)
+    _free, via_free = router._free(win, job, {full})
+    vf = np.frombuffer(via_free, dtype=np.uint8).reshape(win.H, win.W)
+    cand = []
+    step = max(1, int(0.05 / win.res))
+    for j in range(0, win.H, step):
+        for i in range(0, win.W, step):
+            if vf[j, i]:
+                px, py = win.xy(i, j)
+                d = math.hypot(px - x, py - y)
+                if d <= radius:
+                    cand.append((d, px, py))
+    cand.sort()
+    out, taken = [], []
+    for d, px, py in cand:
+        if any(math.hypot(px - a, py - b) < vd + router.min_clr for a, b in taken):
+            continue  # distinct spots, not the same one a grid cell apart
+        taken.append((px, py))
+        out.append({"x": round(px, 3), "y": round(py, 3), "dist_mm": round(d, 3), "size": vd, "drill": vh})
+        if len(out) >= count:
+            break
+    return out
