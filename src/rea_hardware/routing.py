@@ -823,7 +823,9 @@ def lane_via_nets(bd: Board, plan: dict | None, groups: list) -> set[str]:
         if g is None or not layers or layers & sides:
             continue
         out |= set(hispeed.match(nets, g.nets))
-    return out | down_via_nets(bd, groups)
+    # opt-in: on tau-zero 10L the 24 extra outer-ring vias joined RESET but took channels from the SDIO/UART nets
+    # (27-31 unconnected vs 21, x2 each)
+    return out | down_via_nets(bd, groups) if os.environ.get("REA_DOWN_VIAS", "0") != "0" else out
 
 
 def down_via_nets(bd: Board, groups: list | None = None) -> set[str]:

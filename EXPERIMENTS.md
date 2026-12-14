@@ -4819,5 +4819,5 @@ layers at no cost, string pulling cut across soft copper, and conflict tests at 
 neighbours.
 
 Still open (21): Ethernet TX (J1/ED16, walled in by fixed copper), the PMIC's GPO/IRQ/RESET/RTCLDO pins, U1
-outer-ring balls whose nets go only to bottom-side parts (RESET, PF2: `routing.down_via_nets` now gives them their
-via at fan-out; benching), 1-3 GND pour islands.
+outer-ring balls whose nets go only to bottom-side parts (RESET, PF2), 1-3 GND pour islands. Measured worse and opt-in: `REA_DOWN_VIAS` (those balls take
+their via at fan-out; 27-31, the extra outer-ring vias take the SDIO/UART channels), with `REA_FINE_ESCAPE` 27-29.
