@@ -835,6 +835,18 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                 # v183 (14 Dec): no FreeRouting; the completion router joins every net (tau-zero 10L: FreeRouting
                 # ran 43 min, left 194 unrouted and 187 violations, and its copper walled in what was left)
                 r = {"unrouted": None, "violations": None, "seconds": 0}
+            if os.environ.get("REA_HDI", "0") != "0":
+                # v183 (15 Dec), opt-in: HDI board. Through vias that use only outer layers become blind before
+                # completion, and completion's new vias may be blind (tau-zero corner: 412 of 471 vias did not need
+                # every layer)
+                try:
+                    from . import hsroute as _hs
+                    from . import openfix as _of
+
+                    out["via_shorten"] = _of.via_shorten(cp_pcb)
+                    _hs.BLIND_VIAS = True
+                except Exception as exc:  # noqa: BLE001
+                    out["via_shorten"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             t1 = time.time()
             out["completion"] = complete_rest(cp_pcb, groups,
                                               max_seconds=float(os.environ.get("REA_COMPLETION_SECONDS",
