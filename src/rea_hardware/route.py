@@ -205,7 +205,7 @@ def dsn_rules(dsn: str, rules: dict) -> tuple[str, dict[float, tuple[float, floa
 
     pad_re = r'\(padstack "Via\[[^"]*"\s*(?:\((?:[^()]|\([^()]*\))*\)\s*)*\)'
     fixed_copies = []
-    if os.environ.get("REA_DSN_FIXED_VIAS", "1") != "0":
+    if os.environ.get("REA_DSN_FIXED_VIAS", "0") != "0":  # opt-in: no FreeRouting gain (264 unrouted either way) and KiCad rejects the renamed padstacks on import
         # v183 (14 Dec): the board's own vias keep their real size. Drawn 0.37 mm on tau-zero's 0.65 mm fan-out grid,
         # they overlapped their neighbours (FreeRouting: "174 pre-existing unfixable clearance violations") and shut
         # every channel between them, so FreeRouting escaped 776 of 1066 SoC pins. Only the vias it places are grown.
