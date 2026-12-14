@@ -4843,3 +4843,9 @@ left it open and the new tracks split the F.Cu GND fill). HDI: `via-shorten` tur
 near one surface into blind vias (F.Cu-In1/In2, In7/In8-B.Cu): 96 on tau-zero (56 in the PMIC/SoC corner, where 412 of
 471 vias did not need every layer), DRC clean; hole clearance is now per layer (a blind via's drill stops at its span);
 `join --hdi` lets new vias be blind where no through via fits.
+
+**15 Dec, HDI.** Agent loop on the 17-board after `via-shorten` (96 blind): plain `join --hdi` closed PF2, AP_RESET_N,
+TYPEC2_CC2, USB1_VBUS and SDC0_CLK one after another -> **12**, DRC 0, high-speed nets as the pipeline left them (a
+trial harness without the workspace had let one join move DDR_DQ15, 4 vias; repaired). Pipeline A/B, one FreeRouting
+run (40 min, a busy machine: 226 unrouted) and completion twice from the same board: plain **36**, `REA_HDI=1` (105 vias
+shortened, completion's new vias may be blind) **21**; completion routed 30 instead of 22.
