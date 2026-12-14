@@ -765,11 +765,34 @@ def cmd_join(a) -> int:
     _set_avoid(a)
     pcb = Path(a.pcb)
     groups = _groups_for(_ws_of(pcb, a.workspace), a.board)
+    import shutil
+    import tempfile
+
+    from .route import drc_counts
+
     mm = a.may_move
     may = "auto" if mm == "auto" else ([x for x in mm.split(",") if x] if mm else None)
-    r = openfix.join(pcb, groups, [x for x in a.nets.split(",") if x], may_move=may,
-                     layers=[x for x in (a.layers or "").split(",") if x] or None, max_seconds=a.max_seconds,
-                     log=lambda *x: print(*x, flush=True))
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-join-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        r = openfix.join(pcb, groups, [x for x in a.nets.split(",") if x], may_move=may,
+                         layers=[x for x in (a.layers or "").split(",") if x] or None, max_seconds=a.max_seconds,
+                         log=lambda *x: print(*x, flush=True))
+        if r.get("kept"):
+            # v183 (15 Dec): the board's DRC decides, not the router's own count. On tau-zero a kept SPI1_MOSI join
+            # took KiCad's unconnected 17 -> 18: a mover's DRC rollback left it open and the new tracks split the
+            # F.Cu GND fill, neither of which the join count sees
+            after = drc_counts(pro, pcb, Path(td) / "d1.json")
+            r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
+                        "errors": [before["errors"], after["errors"]]}
+            if after["errors"] > before["errors"] or after["unconnected"] >= before["unconnected"]:
+                shutil.copy2(backup, pcb)
+                r["kept"] = False
+                r["why"] = (f"restored: KiCad DRC unconnected {before['unconnected']} -> {after['unconnected']}, "
+                            f"errors {before['errors']} -> {after['errors']} (a moved net left open, or a copper "
+                            f"fill split by the new tracks)")
     print(json.dumps(r, default=str))
     return 0 if r.get("kept") else 1
 
