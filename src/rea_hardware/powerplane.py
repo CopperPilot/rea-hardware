@@ -60,33 +60,75 @@ def rails(bd: rt.Board, min_loads: int = 3) -> list[str]:
     return sorted(n for n, c in cnt.items() if c >= min_loads)
 
 
-def plan(bd: rt.Board, layer: str, nets: list[str] | None = None, edge: float = 0.5) -> dict:
-    """{net: shapely geometry} on ``layer`` (no file change)."""
-    from shapely.geometry import MultiPoint, Point
-    from shapely.ops import unary_union, voronoi_diagram
+CLUSTER = 4.0  # mm: a rail's pads and vias closer than this share one plane area
+BLOB = 1.6  # mm round each member
+
+
+def plan(bd: rt.Board, layer: str, nets: list[str] | None = None, edge: float = 0.5,
+         fill: str | None = None) -> dict:
+    """{net: shapely geometry} on ``layer`` (no file change). Each rail's pads and vias are clustered (single
+    linkage, CLUSTER mm); each cluster gets one solid area (BLOB mm round its members, gaps closed). Where areas of two
+    rails overlap the smaller area keeps it; ``fill`` (default: the rail with the most pads) takes the rest of the
+    board. v183 (14 Dec): a Voronoi partition left hundreds of one-pad islands, so 177 power items stayed open."""
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
     from shapely.strtree import STRtree
 
     nets = nets or rails(bd)
-    seeds: dict[tuple, str] = {}
+    board = bd.outline.buffer(-edge) if bd.outline is not None else None
+    pts_of: dict[str, list] = {}
     for p in bd.pads:
         if p.net in nets:
-            seeds.setdefault((round(p.x, 3), round(p.y, 3)), p.net)
+            pts_of.setdefault(p.net, []).append((p.x, p.y))
     for v in bd.vias:
         if v.net in nets and layer in bd.span(v):
-            seeds[(round(v.x, 3), round(v.y, 3))] = v.net  # the via is what reaches the plane
-    if not seeds:
+            pts_of.setdefault(v.net, []).append((v.x, v.y))
+    if not pts_of:
         return {}
-    pts = [Point(*k) for k in seeds]
-    board = bd.outline.buffer(-edge) if bd.outline is not None else MultiPoint(pts).envelope.buffer(2)
-    cells = voronoi_diagram(MultiPoint(pts), envelope=board.envelope.buffer(5))
-    tree = STRtree(pts)
-    keys = list(seeds)
-    by: dict[str, list] = {}
-    for c in cells.geoms:
-        hit = [k for k in tree.query(c) if c.contains(pts[k])]
-        if hit:
-            by.setdefault(seeds[keys[hit[0]]], []).append(c)
-    return {n: unary_union(cs).intersection(board) for n, cs in by.items()}
+    # the board's general rail fills what is left (3V3 if there is one), else the rail with the most pads
+    fill = fill or next((n for n in pts_of if n.split("/")[-1] in ("+3V3", "+3.3V", "3V3")),
+                        max(pts_of, key=lambda n: len(pts_of[n])))
+    blobs = []  # (area, net, geometry)
+    for n, pts in pts_of.items():
+        if n == fill:
+            continue
+        geo = [Point(x, y) for x, y in pts]
+        tree = STRtree(geo)
+        parent = list(range(len(geo)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i, g in enumerate(geo):
+            for j in tree.query(g.buffer(CLUSTER)):
+                j = int(j)
+                if j != i and g.distance(geo[j]) <= CLUSTER:
+                    parent[find(i)] = find(j)
+        groups: dict[int, list] = {}
+        for i in range(len(geo)):
+            groups.setdefault(find(i), []).append(geo[i])
+        for members in groups.values():
+            blob = unary_union([m.buffer(BLOB) for m in members]).buffer(1.0).buffer(-1.0)
+            if board is not None:
+                blob = blob.intersection(board)
+            if not blob.is_empty:
+                blobs.append((blob.area, n, blob))
+    blobs.sort(key=lambda t: t[0])
+    taken = None
+    out: dict[str, list] = {}
+    for _a, n, g in blobs:  # smallest first keeps its area
+        mine = g if taken is None else g.difference(taken)
+        if mine.is_empty:
+            continue
+        out.setdefault(n, []).append(mine)
+        taken = g if taken is None else taken.union(g)
+    res = {n: unary_union(v) for n, v in out.items()}
+    if board is not None:
+        res[fill] = board.difference(taken) if taken is not None else board
+    return res
 
 
 def split(pcb: str | Path, layer: str, nets: list[str] | None = None, clearance: float = 0.2,
