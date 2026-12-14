@@ -361,9 +361,13 @@ SOFT_VIAS = os.environ.get("REA_SOFT_VIAS", "1") != "0"
 BLIND_VIAS = os.environ.get("REA_BLIND_VIAS", "0") != "0"
 
 
+BLIND_LAYERS = int(os.environ.get("REA_BLIND_LAYERS", "3"))  # layers a blind via spans from the outer one (3: down two)
+
+
 def blind_spans(copper: list[str]) -> tuple[list[str], list[str]]:
-    """Layers of the top and bottom blind spans (outer layer and the two below it)."""
-    return (list(copper[:3]), list(copper[-3:])) if len(copper) >= 6 else ([], [])
+    """Layers of the top and bottom blind spans (the outer layer and BLIND_LAYERS - 1 below it)."""
+    k = BLIND_LAYERS
+    return (list(copper[:k]), list(copper[-k:])) if len(copper) >= 2 * k else ([], [])
 SOFT_VIA_K = 2.0  # a via over movable copper crosses several layers' tracks: costed above one soft cell
 
 

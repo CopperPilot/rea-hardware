@@ -570,6 +570,7 @@ def via_in_pad(pcb: str | Path, pads: list[str], size: float | None = None, dril
 
 # HDI spans a fab builds without any-layer stacking: from each outer layer down one or two layers
 HDI_SPANS = (("F.Cu", "In1.Cu"), ("F.Cu", "In2.Cu"), ("In7.Cu", "B.Cu"), ("In8.Cu", "B.Cu"))
+HDI3_SPANS = HDI_SPANS + (("F.Cu", "In3.Cu"), ("In6.Cu", "B.Cu"))  # three-stage HDI (phone-class)
 
 
 def via_layers_used(bd: rt.Board, v, zones_by_net: dict) -> set[str]:

@@ -542,14 +542,15 @@ def cmd_via_shorten(a) -> int:
     pcb = Path(a.pcb)
     region = tuple(float(v) for v in a.region.split(",")) if a.region else None
     if a.dry_run:
-        print(json.dumps(openfix.via_shorten(pcb, region, dry_run=True)))
+        print(json.dumps(openfix.via_shorten(pcb, region, spans=openfix.HDI3_SPANS if a.deep else openfix.HDI_SPANS,
+                                             dry_run=True)))
         return 0
     pro = pcb.with_suffix(".kicad_pro")
     with tempfile.TemporaryDirectory(prefix="rea-vs-") as td:
         backup = Path(td) / pcb.name
         shutil.copy2(pcb, backup)
         before = drc_counts(pro, pcb, Path(td) / "d0.json")
-        r = openfix.via_shorten(pcb, region)
+        r = openfix.via_shorten(pcb, region, spans=openfix.HDI3_SPANS if a.deep else openfix.HDI_SPANS)
         after = drc_counts(pro, pcb, Path(td) / "d1.json")
         r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
                     "errors": [before["errors"], after["errors"]]}
@@ -1265,6 +1266,7 @@ def main(argv: list[str] | None = None) -> int:
                                            "(F.Cu-In1/In2, In7/In8-B.Cu), freeing the layers below them")
     s.add_argument("pcb")
     s.add_argument("--region", help="x0,y0,x1,y1 (mm); default the whole board")
+    s.add_argument("--deep", action="store_true", help="three-stage HDI too: F.Cu-In3, In6-B.Cu")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_via_shorten)
     s = sub.add_parser("move-part", help="move one part to the nearest legal spot toward a point (routed board); "
