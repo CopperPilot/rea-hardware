@@ -1680,7 +1680,8 @@ PF_PRES0 = float(os.environ.get("REA_PF_PRES0", "4"))  # present-congestion fact
 PF_HIST_K = float(os.environ.get("REA_PF_HIST", "0.5"))  # extra cost per past conflict in a cell
 
 
-def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, log=print) -> dict:
+def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, log=print,
+                   targets: set[str] | None = None, layers: list[str] | None = None) -> dict:
     """v183 (14 Dec): negotiated completion (PathFinder, McMurchie & Ebeling 1995) for the nets completion left open.
 
     Tau-zero 10L: completion without FreeRouting joined 101 nets and left 29 (with FreeRouting: 24 signal nets), nearly
@@ -1700,7 +1701,7 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
     t0 = time.time()
     bd = rt.load(pcb)
     zones = rt.filled_zones(pcb)
-    sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    sig = layers or [L for L in bd.copper if L not in rt.plane_layers(bd)]
     cnt: dict[str, int] = {}
     for p in bd.pads:
         if p.net:
@@ -1714,7 +1715,7 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
         return sum(len(islands(bd, n, zones)) - 1 for n in ns)
 
     fixed_ids = {id(o) for o in bd.tracks + bd.vias if o.net not in nets or fixed(o)}
-    open0 = sorted(n for n in nets if len(islands(bd, n, zones)) > 1)
+    open0 = sorted(n for n in nets if len(islands(bd, n, zones)) > 1 and (targets is None or n in targets))
     out = {"open_before": len(open0), "joins_before": opened(nets), "rounds": 0, "kept": False}
     if not open0:
         out["seconds"] = round(time.time() - t0)
@@ -1811,7 +1812,8 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
                 break
         out["merged"] = len(new)
         # what is still open gets one plain try on the merged board
-        for m in sorted(n for n in nets if len(islands(bd, n, zones)) > 1 and n not in new):
+        for m in sorted(n for n in nets if len(islands(bd, n, zones)) > 1 and n not in new
+                        and (targets is None or n in targets)):
             if time.time() - t0 > max_seconds * 1.2:
                 break
             r = router.route_net(router.job_for([m], sig))
@@ -2694,8 +2696,17 @@ def _route_job(router: Router, bd: rt.Board, ns: list[str], lay: list[str],
         if not r1.ok:
             why = r1.why
             continue
-        j2 = Job([second], job.width, job.neck, job.clearance, job.gap, job.via, lay, job.escape, via_budget)
-        r2 = router.route_net(j2, follow=r1)
+        # v183 (14 Dec): the partner keeps to the first half's layers when it can (tau-zero: HTX0, HTXC, USB1 came
+        # back with one half on an extra layer, and HTX1/USB1 side by side for only 13-17% of their length)
+        r2 = None
+        own_l = [L for L in lay if L in set(r1_layers(r1))]
+        if own_l and len(own_l) < len(lay):
+            j2 = Job([second], job.width, job.neck, job.clearance, job.gap, job.via, own_l,
+                     [L for L in job.escape if L in own_l], via_budget)
+            r2 = router.route_net(j2, follow=r1)
+        if r2 is None or not r2.ok:
+            j2 = Job([second], job.width, job.neck, job.clearance, job.gap, job.via, lay, job.escape, via_budget)
+            r2 = router.route_net(j2, follow=r1)
         if not r2.ok:
             why = f"second half next to its partner: {r2.why}"
             continue

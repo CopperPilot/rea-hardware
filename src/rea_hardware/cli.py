@@ -652,6 +652,33 @@ def cmd_hs_route(a) -> int:
     return 0
 
 
+def cmd_why_open(a) -> int:
+    """Why each open net is open, by name, and the command that should join it (openfix.why_open)."""
+    from . import openfix
+
+    pcb = Path(a.pcb)
+    groups = _groups_for(_ws_of(pcb, a.workspace), a.board)
+    f = openfix.why_open(pcb, groups, nets=[x for x in (a.nets or "").split(",") if x] or None,
+                         layers=[x for x in (a.layers or "").split(",") if x] or None, max_seconds=a.max_seconds)
+    print(json.dumps(f, indent=1) if a.json else openfix.summary(f).replace("<pcb>", str(a.pcb)))
+    return 1 if f else 0
+
+
+def cmd_join(a) -> int:
+    """Join named open nets, letting only the nets you name make way (openfix.join); kept only if it helps."""
+    from . import openfix
+
+    pcb = Path(a.pcb)
+    groups = _groups_for(_ws_of(pcb, a.workspace), a.board)
+    mm = a.may_move
+    may = "auto" if mm == "auto" else ([x for x in mm.split(",") if x] if mm else None)
+    r = openfix.join(pcb, groups, [x for x in a.nets.split(",") if x], may_move=may,
+                     layers=[x for x in (a.layers or "").split(",") if x] or None, max_seconds=a.max_seconds,
+                     log=lambda *x: print(*x, flush=True))
+    print(json.dumps(r, default=str))
+    return 0 if r.get("kept") else 1
+
+
 def cmd_route_quality(a) -> int:
     from . import routing as rt
 
@@ -1114,6 +1141,29 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-seconds", type=float, default=600, help="stop starting new groups after this long "
                    "(default 600); each group is on the board as soon as it is routed, so run again to go on")
     s.set_defaults(fn=cmd_hs_route)
+
+    s = sub.add_parser("why-open", help="each open net: what is in the way (movable nets by name, or fixed copper) "
+                       "and the command that should join it")
+    s.add_argument("pcb")
+    s.add_argument("--workspace")
+    s.add_argument("--board", default="main")
+    s.add_argument("--nets", help="only these nets (globs)")
+    s.add_argument("--layers", help="layers to try, e.g. In2.Cu,In3.Cu (default: every signal layer)")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--max-seconds", type=float, default=600)
+    s.set_defaults(fn=cmd_why_open)
+
+    s = sub.add_parser("join", help="join named open nets; only the nets you name (--may-move, or 'auto') make way; "
+                       "kept only if fewer joins stay open, DRC-checked")
+    s.add_argument("pcb")
+    s.add_argument("--workspace")
+    s.add_argument("--board", default="main")
+    s.add_argument("--nets", required=True, help="the open nets to join (globs)")
+    s.add_argument("--may-move", help="nets allowed to be re-routed out of the way (globs), or 'auto' for any "
+                   "signal net; omit for a plain route")
+    s.add_argument("--layers", help="layers to use, e.g. In2.Cu,In3.Cu (default: every signal layer)")
+    s.add_argument("--max-seconds", type=float, default=600)
+    s.set_defaults(fn=cmd_join)
 
     s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")
     s.add_argument("pcb")

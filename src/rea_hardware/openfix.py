@@ -1,0 +1,330 @@
+"""What an agent needs to close the last open nets: why each one is open, and a quick way to join it (v183, 14 Dec).
+
+Aditya (14 Dec): the router does not have to solve every board alone; it has to give the agent operating it the right
+feedback at the right time and take the agent's constraints, so the agent can iterate quickly. On tau-zero the
+bulk router step takes ~50 min and leaves ~20 nets; the agent's old feedback was one line per net ("walled in by other
+copper") and its only lever a full re-run.
+
+``why_open``: for each open net, in about a second each, one of
+  * routes now                  - nothing is in the way; ``join`` it;
+  * needs room                  - it routes if the named movable nets make way (the cheapest path's crossings, from a
+                                  search where their copper costs SOFT_K x); ``join --may-move`` them;
+  * blocked by fixed copper     - only through high-speed, power or GND copper, or a ball's fan-out: named, with the
+                                  levers that move them (another layer, re-plan the group, move a part);
+  * walled in by pads           - no path even through copper: a part has to move.
+
+``join``: join named nets, letting only the nets the agent names (or every movable net with ``auto``) make way
+(``hsroute.negotiate_open``: negotiated rip-up and re-route, kept only if fewer joins are open, DRC-checked).
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import time
+from pathlib import Path
+
+from . import hispeed, hsroute
+from . import routing as rt
+
+POWER = re.compile(r"(^|/)(\+|VDD|VCC|VBUS|VSYS|VIN)|_5V|_3V3|_1V8", re.I)
+GND = re.compile(r"(^|/)(A|D|P)?GND", re.I)
+
+
+class Rules:
+    """Which copper may move: signal nets that are not high-speed, power or GND, minus each ball's own dog-bone stub
+    and via and anything in ``keep`` (geometry keys)."""
+
+    def __init__(self, bd: rt.Board, groups: list, keep: set | None = None):
+        self.groups = groups
+        self.group_of: dict[str, str] = {}
+        for g in groups:
+            for n in hispeed.match(sorted(bd.nets()), g.nets):
+                self.group_of[n] = g.name
+        self.keep = keep or set()
+        self.balls: dict[str, list] = {}
+        for a in rt.arrays(bd):
+            for p in a.pads:
+                if p.net:
+                    self.balls.setdefault(p.net, []).append((p.x, p.y))
+
+    def kind(self, net: str) -> str:
+        if not net:
+            return "no net"
+        if net in self.group_of:
+            return f"high-speed ({self.group_of[net]})"
+        if GND.search(net):
+            return "GND"
+        if POWER.search(net):
+            return "power"
+        return "signal"
+
+    def movable(self, net: str) -> bool:
+        return self.kind(net) == "signal"
+
+    def fixed(self, o) -> bool:
+        from .route import copper_key
+
+        if self.keep and copper_key(o) in self.keep:
+            return True
+        own = self.balls.get(o.net, [])
+        if hasattr(o, "a"):
+            return o.length < 0.8 and any(min(math.dist(o.a, b), math.dist(o.b, b)) < 0.01 for b in own)
+        return any(math.dist((o.x, o.y), b) < 0.8 for b in own)
+
+
+def _open_nets(bd: rt.Board, zones, only: set[str] | None = None) -> list[str]:
+    cnt: dict[str, int] = {}
+    for p in bd.pads:
+        if p.net:
+            cnt[p.net] = cnt.get(p.net, 0) + 1
+    return sorted(n for n, c in cnt.items() if c >= 2 and (only is None or n in only)
+                  and len(hsroute.islands(bd, n, zones)) > 1)
+
+
+def _match(bd: rt.Board, pats: list[str] | None) -> set[str] | None:
+    if not pats:
+        return None
+    return set(hispeed.match(sorted(bd.nets()), pats))
+
+
+def why_open(pcb: str | Path, groups: list, nets: list[str] | None = None, layers: list[str] | None = None,
+             max_seconds: float = 600, keep: set | None = None) -> list[dict]:
+    """One finding per open net (see the module docstring). ``nets``: globs (default: every open net with 2+ pads)."""
+    pcb = Path(pcb)
+    t0 = time.time()
+    bd = rt.load(pcb)
+    zones = rt.filled_zones(pcb)
+    rules = Rules(bd, groups, keep)
+    sig = layers or [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    router = hsroute.Router(bd, hsroute.Settings())
+    router.zones = zones
+    todo = _open_nets(bd, zones, _match(bd, nets))
+    router.complete_nets = set(todo)
+    out = []
+    for n in todo:
+        if time.time() - t0 > max_seconds:
+            out.append({"net": hispeed.bare(n), "status": "not checked", "why": "time budget used"})
+            continue
+        terms = hsroute.island_terminals(bd, n, sig, zones)
+        f = {"net": hispeed.bare(n), "kind": rules.kind(n), "pieces": len(terms),
+             "where": [{"part": t.ref.split("#")[0], "x": round(t.centre[0], 2), "y": round(t.centre[1], 2)}
+                       for t in terms][:6]}
+        job = router.job_for([n], sig)
+        r = router.route_net(job)
+        if r.ok and not r.why:
+            f.update(status="routes now", next=f"rea-hw join <pcb> --nets '{hispeed.bare(n)}'")
+            out.append(f)
+            continue
+        # movable copper soft: the nets that would have to make way
+        fixed_ids = {id(o) for o in bd.tracks + bd.vias if not rules.movable(o.net) or rules.fixed(o)}
+        router.soft_ids = {id(o) for o in bd.tracks + bd.vias if o.net != n and id(o) not in fixed_ids}
+        router.soft_table = None
+        try:
+            r1 = router.route_net(job)
+        finally:
+            router.soft_ids = set()
+        if r1.ok and not r1.why:
+            movers = sorted(hsroute._crossed(bd, r1, {o.net for o in bd.tracks + bd.vias} - {n}, router.min_clr,
+                                             fixed_ids))
+            ch = _chain(bd, router, rules, n, movers, sig)
+            allm = movers + [m for ms in ch["then"].values() for m in ms if m not in movers]
+            f.update(status="needs room", may_move=[hispeed.bare(m) for m in movers],
+                     movers_fit=ch["fits"],
+                     then={hispeed.bare(k): [hispeed.bare(m) for m in v] for k, v in ch["then"].items()},
+                     next=(f"rea-hw join <pcb> --nets '{hispeed.bare(n)}' --may-move "
+                           f"'{','.join(hispeed.bare(m) for m in allm)}'"))
+            out.append(f)
+            continue
+        # everything but pads soft: what fixed copper is in the way
+        router.soft_ids = {id(o) for o in bd.tracks + bd.vias if o.net != n}
+        try:
+            r2 = router.route_net(job)
+        finally:
+            router.soft_ids = set()
+        if r2.ok and not r2.why:
+            hit = hsroute._crossed(bd, r2, {o.net for o in bd.tracks + bd.vias} - {n}, router.min_clr, set())
+            fixed_hits = sorted(m for m in hit if not rules.movable(m))
+            movers = sorted(m for m in hit if rules.movable(m))
+            f.update(status="blocked by fixed copper",
+                     blockers=[{"net": hispeed.bare(m), "kind": rules.kind(m)} for m in fixed_hits],
+                     may_move=[hispeed.bare(m) for m in movers],
+                     next=_fixed_advice(fixed_hits, rules, n))
+            out.append(f)
+            continue
+        f.update(status="walled in by pads", why=(r2.why or r1.why or r.why)[:200],
+                 next="move a part next to the stuck piece (`rea-hw place-fix`, or by hand for an IC), or change the "
+                      "net's layers (--layers) if its pad has a via")
+        out.append(f)
+    return out
+
+
+def _chain(bd: rt.Board, router, rules: Rules, n: str, movers: list[str], sig: list[str]) -> dict:
+    """Simulate the move: rip the movers, route ``n``, route the movers again. Each mover that no longer fits gets a
+    soft route of its own, naming the nets it would need moved in turn. Returns {"fits", "then": {mover: [nets]}};
+    the board is left as it was."""
+    snap = (list(bd.tracks), list(bd.vias))
+    try:
+        ms = set(movers)
+        bd.tracks = [t for t in bd.tracks if not (t.net in ms and not rules.fixed(t))]
+        bd.vias = [v for v in bd.vias if not (v.net in ms and not rules.fixed(v))]
+        r = router.route_net(router.job_for([n], sig))
+        if not (r.ok and r.segments):
+            return {"fits": False, "then": {}}
+        hsroute._add_to_board(bd, r)
+        failed = []
+        for m in movers:
+            rm = router.route_net(router.job_for([m], sig))
+            if rm.ok and rm.segments:
+                hsroute._add_to_board(bd, rm)
+            if not rm.ok or rm.why:
+                failed.append(m)
+        then: dict[str, list[str]] = {}
+        busy = {n} | ms
+        for m in failed:
+            fixed_ids = {id(o) for o in bd.tracks + bd.vias
+                         if not rules.movable(o.net) or rules.fixed(o) or o.net in busy}
+            router.soft_ids = {id(o) for o in bd.tracks + bd.vias if o.net != m and id(o) not in fixed_ids}
+            try:
+                rs = router.route_net(router.job_for([m], sig))
+            finally:
+                router.soft_ids = set()
+            then[m] = (sorted(hsroute._crossed(bd, rs, {o.net for o in bd.tracks + bd.vias} - {m}, router.min_clr,
+                                              fixed_ids)) if rs.ok and rs.segments else [])
+        return {"fits": not failed, "then": then}
+    finally:
+        bd.tracks, bd.vias = snap
+
+
+def _fixed_advice(fixed_hits: list[str], rules: Rules, net: str) -> str:
+    kinds = {rules.kind(m) for m in fixed_hits}
+    tips = []
+    if any(k.startswith("high-speed") for k in kinds):
+        grp = sorted({rules.group_of[m] for m in fixed_hits if m in rules.group_of})
+        tips.append(f"re-route the high-speed group(s) {', '.join(grp)} on another planned layer, or route "
+                    f"{hispeed.bare(net)} before them (`rea-hw unroute --nets` them, join this, `rea-hw hs-route`)")
+    if "power" in kinds or "GND" in kinds:
+        tips.append("a power/GND track or plane tap is in the way: move that tap via (or let the power net take its "
+                    "plane instead of a track)")
+    tips.append("or try other layers: `rea-hw join <pcb> --nets ... --layers ...`")
+    return "; ".join(tips)
+
+
+def join(pcb: str | Path, groups: list, nets: list[str], may_move: list[str] | str | None = None,
+         layers: list[str] | None = None, max_seconds: float = 600, keep: set | None = None,
+         log=print) -> dict:
+    """Join the open nets matching ``nets``. ``may_move``: globs of nets allowed to make way, "auto" for every movable
+    signal net, None for none (a plain route). Kept only if fewer joins are open; DRC-checked."""
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    rules = Rules(bd, groups, keep)
+    targets = _match(bd, nets) or set()
+    if may_move == "auto":
+        allowed = None
+    else:
+        allowed = (_match(bd, may_move if isinstance(may_move, list) else [may_move]) if may_move else set())
+        allowed = (allowed or set()) | targets
+
+    def movable(n: str) -> bool:
+        return (n in targets) or (rules.movable(n) and (allowed is None or n in allowed))
+
+    if may_move and may_move != "auto":
+        movers = sorted((allowed or set()) - targets)
+        if len(movers) <= MAX_ORDERED:
+            return _join_ordered(pcb, bd, rules, sorted(targets), movers, layers, max_seconds, log)
+    iters = 1 if not may_move else hsroute.PF_ITERS
+    old = hsroute.PF_ITERS
+    hsroute.PF_ITERS = iters
+    try:
+        return hsroute.negotiate_open(pcb, movable, rules.fixed, max_seconds=max_seconds, log=log, targets=targets,
+                                      layers=layers)
+    finally:
+        hsroute.PF_ITERS = old
+
+
+MAX_ORDERED = 4  # movers up to which ``join`` tries every order instead of negotiating
+
+
+def _join_ordered(pcb: Path, bd: rt.Board, rules: Rules, targets: list[str], movers: list[str], layers, max_seconds,
+                  log) -> dict:
+    """Rip up the targets and the movers (their movable copper), route them again in every order (targets first),
+    keep the order that leaves the fewest open joins if that beats the board as it was; DRC-checked."""
+    import itertools
+    import shutil
+
+    t0 = time.time()
+    zones = rt.filled_zones(pcb)
+    sig = layers or [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    group = targets + movers
+    router = hsroute.Router(bd, hsroute.Settings())
+    router.zones = zones
+    router.complete_nets = set(group)
+
+    def opened() -> int:
+        return sum(len(hsroute.islands(bd, n, zones)) - 1 for n in group)
+
+    before = opened()
+    snap = (list(bd.tracks), list(bd.vias))
+    rip = [o for o in bd.tracks + bd.vias if o.net in set(group) and not rules.fixed(o)]
+    rip_ids = {id(o) for o in rip}
+    best = (before, None, None)
+    orders = [targets + list(p) for p in itertools.permutations(movers)][:24]
+    tried = 0
+    for order in orders:
+        if time.time() - t0 > max_seconds:
+            break
+        tried += 1
+        bd.tracks = [t for t in snap[0] if id(t) not in rip_ids]
+        bd.vias = [v for v in snap[1] if id(v) not in rip_ids]
+        res = []
+        for n in order:
+            r = router.route_net(router.job_for([n], sig))
+            if r.ok and r.segments:
+                hsroute._add_to_board(bd, r)
+                res.append(r)
+        k = opened()
+        if k < best[0]:
+            best = (k, order, res)
+        if k == 0:
+            break
+    bd.tracks, bd.vias = snap
+    out = {"open_joins_before": before, "orders_tried": tried, "kept": False, "seconds": 0}
+    if best[1] is not None:
+        backup = pcb.with_suffix(".pre-join")
+        shutil.copy2(pcb, backup)
+        rt.remove_items(pcb, {o.uuid for o in rip if getattr(o, "uuid", "")})
+        uids = hsroute._write(pcb, best[2])
+        bad = hsroute._drc_bad_uuids(pcb, pcb.with_suffix(".kicad_pro"))
+        if any(u & bad for u in uids.values()):
+            shutil.copy2(backup, pcb)
+            out["why"] = "the best order broke a design rule (DRC); board left as it was"
+        else:
+            out.update(kept=True, open_joins_after=best[0], order=[hispeed.bare(n) for n in best[1]])
+        backup.unlink(missing_ok=True)
+    else:
+        out["why"] = "no order joined more than the board had"
+    out["seconds"] = round(time.time() - t0)
+    log(f"  join: open joins {before} -> {out.get('open_joins_after', before)} "
+        f"({'kept' if out['kept'] else 'not kept'}; {tried} orders, {out['seconds']} s)")
+    return out
+
+
+def summary(findings: list[dict]) -> str:
+    by: dict[str, int] = {}
+    for f in findings:
+        by[f["status"]] = by.get(f["status"], 0) + 1
+    lines = [f"{len(findings)} open nets: " + ", ".join(f"{v} {k}" for k, v in sorted(by.items(), key=lambda x: -x[1]))]
+    for f in findings:
+        where = "; ".join(f"{w['part']} ({w['x']}, {w['y']})" for w in f.get("where", []))
+        lines.append(f"- {f['net']} [{f.get('kind', '')}, {f.get('pieces', '?')} pieces: {where}]: {f['status']}")
+        if f.get("may_move"):
+            lines.append(f"    in the way (movable): {', '.join(f['may_move'])}")
+        for k, v in (f.get("then") or {}).items():
+            lines.append(f"    then {k} needs room: " + (", ".join(v) if v else "no way found (fixed copper or pads)"))
+        if f.get("blockers"):
+            lines.append("    in the way (fixed): " + ", ".join(f"{b['net']} ({b['kind']})" for b in f["blockers"]))
+        if f.get("why"):
+            lines.append(f"    why: {f['why']}")
+        if f.get("next"):
+            lines.append(f"    next: {f['next']}")
+    return "\n".join(lines)
