@@ -5173,3 +5173,33 @@ def test_why_open_names_power_rails_near_a_stuck_net():
     terms = [SimpleNamespace(centre=(4, 4)), SimpleNamespace(centre=(12, 8))]
     assert openfix._power_near(bd, rules, terms) == ["+3V3_VCC_IO"]
     assert openfix._power_near(bd, rules, []) == []
+
+
+def test_v183_blind_via_joins_only_layers_inside_its_span():
+    """15 Dec: via raster bit 4 = a top blind via fits (F.Cu..In2); it may join window layers 0 and 1 (F, In2) but
+    not reach In6/B.Cu, in both A*s."""
+    from rea_hardware import astar_nb, hsroute
+
+    W, H, L = 20, 5, 3  # window layers: F.Cu, In2.Cu, B.Cu
+
+    class Win:
+        pass
+
+    win = Win()
+    win.W, win.H, win.res = W, H, 0.025
+    free = [bytes([1]) * (W * H) for _ in range(L)]
+    vf = bytearray(W * H)
+    vf[2 * W + 10] = 4  # one top blind site, no through site
+    st = hsroute.Settings()
+    top, bot = [True, True, False], [False, False, True]
+    for fn in [hsroute._astar_cells_py] + ([astar_nb.astar_cells] if astar_nb.AVAILABLE else []):
+        to_in2 = {(1 * H + 2) * W + 19}
+        p, _ = fn(win, free, [(0, 0, 2)], to_in2, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0], blind_top=top,
+                  blind_bot=bot)
+        assert p is not None and any(a[0] != b[0] for a, b in zip(p, p[1:], strict=False))
+        to_b = {(2 * H + 2) * W + 19}
+        p, _ = fn(win, free, [(0, 0, 2)], to_b, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0], blind_top=top,
+                  blind_bot=bot)
+        assert p is None
+        p, _ = fn(win, free, [(0, 0, 2)], to_in2, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0])
+        assert p is None  # no blind masks given: the blind site is not a via

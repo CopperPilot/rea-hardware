@@ -191,13 +191,14 @@ def _copper(bd: rt.Board, layer: str, skip: set[str], bbox: tuple | None = None)
     return out
 
 
-def _holes(bd: rt.Board, skip: set[str]) -> list:
+def _holes(bd: rt.Board, skip: set[str], layer: str | None = None) -> list:
     """Every drilled hole (vias, plated and unplated pad holes) as (x, y, radius), own nets' holes too (a new
     track may not pass closer than the hole clearance to its own net's other vias either, but those are its own
-    copper, so only other nets' holes are kept)."""
+    copper, so only other nets' holes are kept). ``layer``: only holes that exist there (a blind via's drill stops
+    at its span; v183, 15 Dec)."""
     out = []
     for v in bd.vias:
-        if v.net not in skip:
+        if v.net not in skip and (layer is None or layer in bd.span(v)):
             out.append((v.x, v.y, v.drill / 2))
     for p in bd.pads:
         if p.drill and (p.net not in skip or not p.net):
@@ -218,7 +219,7 @@ def free_space(win: Window, bd: rt.Board, layer: str, skip: set[str], infl: floa
     pw = prep(wb)
     geoms = [g.buffer(infl, 6) for g in _copper(bd, layer, skip, bb) if pw.intersects(g)]
     wx0, wy0, wx1, wy1 = wb.bounds
-    geoms += [Point(x, y).buffer(r + hole_infl, 12) for x, y, r in _holes(bd, skip)
+    geoms += [Point(x, y).buffer(r + hole_infl, 12) for x, y, r in _holes(bd, skip, layer)
               if wx0 < x < wx1 and wy0 < y < wy1]
     blocked = win.raster(geoms)
     if bd.outline is not None:
@@ -342,23 +343,33 @@ def astar_cells(win: Window, free: list[bytes], starts: list[tuple[int, int, int
                 goal_pts: list[tuple[int, int]], st: Settings, via_free: bytes | None, layer_cost: list[float],
                 cost_field: list[bytes] | None = None, discount: float = 1.0,
           field_mask: bytes | None = None, field_k: float = 1.0, diag_block: bytes | None = None,
-          cost_table: list[float] | None = None, via_soft_k: float = 1.0) -> tuple[list[tuple[int, int, int]] | None, int]:
+          cost_table: list[float] | None = None, via_soft_k: float = 1.0, blind_top=None,
+                blind_bot=None) -> tuple[list[tuple[int, int, int]] | None, int]:
     """A* with one state per cell (v173): the direction a cell was reached from is kept beside it and the bend cost
     is charged from that. Not exactly optimal for bend counts (a cell is settled by its first cheap arrival), but
     about eight times fewer states than ``astar``; string pulling straightens what is left."""
     if _FAST is not None:  # v183 (14 Dec): the compiled twin (numba), same search
         return _FAST(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field, discount, field_mask,
-                     field_k, diag_block, cost_table, via_soft_k)
+                     field_k, diag_block, cost_table, via_soft_k, blind_top, blind_bot)
     return _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field, discount,
-                           field_mask, field_k, diag_block, cost_table, via_soft_k)
+                           field_mask, field_k, diag_block, cost_table, via_soft_k, blind_top, blind_bot)
 
 
 SOFT_VIAS = os.environ.get("REA_SOFT_VIAS", "1") != "0"
+# v183 (15 Dec): new vias may be blind (outer layer down two, the HDI spans via_shorten uses) where no through via fits.
+# Via raster bits: 1 through, 2 through over movable copper (negotiation), 4 top blind, 8 bottom blind.
+BLIND_VIAS = os.environ.get("REA_BLIND_VIAS", "0") != "0"
+
+
+def blind_spans(copper: list[str]) -> tuple[list[str], list[str]]:
+    """Layers of the top and bottom blind spans (outer layer and the two below it)."""
+    return (list(copper[:3]), list(copper[-3:])) if len(copper) >= 6 else ([], [])
 SOFT_VIA_K = 2.0  # a via over movable copper crosses several layers' tracks: costed above one soft cell
 
 
 def _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field=None, discount=1.0,
-                    field_mask=None, field_k=1.0, diag_block=None, cost_table=None, via_soft_k=1.0):
+                    field_mask=None, field_k=1.0, diag_block=None, cost_table=None, via_soft_k=1.0, blind_top=None,
+                    blind_bot=None):
     W, H = win.W, win.H
     L = len(free)
     res = win.res
@@ -443,9 +454,13 @@ def _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost
                 dirof[ni] = nd
                 heapq.heappush(openq, (ng + h(nx, ny), ng, ni))
         if via_free is not None and L > 1 and via_free[rem]:
-            vc = bvia if via_free[rem] == 1 else bvia * via_soft_k  # 2: a via over movable copper (negotiation)
+            vv = via_free[rem]
+            vc = bvia * via_soft_k if (vv & 3) == 2 else bvia  # 2: a via over movable copper (negotiation)
             for nl in range(L):
                 if nl == ly or not free[nl][rem]:
+                    continue
+                if not vv & 3 and not (vv & 4 and blind_top and blind_top[ly] and blind_top[nl]) and \
+                        not (vv & 8 and blind_bot and blind_bot[ly] and blind_bot[nl]):
                     continue
                 ni = nl * HW + rem
                 if ni in closed:
@@ -892,7 +907,18 @@ class Router:
             via_ok &= free_space(win, self.bd, L, skip, max(vd / 2 + job.clearance, vh / 2 + self.hole_clr) + r,
                                  max(vd / 2 + self.hole_clr, vh / 2 + self.hole_to_hole) + r, self.edge + vd / 2 + r)
         self._bga = bga
-        return [f.astype(np.uint8).tobytes() for f in frees], via_ok.astype(np.uint8).tobytes()
+        vr = via_ok.astype(np.uint8)
+        if BLIND_VIAS:
+            for bit, span in ((4, blind_spans(self.bd.copper)[0]), (8, blind_spans(self.bd.copper)[1])):
+                if not span:
+                    continue
+                ok = np.ones((win.H, win.W), dtype=bool)
+                for L in span:
+                    ok &= free_space(win, self.bd, L, skip, max(vd / 2 + job.clearance, vh / 2 + self.hole_clr) + r,
+                                     max(vd / 2 + self.hole_clr, vh / 2 + self.hole_to_hole) + r,
+                                     self.edge + vd / 2 + r)
+                vr |= np.where(ok, bit, 0).astype(np.uint8)
+        return [f.astype(np.uint8).tobytes() for f in frees], vr.tobytes()
 
     def _carve(self, win: Window, free: list[bytes], job: Job, skip: set[str]) -> list[bytes]:
         """v182: open the BGA channels the grid cannot see. Between dog-bone vias every ball row and column is a
@@ -1029,7 +1055,7 @@ class Router:
                 # every via site there touched some movable track on one of 8 layers (tau-zero, 17 open nets)
                 hv = np.frombuffer(via_free, dtype=np.uint8)
                 sv = np.frombuffer(soft_vias, dtype=np.uint8)
-                via_free = np.where(hv > 0, 1, np.where(sv > 0, 2, 0)).astype(np.uint8).tobytes()
+                via_free = ((hv & 13) | np.where(((hv & 1) == 0) & ((sv & 1) > 0), 2, 0)).astype(np.uint8).tobytes()
                 via_k = (self.soft_table[1] if self.soft_table else self.soft_k) * SOFT_VIA_K
             soft_field = []
             for li_, (a, b) in enumerate(zip(sfree, free, strict=True)):
@@ -1160,7 +1186,9 @@ class Router:
                             cost_field, discount if cost_field else 1.0, field_mask, self.st.field_cost,
                             diag_block=diag_block,
                             **({"cost_table": self.soft_table} if soft_field is not None and self.soft_table
-                               else {}), **({"via_soft_k": via_k} if via_k != 1.0 and search is astar_cells else {}))
+                               else {}), **({"via_soft_k": via_k} if via_k != 1.0 and search is astar_cells else {}),
+                            **(self._blind_masks(layers) if BLIND_VIAS and search is astar_cells else {}))
+            self._via_raster = via_free
             total_exp += n
             if path is not None and job.via_budget is not None:
                 # v182: one search can add several vias; past the budget, search again with vias at 20x (and, with
@@ -1285,6 +1313,27 @@ class Router:
             self._near_key = key
         return self._near
 
+    def _blind_masks(self, layers: list[str]) -> dict:
+        top, bot = blind_spans(self.bd.copper)
+        return {"blind_top": [L in top for L in layers], "blind_bot": [L in bot for L in layers]}
+
+    def _via_layers(self, win: Window, i: int, j: int, layers: list[str], la: int, lb: int) -> tuple[str, str]:
+        """The via a layer change at cell (i, j) from window layer ``la`` to ``lb`` needs: through, unless only a
+        blind via fits there (BLIND_VIAS)."""
+        full = (self.bd.copper[0], self.bd.copper[-1])
+        vr = getattr(self, "_via_raster", None)
+        if not BLIND_VIAS or vr is None or not (0 <= i < win.W and 0 <= j < win.H):
+            return full
+        v = vr[j * win.W + i]
+        if v & 3:
+            return full
+        top, bot = blind_spans(self.bd.copper)
+        if v & 4 and layers[la] in top and layers[lb] in top:
+            return (top[0], top[-1])
+        if v & 8 and layers[la] in bot and layers[lb] in bot:
+            return (bot[0], bot[-1])
+        return full
+
     def _via_minus(self, win: Window, via_free: bytes, other: Result, job: Job) -> bytes:
         """No new via of this net within clearance of the partner's tracks and vias (on any layer: a via goes
         through them all)."""
@@ -1298,10 +1347,10 @@ class Router:
                                                    v["drill"] / 2 + vh / 2 + self.hole_to_hole,
                                                    v["drill"] / 2 + vd / 2 + self.hole_clr) + r, 8)
                   for v in other.vias]
-        arr = np.frombuffer(via_free, dtype=np.uint8).reshape(win.H, win.W).astype(bool)
+        arr = np.frombuffer(via_free, dtype=np.uint8).reshape(win.H, win.W).copy()
         if geoms:
-            arr &= ~win.raster(geoms)
-        return arr.astype(np.uint8).tobytes()
+            arr[win.raster(geoms).astype(bool)] = 0
+        return arr.tobytes()
 
     def _pitch_field(self, win: Window, other: Result, job: Job, pitch: float | None = None) -> list[bytes]:
         """Cells whose distance to the partner's centre line is the pair pitch (within a cell): cheap to run on."""
@@ -1326,6 +1375,7 @@ class Router:
         segs, vias = [], []
         runs = _polyline(path)
         for k, (ly, pts) in enumerate(runs):
+            ci, cj = pts[-1]
             if pull:  # a half following its partner keeps the path A* found along the pair band
                 pts = _simplify(pts, bytes(fr[ly]), win.W, getattr(self, "_diag_block", None))
             xy = [win.xy(i, j) for i, j in pts]
@@ -1343,7 +1393,8 @@ class Router:
                 segs += self._split(a, b, layers[ly], job)
             if k + 1 < len(runs):
                 x, y = xy[-1]
-                vias.append({"x": x, "y": y, "size": job.via[0], "drill": job.via[1]})
+                vl = self._via_layers(win, ci, cj, layers, ly, runs[k + 1][0])
+                vias.append({"x": x, "y": y, "size": job.via[0], "drill": job.via[1], "layers": vl})
         # v182: a short full-width stretch between two necked ones stays necked (a route skirting a ball field's edge
         # went neck-full-neck-full: tau-zero's HDMI pairs changed width 3-5 times; narrowing never costs clearance)
         if job.neck < job.width and len(segs) > 2:
@@ -1393,7 +1444,7 @@ class Router:
         for g in _copper(self.bd, layer, nets):
             if g.intersects(env) and any(ln.distance(g) < w / 2 + self.min_clr - 1e-4 for ln in lines):
                 return False
-        for x, y, r in _holes(self.bd, nets):
+        for x, y, r in _holes(self.bd, nets, layer):
             pt = Point(x, y)
             if env.contains(pt) and any(ln.distance(pt) < r + w / 2 + self.hole_clr - 1e-4 for ln in lines):
                 return False
@@ -1447,7 +1498,7 @@ def _write(pcb: Path, results: list[Result]) -> dict[str, set[str]]:
             mine.add(_re.search(r'\(uuid "([^"]+)"\)', sx_).group(1))
             items.append(sx_)
         for v in r.vias:
-            vx = rt.via_sexpr(r.net, v["x"], v["y"], v["size"], v["drill"])
+            vx = rt.via_sexpr(r.net, v["x"], v["y"], v["size"], v["drill"], v.get("layers") or ("F.Cu", "B.Cu"))
             mine.add(_re.search(r'\(uuid "([^"]+)"\)', vx).group(1))
             items.append(vx)
         uids[r.net] = mine
@@ -2814,7 +2865,7 @@ def _add_to_board(bd: rt.Board, r: Result) -> None:
     for s in r.segments:
         bd.tracks.append(rt.Track(r.net, s["layer"], s["w"], tuple(s["a"]), tuple(s["b"])))
     for v in r.vias:
-        bd.vias.append(rt.Via(r.net, v["x"], v["y"], v["size"], v["drill"]))
+        bd.vias.append(rt.Via(r.net, v["x"], v["y"], v["size"], v["drill"], tuple(v.get("layers") or ("F.Cu", "B.Cu"))))
 
 
 def _bus_order(bd: rt.Board, members: list[str]) -> list[str]:

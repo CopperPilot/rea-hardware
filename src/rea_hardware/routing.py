@@ -1281,7 +1281,8 @@ def segment_sexpr(net: str, a, b, w: float, layer: str) -> str:
 
 
 def via_sexpr(net: str, x: float, y: float, size: float, drill: float, layers=("F.Cu", "B.Cu")) -> str:
-    return (f"(via (at {x:.4f} {y:.4f}) (size {size:g}) (drill {drill:g}) (layers \"{layers[0]}\" \"{layers[1]}\") "
+    kind = "" if tuple(layers) == ("F.Cu", "B.Cu") else "blind "
+    return (f"(via {kind}(at {x:.4f} {y:.4f}) (size {size:g}) (drill {drill:g}) (layers \"{layers[0]}\" \"{layers[1]}\") "
             f"(net {_q(net)}) (uuid \"{_new_uuid()}\"))")
 
 

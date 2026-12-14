@@ -26,7 +26,7 @@ if AVAILABLE:
 
     @_nb.njit(cache=True)
     def _search(free, via_free, has_via, sl, sx, sy, goal, gx0, gy0, layer_cost, cf, has_cf, table, fmask, has_fm,
-                field_k, dblock, has_db, b45, b90, bvia, hk, max_exp, bvia_soft):
+                field_k, dblock, has_db, b45, b90, bvia, hk, max_exp, bvia_soft, btop, bbot):
         L, H, W = free.shape
         HW = H * W
         N = L * HW
@@ -123,9 +123,13 @@ if AVAILABLE:
                     hh = (ddx + k2 * ddy if ddx > ddy else ddy + k2 * ddx) * hk
                     heapq.heappush(heap, (ng + hh, ng, np.int64(ni)))
             if has_via and L > 1 and via_free[rem]:
-                vc = bvia if via_free[rem] == 1 else bvia_soft
+                vv = via_free[rem]
+                vc = bvia_soft if (vv & 3) == 2 else bvia
                 for nl in range(L):
                     if nl == ly or not free[nl, y, x]:
+                        continue
+                    if (vv & 3) == 0 and not ((vv & 4) and btop[ly] and btop[nl]) and \
+                            not ((vv & 8) and bbot[ly] and bbot[nl]):
                         continue
                     ni = nl * HW + rem
                     if closed[ni]:
@@ -161,7 +165,8 @@ if AVAILABLE:
 
 
 def astar_cells(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field=None, discount=1.0,
-                field_mask=None, field_k=1.0, diag_block=None, cost_table=None, via_soft_k=1.0):
+                field_mask=None, field_k=1.0, diag_block=None, cost_table=None, via_soft_k=1.0, blind_top=None,
+                blind_bot=None):
     """Drop-in for ``hsroute.astar_cells`` (same arguments, same result)."""
     W, H = win.W, win.H
     L = len(free)
@@ -186,7 +191,9 @@ def astar_cells(win, free, starts, goals, goal_pts, st, via_free, layer_cost, co
     path, n = _search(fr, vf, has_via, st_[:, 0].copy(), st_[:, 1].copy(), st_[:, 2].copy(), goal, gx0, gy0,
                       np.array(layer_cost, dtype=np.float64), cf, has_cf, table, fm, has_fm, float(field_k), db,
                       has_db, st.bend45 / res, st.bend90 / res, st.via_cost / res, hmin * st.greed,
-                      int(st.max_expansions), st.via_cost / res * via_soft_k)
+                      int(st.max_expansions), st.via_cost / res * via_soft_k,
+                      np.array(blind_top if blind_top else [False] * L, dtype=np.bool_),
+                      np.array(blind_bot if blind_bot else [False] * L, dtype=np.bool_))
     if path.shape[0] == 0:
         return None, int(n)
     return [(int(a), int(b), int(c)) for a, b, c in path], int(n)

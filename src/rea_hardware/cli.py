@@ -770,6 +770,10 @@ def cmd_join(a) -> int:
 
     from .route import drc_counts
 
+    if getattr(a, "hdi", False):
+        from . import hsroute
+
+        hsroute.BLIND_VIAS = True
     mm = a.may_move
     may = "auto" if mm == "auto" else ([x for x in mm.split(",") if x] if mm else None)
     pro = pcb.with_suffix(".kicad_pro")
@@ -1319,6 +1323,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--layers", help="layers to use, e.g. In2.Cu,In3.Cu (default: every signal layer)")
     s.add_argument("--max-seconds", type=float, default=600)
     s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
+    s.add_argument("--hdi", action="store_true", help="new vias may be blind (outer layer down two) where no through via fits")
     s.set_defaults(fn=cmd_join)
 
     s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")

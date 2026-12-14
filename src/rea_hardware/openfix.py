@@ -566,3 +566,77 @@ def via_in_pad(pcb: str | Path, pads: list[str], size: float | None = None, dril
     if items and not dry_run:
         rt.insert_items(pcb, items)
     return {"placed": placed, "refused": refused}
+
+
+# HDI spans a fab builds without any-layer stacking: from each outer layer down one or two layers
+HDI_SPANS = (("F.Cu", "In1.Cu"), ("F.Cu", "In2.Cu"), ("In7.Cu", "B.Cu"), ("In8.Cu", "B.Cu"))
+
+
+def via_layers_used(bd: rt.Board, v, zones_by_net: dict) -> set[str]:
+    """Copper layers through which via ``v`` actually connects: tracks touching it, pads under it, its net's plane
+    zones."""
+    from shapely.geometry import LineString, Point
+
+    pt = Point(v.x, v.y)
+    used = set()
+    for t in bd.tracks:
+        if t.net == v.net and LineString([t.a, t.b]).distance(pt) < max(0.01, v.size / 4):
+            used.add(t.layer)
+    for p in bd.pads:
+        if p.net == v.net and abs(p.x - v.x) < 3 and abs(p.y - v.y) < 3 and p.geom().buffer(0.01).contains(pt):
+            used |= {L for L in p.layers if L in bd.copper}
+    used |= {L for L in zones_by_net.get(v.net, ()) if L in bd.copper}
+    return used
+
+
+def via_shorten(pcb: str | Path, region: tuple[float, float, float, float] | None = None,
+                spans: tuple = HDI_SPANS, dry_run: bool = False) -> dict:
+    """v183 (15 Dec): turn through vias into blind vias where they connect only layers near one surface. In
+    tau-zero's PMIC/SoC corner 412 of 471 through vias did not need every layer and 78 fit an HDI span (F.Cu-In1/In2,
+    In7/In8-B.Cu); each one left blocks 6-8 layers it never uses. The agent's joins then find the freed via sites and
+    corridors. Picks the shortest span in ``spans`` covering the layers used; DRC-checked by the caller."""
+    import re as _re
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    zones_by_net: dict[str, set] = {}
+    for z in bd.zones:
+        if not z[3]:  # not a rule area
+            zones_by_net.setdefault(z[1], set()).add(z[0])
+    order = {L: i for i, L in enumerate(bd.copper)}
+    spans = [s for s in spans if s[0] in order and s[1] in order]
+    spans.sort(key=lambda s: abs(order[s[1]] - order[s[0]]))
+    change: dict[str, tuple[str, str]] = {}
+    kinds: dict[str, int] = {}
+    for v in bd.vias:
+        if not v.uuid or len(bd.span(v)) < len(bd.copper):
+            continue
+        if region and not (region[0] <= v.x <= region[2] and region[1] <= v.y <= region[3]):
+            continue
+        used = via_layers_used(bd, v, zones_by_net)
+        if len({L for L in used if L in order}) < 1:
+            continue
+        lo, hi = min(order[L] for L in used), max(order[L] for L in used)
+        for a, b in spans:
+            i, j = sorted((order[a], order[b]))
+            if i <= lo and hi <= j:
+                change[v.uuid] = (bd.copper[i], bd.copper[j])
+                kinds[f"{bd.copper[i]}-{bd.copper[j]}"] = kinds.get(f"{bd.copper[i]}-{bd.copper[j]}", 0) + 1
+                break
+    out = {"shortened": len(change), "spans": kinds}
+    if dry_run or not change:
+        return out
+    text = pcb.read_text()
+
+    def fix(m):
+        block = m.group(0)
+        u = _re.search(r'\(uuid "([^"]+)"\)', block)
+        if not u or u.group(1) not in change:
+            return block
+        a, b = change[u.group(1)]
+        block = _re.sub(r"\(via(\s)", r"(via blind\1", block, count=1)
+        return _re.sub(r'\(layers "[^"]+" "[^"]+"\)', f'(layers "{a}" "{b}")', block, count=1)
+
+    text = _re.sub(r"\(via\s+\(at[^()]*\)(?:\s*\((?:[^()]|\([^()]*\))*\))*\s*\)", fix, text)
+    pcb.write_text(text)
+    return out
