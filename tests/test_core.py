@@ -5077,6 +5077,38 @@ def test_v183_bit_swap_moves_the_dram_labels_on_its_sheet(tmp_path):
     assert (tmp_path / "soc.kicad_sch").read_text() == soc  # the SoC side is untouched
 
 
+def test_v183_compiled_astar_matches_python():
+    import random
+
+    import pytest
+
+    from rea_hardware import astar_nb, hsroute
+
+    if not astar_nb.AVAILABLE:
+        pytest.skip("numba not installed")
+    rnd = random.Random(7)
+    W, H, L = 60, 40, 2
+
+    class Win:
+        pass
+
+    win = Win()
+    win.W, win.H, win.res = W, H, 0.025
+    free = [bytes(0 if rnd.random() < 0.12 else 1 for _ in range(W * H)) for _ in range(L)]
+    free = [bytes([1]) * W + f[W:] for f in free]
+    vf = bytes(1 if rnd.random() < 0.3 else 0 for _ in range(W * H))
+    cf = [bytes(rnd.choice((0, 0, 0, 1, 2)) for _ in range(W * H)) for _ in range(L)]
+    st = hsroute.Settings()
+    starts = [(0, 0, 0)]
+    goals = {(1 * H + 39) * W + 59, (0 * H + 39) * W + 59}
+    gp = [(59, 39)]
+    table = [1.0] + [6.0 * (1 + 0.5 * (v - 1)) for v in range(1, 256)]
+    a = hsroute._astar_cells_py(win, free, starts, goals, gp, st, vf, [1.0, 1.3], cf, 6.0, cost_table=table)
+    b = astar_nb.astar_cells(win, free, starts, goals, gp, st, vf, [1.0, 1.3], cf, 6.0, cost_table=table)
+    assert a[0] is not None and len(a[0]) > 60
+    assert a[0] == b[0] and a[1] == b[1]
+
+
 def test_v183_down_via_nets_ball_whose_other_pads_are_underneath():
     from rea_hardware import routing as rt
 

@@ -34,6 +34,13 @@ from . import hispeed
 from . import routing as rt
 from . import sexpr as sx
 
+try:
+    from . import astar_nb as _astar_nb
+
+    _FAST = _astar_nb.astar_cells if _astar_nb.AVAILABLE and os.environ.get("REA_ASTAR_NUMBA", "1") != "0" else None
+except Exception:  # noqa: BLE001
+    _FAST = None
+
 DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]  # index = 45-degree steps
 SQ2 = math.sqrt(2)
 # v175: tracks neck down this far round the balls (playbook: the footprint + about 1 mm). Beyond the outer ring's
@@ -150,21 +157,36 @@ class Window:
         return np.array(img, dtype=bool)
 
 
-def _copper(bd: rt.Board, layer: str, skip: set[str]) -> list:
-    """(geometry, kind) of every copper feature of other nets on ``layer``: pads, tracks, vias."""
+def _copper(bd: rt.Board, layer: str, skip: set[str], bbox: tuple | None = None) -> list:
+    """(geometry, kind) of every copper feature of other nets on ``layer``: pads, tracks, vias. ``bbox`` (x0, y0, x1,
+    y1): only what comes near it (v183, 14 Dec: building every feature of the board for each window was 70% of a
+    route's time on tau-zero)."""
     from shapely.geometry import LineString, Point
 
+    if bbox is None:
+        bx0 = by0 = -1e9
+        bx1 = by1 = 1e9
+    else:
+        bx0, by0, bx1, by1 = bbox
     out = []
     for p in bd.pads:
         if p.net in skip and p.net:
+            continue
+        r = max(p.w, p.h)
+        if p.x + r < bx0 or p.x - r > bx1 or p.y + r < by0 or p.y - r > by1:
             continue
         if p.on(layer):
             out.append(p.geom())
     for t in bd.tracks:
         if t.layer == layer and t.net not in skip:
+            if max(t.a[0], t.b[0]) < bx0 or min(t.a[0], t.b[0]) > bx1 or max(t.a[1], t.b[1]) < by0 \
+                    or min(t.a[1], t.b[1]) > by1:
+                continue
             out.append(LineString([t.a, t.b]).buffer(t.w / 2, 8) if t.length > 0 else Point(t.a).buffer(t.w / 2))
     for v in bd.vias:
         if v.net not in skip and layer in bd.span(v):
+            if v.x < bx0 or v.x > bx1 or v.y < by0 or v.y > by1:
+                continue
             out.append(Point(v.x, v.y).buffer(v.size / 2, 12))
     return out
 
@@ -190,10 +212,14 @@ def free_space(win: Window, bd: rt.Board, layer: str, skip: set[str], infl: floa
     from shapely.geometry import Point, box
     from shapely.prepared import prep
 
+    m = 1.0 + infl
+    bb = (win.x0 - m, win.y0 - m, win.x0 + win.W * win.res + m, win.y0 + win.H * win.res + m)
     wb = box(win.x0 - 1, win.y0 - 1, win.x0 + win.W * win.res + 1, win.y0 + win.H * win.res + 1)
     pw = prep(wb)
-    geoms = [g.buffer(infl, 6) for g in _copper(bd, layer, skip) if pw.intersects(g)]
-    geoms += [Point(x, y).buffer(r + hole_infl, 12) for x, y, r in _holes(bd, skip) if pw.contains(Point(x, y))]
+    geoms = [g.buffer(infl, 6) for g in _copper(bd, layer, skip, bb) if pw.intersects(g)]
+    wx0, wy0, wx1, wy1 = wb.bounds
+    geoms += [Point(x, y).buffer(r + hole_infl, 12) for x, y, r in _holes(bd, skip)
+              if wx0 < x < wx1 and wy0 < y < wy1]
     blocked = win.raster(geoms)
     if bd.outline is not None:
         inside = win.raster([bd.outline.buffer(-edge)])
@@ -320,6 +346,15 @@ def astar_cells(win: Window, free: list[bytes], starts: list[tuple[int, int, int
     """A* with one state per cell (v173): the direction a cell was reached from is kept beside it and the bend cost
     is charged from that. Not exactly optimal for bend counts (a cell is settled by its first cheap arrival), but
     about eight times fewer states than ``astar``; string pulling straightens what is left."""
+    if _FAST is not None:  # v183 (14 Dec): the compiled twin (numba), same search
+        return _FAST(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field, discount, field_mask,
+                     field_k, diag_block, cost_table)
+    return _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field, discount,
+                           field_mask, field_k, diag_block, cost_table)
+
+
+def _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field=None, discount=1.0,
+                    field_mask=None, field_k=1.0, diag_block=None, cost_table=None):
     W, H = win.W, win.H
     L = len(free)
     res = win.res
@@ -836,7 +871,8 @@ class Router:
         snaps: dict = {}
         self._snaps = snaps
         for li, L in enumerate(win.layers):
-            cop = [g for g in _copper(self.bd, L, skip) if g.intersects(wb.buffer(1))]
+            wb1 = wb.buffer(1)
+            cop = [g for g in _copper(self.bd, L, skip, wb1.bounds) if g.intersects(wb1)]
             geoms = cop + hole_g
             if not geoms:
                 continue
