@@ -117,6 +117,9 @@ class _Placer:
             cnet.append(None)
             cref.append(None)
         self.last_cref = cref
+        # other parts' plated holes: a courtyard may not cover one (KiCad: pth_inside_courtyard; the U60 push on
+        # tau-zero, 14 Dec)
+        self.last_holes = [p.geom() for p in self.bd.pads if p.ref not in skip and p.kind == "thru_hole"]
         return cyards, STRtree(cyards) if cyards else None, copper, cnet, STRtree(copper) if copper else None
 
     def spot(self, ref: str, score, forbid=None, radius: float = 4.0, step: float = 0.1,
@@ -134,6 +137,7 @@ class _Placer:
         ax, ay = d["at"]
         base = translate(self._Polygon(d["poly"]).buffer(0), -ax, -ay)
         cyards, ctree, copper, cnet, ptree = self.obstacles(d["side"], {ref})
+        holes = self.last_holes
 
         def at(p, x, y, d_rot):
             dx, dy = p.x - ax, p.y - ay
@@ -159,6 +163,8 @@ class _Placer:
             if forbid is not None and court.intersects(forbid):
                 continue
             if ctree is not None and any(court.intersects(cyards[k]) for k in ctree.query(court)):
+                continue
+            if any(court.intersects(h) for h in holes):
                 continue
             ok = True
             for p in ps:
@@ -477,10 +483,11 @@ def _slide(pl, rep, ic, group, hull, keep_out, now, reach, gap) -> bool:
 
     if True:
         sides = {pl.cy[r]["side"] for r in group if r in pl.cy}
-        obs, orefs = {}, {}
+        obs, orefs, oholes = {}, {}, {}
         for sd in sides:
             obs[sd] = pl.obstacles(sd, set(group))
             orefs[sd] = pl.last_cref
+            oholes[sd] = pl.last_holes
         # the courtyard list's refs, in the same order ``obstacles`` builds it
         crefs = {sd: [r for r, d in pl.cy.items() if d["side"] == sd and r not in set(group) and len(d["poly"]) >= 3]
                  for sd in sides}
@@ -501,6 +508,9 @@ def _slide(pl, rep, ic, group, hull, keep_out, now, reach, gap) -> bool:
                     ok = False
                     break
                 if court.intersects(keep_out):
+                    ok = False
+                    break
+                if any(court.intersects(h) for h in oholes[d["side"]]):
                     ok = False
                     break
                 cyards, ctree, copper, cnet, ptree = obs[d["side"]]
