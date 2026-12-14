@@ -5077,6 +5077,18 @@ def test_v183_bit_swap_moves_the_dram_labels_on_its_sheet(tmp_path):
     assert (tmp_path / "soc.kicad_sch").read_text() == soc  # the SoC side is untouched
 
 
+def test_v183_down_via_nets_ball_whose_other_pads_are_underneath():
+    from rea_hardware import routing as rt
+
+    # tau-zero RESET: an outer-ring ball whose net goes only to bottom-side parts takes its via at the ball
+    pads = _bga(n=8)
+    pads.append(rt.Pad("R1", "1", "S0_0", 5, 5, 0.5, 0.5, 0, "rect", "smd", ["B.Cu"]))  # only underneath: needs a via
+    pads.append(rt.Pad("R2", "1", "S0_1", 5, 7, 0.5, 0.5, 0, "rect", "smd", ["F.Cu"]))  # on top: escapes on top
+    pads.append(rt.Pad("J9", "1", "S0_2", 5, 9, 1.0, 1.0, 0, "circle", "thru_hole", ["F.Cu", "B.Cu"]))  # through
+    got = rt.down_via_nets(_rt_board(pads))
+    assert got == {"S0_0"}
+
+
 def test_v183_placefix_esd_data_pin_needs_its_own_way_out():
     from shapely.geometry import LineString, Point
     from shapely.strtree import STRtree

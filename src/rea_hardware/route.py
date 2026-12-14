@@ -326,6 +326,69 @@ def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only:
     return {"routed": routed, "failed": failed}
 
 
+def loose_pairs(pcb: str | Path, groups: list, max_seconds: float = 600) -> dict:
+    """Differential pairs (by name: X_P/X_N, XP/XN, X_DP/X_DM ...) outside every high-speed group, each with at least
+    two pads per half and no copper yet, routed as pairs by hs-route on every signal layer. Returns
+    {"pairs", "routed", "failed"}."""
+    from . import hispeed, hsroute
+    from . import routing as rt
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    hs = {n for g in groups for n in hispeed.match(sorted(bd.nets()), g.nets)}
+    cnt: dict[str, int] = {}
+    for p in bd.pads:
+        if p.net:
+            cnt[p.net] = cnt.get(p.net, 0) + 1
+    rest = sorted(n for n, c in cnt.items() if c >= 2 and n not in hs and not POWER_NET.search(n))
+    prs, _ = hispeed.pairs(rest)
+    if not prs:
+        return {"pairs": 0, "routed": 0, "failed": 0}
+    sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    r = hsroute.route_groups(pcb, groups, None, nets=[hispeed.bare(n) for pr in prs for n in pr], layers=sig,
+                             max_seconds=max_seconds, log=_completion_log())
+    return {"pairs": len(prs), "routed": len(r.get("routed", [])), "failed": len(r.get("failed", [])),
+            "rolled_back": len(r.get("rolled_back", []))}
+
+
+def rescue_fanout(pcb: str | Path, groups: list, max_seconds: float = 300) -> dict:
+    """v183 (14 Dec): an area array's signal ball whose net is still open and has no via of its own gets a dog-bone
+    via now, and completion joins those nets again. Tau-zero 10L: outer-ring balls escape on the top layer by plan;
+    RESET (A16) faces the PMIC 2 mm away and PF2 (K1) the board's busy edge; once their top-layer exit was taken
+    nothing gave them a via. Returns {"balls", "vias", "completion"}."""
+    from . import hsroute
+    from . import routing as rt
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    zones = rt.filled_zones(pcb)
+    hs = {n for g in groups for n in hispeed_match(pcb, g)}
+    out = {"balls": 0, "vias": 0}
+    want: dict[str, list[str]] = {}
+    for arr in rt.arrays(bd):
+        for p in arr.pads:
+            n = p.net
+            if not n or n in hs or POWER_NET.search(n) or re.search(r"(^|/)GND$", n):
+                continue
+            if any(v.net == n and math.dist((v.x, v.y), (p.x, p.y)) < 0.8 for v in bd.vias):
+                continue
+            if len(hsroute.islands(bd, n, zones)) < 2:
+                continue
+            want.setdefault(arr.ref, []).append(n)
+    nets: set[str] = set()
+    for ref, ns in want.items():
+        out["balls"] += len(ns)
+        try:
+            r = rt.fanout(pcb, ref, "auto", 0, nets=ns)
+            out["vias"] += r["added"]["vias"]
+            nets |= {v["net"] for v in r["vias"]}
+        except Exception as exc:  # noqa: BLE001
+            out.setdefault("errors", []).append(f"{ref}: {type(exc).__name__}: {exc}"[:200])
+    if nets:
+        out["completion"] = complete_rest(pcb, groups, max_seconds=max_seconds, nets_only=nets)
+    return out
+
+
 def negotiate_rest(pcb: str | Path, groups: list, keep: set | None = None, max_seconds: float = 900,
                    log=None) -> dict:
     """v183 (14 Dec): negotiated completion for what completion left open (``hsroute.negotiate_open``). Signal nets
@@ -669,6 +732,16 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             except Exception as exc:  # noqa: BLE001
                 out["decaps"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             tm["decaps"] = round(time.time() - t1)
+        if os.environ.get("REA_LOOSE_PAIRS", "0") != "0":  # opt-in: tau-zero 14 Dec 28-40 vs 21 (power 4-8 open)
+            # v183 (14 Dec): a differential pair no high-speed group names (tau-zero: Ethernet EPHY_TX/RX) still routes
+            # as a pair, coupled, before power and FreeRouting take its corridor. Left to completion as two single
+            # nets, EPHY_TXP/TXN were walled in at J1 and ED16 in every run.
+            t1 = time.time()
+            try:
+                out["loose_pairs"] = loose_pairs(cp_pcb, groups)
+            except Exception as exc:  # noqa: BLE001
+                out["loose_pairs"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+            tm["loose_pairs"] = round(time.time() - t1)
         if os.environ.get("REA_CRITICAL_FIRST", "0") != "0":
             # v183: signal nets with a pin where space runs out first (a fine-pitch IC's pin, a BGA's outer-ring
             # ball) are joined before FreeRouting, as power is (tau-zero 10L: the PMIC's, U1's outer row's and the

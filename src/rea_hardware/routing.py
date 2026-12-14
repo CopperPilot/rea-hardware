@@ -823,6 +823,34 @@ def lane_via_nets(bd: Board, plan: dict | None, groups: list) -> set[str]:
         if g is None or not layers or layers & sides:
             continue
         out |= set(hispeed.match(nets, g.nets))
+    return out | down_via_nets(bd, groups)
+
+
+def down_via_nets(bd: Board, groups: list | None = None) -> set[str]:
+    """v183 (14 Dec): signal nets of a BGA ball whose every other pad is on the far side of the board. They change
+    layer anyway, so the ball takes its dog-bone via even in a surface ring, before routing fills the space between
+    the balls. Tau-zero 10L: RESET (A16, to RS7/RS1/CS3 underneath) and PF2 (K1, to RS4) were outer-ring balls left to
+    escape on the top; their top-layer exit was taken, and once routed nothing could fit a via between the balls
+    (``route.rescue_fanout`` found all 8 such balls blocked)."""
+    arrs = arrays(bd)
+    if not arrs:
+        return set()
+    side = _array_side(bd, arrs)
+    hs = {n for g in groups or [] for n in hispeed.match(sorted(bd.nets()), g.nets)}
+    pads_of: dict[str, list] = {}
+    for p in bd.pads:
+        if p.net:
+            pads_of.setdefault(p.net, []).append(p)
+    out: set[str] = set()
+    for a in arrs:
+        top = side[a.ref]
+        for b in a.pads:
+            n = b.net
+            if not n or n in hs or n in out or re.search(r"GND|^\+|VCC|VDD", n, re.I):
+                continue
+            rest = [q for q in pads_of.get(n, []) if q.ref != a.ref]
+            if rest and all(q.kind != "thru_hole" and not q.on(top) for q in rest):
+                out.add(n)
     return out
 
 

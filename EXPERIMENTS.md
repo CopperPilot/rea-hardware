@@ -4796,3 +4796,28 @@ swap within a byte; GND/power vias may be shared.
 Antmicro's testbed: 27/30 throughout (its 5 DRC errors are in Antmicro's file). Still open on tau-zero: USB3 (the
 Wi-Fi chip antenna sits between the USB-C connector and its ESD array) and ~24 signal links at the PMIC, the 40-pin
 header, the SPI flash and the Ethernet ESD parts.
+
+**14 Dec.** ESD placement now test-routes the pairs it protects: a spot is accepted only where hs-route's pair router
+gets each pair through the corner (the pads within 6 mm, at most 40 spots, 3 min on tau-zero). The 11 Dec move had
+turned ED15 to face J1 and parked it 0.17 mm from the antenna's GND pad, boxing USB3_DP's pin in on four sides; now
+ED15 moves 0.2 mm and USB3 dives at J1, runs coupled on In7 and comes up at ED15.
+
+| Variant (x2) | unconnected | HS |
+|---|---|---|
+| 11 Dec best (place-fix + last resort) | 26-28 | 73/75 |
+| **ESD pair trial** | **21 / 21** (signal 19) | **75/75** |
+| + routing crowded pins' nets before FreeRouting (`REA_CRITICAL_FIRST`) | 47-49 (power 9-10) | 73/75 |
+| no FreeRouting, completion only (`REA_FREEROUTING=0`) | 62 / 62, 2x faster | 73/75 |
+| + Ethernet pairs routed as pairs first (`REA_LOOSE_PAIRS`) | 28-40 (power 4-8) | 75/75 |
+
+PathFinder for what completion leaves (`REA_NEGOTIATE`, `hsroute.negotiate_open`): movable nets' copper passable
+at a present cost (doubling per round) x (1 + history); conflicting nets re-route; a monotonic merge keeps only routes
+that collide with nothing; DRC rolls back offenders. Completion-only board: 62 -> 38 unconnected. FreeRouting board
+(21): no gain in 6 rounds (40 nets still in conflict; pure-Python A* is too slow for the 20-30 rounds PathFinder
+usually needs). Bugs found on the way: soft nets hid their pads and dog-bones, through vias crossed soft tracks on other
+layers at no cost, string pulling cut across soft copper, and conflict tests at exactly the clearance flagged legal
+neighbours.
+
+Still open (21): Ethernet TX (J1/ED16, walled in by fixed copper), the PMIC's GPO/IRQ/RESET/RTCLDO pins, U1
+outer-ring balls whose nets go only to bottom-side parts (RESET, PF2: `routing.down_via_nets` now gives them their
+via at fan-out; benching), 1-3 GND pour islands.
