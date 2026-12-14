@@ -531,6 +531,37 @@ def cmd_escape(a) -> int:
     return 1 if e["problems"] else 0
 
 
+def cmd_via_shorten(a) -> int:
+    """v183 (15 Dec): through vias -> blind where they connect only layers near one surface (HDI); DRC-checked."""
+    import shutil
+    import tempfile
+
+    from . import openfix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
+    region = tuple(float(v) for v in a.region.split(",")) if a.region else None
+    if a.dry_run:
+        print(json.dumps(openfix.via_shorten(pcb, region, dry_run=True)))
+        return 0
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-vs-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        r = openfix.via_shorten(pcb, region)
+        after = drc_counts(pro, pcb, Path(td) / "d1.json")
+        r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
+                    "errors": [before["errors"], after["errors"]]}
+        if after["errors"] > before["errors"] or after["unconnected"] > before["unconnected"]:
+            shutil.copy2(backup, pcb)
+            r["kept"] = False
+        else:
+            r["kept"] = True
+    print(json.dumps(r))
+    return 0 if r["kept"] else 1
+
+
 def cmd_move_part(a) -> int:
     """v183 (15 Dec): move one named part (nearest legal spot toward a point), clear its stranded copper; DRC after."""
     from . import placefix
@@ -1230,6 +1261,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--vip-fallback", action="store_true", help="via in the pad where no dog-bone fits (filled vias)")
     s.set_defaults(fn=cmd_fanout)
 
+    s = sub.add_parser("via-shorten", help="HDI: through vias that use only layers near one surface become blind "
+                                           "(F.Cu-In1/In2, In7/In8-B.Cu), freeing the layers below them")
+    s.add_argument("pcb")
+    s.add_argument("--region", help="x0,y0,x1,y1 (mm); default the whole board")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_via_shorten)
     s = sub.add_parser("move-part", help="move one part to the nearest legal spot toward a point (routed board); "
                                          "its stranded copper goes, then `join` its nets")
     s.add_argument("pcb")
