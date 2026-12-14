@@ -344,15 +344,15 @@ def astar_cells(win: Window, free: list[bytes], starts: list[tuple[int, int, int
                 cost_field: list[bytes] | None = None, discount: float = 1.0,
           field_mask: bytes | None = None, field_k: float = 1.0, diag_block: bytes | None = None,
           cost_table: list[float] | None = None, via_soft_k: float = 1.0, blind_top=None,
-                blind_bot=None) -> tuple[list[tuple[int, int, int]] | None, int]:
+                blind_bot=None, blind_core=None) -> tuple[list[tuple[int, int, int]] | None, int]:
     """A* with one state per cell (v173): the direction a cell was reached from is kept beside it and the bend cost
     is charged from that. Not exactly optimal for bend counts (a cell is settled by its first cheap arrival), but
     about eight times fewer states than ``astar``; string pulling straightens what is left."""
     if _FAST is not None:  # v183 (14 Dec): the compiled twin (numba), same search
         return _FAST(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field, discount, field_mask,
-                     field_k, diag_block, cost_table, via_soft_k, blind_top, blind_bot)
+                     field_k, diag_block, cost_table, via_soft_k, blind_top, blind_bot, blind_core)
     return _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field, discount,
-                           field_mask, field_k, diag_block, cost_table, via_soft_k, blind_top, blind_bot)
+                           field_mask, field_k, diag_block, cost_table, via_soft_k, blind_top, blind_bot, blind_core)
 
 
 SOFT_VIAS = os.environ.get("REA_SOFT_VIAS", "1") != "0"
@@ -364,6 +364,16 @@ BLIND_VIAS = os.environ.get("REA_BLIND_VIAS", "0") != "0"
 BLIND_LAYERS = int(os.environ.get("REA_BLIND_LAYERS", "3"))  # layers a blind via spans from the outer one (3: down two)
 
 
+def core_span(copper: list[str]) -> list[str]:
+    """Buried core via (REA_CORE_VIAS=1): from the top span's last layer to the bottom span's first (three-stage HDI
+    3+N+3: In3-In6 on 10 layers). A top blind, a core and a bottom blind via stacked cross the board where no through
+    via fits (tau-zero: SoC balls whose nets go to bottom-side parts)."""
+    if os.environ.get("REA_CORE_VIAS", "0") == "0":
+        return []
+    k = BLIND_LAYERS
+    return list(copper[k - 1:len(copper) - k + 1]) if len(copper) >= 2 * k else []
+
+
 def blind_spans(copper: list[str]) -> tuple[list[str], list[str]]:
     """Layers of the top and bottom blind spans (the outer layer and BLIND_LAYERS - 1 below it)."""
     k = BLIND_LAYERS
@@ -373,7 +383,7 @@ SOFT_VIA_K = 2.0  # a via over movable copper crosses several layers' tracks: co
 
 def _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field=None, discount=1.0,
                     field_mask=None, field_k=1.0, diag_block=None, cost_table=None, via_soft_k=1.0, blind_top=None,
-                    blind_bot=None):
+                    blind_bot=None, blind_core=None):
     W, H = win.W, win.H
     L = len(free)
     res = win.res
@@ -464,7 +474,8 @@ def _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost
                 if nl == ly or not free[nl][rem]:
                     continue
                 if not vv & 3 and not (vv & 4 and blind_top and blind_top[ly] and blind_top[nl]) and \
-                        not (vv & 8 and blind_bot and blind_bot[ly] and blind_bot[nl]):
+                        not (vv & 8 and blind_bot and blind_bot[ly] and blind_bot[nl]) and \
+                        not (vv & 16 and blind_core and blind_core[ly] and blind_core[nl]):
                     continue
                 ni = nl * HW + rem
                 if ni in closed:
@@ -913,7 +924,8 @@ class Router:
         self._bga = bga
         vr = via_ok.astype(np.uint8)
         if BLIND_VIAS:
-            for bit, span in ((4, blind_spans(self.bd.copper)[0]), (8, blind_spans(self.bd.copper)[1])):
+            for bit, span in ((4, blind_spans(self.bd.copper)[0]), (8, blind_spans(self.bd.copper)[1]),
+                              (16, core_span(self.bd.copper))):
                 if not span:
                     continue
                 ok = np.ones((win.H, win.W), dtype=bool)
@@ -1319,7 +1331,9 @@ class Router:
 
     def _blind_masks(self, layers: list[str]) -> dict:
         top, bot = blind_spans(self.bd.copper)
-        return {"blind_top": [L in top for L in layers], "blind_bot": [L in bot for L in layers]}
+        core = core_span(self.bd.copper)
+        return {"blind_top": [L in top for L in layers], "blind_bot": [L in bot for L in layers],
+                "blind_core": [L in core for L in layers]}
 
     def _via_layers(self, win: Window, i: int, j: int, layers: list[str], la: int, lb: int) -> tuple[str, str]:
         """The via a layer change at cell (i, j) from window layer ``la`` to ``lb`` needs: through, unless only a
@@ -1336,6 +1350,9 @@ class Router:
             return (top[0], top[-1])
         if v & 8 and layers[la] in bot and layers[lb] in bot:
             return (bot[0], bot[-1])
+        core = core_span(self.bd.copper)
+        if v & 16 and layers[la] in core and layers[lb] in core:
+            return (core[0], core[-1])
         return full
 
     def _via_minus(self, win: Window, via_free: bytes, other: Result, job: Job) -> bytes:

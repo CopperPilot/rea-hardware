@@ -26,7 +26,7 @@ if AVAILABLE:
 
     @_nb.njit(cache=True)
     def _search(free, via_free, has_via, sl, sx, sy, goal, gx0, gy0, layer_cost, cf, has_cf, table, fmask, has_fm,
-                field_k, dblock, has_db, b45, b90, bvia, hk, max_exp, bvia_soft, btop, bbot):
+                field_k, dblock, has_db, b45, b90, bvia, hk, max_exp, bvia_soft, btop, bbot, bcore):
         L, H, W = free.shape
         HW = H * W
         N = L * HW
@@ -129,7 +129,8 @@ if AVAILABLE:
                     if nl == ly or not free[nl, y, x]:
                         continue
                     if (vv & 3) == 0 and not ((vv & 4) and btop[ly] and btop[nl]) and \
-                            not ((vv & 8) and bbot[ly] and bbot[nl]):
+                            not ((vv & 8) and bbot[ly] and bbot[nl]) and \
+                            not ((vv & 16) and bcore[ly] and bcore[nl]):
                         continue
                     ni = nl * HW + rem
                     if closed[ni]:
@@ -166,7 +167,7 @@ if AVAILABLE:
 
 def astar_cells(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field=None, discount=1.0,
                 field_mask=None, field_k=1.0, diag_block=None, cost_table=None, via_soft_k=1.0, blind_top=None,
-                blind_bot=None):
+                blind_bot=None, blind_core=None):
     """Drop-in for ``hsroute.astar_cells`` (same arguments, same result)."""
     W, H = win.W, win.H
     L = len(free)
@@ -193,7 +194,8 @@ def astar_cells(win, free, starts, goals, goal_pts, st, via_free, layer_cost, co
                       has_db, st.bend45 / res, st.bend90 / res, st.via_cost / res, hmin * st.greed,
                       int(st.max_expansions), st.via_cost / res * via_soft_k,
                       np.array(blind_top if blind_top else [False] * L, dtype=np.bool_),
-                      np.array(blind_bot if blind_bot else [False] * L, dtype=np.bool_))
+                      np.array(blind_bot if blind_bot else [False] * L, dtype=np.bool_),
+                      np.array(blind_core if blind_core else [False] * L, dtype=np.bool_))
     if path.shape[0] == 0:
         return None, int(n)
     return [(int(a), int(b), int(c)) for a, b, c in path], int(n)
