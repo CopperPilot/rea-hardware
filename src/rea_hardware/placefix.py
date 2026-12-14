@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import subprocess
 import tempfile
@@ -35,6 +36,12 @@ from .decap import _MOVE, courtyards
 
 PASSIVE = re.compile(r"^(C|R|L|FB|RN|CN)[A-Z]{0,3}\d", re.I)  # C40, CP6, LP1, RS8
 ESD = re.compile(r"^(ED|ESD|TVS)\d", re.I)
+FUSE = re.compile(r"^(F|XS|Y|X)\d", re.I)  # fuses and crystals are passives too
+
+
+def pushable(ref: str) -> bool:
+    """Parts the user lets placement move a few mm (11 Dec: passives and ESD arrays; fuses are passives)."""
+    return bool(PASSIVE.match(ref) or ESD.match(ref) or FUSE.match(ref))
 FINE_PITCH = 0.5
 EXIT_REACH = 1.2  # mm: each data pin of a moved ESD array needs its own way out this far (``_Placer._exits``)
 TRIAL_REACH = 6.0  # mm round the ESD array: the pads its pair trial routes between
@@ -92,18 +99,22 @@ class _Placer:
         L = "F.Cu" if side == "F" else "B.Cu"
         cyards = [self._Polygon(d["poly"]).buffer(0) for r, d in self.cy.items()
                   if d["side"] == side and r not in skip and len(d["poly"]) >= 3]
-        copper, cnet = [], []
+        copper, cnet, cref = [], [], []
         for p in self.bd.pads:
             if p.ref not in skip and (p.on(L) or p.kind == "thru_hole"):
                 copper.append(p.geom())
                 cnet.append(p.net)
+                cref.append(p.ref)
         for t in self.bd.tracks:
             if t.layer == L:
                 copper.append(self._Line([t.a, t.b]).buffer(t.w / 2, 4))
                 cnet.append(t.net)
+                cref.append(None)
         for v in self.bd.vias:
             copper.append(self._Point(v.x, v.y).buffer(max(v.size / 2, v.drill / 2 + self.hole_clr - self.clr), 12))
             cnet.append(None)
+            cref.append(None)
+        self.last_cref = cref
         return cyards, STRtree(cyards) if cyards else None, copper, cnet, STRtree(copper) if copper else None
 
     def spot(self, ref: str, score, forbid=None, radius: float = 4.0, step: float = 0.1,
@@ -384,10 +395,172 @@ def orient_esd(pl: _Placer, rep: FixReport) -> None:
         pl.commit(ref, x, y, d_rot, at, why, rep)
 
 
+IC_GAP = 2.5  # mm a fine-pitch IC's pins keep from a BGA's fan-out (``clear_ics_from_fields``)
+IC_REACH = 4.0  # mm an IC group may slide
+IC_ALONE_REACH = 1.5  # mm an IC may slide without its passives (they stay within ~1.5 mm of where they were to it)
+
+
+def ic_group(pl: _Placer, ic: str) -> list[str]:
+    """The IC and its own passives: within 6 mm, sharing a non-GND net with it, and nearer to it than to any BGA."""
+    from shapely.geometry import MultiPoint, box
+
+    pads = pl.pads_by[ic]
+    hull = MultiPoint([(p.x, p.y) for p in pads]).convex_hull
+    c = hull.centroid
+    nets = {p.net for p in pads if p.net and not re.search(r"GND", p.net)}
+    fields = [box(*a.bbox) for a in rt.arrays(pl.bd)]
+    out = [ic]
+    for ref, ps in sorted(pl.pads_by.items()):
+        if ref == ic or ref not in pl.cy or not PASSIVE.match(ref):
+            continue
+        if not any(p.net in nets for p in ps):
+            continue
+        q = min(ps, key=lambda p: math.dist((p.x, p.y), (c.x, c.y)))
+        if math.dist((q.x, q.y), (c.x, c.y)) > 6.0:
+            continue
+        from shapely.geometry import Point
+
+        pt = Point(q.x, q.y)
+        if fields and min(f.distance(pt) for f in fields) < hull.distance(pt):
+            continue
+        out.append(ref)
+    return out
+
+
+def clear_ics_from_fields(pl: _Placer, rep: FixReport, gap: float = IC_GAP, reach: float = IC_REACH,
+                          only: list[str] | None = None) -> None:
+    """v183 (14 Dec, Aditya: the PMIC may move with its own passives): a fine-pitch IC whose pins come within ``gap``
+    of a BGA's fan-out slides, with its passives as one rigid group, the least distance that opens the gap. Tau-zero:
+    the PMIC U2 sat 0.95 mm from U1's fan-out vias with its buck parts underneath; 9 of 17 open nets were round it."""
+    from shapely.affinity import translate
+    from shapely.geometry import MultiPoint, Point, box
+    from shapely.ops import unary_union
+
+    arrs = rt.arrays(pl.bd)
+    if not arrs:
+        return
+    fields = [box(*a.bbox).buffer(0.2) for a in arrs]
+    fan = [Point(v.x, v.y).buffer(v.size / 2) for v in pl.bd.vias
+           if any(f.buffer(1.2).contains(Point(v.x, v.y)) for f in fields)]
+    keep_out = unary_union(fields + fan)
+    arr_refs = {a.ref for a in arrs}
+    for ic, pads in sorted(pl.pads_by.items()):
+        if ic in arr_refs or not ic.upper().startswith("U") or len(pads) < 8 or _pitch(pads) > FINE_PITCH + 1e-6:
+            continue
+        if only and ic not in only:
+            continue
+        hull = MultiPoint([(p.x, p.y) for p in pads]).convex_hull.buffer(max(p.w for p in pads) / 2)
+        now = hull.distance(keep_out)
+        if now >= gap:
+            continue
+        full = ic_group(pl, ic)
+        for group, reach_g, gap_g in ((full, reach, gap), ([ic], IC_ALONE_REACH, None)):
+            if _slide(pl, rep, ic, group, hull, keep_out, now, reach_g, gap_g if gap_g is not None else gap):
+                break
+            if gap_g is None:  # alone: the best gap it can reach, if any is better than now
+                for g2 in (gap * 0.75, gap * 0.5, now + 0.5):
+                    if g2 > now + 0.3 and _slide(pl, rep, ic, group, hull, keep_out, now, reach_g, g2):
+                        break
+                else:
+                    rep.stuck.append((ic, f"{now:.2f} mm from a BGA fan-out; neither its {len(full)}-part group "
+                                          f"(within {reach} mm) nor the IC alone (within {IC_ALONE_REACH} mm) can "
+                                          "slide legally"))
+                break
+
+
+def _slide(pl, rep, ic, group, hull, keep_out, now, reach, gap) -> bool:
+    """Slide ``group`` rigidly the least distance (0.25 mm steps, within ``reach``) that puts ``hull`` ``gap`` from
+    ``keep_out``; passives, ESD parts, fuses and crystals in the way make way. True if moved."""
+    from shapely.affinity import translate
+
+    if True:
+        sides = {pl.cy[r]["side"] for r in group if r in pl.cy}
+        obs, orefs = {}, {}
+        for sd in sides:
+            obs[sd] = pl.obstacles(sd, set(group))
+            orefs[sd] = pl.last_cref
+        # the courtyard list's refs, in the same order ``obstacles`` builds it
+        crefs = {sd: [r for r, d in pl.cy.items() if d["side"] == sd and r not in set(group) and len(d["poly"]) >= 3]
+                 for sd in sides}
+        n = int(reach / 0.25)
+        cands = sorted(((i * 0.25) ** 2 + (j * 0.25) ** 2, i * 0.25, j * 0.25)
+                       for i in range(-n, n + 1) for j in range(-n, n + 1) if (i or j) and i * i + j * j <= n * n)
+        for _d2, dx, dy in cands:
+            if translate(hull, dx, dy).distance(keep_out) < gap:
+                continue
+            ok = True
+            push: set[str] = set()
+            for r in group:
+                d = pl.cy.get(r)
+                if not d or len(d["poly"]) < 3:
+                    continue
+                court = translate(pl._Polygon(d["poly"]).buffer(0), dx, dy)
+                if pl.outline is not None and not pl.outline.contains(court):
+                    ok = False
+                    break
+                if court.intersects(keep_out):
+                    ok = False
+                    break
+                cyards, ctree, copper, cnet, ptree = obs[d["side"]]
+                hits = [crefs[d["side"]][k] for k in (ctree.query(court) if ctree is not None else [])
+                        if court.intersects(cyards[k])]
+                if any(not (pushable(h) and h not in group) for h in hits):
+                    ok = False
+                    break
+                push |= set(hits)
+                cr = orefs[d["side"]]
+                for q in pl.pads_by[r]:
+                    g = translate(q.geom(), dx, dy).buffer(pl.clr)
+                    if ptree is not None and any((cnet[k] is None or cnet[k] != q.net) and cr[k] not in push
+                                                 and g.intersects(copper[k]) for k in ptree.query(g)):
+                        hit_refs = {cr[k] for k in ptree.query(g) if g.intersects(copper[k])
+                                    and (cnet[k] is None or cnet[k] != q.net)}
+                        if all(h and pushable(h) and h not in group for h in hit_refs):
+                            push |= hit_refs  # a passive's pad: it makes way too
+                            continue
+                        ok = False
+                        break
+                if not ok:
+                    break
+            if not ok:
+                continue
+            snap = (dict(pl.cy), {id(q): (q.x, q.y, q.rot) for qs in pl.pads_by.values() for q in qs},
+                    len(pl.moves), len(rep.moved))
+            for r in group:
+                if r in pl.cy:
+                    pl.commit(r, pl.cy[r]["at"][0] + dx, pl.cy[r]["at"][1] + dy, 0.0,
+                              lambda p, x, y, _r, dx=dx, dy=dy: (p.x + dx, p.y + dy),
+                              f"{ic} group ({len(group)} parts) {now:.2f} -> {gap:.2f}+ mm from the BGA fan-out", rep)
+            # passives in the new spot make way (the user allows passives to move): each to its nearest legal spot
+            pushed_ok = True
+            for h in sorted(push):
+                hp = pl.pads_by[h]
+                got = pl.spot(h, lambda pos, hp=hp: sum(math.dist(pos[id(q)], (q.x, q.y)) for q in hp),
+                              forbid=keep_out, radius=4.0)
+                if got is None:
+                    pushed_ok = False
+                    break
+                _sc, x, y, d_rot, _court, at = got
+                pl.commit(h, x, y, d_rot, at, f"made way for the {ic} group", rep)
+            if not pushed_ok:
+                pl.cy.clear()
+                pl.cy.update(snap[0])
+                for qs in pl.pads_by.values():
+                    for q in qs:
+                        q.x, q.y, q.rot = snap[1][id(q)]
+                del pl.moves[snap[2]:]
+                del rep.moved[snap[3]:]
+                continue
+            return True
+        return False
+
+
 def run(pcb: str | Path, dry_run: bool = False) -> FixReport:
     pcb = Path(pcb)
     rep = FixReport()
     pl = _Placer(pcb)
+    if os.environ.get("REA_PLACE_IC_GROUPS", "1") != "0":
+        clear_ics_from_fields(pl, rep)
     orient_esd(pl, rep)
     clear_escape_zones(pl, rep)
     if not dry_run:
