@@ -531,6 +531,24 @@ def cmd_escape(a) -> int:
     return 1 if e["problems"] else 0
 
 
+def cmd_move_part(a) -> int:
+    """v183 (15 Dec): move one named part (nearest legal spot toward a point), clear its stranded copper; DRC after."""
+    from . import placefix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
+    tx, ty = (float(v) for v in a.toward.split(","))
+    r = placefix.move_part(pcb, a.ref, (tx, ty), radius=a.radius, rotate=not a.no_rotate, dry_run=a.dry_run)
+    if r.get("moved") and not a.dry_run:
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="rea-move-") as td:
+            r["drc"] = drc_counts(pcb.with_suffix(".kicad_pro"), pcb, Path(td) / "d.json")
+        r["next"] = r["next"].replace("<pcb>", str(pcb))
+    print(json.dumps(r, default=str))
+    return 0 if r.get("moved") else 1
+
+
 def cmd_place_fix(a) -> int:
     """v183: open escape room before routing: ESD arrays face their connectors, passives leave fine-pitch ICs'
     escape zones (placefix.py). Run after fan-out, before hs-route."""
@@ -1185,6 +1203,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--vip-fallback", action="store_true", help="via in the pad where no dog-bone fits (filled vias)")
     s.set_defaults(fn=cmd_fanout)
 
+    s = sub.add_parser("move-part", help="move one part to the nearest legal spot toward a point (routed board); "
+                                         "its stranded copper goes, then `join` its nets")
+    s.add_argument("pcb")
+    s.add_argument("--ref", required=True)
+    s.add_argument("--toward", required=True, help="x,y in mm")
+    s.add_argument("--radius", type=float, default=2.0)
+    s.add_argument("--no-rotate", action="store_true")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_move_part)
     s = sub.add_parser("place-fix", help="move/rotate passives and ESD arrays to open escape room (before routing)")
     s.add_argument("pcb")
     s.add_argument("--dry-run", action="store_true")

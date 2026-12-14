@@ -5157,3 +5157,19 @@ def test_v183_placefix_finds_board_style_passive_refs_and_fine_pitch():
     assert placefix.ESD.match("ED15") and not placefix.ESD.match("U2")
     qfn = [rt.Pad("U2", str(i), f"N{i}", 10 + 0.4 * i, 10, 0.2, 0.6, 0, "rect", "smd", ["F.Cu"]) for i in range(5)]
     assert abs(placefix._pitch(qfn) - 0.4) < 1e-9
+
+
+def test_why_open_names_power_rails_near_a_stuck_net():
+    """v183 (15 Dec): chains that signal movers alone could not clear closed once nearby power tracks could move."""
+    from types import SimpleNamespace
+
+    from rea_hardware import openfix
+    from rea_hardware import routing as rt
+
+    tracks = [rt.Track("+3V3_VCC_IO", "F.Cu", 0.2, (5, 5), (9, 5)), rt.Track("+5V", "F.Cu", 0.3, (40, 30), (50, 30)),
+              rt.Track("GND", "F.Cu", 0.2, (5, 6), (9, 6)), rt.Track("SIG", "F.Cu", 0.1, (5, 7), (9, 7))]
+    bd = _rt_board([], tracks)
+    rules = openfix.Rules(bd, [])
+    terms = [SimpleNamespace(centre=(4, 4)), SimpleNamespace(centre=(12, 8))]
+    assert openfix._power_near(bd, rules, terms) == ["+3V3_VCC_IO"]
+    assert openfix._power_near(bd, rules, []) == []

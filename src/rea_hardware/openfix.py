@@ -143,13 +143,16 @@ def why_open(pcb: str | Path, groups: list, nets: list[str] | None = None, layer
             f.update(status="needs room" if ch["fits"] else "needs room (chain)",
                      may_move=[hispeed.bare(m) for m in movers], movers_fit=ch["fits"],
                      then={hispeed.bare(k): [hispeed.bare(m) for m in v] for k, v in ch["then"].items()})
-            if dead:
+            # v183 (15 Dec): on tau-zero every chain that did not fit with signal movers alone closed once the power
+            # rails' tracks near the net could move too (their plane taps stay): 21 -> 17 open in two rounds
+            pw = [] if ch["fits"] else _power_near(bd, rules, terms)
+            if dead and not pw:
                 f["next"] = (f"{', '.join(hispeed.bare(k) for k in dead)} would have nowhere to go once moved: free "
                              f"them first (another layer, a passive moved) or route {hispeed.bare(n)} on other layers "
                              f"(--layers)")
             else:
                 f["next"] = (f"rea-hw join <pcb> --nets '{hispeed.bare(n)}' --may-move "
-                             f"'{','.join(hispeed.bare(m) for m in allm)}'")
+                             f"'{','.join([hispeed.bare(m) for m in allm] + pw)}'")
             out.append(f)
             continue
         # everything but pads soft: what fixed copper is in the way
@@ -168,11 +171,31 @@ def why_open(pcb: str | Path, groups: list, nets: list[str] | None = None, layer
                      next=_fixed_advice(fixed_hits, rules, n))
             out.append(f)
             continue
-        f.update(status="walled in by pads", why=(r2.why or r1.why or r.why)[:200],
-                 next="move a part next to the stuck piece (`rea-hw place-fix`, or by hand for an IC), or change the "
-                      "net's layers (--layers) if its pad has a via")
+        nxt = ("move a part next to the stuck piece (`rea-hw place-fix`, or by hand for an IC), or change the "
+               "net's layers (--layers) if its pad has a via")
+        pw = _power_near(bd, rules, terms)
+        if pw:
+            nxt += f"; or `rea-hw join <pcb> --nets '{hispeed.bare(n)}' --may-move 'auto,{','.join(pw)}'`"
+        f.update(status="walled in by pads", why=(r2.why or r1.why or r.why)[:200], next=nxt)
         out.append(f)
     return out
+
+
+POWER_REACH = 3.0  # mm round a net's pieces: power tracks there may make way
+
+
+def _power_near(bd: rt.Board, rules: Rules, terms) -> list[str]:
+    """Power rails (not ground) with tracks within POWER_REACH of the box round ``terms``."""
+    xs = [t.centre[0] for t in terms]
+    ys = [t.centre[1] for t in terms]
+    if not xs:
+        return []
+    x0, x1, y0, y1 = min(xs) - POWER_REACH, max(xs) + POWER_REACH, min(ys) - POWER_REACH, max(ys) + POWER_REACH
+    out = set()
+    for t in bd.tracks:
+        if rules.kind(t.net) == "power" and any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in (t.a, t.b)):
+            out.add(hispeed.bare(t.net))
+    return sorted(out)
 
 
 def _chain(bd: rt.Board, router, rules: Rules, n: str, movers: list[str], sig: list[str]) -> dict:
@@ -238,13 +261,19 @@ def join(pcb: str | Path, groups: list, nets: list[str], may_move: list[str] | s
     bd = rt.load(pcb)
     rules = Rules(bd, groups, keep)
     targets = _match(bd, nets) or set()
+    if isinstance(may_move, list) and "auto" in may_move:  # every signal net, plus the power rails named after it
+        extra = [m for m in may_move if m != "auto"]
+        may_move = "auto"
+        named = (_match(bd, extra) or set()) - targets if extra else set()
+    else:
+        named = None
     if may_move == "auto":
         allowed = None
+        named = named or set()
     else:
         allowed = (_match(bd, may_move if isinstance(may_move, list) else [may_move]) if may_move else set())
         allowed = (allowed or set()) | targets
-
-    named = set() if allowed is None else allowed - targets
+        named = allowed - targets
 
     def movable(n: str) -> bool:
         # a power net moves only when the agent names it (its tracks re-route, its plane taps stay); high-speed and

@@ -342,19 +342,23 @@ def astar_cells(win: Window, free: list[bytes], starts: list[tuple[int, int, int
                 goal_pts: list[tuple[int, int]], st: Settings, via_free: bytes | None, layer_cost: list[float],
                 cost_field: list[bytes] | None = None, discount: float = 1.0,
           field_mask: bytes | None = None, field_k: float = 1.0, diag_block: bytes | None = None,
-          cost_table: list[float] | None = None) -> tuple[list[tuple[int, int, int]] | None, int]:
+          cost_table: list[float] | None = None, via_soft_k: float = 1.0) -> tuple[list[tuple[int, int, int]] | None, int]:
     """A* with one state per cell (v173): the direction a cell was reached from is kept beside it and the bend cost
     is charged from that. Not exactly optimal for bend counts (a cell is settled by its first cheap arrival), but
     about eight times fewer states than ``astar``; string pulling straightens what is left."""
     if _FAST is not None:  # v183 (14 Dec): the compiled twin (numba), same search
         return _FAST(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field, discount, field_mask,
-                     field_k, diag_block, cost_table)
+                     field_k, diag_block, cost_table, via_soft_k)
     return _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field, discount,
-                           field_mask, field_k, diag_block, cost_table)
+                           field_mask, field_k, diag_block, cost_table, via_soft_k)
+
+
+SOFT_VIAS = os.environ.get("REA_SOFT_VIAS", "1") != "0"
+SOFT_VIA_K = 2.0  # a via over movable copper crosses several layers' tracks: costed above one soft cell
 
 
 def _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost, cost_field=None, discount=1.0,
-                    field_mask=None, field_k=1.0, diag_block=None, cost_table=None):
+                    field_mask=None, field_k=1.0, diag_block=None, cost_table=None, via_soft_k=1.0):
     W, H = win.W, win.H
     L = len(free)
     res = win.res
@@ -439,13 +443,14 @@ def _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost
                 dirof[ni] = nd
                 heapq.heappush(openq, (ng + h(nx, ny), ng, ni))
         if via_free is not None and L > 1 and via_free[rem]:
+            vc = bvia if via_free[rem] == 1 else bvia * via_soft_k  # 2: a via over movable copper (negotiation)
             for nl in range(L):
                 if nl == ly or not free[nl][rem]:
                     continue
                 ni = nl * HW + rem
                 if ni in closed:
                     continue
-                ng = gc + bvia
+                ng = gc + vc
                 if ng < g.get(ni, 1e18):
                     g[ni] = ng
                     came[ni] = cell
@@ -464,7 +469,7 @@ def _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost
     return path, n
 
 
-def _reachable(win: Window, free, via_free: bytes | None, starts, goals) -> bool:
+def _reachable(win: Window, free, via_free: bytes | None, starts, goals, sizes: dict | None = None) -> bool:
     """Is any goal cell in the same free region as a start, with regions on different layers joined where a via may
     go? (Connected components: a blocked net fails in milliseconds instead of exhausting the search.)"""
     from scipy import ndimage
@@ -500,11 +505,26 @@ def _reachable(win: Window, free, via_free: bytes | None, starts, goals) -> bool
                 parent[ra] = rb
     start_ids = {find(int(labels[ly][y, x])) for ly, x, y in starts
                  if 0 <= x < W and 0 <= y < H and labels[ly][y, x]}
+    goal_ids = set()
     for gid in goals:
         ly, rem = divmod(gid, H * W)
         y, x = divmod(rem, W)
-        if labels[ly][y, x] and find(int(labels[ly][y, x])) in start_ids:
-            return True
+        if labels[ly][y, x]:
+            g = find(int(labels[ly][y, x]))
+            if g in start_ids:
+                return True
+            goal_ids.add(g)
+    if sizes is not None:
+        # free cells each side can reach: the smaller side is the piece that is walled in (v183, 15 Dec: why-open
+        # blamed CP12 for Net-(U2-GPO) on tau-zero, the agent moved CP12, and the PMIC pin was the enclosed one)
+        cnt: dict[int, int] = {}
+        for lab in labels:
+            ids, n = np.unique(lab[lab > 0], return_counts=True)
+            for i, c in zip(ids.tolist(), n.tolist(), strict=False):
+                r = find(i)
+                cnt[r] = cnt.get(r, 0) + c
+        sizes["start"] = sum(cnt.get(i, 0) for i in start_ids)
+        sizes["goal"] = sum(cnt.get(i, 0) for i in goal_ids)
     return False
 
 
@@ -989,6 +1009,7 @@ class Router:
         if self.st.carve and self.arrs:
             free = self._carve(win, free, job, skip)
         soft_field = None
+        via_k = 1.0
         if self.soft_ids and follow is None and lane_follow is None:
             # the movable tracks and vias of other nets are hidden; their pads and fixed copper stay obstacles
             keep_t, keep_v = bd.tracks, bd.vias
@@ -997,11 +1018,19 @@ class Router:
             try:
                 # vias keep the board's real via raster: a through via over a soft track on another layer would
                 # cross it at no cost (one soft route at 1000x avoided every soft cell and still hit 9-14 nets)
-                sfree, _soft_vias = self._free(win, job, skip, extra)
+                sfree, soft_vias = self._free(win, job, skip, extra)
                 if self.st.carve and self.arrs:
                     sfree = self._carve(win, sfree, job, skip)
             finally:
                 bd.tracks, bd.vias = keep_t, keep_v
+            if SOFT_VIAS and via_free is not None and soft_vias is not None:
+                # v183 (15 Dec): a via may also go where only movable copper is (value 2), at the pressure's cost.
+                # With the hard via raster alone a net that had to change layer in the PMIC/SoC corner could not:
+                # every via site there touched some movable track on one of 8 layers (tau-zero, 17 open nets)
+                hv = np.frombuffer(via_free, dtype=np.uint8)
+                sv = np.frombuffer(soft_vias, dtype=np.uint8)
+                via_free = np.where(hv > 0, 1, np.where(sv > 0, 2, 0)).astype(np.uint8).tobytes()
+                via_k = (self.soft_table[1] if self.soft_table else self.soft_k) * SOFT_VIA_K
             soft_field = []
             for li_, (a, b) in enumerate(zip(sfree, free, strict=True)):
                 m = (np.frombuffer(a, dtype=np.uint8) & ~np.frombuffer(b, dtype=np.uint8) & 1).reshape(win.H, win.W)
@@ -1098,9 +1127,15 @@ class Router:
                 ly, rem = divmod(gid, win.H * win.W)
                 jj, ii = divmod(rem, win.W)
                 self._open(fr[ly], win, ii, jj)
-            if not _reachable(win, fr, via_free, starts, goals):
+            sizes: dict = {}
+            if not _reachable(win, fr, via_free, starts, goals, sizes):
                 if partial:
-                    skipped.append(f"{tgt.ref}: walled in")
+                    if sizes.get("start", 0) < sizes.get("goal", 0):
+                        own = sorted({t.ref for t in connected})
+                        skipped.append(f"{tgt.ref}: unreachable, the walled-in side is {'/'.join(own)} "
+                                       f"({sizes['start']} free cells round it vs {sizes['goal']})")
+                    else:
+                        skipped.append(f"{tgt.ref}: walled in")
                     continue
                 return Result(net, False, f"{tgt.ref} cannot be reached on {', '.join(layers)}: its pad or via is walled "
                                           "in by other copper (a ball without a fan-out via, or a corridor already "
@@ -1125,7 +1160,7 @@ class Router:
                             cost_field, discount if cost_field else 1.0, field_mask, self.st.field_cost,
                             diag_block=diag_block,
                             **({"cost_table": self.soft_table} if soft_field is not None and self.soft_table
-                               else {}))
+                               else {}), **({"via_soft_k": via_k} if via_k != 1.0 and search is astar_cells else {}))
             total_exp += n
             if path is not None and job.via_budget is not None:
                 # v182: one search can add several vias; past the budget, search again with vias at 20x (and, with
@@ -1789,6 +1824,7 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
             out["rounds"] = it + 1
             pres = PF_PRES0 * 2 ** it
             router.soft_table = [1.0] + [pres * (1 + PF_HIST_K * (v - 1)) for v in range(1, 256)]
+            got = 0
             for m in queue:
                 if time.time() - t0 > max_seconds:
                     break
@@ -1803,6 +1839,7 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
                 if r.ok and r.segments:
                     _add_to_board(bd, r)
                     new[m] = r
+                    got += 1
                 for L, x, y in router.soft_cells:  # history: these cells were fought over
                     g = grids[L]
                     j, i = int(round((y - oy) / res)), int(round((x - ox) / res))
@@ -1815,7 +1852,7 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
                     clash |= c | {m}
             for m in clash:
                 fought[m] = fought.get(m, 0) + 1
-            log(f"  pathfinder round {it + 1}: {len(queue)} routed, {len(clash)} nets in conflict "
+            log(f"  pathfinder round {it + 1}: {got} of {len(queue)} routed, {len(clash)} nets in conflict "
                 f"(open joins {opened(nets)})")
             queue = sorted(clash, key=lambda m: (-fought[m], m))
         # merge (monotonic): back to the board as it was, then each net's new route goes in only if it collides

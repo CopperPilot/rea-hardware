@@ -579,3 +579,62 @@ def run(pcb: str | Path, dry_run: bool = False) -> FixReport:
     if not dry_run:
         pl.save()
     return rep
+
+
+def move_part(pcb: str | Path, ref: str, toward: tuple[float, float], radius: float = 2.0, rotate: bool = True,
+              dry_run: bool = False) -> dict:
+    """v183 (15 Dec): the agent moves one part on a routed board. The legal spot (courtyards, copper, holes, the
+    board edge, every pad still able to get a track out) within ``radius`` mm whose pads lie nearest ``toward`` wins;
+    the part's tracks that ended on its old pads go, and so does whatever of its signal nets then touches no pad, so
+    ``join`` can route them again. On tau-zero three open nets were "walled in by pads" (CP12 under the PMIC) and the
+    agent had no way to move one named passive: ``place-fix`` only runs its own heuristics."""
+    from shapely.geometry import Point
+
+    from . import hsroute
+
+    pcb = Path(pcb)
+    pl = _Placer(pcb)
+    if ref not in pl.cy or ref not in pl.pads_by:
+        raise ValueError(f"{ref}: no such part with a courtyard on the board")
+    ps = pl.pads_by[ref]
+    old = [(p.geom().buffer(0.02), p.net) for p in ps]
+    ax, ay = pl.cy[ref]["at"]
+    tx, ty = toward
+
+    def score(pos):
+        cx = sum(x for x, _ in pos.values()) / len(pos)
+        cy = sum(y for _, y in pos.values()) / len(pos)
+        return math.hypot(cx - tx, cy - ty)
+
+    rots = (0.0, 90.0, 180.0, 270.0) if rotate else (0.0,)
+    hit = pl.spot(ref, score, radius=radius, rotations=rots, entry=list(ps),
+                  accept=lambda x, y, d_rot, at: math.hypot(x - ax, y - ay) > 0.05 or d_rot != 0.0)
+    if hit is None:
+        return {"moved": False, "why": f"no legal spot for {ref} within {radius} mm (courtyards, copper, holes, exits)"}
+    _sc, x, y, d_rot, _court, at = hit
+    rep = FixReport()
+    pl.commit(ref, x, y, d_rot, at, "agent move", rep)
+    nets = sorted({p.net for p in ps if p.net})
+    out = {"moved": True, "ref": ref, "from": [round(ax, 3), round(ay, 3)], "to": [round(x, 3), round(y, 3)],
+           "rotated": d_rot, "nets": nets}
+    if dry_run:
+        return out
+    pl.save()
+    # the copper that ended on the old pads, then each signal net's pieces left touching no pad
+    bd = rt.load(pcb)
+    gone = set()
+    for t in bd.tracks:
+        if t.net in nets and t.uuid and any(g.intersects(Point(*e)) and n == t.net for g, n in old for e in (t.a, t.b)):
+            gone.add(t.uuid)
+    bd.tracks = [t for t in bd.tracks if t.uuid not in gone]
+    zones = rt.filled_zones(pcb)
+    sig = [n for n in nets if not re.search(r"GND", n, re.I) and not re.search(r"(^|/)(\+|VDD|VCC|VBUS|VSYS)", n)]
+    for n in sig:
+        for g in hsroute.islands(bd, n, zones, every=True):
+            if not g["pads"]:
+                gone |= {o.uuid for o in g["tracks"] + g["vias"] if getattr(o, "uuid", "")}
+    if gone:
+        rt.remove_items(pcb, gone)
+    out["copper_removed"] = len(gone)
+    out["next"] = f"rea-hw join <pcb> --nets '{','.join(nets)}' --may-move 'auto'"
+    return out
