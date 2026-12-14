@@ -4821,3 +4821,25 @@ neighbours.
 Still open (21): Ethernet TX (J1/ED16, walled in by fixed copper), the PMIC's GPO/IRQ/RESET/RTCLDO pins, U1
 outer-ring balls whose nets go only to bottom-side parts (RESET, PF2), 1-3 GND pour islands. Measured worse and opt-in: `REA_DOWN_VIAS` (those balls take
 their via at fan-out; 27-31, the extra outer-ring vias take the SDIO/UART channels), with `REA_FINE_ESCAPE` 27-29.
+
+**14-15 Dec, the agent loop.** Where time went: FreeRouting always runs to its cap (2 min -> 61 unconnected, 10 ->
+47, 43 -> 21-29, +-8 run to run); eight copies at once starve each other (30-31). The agent's tools run in seconds to
+minutes instead: a greedy loop (`why-open` -> one `join` per open net, 30-45 in parallel, keep the best, stack the
+rest) on the 21-unconnected board:
+
+| Step | unconnected (DRC errors 0, HS 75/75) |
+|---|---|
+| start (best pipeline board) | 21 |
+| signal nets as movers only (35 joins) | 21: every chain needed a net that had nowhere to go |
+| **+ power rails' tracks as movers** (taps stay) | **19, then 17** (EPHY_TXN, DXLDO_OUT, a GND island) |
+| all 16 open nets negotiated at once | 17: 46-50 nets in conflict by round 6, no convergence |
+
+Tools added for the agent: `why-open` names the power rails near a stuck net, `join --may-move 'auto,<rails>'`;
+`move-part` (one named part to the nearest legal spot toward a point; stranded copper goes); "walled in" names the
+side with less free room (it blamed CP12 for Net-(U2-GPO), the agent moved CP12, the PMIC pin was the enclosed side);
+negotiation may put a via over movable copper (before, no via site in the corner was free of some movable track);
+`join` is kept only if KiCad's DRC unconnected drops (a kept SPI1_MOSI join took it 17 -> 18: a mover's DRC rollback
+left it open and the new tracks split the F.Cu GND fill). HDI: `via-shorten` turns through vias that use only layers
+near one surface into blind vias (F.Cu-In1/In2, In7/In8-B.Cu): 96 on tau-zero (56 in the PMIC/SoC corner, where 412 of
+471 vias did not need every layer), DRC clean; hole clearance is now per layer (a blind via's drill stops at its span);
+`join --hdi` lets new vias be blind where no through via fits.
