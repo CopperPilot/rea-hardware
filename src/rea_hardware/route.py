@@ -817,6 +817,13 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                                               max_seconds=float(os.environ.get("REA_COMPLETION_SECONDS",
                                                                                "900" if use_fr else "3600")))
             tm["completion"] = round(time.time() - t1)
+            try:  # v183 (14 Dec): tiny gaps closed, dangling fragments gone
+                from . import openfix
+
+                br = openfix.bridge(cp_pcb)
+                out["bridge"] = {"bridged": len(br["bridged"]), "dangling_removed": br["dangling_removed"]}
+            except Exception as exc:  # noqa: BLE001
+                out["bridge"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             if os.environ.get("REA_NEGOTIATE", "0") != "0":  # opt-in until it gains on tau-zero
                 t1 = time.time()
                 try:

@@ -534,12 +534,36 @@ def cmd_escape(a) -> int:
 def cmd_place_fix(a) -> int:
     """v183: open escape room before routing: ESD arrays face their connectors, passives leave fine-pitch ICs'
     escape zones (placefix.py). Run after fan-out, before hs-route."""
-    from . import placefix
+    import shutil
+    import tempfile
 
-    rep = placefix.run(a.pcb, dry_run=a.dry_run)
-    print(rep.summary())
+    from . import placefix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
     if a.dry_run:
+        print(placefix.run(pcb, dry_run=True).summary())
         print("(dry run: nothing moved)")
+        return 0
+    # v183 (14 Dec): kept only if DRC does not get worse (an agent's run after routing: 21 -> 22 unconnected and a
+    # courtyard overlap, kept silently)
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-placefix-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        rep = placefix.run(pcb)
+        print(rep.summary())
+        if not rep.moved:
+            return 0
+        after = drc_counts(pro, pcb, Path(td) / "d1.json")
+        print(f"DRC: unconnected {before['unconnected']} -> {after['unconnected']}, errors {before['errors']} -> "
+              f"{after['errors']} {after.get('error_types', {})}")
+        if after["errors"] > before["errors"] or after["unconnected"] > before["unconnected"]:
+            shutil.copy2(backup, pcb)
+            print("worse than before: the board is restored (nothing moved). On a routed board, move one part at a "
+                  "time and re-route what it touches.")
+            return 1
     return 0
 
 
@@ -662,6 +686,20 @@ def cmd_why_open(a) -> int:
                          layers=[x for x in (a.layers or "").split(",") if x] or None, max_seconds=a.max_seconds)
     print(json.dumps(f, indent=1) if a.json else openfix.summary(f).replace("<pcb>", str(a.pcb)))
     return 1 if f else 0
+
+
+def cmd_bridge(a) -> int:
+    """Close tiny gaps between pieces of open nets (openfix.bridge)."""
+    from . import openfix
+
+    r = openfix.bridge(Path(a.pcb), nets=[x for x in (a.nets or "").split(",") if x] or None, max_gap=a.max_gap,
+                       dry_run=a.dry_run)
+    for b in r["bridged"]:
+        print(f"bridged {b['net']} on {b['layer']}: {b['gap_mm']} mm gap at {b['at']}")
+    if r.get("rolled_back"):
+        print(f"rolled back after DRC: {', '.join(r['rolled_back'])}")
+    print(json.dumps({"bridged": len(r["bridged"]), "kept": r["kept"], "dangling_removed": r["dangling_removed"]}))
+    return 0
 
 
 def cmd_join(a) -> int:
@@ -1152,6 +1190,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--json", action="store_true")
     s.add_argument("--max-seconds", type=float, default=600)
     s.set_defaults(fn=cmd_why_open)
+
+    s = sub.add_parser("bridge", help="close gaps under --max-gap mm between pieces of an open net on one layer "
+                       "(straight segment, exact clearance, DRC-checked)")
+    s.add_argument("pcb")
+    s.add_argument("--nets", help="only these nets (globs)")
+    s.add_argument("--max-gap", type=float, default=0.6)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_bridge)
 
     s = sub.add_parser("join", help="join named open nets; only the nets you name (--may-move, or 'auto') make way; "
                        "kept only if fewer joins stay open, DRC-checked")

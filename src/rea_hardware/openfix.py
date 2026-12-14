@@ -62,8 +62,13 @@ class Rules:
     def movable(self, net: str) -> bool:
         return self.kind(net) == "signal"
 
+    power_ok: set = set()
+
     def fixed(self, o) -> bool:
         from .route import copper_key
+
+        if not hasattr(o, "a") and self.kind(o.net) == "power":
+            return True  # a power net's vias (plane taps) stay; only its tracks re-route
 
         if self.keep and copper_key(o) in self.keep:
             return True
@@ -126,14 +131,25 @@ def why_open(pcb: str | Path, groups: list, nets: list[str] | None = None, layer
             router.soft_ids = set()
         if r1.ok and not r1.why:
             movers = sorted(hsroute._crossed(bd, r1, {o.net for o in bd.tracks + bd.vias} - {n}, router.min_clr,
-                                             fixed_ids))
+                                             fixed_ids, scale=1.0))
+            if not movers:  # it gets through with nothing really in the way: a plain join may do it
+                f.update(status="routes now (tight)",
+                         next=f"rea-hw join <pcb> --nets '{hispeed.bare(n)}'")
+                out.append(f)
+                continue
             ch = _chain(bd, router, rules, n, movers, sig)
+            dead = [k for k, v in ch["then"].items() if not v]
             allm = movers + [m for ms in ch["then"].values() for m in ms if m not in movers]
-            f.update(status="needs room", may_move=[hispeed.bare(m) for m in movers],
-                     movers_fit=ch["fits"],
-                     then={hispeed.bare(k): [hispeed.bare(m) for m in v] for k, v in ch["then"].items()},
-                     next=(f"rea-hw join <pcb> --nets '{hispeed.bare(n)}' --may-move "
-                           f"'{','.join(hispeed.bare(m) for m in allm)}'"))
+            f.update(status="needs room" if ch["fits"] else "needs room (chain)",
+                     may_move=[hispeed.bare(m) for m in movers], movers_fit=ch["fits"],
+                     then={hispeed.bare(k): [hispeed.bare(m) for m in v] for k, v in ch["then"].items()})
+            if dead:
+                f["next"] = (f"{', '.join(hispeed.bare(k) for k in dead)} would have nowhere to go once moved: free "
+                             f"them first (another layer, a passive moved) or route {hispeed.bare(n)} on other layers "
+                             f"(--layers)")
+            else:
+                f["next"] = (f"rea-hw join <pcb> --nets '{hispeed.bare(n)}' --may-move "
+                             f"'{','.join(hispeed.bare(m) for m in allm)}'")
             out.append(f)
             continue
         # everything but pads soft: what fixed copper is in the way
@@ -203,9 +219,12 @@ def _fixed_advice(fixed_hits: list[str], rules: Rules, net: str) -> str:
         grp = sorted({rules.group_of[m] for m in fixed_hits if m in rules.group_of})
         tips.append(f"re-route the high-speed group(s) {', '.join(grp)} on another planned layer, or route "
                     f"{hispeed.bare(net)} before them (`rea-hw unroute --nets` them, join this, `rea-hw hs-route`)")
-    if "power" in kinds or "GND" in kinds:
-        tips.append("a power/GND track or plane tap is in the way: move that tap via (or let the power net take its "
-                    "plane instead of a track)")
+    pw = [hispeed.bare(m) for m in fixed_hits if rules.kind(m) == "power"]
+    if pw:
+        tips.append(f"power tracks are in the way: let them re-route (their plane taps stay): `rea-hw join <pcb> "
+                    f"--nets '{hispeed.bare(net)}' --may-move '{','.join(pw)}'`, or give the rail a plane area there")
+    if "GND" in kinds:
+        tips.append("GND copper is in the way: a GND track or stitching via; move it by hand if it is not a plane tap")
     tips.append("or try other layers: `rea-hw join <pcb> --nets ... --layers ...`")
     return "; ".join(tips)
 
@@ -225,11 +244,21 @@ def join(pcb: str | Path, groups: list, nets: list[str], may_move: list[str] | s
         allowed = (_match(bd, may_move if isinstance(may_move, list) else [may_move]) if may_move else set())
         allowed = (allowed or set()) | targets
 
+    named = set() if allowed is None else allowed - targets
+
     def movable(n: str) -> bool:
-        return (n in targets) or (rules.movable(n) and (allowed is None or n in allowed))
+        # a power net moves only when the agent names it (its tracks re-route, its plane taps stay); high-speed and
+        # GND never do
+        if n in targets:
+            return True
+        if n in named and rules.kind(n) == "power":
+            return True
+        return rules.movable(n) and (allowed is None or n in allowed)
+
+    rules.power_ok = {n for n in named if rules.kind(n) == "power"}
 
     if may_move and may_move != "auto":
-        movers = sorted((allowed or set()) - targets)
+        movers = sorted(n for n in (allowed or set()) - targets if movable(n))
         if len(movers) <= MAX_ORDERED:
             return _join_ordered(pcb, bd, rules, sorted(targets), movers, layers, max_seconds, log)
     iters = 1 if not may_move else hsroute.PF_ITERS
@@ -270,19 +299,24 @@ def _join_ordered(pcb: Path, bd: rt.Board, rules: Rules, targets: list[str], mov
     best = (before, None, None)
     orders = [targets + list(p) for p in itertools.permutations(movers)][:24]
     tried = 0
+    last_why = None
     for order in orders:
         if time.time() - t0 > max_seconds:
             break
         tried += 1
         bd.tracks = [t for t in snap[0] if id(t) not in rip_ids]
         bd.vias = [v for v in snap[1] if id(v) not in rip_ids]
-        res = []
+        res, why = [], {}
         for n in order:
             r = router.route_net(router.job_for([n], sig))
             if r.ok and r.segments:
                 hsroute._add_to_board(bd, r)
                 res.append(r)
+            if not r.ok or r.why:
+                why[hispeed.bare(n)] = (r.why or "no route")[:160]
         k = opened()
+        if last_why is None or k <= best[0]:
+            last_why = why
         if k < best[0]:
             best = (k, order, res)
         if k == 0:
@@ -302,10 +336,17 @@ def _join_ordered(pcb: Path, bd: rt.Board, rules: Rules, targets: list[str], mov
             out.update(kept=True, open_joins_after=best[0], order=[hispeed.bare(n) for n in best[1]])
         backup.unlink(missing_ok=True)
     else:
-        out["why"] = "no order joined more than the board had"
+        out["why"] = ("every order left at least as many joins open as before (moving the nets in the way leaves "
+                      "them, or the target, without a route)")
+    if last_why:
+        out["still_open"] = last_why
     out["seconds"] = round(time.time() - t0)
     log(f"  join: open joins {before} -> {out.get('open_joins_after', before)} "
         f"({'kept' if out['kept'] else 'not kept'}; {tried} orders, {out['seconds']} s)")
+    for k, v in (out.get("still_open") or {}).items():
+        log(f"    still open in the best order: {k}: {v}")
+    if out.get("why"):
+        log(f"    {out['why']}")
     return out
 
 
@@ -318,7 +359,9 @@ def summary(findings: list[dict]) -> str:
         where = "; ".join(f"{w['part']} ({w['x']}, {w['y']})" for w in f.get("where", []))
         lines.append(f"- {f['net']} [{f.get('kind', '')}, {f.get('pieces', '?')} pieces: {where}]: {f['status']}")
         if f.get("may_move"):
-            lines.append(f"    in the way (movable): {', '.join(f['may_move'])}")
+            fit = f.get("movers_fit")
+            lines.append(f"    in the way (movable): {', '.join(f['may_move'])}" +
+                         ("" if fit is None else (" - they fit elsewhere" if fit else " - not all of them fit elsewhere")))
         for k, v in (f.get("then") or {}).items():
             lines.append(f"    then {k} needs room: " + (", ".join(v) if v else "no way found (fixed copper or pads)"))
         if f.get("blockers"):
@@ -328,3 +371,98 @@ def summary(findings: list[dict]) -> str:
         if f.get("next"):
             lines.append(f"    next: {f['next']}")
     return "\n".join(lines)
+
+
+BRIDGE_MAX = 0.6  # mm: pieces of one net closer than this on one layer are joined by a straight segment
+
+
+def _piece_geoms(bd: rt.Board, g: dict, layers: list[str]) -> dict:
+    """Per layer, the piece's copper as track centrelines, via centres and pad shapes (union)."""
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+
+    by: dict[str, list] = {}
+    for t in g["tracks"]:
+        by.setdefault(t.layer, []).append(LineString([t.a, t.b]) if t.length > 0 else Point(t.a))
+    for v in g["vias"]:
+        for L in layers:
+            if L in bd.span(v):
+                by.setdefault(L, []).append(Point(v.x, v.y))
+    for p in g["pads"]:
+        for L in layers:
+            if p.on(L) or p.kind == "thru_hole":
+                by.setdefault(L, []).append(p.geom())
+    return {L: unary_union(v) for L, v in by.items() if L in layers}
+
+
+def _piece_points(bd: rt.Board, g: dict, layers: list[str]) -> list[tuple[str, float, float]]:
+    pts = []
+    for t in g["tracks"]:
+        pts += [(t.layer, t.a[0], t.a[1]), (t.layer, t.b[0], t.b[1])]
+    for v in g["vias"]:
+        pts += [(L, v.x, v.y) for L in layers if L in bd.span(v)]
+    for p in g["pads"]:
+        pts += [(L, p.x, p.y) for L in layers if p.on(L) or p.kind == "thru_hole"]
+    return pts
+
+
+def bridge(pcb: str | Path, nets: list[str] | None = None, max_gap: float = BRIDGE_MAX, dry_run: bool = False) -> dict:
+    """v183 (14 Dec): join the pieces of an open net that lie within ``max_gap`` of each other on one layer with a
+    straight segment, where it clears every other net (exact geometry), then DRC. The agent's first tau-zero run found
+    WL_SDIO_CMD open over a 0.24 mm gap between two of its own B.Cu tracks: completion never closed it and why-open
+    called it "needs room". Returns {"bridged": [...], "kept"}."""
+    from shapely.ops import nearest_points
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    zones = rt.filled_zones(pcb)
+    sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    router = hsroute.Router(bd, hsroute.Settings())
+    results, done = [], []
+    for n in _open_nets(bd, zones, _match(bd, nets)):
+        for _ in range(8):  # one bridge at a time; the pieces change after each
+            isl = hsroute.islands(bd, n, zones)
+            if len(isl) < 2:
+                break
+            geo = [_piece_geoms(bd, g, sig) for g in isl]
+            best = None
+            for i in range(len(isl)):
+                for j in range(i + 1, len(isl)):
+                    for L in sig:
+                        ga, gb = geo[i].get(L), geo[j].get(L)
+                        if ga is None or gb is None:
+                            continue
+                        d = ga.distance(gb)
+                        if d <= max_gap and (best is None or d < best[0]):
+                            pa, pb = nearest_points(ga, gb)
+                            best = (d, L, (round(pa.x, 4), round(pa.y, 4)), (round(pb.x, 4), round(pb.y, 4)))
+            if best is None:
+                break
+            d, L, a, b = best
+            ws = [t.w for g in isl for t in g["tracks"] if t.layer == L]
+            w = min(ws) if ws else router.min_track
+            seg = {"a": a, "b": b, "w": w, "layer": L}
+            if d > 1e-6 and not router._clears([seg], w, L, {n}):
+                break
+            bd.tracks.append(rt.Track(n, L, w, a, b))
+            results.append(hsroute.Result(n, True, "", [seg], [], d))
+            done.append({"net": hispeed.bare(n), "layer": L, "gap_mm": round(d, 3), "at": [round(a[0], 3), round(a[1], 3)]})
+    # dangling copper: a piece of tracks touching no pad and no via (strip leftovers; KiCad counts each one as an
+    # unconnected item, and good routing has none)
+    dangling = []
+    for n in sorted({t.net for t in bd.tracks if t.net}):
+        for g in hsroute.islands(bd, n, zones, every=True):
+            if not g["pads"] and not g["vias"] and g["tracks"]:
+                dangling += g["tracks"]
+    out = {"bridged": done, "kept": False, "dangling_removed": len(dangling)}
+    if dangling and not dry_run:
+        rt.remove_items(pcb, {t.uuid for t in dangling if t.uuid})
+    if results and not dry_run:
+        uids = hsroute._write(pcb, results)
+        bad = hsroute._drc_bad_uuids(pcb, pcb.with_suffix(".kicad_pro"))
+        undo = {nn for nn, u in uids.items() if u & bad}
+        if undo:
+            rt.remove_items(pcb, set().union(*(uids[nn] for nn in undo)))
+            out["rolled_back"] = sorted(hispeed.bare(x) for x in undo)
+        out["kept"] = True
+    return out

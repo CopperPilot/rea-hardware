@@ -644,7 +644,7 @@ def terminals(bd: rt.Board, net: str, layers: list[str]) -> list[Terminal]:
     return [t for t in out.values()]
 
 
-def islands(bd: rt.Board, net: str, zones: list | None = None) -> list[dict]:
+def islands(bd: rt.Board, net: str, zones: list | None = None, every: bool = False) -> list[dict]:
     """v183: the net's connected pieces: pads, vias and tracks that touch, joined through the net's inner-layer zones
     (a plane connects every via and through-hole pad of the net inside its outline). Each piece: {"pads", "vias",
     "tracks"} (lists of the board's objects). One piece = the net is complete."""
@@ -702,6 +702,8 @@ def islands(bd: rt.Board, net: str, zones: list | None = None) -> list[dict]:
     for i, (k, o) in enumerate(items):
         g = groups.setdefault(find(i), {"pads": [], "vias": [], "tracks": []})
         g[{"p": "pads", "v": "vias", "t": "tracks"}[k]].append(o)
+    if every:  # track-only pieces too (dangling copper)
+        return list(groups.values())
     return [g for g in groups.values() if g["pads"]] + [g for g in groups.values() if not g["pads"] and g["vias"]]
 
 
@@ -1642,14 +1644,14 @@ CASCADE_MAX = int(os.environ.get("REA_CASCADE_MAX", "10"))  # nets one negotiate
 SOFT_MAX_VICTIMS = int(os.environ.get("REA_SOFT_VICTIMS", "4"))  # a soft route that crosses more nets than this is not tried
 
 
-def _crossed(bd: rt.Board, r: Result, nets: set[str], clr: float, pre_items: set[int]) -> set[str]:
+def _crossed(bd: rt.Board, r: Result, nets: set[str], clr: float, pre_items: set[int], scale: float = 0.8) -> set[str]:
     """The nets in ``nets`` whose copper laid in this run the result ``r`` comes within clearance of."""
     from shapely.geometry import LineString, Point
     from shapely.strtree import STRtree
 
     # 80% of the clearance: legal neighbours sit at the clearance (plus the grid margin); at exactly the clearance two
     # tracks ending at adjacent 0.5 mm-pitch pads touched, and PathFinder saw 108 nets in conflict that never cleared
-    clr = 0.8 * clr
+    clr = scale * clr
     mine: dict[str, list] = {}
     for s_ in r.segments:
         mine.setdefault(s_["layer"], []).append(LineString([s_["a"], s_["b"]]).buffer(s_["w"] / 2 + clr, 4))
@@ -1716,7 +1718,9 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
 
     fixed_ids = {id(o) for o in bd.tracks + bd.vias if o.net not in nets or fixed(o)}
     open0 = sorted(n for n in nets if len(islands(bd, n, zones)) > 1 and (targets is None or n in targets))
-    out = {"open_before": len(open0), "joins_before": opened(nets), "rounds": 0, "kept": False}
+    tg = set(open0)
+    out = {"open_before": len(open0), "joins_before": opened(nets), "target_joins_before": opened(tg), "rounds": 0,
+           "kept": False}
     if not open0:
         out["seconds"] = round(time.time() - t0)
         return out
@@ -1825,7 +1829,7 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
         router.soft_hist = None
     after = opened(nets)
     out.update(joins_after=after, open_after=sum(1 for n in nets if len(islands(bd, n, zones)) > 1),
-               rerouted=len(new))
+               rerouted=len(new), target_joins_after=opened(tg))
     if after < out["joins_before"]:
         rt.remove_items(pcb, {o.uuid for o in gone if o.uuid})
         uids = _write(pcb, list(new.values()))
@@ -1839,8 +1843,9 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
     else:
         bd.tracks, bd.vias = snap
     out["seconds"] = round(time.time() - t0)
-    log(f"  pathfinder: open nets {out['open_before']} -> {out['open_after']}, joins {out['joins_before']} -> "
-        f"{after} ({'kept' if out['kept'] else 'not kept'}, {out['seconds']} s)")
+    log(f"  pathfinder: the {len(tg)} requested nets' open joins {out['target_joins_before']} -> "
+        f"{out['target_joins_after']}; every movable net's {out['joins_before']} -> {after} "
+        f"({'kept' if out['kept'] else 'not kept: the whole board must not get worse'}, {out['seconds']} s)")
     return out
 
 
