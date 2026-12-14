@@ -559,7 +559,7 @@ def run(pcb: str | Path, dry_run: bool = False) -> FixReport:
     pcb = Path(pcb)
     rep = FixReport()
     pl = _Placer(pcb)
-    if os.environ.get("REA_PLACE_IC_GROUPS", "1") != "0":
+    if os.environ.get("REA_PLACE_IC_GROUPS", "0") != "0":  # opt-in: tau-zero U2 0.9 mm slide 26-29 vs 21
         clear_ics_from_fields(pl, rep)
     orient_esd(pl, rep)
     clear_escape_zones(pl, rep)
