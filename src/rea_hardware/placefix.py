@@ -36,6 +36,10 @@ from .decap import _MOVE, courtyards
 PASSIVE = re.compile(r"^(C|R|L|FB|RN|CN)[A-Z]{0,3}\d", re.I)  # C40, CP6, LP1, RS8
 ESD = re.compile(r"^(ED|ESD|TVS)\d", re.I)
 FINE_PITCH = 0.5
+EXIT_REACH = 1.2  # mm: each data pin of a moved ESD array needs its own way out this far (``_Placer._exits``)
+TRIAL_REACH = 6.0  # mm round the ESD array: the pads its pair trial routes between
+MAX_PAIR_TRIALS = 40  # spots per ESD array where its pairs are test-routed (about 10 s each on tau-zero)
+MAX_EXIT_CHECKS = 400  # legal spots whose exits are checked, best first, before giving up
 
 
 @dataclass
@@ -74,6 +78,7 @@ class _Placer:
         R = self.bd.rules
         self.clr = float(R.get("min_clearance", 0.1))
         self.hole_clr = float(R.get("min_hole_clearance", 0.25))
+        self.min_w = float(R.get("min_track_width", 0.1))
         self.outline = self.bd.outline.buffer(-0.5) if self.bd.outline is not None else None
         self.pads_by: dict[str, list] = {}
         for p in self.bd.pads:
@@ -102,8 +107,11 @@ class _Placer:
         return cyards, STRtree(cyards) if cyards else None, copper, cnet, STRtree(copper) if copper else None
 
     def spot(self, ref: str, score, forbid=None, radius: float = 4.0, step: float = 0.1,
-             rotations=(0.0, 90.0, 180.0, 270.0)):
-        """The legal spot (x, y, d_rot, court) with the lowest ``score(pads_at)``; ``pads_at`` maps pad -> (x, y)."""
+             rotations=(0.0, 90.0, 180.0, 270.0), entry=None, accept=None):
+        """The legal spot (x, y, d_rot, court) with the lowest ``score(pads_at)``; ``pads_at`` maps pad -> (x, y).
+
+        ``entry``: pads a track must still be able to get out of (``_exits``); ``accept(x, y, d_rot, at)``: a last
+        check on a spot that passed every other (orient_esd routes the data pairs there)."""
         from shapely.affinity import rotate, translate
 
         d = self.cy.get(ref)
@@ -130,6 +138,7 @@ class _Placer:
                     pos = {id(p): at(p, x, y, d_rot) for p in ps}
                     cands.append((score(pos), x, y, d_rot))
         cands.sort()
+        checked = 0
         for sc, x, y, d_rot in cands:
             court = translate(rotate(base, -d_rot, origin=(0, 0)), x, y)
             if self.outline is not None and not self.outline.contains(court):
@@ -146,9 +155,95 @@ class _Placer:
                                              for k in ptree.query(g)):
                     ok = False
                     break
+            if ok and entry:
+                checked += 1
+                if checked > MAX_EXIT_CHECKS:
+                    break
+                own = [(translate(rotate(translate(q.geom(), -q.x, -q.y), -d_rot, origin=(0, 0)), *at(q, x, y, d_rot)),
+                        q.net) for q in ps]
+                ok = self._exits(entry, [at(p, x, y, d_rot) for p in entry], own, copper, cnet, ptree)
+            if ok and accept is not None:
+                ok = accept(x, y, d_rot, at)
             if ok:
                 return sc, x, y, d_rot, court, at
         return None
+
+    def _exits(self, pads, pxys, own, copper, cnet, ptree) -> bool:
+        """Every pad in ``pads`` (now at ``pxys``) has a way out for a necked track (minimum width and clearance) to
+        EXIT_REACH mm away, each its own: a pad's path blocks the pads after it. 14 Dec: ED15 turned to face J1 sat
+        0.17 mm from the antenna's GND pad and its DP pin was boxed in on four sides (USB3 failed in every run); in
+        its own spot all four data pins shared one 0.35 mm channel beside ED11."""
+        import numpy as np
+        from scipy import ndimage
+        from shapely.geometry import box
+
+        res = 0.04
+        xs = [q[0] for q in pxys]
+        ys = [q[1] for q in pxys]
+        x0, y0 = min(xs) - EXIT_REACH, min(ys) - EXIT_REACH
+        W = int((max(xs) - min(xs) + 2 * EXIT_REACH) / res) + 1
+        H = int((max(ys) - min(ys) + 2 * EXIT_REACH) / res) + 1
+        win = box(x0, y0, x0 + W * res, y0 + H * res)
+        infl = self.min_w / 2 + self.clr
+        gx, gy = np.meshgrid(x0 + (np.arange(W) + 0.5) * res, y0 + (np.arange(H) + 0.5) * res)
+        from shapely import contains_xy
+
+        def raster(geoms):
+            m = np.zeros((H, W), dtype=bool)
+            for g in geoms:
+                bx = g.bounds
+                i0, i1 = max(0, int((bx[0] - x0) / res)), min(W, int((bx[2] - x0) / res) + 2)
+                j0, j1 = max(0, int((bx[1] - y0) / res)), min(H, int((bx[3] - y0) / res) + 2)
+                if i0 < i1 and j0 < j1:
+                    m[j0:j1, i0:i1] |= contains_xy(g, gx[j0:j1, i0:i1], gy[j0:j1, i0:i1])
+            return m
+
+        others = [copper[k] for k in (ptree.query(win) if ptree is not None else [])] if ptree is not None else []
+        nets = [cnet[k] for k in (ptree.query(win) if ptree is not None else [])]
+        own_pad = {}
+        for g, n in own:
+            own_pad.setdefault(n, []).append(g)
+        blocked_by: dict = {}
+        for p in pads:
+            if p.net in blocked_by:
+                continue
+            geoms = [o.buffer(infl, 4) for o, n in zip(others, nets) if n != p.net]
+            geoms += [g.buffer(infl, 4) for n, gs in own_pad.items() if n != p.net for g in gs]
+            blocked_by[p.net] = raster(geoms)
+        border = np.zeros((H, W), dtype=bool)
+        border[0, :] = border[-1, :] = border[:, 0] = border[:, -1] = True
+        taken = np.zeros((H, W), dtype=bool)
+        k = max(1, int(round((self.min_w + self.clr) / res)))
+        for p, (px, py) in zip(pads, pxys):
+            free = ~(blocked_by[p.net] | taken)
+            seed = raster([g for g, n in own if n == p.net and g.distance(self._Point(px, py)) < 1e-6])
+            lab, _ = ndimage.label(free | seed)
+            ids = set(np.unique(lab[seed & (lab > 0)])) - {0}
+            if not ids:
+                return False
+            comp = np.isin(lab, list(ids))
+            if not (comp & border).any():
+                return False
+            # the path this pad takes (shortest to the border) is its own: grow it by a track and a gap
+            dist = ndimage.distance_transform_cdt(~seed, metric="chessboard")
+            dist = np.where(comp, dist, 10**9)
+            j, i = np.unravel_index(np.argmin(np.where(border, dist, 10**9)), dist.shape)
+            path = np.zeros((H, W), dtype=bool)
+            # walk back down the distance field from the border cell to the pad
+            while dist[j, i] > 0:
+                path[j, i] = True
+                best = None
+                for dj in (-1, 0, 1):
+                    for di in (-1, 0, 1):
+                        jj, ii = j + dj, i + di
+                        if 0 <= jj < H and 0 <= ii < W and comp[jj, ii] and dist[jj, ii] < dist[j, i]:
+                            if best is None or dist[jj, ii] < dist[best]:
+                                best = (jj, ii)
+                if best is None:
+                    break
+                j, i = best
+            taken |= ndimage.binary_dilation(path, iterations=k)
+        return True
 
     def commit(self, ref: str, x: float, y: float, d_rot: float, at, why: str, rep: FixReport) -> None:
         d = self.cy[ref]
@@ -213,7 +308,52 @@ def clear_escape_zones(pl: _Placer, rep: FixReport, ring: float = 1.0) -> None:
             pl.commit(ref, x, y, d_rot, at, f"out of {ic}'s escape zone", rep)
 
 
+def _pair_trial(pl: _Placer, ref: str, pairs: list[tuple[str, str]]):
+    """``accept`` for ``spot``: the part's differential pairs route (hs-route's pair router, every signal layer, on
+    the board as it is) with the part at the spot. 14 Dec, tau-zero ED15: in its own spot, and turned to face J1,
+    USB3's DP or DM pin could not be reached; one of 20 legal spots nearby (turned 180 degrees, 0.1 mm over) routes
+    both USB pairs."""
+    from . import hsroute as hr
+
+    sig = [L for L in pl.bd.copper if L not in rt.plane_layers(pl.bd)]
+    tries = {"n": 0}
+
+    def accept(x, y, d_rot, at) -> bool:
+        if tries["n"] >= MAX_PAIR_TRIALS:
+            return False
+        tries["n"] += 1
+        ps = pl.pads_by[ref]
+        old = [(p.x, p.y, p.rot) for p in ps]
+        for p in ps:
+            p.x, p.y = at(p, x, y, d_rot)
+            p.rot = (p.rot + d_rot) % 360
+        tracks, vias, pads = list(pl.bd.tracks), list(pl.bd.vias), pl.bd.pads
+        # the corner only: the pairs' pads within TRIAL_REACH of the part (the connector-to-ESD hop and the ESD's
+        # pins); routing on to the SoC each time made placement take 12 min on tau-zero
+        pnets = {n for pr in pairs for n in pr}
+        near = lambda q: math.dist(q, (x, y)) <= TRIAL_REACH  # noqa: E731
+        pl.bd.pads = [p for p in pads if p.net not in pnets or near((p.x, p.y))]
+        pl.bd.tracks = [t for t in tracks if t.net not in pnets or (near(t.a) and near(t.b))]
+        pl.bd.vias = [v for v in vias if v.net not in pnets or near((v.x, v.y))]
+        try:
+            router = hr.Router(pl.bd, hr.Settings())
+            for pr in pairs:
+                res, _why = hr._route_job(router, pl.bd, list(pr), sig, [], None)
+                if not res:
+                    return False
+                for r in res:
+                    hr._add_to_board(pl.bd, r)
+            return True
+        finally:
+            pl.bd.tracks, pl.bd.vias, pl.bd.pads = tracks, vias, pads
+            for p, (px, py, pr_) in zip(ps, old, strict=True):
+                p.x, p.y, p.rot = px, py, pr_
+    return accept
+
+
 def orient_esd(pl: _Placer, rep: FixReport) -> None:
+    from . import hispeed
+
     conn = {p.net: p for p in pl.bd.pads if p.ref.upper().startswith("J") and p.net}
     for ref in sorted(pl.pads_by):
         if not ESD.match(ref) or ref not in pl.cy:
@@ -224,11 +364,24 @@ def orient_esd(pl: _Placer, rep: FixReport) -> None:
             continue
         score = lambda pos, m=data: sum(math.dist(pos[id(p)], (q.x, q.y)) for p, q in m)
         now = sum(math.dist((p.x, p.y), (q.x, q.y)) for p, q in data)
-        got = pl.spot(ref, score, radius=1.5)
-        if got is None or got[0] > now - 0.5:
+        pairs, _lone = hispeed.pairs(sorted({p.net for p, _ in data}))
+        accept = _pair_trial(pl, ref, pairs) if pairs else None
+        here_ok = True
+        if accept is not None:
+            here_ok = accept(*pl.cy[ref]["at"], 0.0, lambda p, x, y, r: (p.x, p.y))
+        got = pl.spot(ref, score, radius=1.5, entry=[p for p, _ in data], accept=accept)
+        if got is None:
+            if not here_ok:
+                rep.stuck.append((ref, "its pairs do not route here, nor at any legal spot within 1.5 mm"))
             continue
         _sc, x, y, d_rot, _court, at = got
-        pl.commit(ref, x, y, d_rot, at, f"data pins toward their connector ({now:.1f} -> {got[0]:.1f} mm)", rep)
+        if math.dist((x, y), pl.cy[ref]["at"]) < 1e-6 and d_rot == 0:
+            continue
+        if here_ok and got[0] > now - 0.5:
+            continue
+        why = (f"its pairs route only after the move ({now:.1f} -> {got[0]:.1f} mm)" if not here_ok
+               else f"data pins toward their connector ({now:.1f} -> {got[0]:.1f} mm)")
+        pl.commit(ref, x, y, d_rot, at, why, rep)
 
 
 def run(pcb: str | Path, dry_run: bool = False) -> FixReport:

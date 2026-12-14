@@ -5077,6 +5077,32 @@ def test_v183_bit_swap_moves_the_dram_labels_on_its_sheet(tmp_path):
     assert (tmp_path / "soc.kicad_sch").read_text() == soc  # the SoC side is untouched
 
 
+def test_v183_placefix_esd_data_pin_needs_its_own_way_out():
+    from shapely.geometry import LineString, Point
+    from shapely.strtree import STRtree
+
+    from rea_hardware import placefix
+    from rea_hardware import routing as rt
+
+    # 14 Dec, tau-zero ED15: turned to face J1 it sat 0.17 mm from the antenna's GND pad and its DP pin was boxed in
+    pl = object.__new__(placefix._Placer)
+    pl.min_w, pl.clr, pl._Point, pl._Line = 0.1, 0.1, Point, LineString
+    esd = [rt.Pad("ED15", "1", "DM", 0, 0, 0.2, 0.665, 270, "rect", "smd", ["F.Cu"]),
+           rt.Pad("ED15", "2", "DP", 0, 0.5, 0.2, 0.665, 270, "rect", "smd", ["F.Cu"]),
+           rt.Pad("ED15", "3", "GND", 0, 1.0, 0.4, 0.665, 270, "rect", "smd", ["F.Cu"])]
+    own = [(p.geom(), p.net) for p in esd]
+    pxys = [(p.x, p.y) for p in esd[:2]]
+
+    def ok(copper):
+        nets = ["GND"] * len(copper)
+        return pl._exits(esd[:2], pxys, own, copper, nets, STRtree(copper) if copper else None)
+
+    assert ok([])
+    # a wall left of the pins and one 0.17 mm right of them (the antenna's pad): DP, between DM and GND, is sealed
+    walls = [LineString([(-0.6, -2), (-0.6, 3)]).buffer(0.15), LineString([(0.6, -2), (0.6, 3)]).buffer(0.08)]
+    assert not ok(walls)
+
+
 def test_v183_placefix_finds_board_style_passive_refs_and_fine_pitch():
     from rea_hardware import placefix
     from rea_hardware import routing as rt

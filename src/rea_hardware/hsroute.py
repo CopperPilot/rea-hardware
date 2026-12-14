@@ -205,7 +205,8 @@ def free_space(win: Window, bd: rt.Board, layer: str, skip: set[str], infl: floa
 def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], goals: set[int],
           goal_pts: list[tuple[int, int]], st: Settings, via_free: bytes | None, layer_cost: list[float],
           cost_field: list[bytes] | None = None, discount: float = 1.0,
-          field_mask: bytes | None = None, field_k: float = 1.0, diag_block: bytes | None = None) -> tuple[list[tuple[int, int, int]] | None, int]:
+          field_mask: bytes | None = None, field_k: float = 1.0, diag_block: bytes | None = None,
+          cost_table: list[float] | None = None) -> tuple[list[tuple[int, int, int]] | None, int]:
     """A* on (layer, x, y, dir). ``free[ly]`` is a bytes raster (1 = free) per layer; goals are flat cell ids
     ``(ly*H + y)*W + x``. Returns the path of (layer, x, y) cells and the number of expansions."""
     W, H = win.W, win.H
@@ -271,7 +272,7 @@ def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], go
             turn = (nd - d) % 8
             c = ln * lc
             if cf is not None and cf[ri]:
-                c *= discount
+                c *= cost_table[cf[ri]] if cost_table is not None else discount
             if field_mask is not None and field_mask[ri]:
                 c *= field_k
             if turn in (1, 7):
@@ -314,7 +315,8 @@ def astar(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], go
 def astar_cells(win: Window, free: list[bytes], starts: list[tuple[int, int, int]], goals: set[int],
                 goal_pts: list[tuple[int, int]], st: Settings, via_free: bytes | None, layer_cost: list[float],
                 cost_field: list[bytes] | None = None, discount: float = 1.0,
-          field_mask: bytes | None = None, field_k: float = 1.0, diag_block: bytes | None = None) -> tuple[list[tuple[int, int, int]] | None, int]:
+          field_mask: bytes | None = None, field_k: float = 1.0, diag_block: bytes | None = None,
+          cost_table: list[float] | None = None) -> tuple[list[tuple[int, int, int]] | None, int]:
     """A* with one state per cell (v173): the direction a cell was reached from is kept beside it and the bend cost
     is charged from that. Not exactly optimal for bend counts (a cell is settled by its first cheap arrival), but
     about eight times fewer states than ``astar``; string pulling straightens what is left."""
@@ -386,7 +388,7 @@ def astar_cells(win: Window, free: list[bytes], starts: list[tuple[int, int, int
                 continue
             c = ln * lc
             if cf is not None and cf[ri]:
-                c *= discount
+                c *= cost_table[cf[ri]] if cost_table is not None else discount
             if field_mask is not None and field_mask[ri]:
                 c *= field_k
             if d >= 0:
@@ -718,6 +720,13 @@ class Router:
         self.st = st or Settings()
         self.complete_nets: set[str] = set()  # v183: nets routed island to island (``route_groups(complete=True)``)
         self.zones: list = []
+        # v183 (14 Dec): negotiated completion. Tracks and vias in ``soft_ids`` (ids) are passable at ``soft_k`` x the
+        # cost; the caller rips up the nets the route crosses (``negotiate_open``)
+        self.soft_ids: set[int] = set()
+        self.soft_k: float = SOFT_K
+        self.soft_table: list[float] | None = None  # PathFinder: cost factor per soft level (1 + history)
+        self.soft_hist = None  # PathFinder: (origin x, origin y, res, {layer: uint8 grid of conflicts})
+        self.soft_cells: list = []  # (layer, x, y) of soft cells the last routes went through
         self.arrs = rt.arrays(bd)
         R = bd.rules
         self.min_clr = float(R.get("min_clearance", 0.1))
@@ -725,6 +734,19 @@ class Router:
         self.edge = float(R.get("min_copper_edge_clearance", 0.3))
         self.hole_to_hole = float(R.get("min_hole_to_hole", 0.25))
         self.min_track = float(R.get("min_track_width", 0.1))
+
+    def _hist_window(self, win: Window, layer: str) -> np.ndarray:
+        ox, oy, res, grids = self.soft_hist
+        g = grids.get(layer)
+        out = np.zeros((win.H, win.W), dtype=np.uint8)
+        if g is None:
+            return out
+        i0, j0 = int(round((win.x0 - ox) / res)), int(round((win.y0 - oy) / res))
+        a0, b0 = max(0, -i0), max(0, -j0)
+        a1, b1 = min(win.W, g.shape[1] - i0), min(win.H, g.shape[0] - j0)
+        if a0 < a1 and b0 < b1:
+            out[b0:b1, a0:a1] = g[j0 + b0:j0 + b1, i0 + a0:i0 + a1]
+        return out
 
     def _hard(self, net: str) -> bool:
         m = self.st.via_hard_mode
@@ -908,6 +930,26 @@ class Router:
         self._snaps = None
         if self.st.carve and self.arrs:
             free = self._carve(win, free, job, skip)
+        soft_field = None
+        if self.soft_ids and follow is None and lane_follow is None:
+            # the movable tracks and vias of other nets are hidden; their pads and fixed copper stay obstacles
+            keep_t, keep_v = bd.tracks, bd.vias
+            bd.tracks = [t for t in keep_t if id(t) not in self.soft_ids or t.net == net]
+            bd.vias = [v for v in keep_v if id(v) not in self.soft_ids or v.net == net]
+            try:
+                sfree, via_free = self._free(win, job, skip, extra)
+                if self.st.carve and self.arrs:
+                    sfree = self._carve(win, sfree, job, skip)
+            finally:
+                bd.tracks, bd.vias = keep_t, keep_v
+            soft_field = []
+            for li_, (a, b) in enumerate(zip(sfree, free, strict=True)):
+                m = (np.frombuffer(a, dtype=np.uint8) & ~np.frombuffer(b, dtype=np.uint8) & 1).reshape(win.H, win.W)
+                if self.soft_hist is not None:  # PathFinder: a cell fought over before costs more (level 1 + history)
+                    m = m * (1 + self._hist_window(win, layers[li_])).astype(np.uint8)
+                soft_field.append(m.astype(np.uint8).tobytes())
+            hard_free = free
+            free = sfree
         if follow is not None:  # the partner's copper is an obstacle; cells at the pair pitch from it are cheap
             free = self._minus_result(win, free, follow, job)
             free = self._corridor(win, free, follow, job)
@@ -939,6 +981,8 @@ class Router:
         total_exp = 0
         cost_field = self._pitch_field(win, follow, job) if follow is not None else None
         discount = self.st.pair_discount
+        if soft_field is not None:
+            cost_field, discount = soft_field, self.soft_k
         if follow is None and lane_follow is not None and self.st.lane_discount < 1.0:
             # v182 (literature review C3): a byte lane runs as a ribbon. Each net is drawn to the lane pitch beside the
             # lane-mate routed before it (bus order, outermost first), so the lane bends together and its nets do not
@@ -1018,7 +1062,9 @@ class Router:
                 search = astar
             path, n = search(win, [bytes(f) for f in fr], starts, goals, gpts, st_, via_free, layer_cost,
                             cost_field, discount if cost_field else 1.0, field_mask, self.st.field_cost,
-                            diag_block=diag_block)
+                            diag_block=diag_block,
+                            **({"cost_table": self.soft_table} if soft_field is not None and self.soft_table
+                               else {}))
             total_exp += n
             if path is not None and job.via_budget is not None:
                 # v182: one search can add several vias; past the budget, search again with vias at 20x (and, with
@@ -1058,7 +1104,21 @@ class Router:
                               seconds=round(time.time() - t0, 1))
             tree += path
             connected.append(tgt)
-            if follow is None:
+            if soft_field is not None:
+                for (pl_, pi_, pj_) in path:
+                    if soft_field[pl_][pj_ * win.W + pi_]:
+                        self.soft_cells.append((layers[pl_], *win.xy(pi_, pj_)))
+            if follow is None and soft_field is not None:
+                # negotiating: straightening may not cut across other nets' copper the search paid to avoid; it
+                # keeps to free cells and the path's own (else one soft route crossed 10-18 nets)
+                pull_fr = []
+                for ly_, hf in enumerate(hard_free):
+                    m = np.frombuffer(bytes(hf), dtype=np.uint8).reshape(win.H, win.W).copy()
+                    for (pl_, pi_, pj_) in path:
+                        if pl_ == ly_:
+                            m[max(0, pj_ - 1):pj_ + 2, max(0, pi_ - 1):pi_ + 2] = 1
+                    pull_fr.append(bytearray(m.tobytes()))
+            elif follow is None:
                 pull_fr = fr
             else:  # the half following its partner is string-pulled only along the pair band (it stays coupled)
                 # and in its breakout, within 1 mm of the pair's pads
@@ -1537,6 +1597,180 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
 
 VICTIM_REACH = 0.6  # mm round a failed net's balls and fan-out vias: nets routed that close are its blockers
 MAX_VICTIMS = 10  # a failed net whose blockers are more than this is left failed (the corridor is full, not taken)
+
+
+SOFT_K = float(os.environ.get("REA_SOFT_K", "60"))  # cost factor of a cell another movable net holds: a crossing ~ 18 mm of detour
+CASCADE_MAX = int(os.environ.get("REA_CASCADE_MAX", "10"))  # nets one negotiated move may involve
+SOFT_MAX_VICTIMS = int(os.environ.get("REA_SOFT_VICTIMS", "4"))  # a soft route that crosses more nets than this is not tried
+
+
+def _crossed(bd: rt.Board, r: Result, nets: set[str], clr: float, pre_items: set[int]) -> set[str]:
+    """The nets in ``nets`` whose copper laid in this run the result ``r`` comes within clearance of."""
+    from shapely.geometry import LineString, Point
+    from shapely.strtree import STRtree
+
+    mine: dict[str, list] = {}
+    for s_ in r.segments:
+        mine.setdefault(s_["layer"], []).append(LineString([s_["a"], s_["b"]]).buffer(s_["w"] / 2 + clr, 4))
+    vias = [Point(v["x"], v["y"]).buffer(v["size"] / 2 + clr, 8) for v in r.vias]
+    out: set[str] = set()
+    trees = {L: STRtree(g) for L, g in mine.items()}
+    vtree = STRtree(vias) if vias else None
+    for t in bd.tracks:
+        if t.net not in nets or t.net in out or id(t) in pre_items:
+            continue
+        g = LineString([t.a, t.b]).buffer(t.w / 2, 4) if t.length > 0 else Point(t.a).buffer(t.w / 2)
+        tr = trees.get(t.layer)
+        if (tr is not None and len(tr.query(g, predicate="intersects"))) or (
+                vtree is not None and len(vtree.query(g, predicate="intersects"))):
+            out.add(t.net)
+    for v in bd.vias:
+        if v.net not in nets or v.net in out or id(v) in pre_items:
+            continue
+        g = Point(v.x, v.y).buffer(v.size / 2, 8)
+        if any(len(tr.query(g, predicate="intersects")) for tr in trees.values()) or (
+                vtree is not None and len(vtree.query(g, predicate="intersects"))):
+            out.add(v.net)
+    return out
+
+
+PF_ITERS = int(os.environ.get("REA_PF_ITERS", "6"))  # PathFinder rounds
+PF_PRES0 = float(os.environ.get("REA_PF_PRES0", "4"))  # present-congestion factor of round 1 (doubles each round)
+PF_HIST_K = float(os.environ.get("REA_PF_HIST", "0.5"))  # extra cost per past conflict in a cell
+
+
+def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, log=print) -> dict:
+    """v183 (14 Dec): negotiated completion (PathFinder, McMurchie & Ebeling 1995) for the nets completion left open.
+
+    Tau-zero 10L: completion without FreeRouting joined 101 nets and left 29 (with FreeRouting: 24 signal nets), nearly
+    all "walled in" by nets routed before them. Hidden all at once, the other movable copper would let 29 of the 34
+    open nets through; ripping up neighbours one step at a time (``_ripup_queue``, ``route.ripup_rest``, a one-step
+    negotiation) gained nothing: each move walled in the net it displaced.
+
+    Here every open net routes with the other movable nets' copper passable at a cost: the present factor (PF_PRES0,
+    doubling each round) times 1 + PF_HIST_K x the conflicts seen in that cell before. Nets that end a round in
+    conflict (each other's copper within clearance) route again next round, the ones they collide with too. After
+    PF_ITERS rounds what still collides is ripped (the most-fought-over first) and routed with hard obstacles. The
+    result is written only if fewer joins are open than before.
+
+    ``movable(net)``: may be re-routed; ``fixed(item)``: a track or via that stays (fan-out, what was there before
+    routing). Returns {"open_before", "open_after", "rounds", "kept", "seconds", ...}."""
+    pcb = Path(pcb)
+    t0 = time.time()
+    bd = rt.load(pcb)
+    zones = rt.filled_zones(pcb)
+    sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    cnt: dict[str, int] = {}
+    for p in bd.pads:
+        if p.net:
+            cnt[p.net] = cnt.get(p.net, 0) + 1
+    nets = {n for n, c in cnt.items() if c >= 2 and movable(n)}
+    router = Router(bd, Settings())
+    router.zones = zones
+    router.complete_nets = set(nets)
+
+    def opened(ns) -> int:
+        return sum(len(islands(bd, n, zones)) - 1 for n in ns)
+
+    fixed_ids = {id(o) for o in bd.tracks + bd.vias if o.net not in nets or fixed(o)}
+    open0 = sorted(n for n in nets if len(islands(bd, n, zones)) > 1)
+    out = {"open_before": len(open0), "joins_before": opened(nets), "rounds": 0, "kept": False}
+    if not open0:
+        out["seconds"] = round(time.time() - t0)
+        return out
+    snap = (list(bd.tracks), list(bd.vias))
+    ox, oy, ex, ey = bd.outline.bounds if bd.outline is not None else (0, 0, 300, 300)
+    res = router.st.res
+    grids = {L: np.zeros((int((ey - oy) / res) + 2, int((ex - ox) / res) + 2), dtype=np.uint8) for L in sig}
+    router.soft_hist = (ox, oy, res, grids)
+    new: dict[str, Result] = {}  # net -> its copper laid here (in memory until the end)
+    gone: list = []  # the board's own items ripped (removed from the file at the end)
+
+    def rip(m):
+        ids = {id(o) for o in bd.tracks + bd.vias if o.net == m and id(o) not in fixed_ids}
+        gone.extend(o for o in bd.tracks + bd.vias if id(o) in ids and getattr(o, "uuid", ""))
+        bd.tracks = [t for t in bd.tracks if id(t) not in ids]
+        bd.vias = [v for v in bd.vias if id(v) not in ids]
+        new.pop(m, None)
+
+    def conflicts(m) -> set[str]:
+        r = new.get(m)
+        if r is None:
+            return set()
+        own = {id(o) for o in bd.tracks + bd.vias if o.net == m}
+        return _crossed(bd, r, nets - {m}, router.min_clr, fixed_ids | own)
+
+    queue = list(open0)
+    fought: dict[str, int] = {}
+    try:
+        for it in range(PF_ITERS):
+            if not queue or time.time() - t0 > max_seconds:
+                break
+            out["rounds"] = it + 1
+            pres = PF_PRES0 * 2 ** it
+            router.soft_table = [1.0] + [pres * (1 + PF_HIST_K * (v - 1)) for v in range(1, 256)]
+            for m in queue:
+                if time.time() - t0 > max_seconds:
+                    break
+                rip(m)
+                router.soft_ids = {id(o) for o in bd.tracks + bd.vias if o.net in nets and o.net != m
+                                   and id(o) not in fixed_ids}
+                router.soft_cells = []
+                try:
+                    r = router.route_net(router.job_for([m], sig))
+                finally:
+                    router.soft_ids = set()
+                if r.ok and r.segments:
+                    _add_to_board(bd, r)
+                    new[m] = r
+                for L, x, y in router.soft_cells:  # history: these cells were fought over
+                    g = grids[L]
+                    j, i = int(round((y - oy) / res)), int(round((x - ox) / res))
+                    if 0 <= j < g.shape[0] and 0 <= i < g.shape[1] and g[j, i] < 200:
+                        g[max(0, j - 2):j + 3, max(0, i - 2):i + 3] += 1
+            clash: set[str] = set()
+            for m in list(new):
+                c = conflicts(m)
+                if c:
+                    clash |= c | {m}
+            for m in clash:
+                fought[m] = fought.get(m, 0) + 1
+            log(f"  pathfinder round {it + 1}: {len(queue)} routed, {len(clash)} nets in conflict "
+                f"(open joins {opened(nets)})")
+            queue = sorted(clash, key=lambda m: (-fought[m], m))
+        # legalise: whatever still collides is ripped, most fought-over first, and routed with hard obstacles
+        router.soft_table = None
+        router.soft_hist = None
+        for _ in range(3):
+            clash = {m for m in list(new) if conflicts(m)}
+            if not clash:
+                break
+            for m in sorted(clash, key=lambda m: (-fought.get(m, 0), m)):
+                if not conflicts(m) and m in new:
+                    continue
+                rip(m)
+                r = router.route_net(router.job_for([m], sig))
+                if r.ok and r.segments:
+                    _add_to_board(bd, r)
+                    new[m] = r
+        for m in [m for m in new if conflicts(m)]:  # still colliding: left open
+            rip(m)
+    finally:
+        router.soft_table = None
+        router.soft_hist = None
+    after = opened(nets)
+    out.update(joins_after=after, open_after=sum(1 for n in nets if len(islands(bd, n, zones)) > 1),
+               rerouted=len(new))
+    if after < out["joins_before"]:
+        rt.remove_items(pcb, {o.uuid for o in gone if o.uuid})
+        _write(pcb, list(new.values()))
+        out["kept"] = True
+    else:
+        bd.tracks, bd.vias = snap
+    out["seconds"] = round(time.time() - t0)
+    log(f"  pathfinder: open nets {out['open_before']} -> {out['open_after']}, joins {out['joins_before']} -> "
+        f"{after} ({'kept' if out['kept'] else 'not kept'}, {out['seconds']} s)")
+    return out
 
 
 def _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log) -> None:

@@ -280,6 +280,18 @@ def hispeed_match(pcb, g) -> list[str]:
     return hispeed.match(sorted(rt.load(pcb).nets()), g.nets)
 
 
+def _completion_log():
+    """REA_COMPLETION_LOG=<file>: the completion router's per-net lines go there (bench runs), else nowhere."""
+    path = os.environ.get("REA_COMPLETION_LOG")
+    if not path:
+        return lambda *a: None
+
+    def log(*a):
+        with open(path, "a") as f:
+            print(*a, file=f)
+    return log
+
+
 def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only: re.Pattern | None = None,
                   nets_only: set[str] | None = None) -> dict:
     """v183: join the remaining pieces of every net that is not high-speed (signals and power alike; planes count
@@ -307,11 +319,43 @@ def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only:
             # filled copper, not outlines: a GND pour island that routing cut off holds a pad the outline would
             # count as connected (tau-zero: 9 GND items left)
             r = hsroute.route_groups(pcb, groups, None, nets=[hispeed.bare(n) for n in part], layers=sig,
-                                     max_seconds=max_seconds / 2, complete=True, log=lambda *a: None,
+                                     max_seconds=max_seconds / 2, complete=True, log=_completion_log(),
                                      zones=rt.filled_zones(pcb))
             routed += len(r.get("routed", []))
             failed += len(r.get("failed", []))
     return {"routed": routed, "failed": failed}
+
+
+def negotiate_rest(pcb: str | Path, groups: list, keep: set | None = None, max_seconds: float = 900,
+                   log=None) -> dict:
+    """v183 (14 Dec): negotiated completion for what completion left open (``hsroute.negotiate_open``). Signal nets
+    only: high-speed, power and GND copper never moves, nor a ball's own dog-bone stub and via, nor what was on the
+    board before routing (``keep``: geometry keys)."""
+    from . import hispeed, hsroute
+    from . import routing as rt
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    hs = {n for g in groups for n in hispeed.match(sorted(bd.nets()), g.nets)}
+    keep = keep or set()
+    balls_of: dict[str, list] = {}
+    for arr in rt.arrays(bd):
+        for p in arr.pads:
+            if p.net:
+                balls_of.setdefault(p.net, []).append((p.x, p.y))
+
+    def movable(n: str) -> bool:
+        return bool(n) and n not in hs and not POWER_NET.search(n) and not re.search(r"(^|/)GND$", n)
+
+    def fixed(o) -> bool:
+        if copper_key(o) in keep:
+            return True
+        own = balls_of.get(o.net, [])
+        if hasattr(o, "a"):
+            return o.length < 0.8 and any(min(math.dist(o.a, b), math.dist(o.b, b)) < 0.01 for b in own)
+        return any(math.dist((o.x, o.y), b) < 0.8 for b in own)
+
+    return hsroute.negotiate_open(pcb, movable, fixed, max_seconds=max_seconds, log=log or _completion_log())
 
 
 def ripup_rest(pcb: str | Path, groups: list, keep: set | None = None, max_seconds: float = 900,
@@ -398,7 +442,7 @@ def ripup_rest(pcb: str | Path, groups: list, keep: set | None = None, max_secon
             rt.remove_items(pcb, uu)
             for part in order:
                 hsroute.route_groups(pcb, groups, None, nets=[hispeed.bare(x) for x in part], layers=sig,
-                                     max_seconds=60, complete=True, log=lambda *a: None, zones=zones)
+                                     max_seconds=60, complete=True, log=_completion_log(), zones=zones)
             after = opened(rt.load(pcb), nets)
             if after < best[0]:
                 best = (after, pcb.read_bytes())
@@ -675,22 +719,39 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             if clear:
                 shutil.copy2(pristine, cp_pcb)
             t1 = time.time()
-            try:
-                r = _route_env(cp_pcb, heap, passes=passes, timeout=timeout, refill=True, memory=memory, clear=clear,
-                               ignore_classes=ignore)
-            except (RuntimeError, subprocess.TimeoutExpired) as exc:
-                out.setdefault("attempts", []).append({"clear": clear, "error": f"{type(exc).__name__}: {exc}"[:600]})
-                out["error"] = out["attempts"][-1]["error"]
-                continue
-            # v183: what FreeRouting left against the rules goes, and our completion router joins every net's
-            # remaining pieces with exact geometry (tau-zero: 384 -> 126 unconnected, 0 DRC errors)
-            tm["freerouting"] = round(time.time() - t1)
+            use_fr = os.environ.get("REA_FREEROUTING", "1") != "0"
+            if use_fr:
+                try:
+                    r = _route_env(cp_pcb, heap, passes=passes, timeout=timeout, refill=True, memory=memory,
+                                   clear=clear, ignore_classes=ignore)
+                except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                    out.setdefault("attempts", []).append({"clear": clear,
+                                                           "error": f"{type(exc).__name__}: {exc}"[:600]})
+                    out["error"] = out["attempts"][-1]["error"]
+                    continue
+                # v183: what FreeRouting left against the rules goes, and our completion router joins every net's
+                # remaining pieces with exact geometry (tau-zero: 384 -> 126 unconnected, 0 DRC errors)
+                tm["freerouting"] = round(time.time() - t1)
+                t1 = time.time()
+                out["stripped"] = strip_violations(cp_pro, cp_pcb, keep=pre_uuids)
+                tm["strip"] = round(time.time() - t1)
+            else:
+                # v183 (14 Dec): no FreeRouting; the completion router joins every net (tau-zero 10L: FreeRouting
+                # ran 43 min, left 194 unrouted and 187 violations, and its copper walled in what was left)
+                r = {"unrouted": None, "violations": None, "seconds": 0}
             t1 = time.time()
-            out["stripped"] = strip_violations(cp_pro, cp_pcb, keep=pre_uuids)
-            tm["strip"] = round(time.time() - t1)
-            t1 = time.time()
-            out["completion"] = complete_rest(cp_pcb, groups)
+            out["completion"] = complete_rest(cp_pcb, groups,
+                                              max_seconds=float(os.environ.get("REA_COMPLETION_SECONDS",
+                                                                               "900" if use_fr else "3600")))
             tm["completion"] = round(time.time() - t1)
+            if os.environ.get("REA_NEGOTIATE", "0") != "0":  # opt-in until it gains on tau-zero
+                t1 = time.time()
+                try:
+                    out["negotiated"] = negotiate_rest(cp_pcb, groups, keep=pre_uuids, max_seconds=float(
+                        os.environ.get("REA_NEGOTIATE_SECONDS", "900")))
+                except Exception as exc:  # noqa: BLE001
+                    out["negotiated"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+                tm["negotiated"] = round(time.time() - t1)
             t1 = time.time()
             try:  # the pours stage: a via into every pour island that routing cut off from its plane
                 st_ = rt.stitch_pours(cp_pcb)
