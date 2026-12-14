@@ -203,7 +203,20 @@ def dsn_rules(dsn: str, rules: dict) -> tuple[str, dict[float, tuple[float, floa
         sizes[round(d2 / 1000, 4)] = (round(d / 1000, 4), round(h / 1000, 4))
         return re.sub(r"\(circle (\S+) " + re.escape(head.group(1)) + r"\)", lambda q: f"(circle {q.group(1)} {d2})", block)
 
-    out = re.sub(r'\(padstack "Via\[[^"]*"\s*(?:\((?:[^()]|\([^()]*\))*\)\s*)*\)', stack, dsn)
+    pad_re = r'\(padstack "Via\[[^"]*"\s*(?:\((?:[^()]|\([^()]*\))*\)\s*)*\)'
+    fixed_copies = []
+    if os.environ.get("REA_DSN_FIXED_VIAS", "1") != "0":
+        # v183 (14 Dec): the board's own vias keep their real size. Drawn 0.37 mm on tau-zero's 0.65 mm fan-out grid,
+        # they overlapped their neighbours (FreeRouting: "174 pre-existing unfixable clearance violations") and shut
+        # every channel between them, so FreeRouting escaped 776 of 1066 SoC pins. Only the vias it places are grown.
+        for m in re.finditer(pad_re, dsn):
+            blk = m.group(0)
+            fixed_copies.append(re.sub(r'\(padstack "(Via\[[^"]*)"', r'(padstack "\1_fixed"', blk, count=1))
+    out = re.sub(pad_re, stack, dsn)
+    if fixed_copies:
+        last = list(re.finditer(pad_re, out))[-1]
+        out = out[:last.end()] + "\n    " + "\n    ".join(fixed_copies) + out[last.end():]
+        out = re.sub(r'\(via "(Via\[[^"]*)"(\s+-?\d)', r'(via "\1_fixed"\2', out)
     out = re.sub(r"\(clearance [\d.]+ \(type smd_smd\)\)", f"(clearance {clr_um:g} (type smd_smd))", out)
     return out, sizes
 
@@ -561,6 +574,8 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
             cmd = memory_capped(cmd, memory)
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         log = r.stdout + r.stderr
+        if os.environ.get("REA_FR_LOG"):  # the whole log (pass-by-pass progress) for timing studies
+            Path(os.environ["REA_FR_LOG"]).write_text(log)
         if not ses.exists():
             raise RuntimeError(f"FreeRouting produced no session file:\n{log[-1500:]}")
         p = subprocess.run([py, str(script), "import", str(pcb), str(ses), "1" if refill else "0"],
@@ -778,6 +793,14 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             tm["power_first"] = round(time.time() - t1)
         pristine = Path(td) / "pristine.kicad_pcb"
         shutil.copy2(cp_pcb, pristine)
+        snap_dir = os.environ.get("REA_SNAPSHOT_DIR")
+        if snap_dir:  # v183 (14 Dec): experiments on the router stage start here instead of re-running everything
+            Path(snap_dir).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cp_pcb, Path(snap_dir) / "pre-fr.kicad_pcb")
+            shutil.copy2(cp_pro, Path(snap_dir) / "pre-fr.kicad_pro")
+            if os.environ.get("REA_STOP_BEFORE_FR") == "1":
+                out["stopped"] = "before FreeRouting (REA_STOP_BEFORE_FR)"
+                return out
         _b0 = rt.load(cp_pcb)
         pre_uuids = {copper_key(t) for t in _b0.tracks} | {copper_key(v) for v in _b0.vias}
         score0 = before["unconnected"] + before["errors"]
