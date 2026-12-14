@@ -507,3 +507,33 @@ def via_spots(pcb: str | Path, net: str, x: float, y: float, radius: float = 2.0
         if len(out) >= count:
             break
     return out
+
+
+def via_in_pad(pcb: str | Path, pads: list[str], size: float | None = None, drill: float | None = None,
+               dry_run: bool = False) -> dict:
+    """v183 (14 Dec, Aditya: via-in-pad allowed, filled and capped at the fab): a through via at the centre of each
+    pad ("REF.NUM"), if it clears every other net's copper and holes on every layer. For pins walled in on the surface
+    (tau-zero: ED16's Ethernet pins, the PMIC's GPO/RTCLDO pins). Returns {"placed": [...], "refused": [...]}."""
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    placed, refused, items = [], [], []
+    for spec in pads:
+        ref, _, num = spec.partition(".")
+        p = next((q for q in bd.pads if q.ref == ref and q.num == num), None)
+        if p is None or not p.net:
+            refused.append({"pad": spec, "why": "no such pad, or it has no net"})
+            continue
+        if any(v.net == p.net and math.hypot(v.x - p.x, v.y - p.y) < 0.05 for v in bd.vias):
+            refused.append({"pad": spec, "why": "already has a via"})
+            continue
+        spots = via_spots(pcb, p.net, p.x, p.y, radius=0.06, count=1, size=size, drill=drill)
+        if not spots:
+            refused.append({"pad": spec, "why": "a via there would come too close to other copper or holes"})
+            continue
+        s_ = spots[0]
+        items.append(rt.via_sexpr(p.net, round(p.x, 4), round(p.y, 4), s_["size"], s_["drill"]))
+        placed.append({"pad": spec, "net": hispeed.bare(p.net), "x": round(p.x, 3), "y": round(p.y, 3),
+                       "size": s_["size"], "drill": s_["drill"]})
+    if items and not dry_run:
+        rt.insert_items(pcb, items)
+    return {"placed": placed, "refused": refused}

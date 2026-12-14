@@ -725,6 +725,21 @@ def cmd_via_spots(a) -> int:
     return 0 if spots else 1
 
 
+def cmd_via_in_pad(a) -> int:
+    """Through vias in the centres of named pads (openfix.via_in_pad; the fab fills and caps them)."""
+    from . import openfix
+
+    r = openfix.via_in_pad(Path(a.pcb), [x for x in a.pads.split(",") if x], size=a.size, drill=a.drill,
+                           dry_run=a.dry_run)
+    for v in r["placed"]:
+        print(f"via-in-pad {v['pad']} ({v['net']}) at ({v['x']}, {v['y']}), {v['size']}/{v['drill']} mm")
+    for v in r["refused"]:
+        print(f"refused {v['pad']}: {v['why']}")
+    if r["placed"]:
+        print("note for fab: these vias are in pads; order them filled and capped (POFV)")
+    return 0 if r["placed"] else 1
+
+
 def cmd_join(a) -> int:
     """Join named open nets, letting only the nets you name make way (openfix.join); kept only if it helps."""
     from . import openfix
@@ -1223,6 +1238,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-gap", type=float, default=0.6)
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_bridge)
+
+    s = sub.add_parser("via-in-pad", help="through vias in the centres of named pads (REF.NUM), if clear on every "
+                       "layer; the fab fills and caps them (POFV)")
+    s.add_argument("pcb")
+    s.add_argument("--pads", required=True, help="e.g. ED16.4,ED16.5")
+    s.add_argument("--size", type=float)
+    s.add_argument("--drill", type=float)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_via_in_pad)
 
     s = sub.add_parser("via-spots", help="where a through via of a net fits near a point (clear on every layer, "
                        "exact rules), nearest first")
