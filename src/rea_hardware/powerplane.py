@@ -41,7 +41,9 @@ for net, prio, polys in spec:
         z.SetLayer(L); z.SetNet(n); z.SetAssignedPriority(prio)
         z.SetLocalClearance(pcbnew.FromMM(clr)); z.SetMinThickness(pcbnew.FromMM(0.15))
         z.SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
-        z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)
+        # keep islands: at fill time no plane-tap via exists yet, and "always" deleted every area without one, so
+        # the taps found no plane under 151 power pads (tau-zero, 14 Dec)
+        z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_NEVER)
         ol = z.Outline(); ol.NewOutline()
         for x, y in poly:
             ol.Append(pcbnew.FromMM(x), pcbnew.FromMM(y))
