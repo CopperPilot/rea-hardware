@@ -1485,6 +1485,9 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 jobs += [(name, [n], lay) for n in _bus_order(bd, members)]
     router = Router(bd, st)
     router.zones = zones if zones is not None else hispeed.load_zones(sx.load(pcb), bd.copper)
+    if not complete and os.environ.get("REA_AVOID_HS", "0") != "1":
+        router.avoid = []  # avoid regions keep low-speed through traffic out; high-speed groups route by their plan
+        # (tau-zero 14 Dec: with the PMIC's area shut to them too, the USB2 pair found no way and stayed open)
     if complete and nets:
         # v183 completion: the rest of the board. Each net joins its unconnected pieces (planes count as connections);
         # a net in one piece is done. Nets with copper are not skipped: completing them is the point.
