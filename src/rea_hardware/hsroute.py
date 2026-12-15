@@ -1909,12 +1909,12 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
         bd.vias = [v for v in bd.vias if id(v) not in ids]
         new.pop(m, None)
 
-    def conflicts(m) -> set[str]:
+    def conflicts(m, scale: float = 0.8) -> set[str]:
         r = new.get(m)
         if r is None:
             return set()
         own = {id(o) for o in bd.tracks + bd.vias if o.net == m}
-        return _crossed(bd, r, nets - {m}, router.min_clr, fixed_ids | own)
+        return _crossed(bd, r, nets - {m}, router.min_clr, fixed_ids | own, scale=scale)
 
     queue = list(open0)
     fought: dict[str, int] = {}
@@ -1951,10 +1951,20 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
                 c = conflicts(m)
                 if c:
                     clash |= c | {m}
+            strict = ""
+            if not clash:
+                # v183 (15 Dec): a clean round at 80% of the clearance is checked at 97% before it counts as
+                # converged; tau-zero's converged joins lost to a 0.077 and a 0.083 mm gap (rule 0.09)
+                for m in list(new):
+                    c = conflicts(m, 0.97)
+                    if c:
+                        clash |= c | {m}
+                strict = " (at the full clearance)" if clash else ""
             for m in clash:
                 fought[m] = fought.get(m, 0) + 1
             log(f"  pathfinder round {it + 1}: {got} of {len(queue)} routed, {len(clash)} nets in conflict "
-                f"(open joins {opened(nets)})")
+                f"(open joins {opened(nets)}){strict}" + (f": {', '.join(sorted(hispeed.bare(m) for m in clash))}"
+                                                  if 0 < len(clash) <= 4 else ""))
             queue = sorted(clash, key=lambda m: (-fought[m], m))
         converged = out["rounds"] > 0 and not queue
         # v183 (15 Dec): a last round without conflicts is a consistent board as it stands: keep it. The merge below
@@ -1995,9 +2005,10 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
                 if not took:
                     break
         out["merged"] = len(new)
-        # what is still open gets one plain try on the merged board
+        # what is still open gets one plain try on the merged board: the targets, and (v183, 15 Dec) movers that
+        # made way and then found no route (tau-zero: LRADC closed, three movers left open, 2 -> 3)
         for m in sorted(n for n in nets if len(islands(bd, n, zones)) > 1 and n not in new
-                        and (targets is None or n in targets)):
+                        and (targets is None or n in targets or n in fought)):
             if time.time() - t0 > max_seconds * 1.2:
                 break
             r = router.route_net(router.job_for([m], sig))
