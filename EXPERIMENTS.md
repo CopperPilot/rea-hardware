@@ -4849,3 +4849,17 @@ TYPEC2_CC2, USB1_VBUS and SDC0_CLK one after another -> **12**, DRC 0, high-spee
 trial harness without the workspace had let one join move DDR_DQ15, 4 vias; repaired). Pipeline A/B, one FreeRouting
 run (40 min, a busy machine: 226 unrouted) and completion twice from the same board: plain **36**, `REA_HDI=1` (105 vias
 shortened, completion's new vias may be blind) **21**; completion routed 30 instead of 22.
+
+### 15 Dec, morning: the last four nets (LRADC, RESET, GPO, PMU_IRQ_N)
+
+Board lp9/B00 (4 open, 0 errors, HDI 3+N+3 with core vias). Each fix below was found by reading why the previous
+attempt failed; each is in the agent's `join` now.
+
+| Step | What was wrong | Fix | Result |
+|---|---|---|---|
+| via-in-pad | through vias only, every layer checked, pad centre only | blind spans first (shallowest that reaches a routed layer), only crossed layers checked, any spot in the pad | 8/8 end pads take a via (0.25/0.15) |
+| negotiation, round 1 | soft mode offered through sites over movable copper, blind/core only where clear; core bit 16 masked out | soft blind/core bits 32/64/128 in both A*s | GPO: 0 of 1 routed -> 1 of 1 |
+| negotiation, cascade | `_crossed` treated every via as through; 205 vias are blind/buried | conflicts by the layers a via spans | 6 -> 28 -> 66 -> 78 nets became 10 -> 14 -> 8 -> 4 -> 2 -> 0 |
+| merge | a converged board was re-merged onto the old one; movers hit their own old copper | keep a converged board as is | target joins 1 -> 0 on all four |
+| DRC rollback | rolled-back nets lost their copper (+1V8 in pieces, unconnected 4 -> 30); restoring old copper collided with new routes | re-route the flagged net alone first (one WL_BT_ANT via 0.077 mm from a pad); restore old copper only as fallback | |
+| GND split | the new track cut an F.Cu/B.Cu GND pour; repair by `join GND` re-routed 18 nets and lost it | `openfix.stitch`: one blind via per cut-off piece into the GND plane | RESET 4 -> 3, GPO 4 -> 3, 0 errors |
