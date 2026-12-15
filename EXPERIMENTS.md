@@ -4863,3 +4863,26 @@ attempt failed; each is in the agent's `join` now.
 | merge | a converged board was re-merged onto the old one; movers hit their own old copper | keep a converged board as is | target joins 1 -> 0 on all four |
 | DRC rollback | rolled-back nets lost their copper (+1V8 in pieces, unconnected 4 -> 30); restoring old copper collided with new routes | re-route the flagged net alone first (one WL_BT_ANT via 0.077 mm from a pad); restore old copper only as fallback | |
 | GND split | the new track cut an F.Cu/B.Cu GND pour; repair by `join GND` re-routed 18 nets and lost it | `openfix.stitch`: one blind via per cut-off piece into the GND plane | RESET 4 -> 3, GPO 4 -> 3, 0 errors |
+
+### 15 Dec, afternoon: 0 unconnected, 0 DRC errors, high-speed untouched
+
+Final board: `/media/NG/hs-routing-2026-12-04/r3/DONE_j01/b.kicad_pcb` (from lp9/B00: RESET, GPO, then LRADC, then
+PMU_IRQ_N; each a `join --hdi --may-move auto,<rails> [--keep-nets ...]`, then `tidy`). KiCad DRC (zones refilled):
+0 unconnected, 0 errors. All 75 HS nets identical to the start board; route-quality the same 39 findings; 0 dangling
+tracks. Warnings up: dangling vias 14 -> 17, same-net hole-to-hole 6 -> 13, co-located holes 1 -> 4 (stacked
+blind/core vias). Electrical gates: kicad.drc FAIL -> WARN; every other failing gate failed the same way before (DDR
+length/impedance, lanes off their main layer, stackup, schematic plan, models).
+
+What else it took, each now in `join`:
+- clean rounds checked at 97 % of the clearance (0.077 / 0.083 mm gaps against 0.09 passed the 80 % check)
+- movers left open after convergence get the final plain try; the log names the nets still open and the nets in
+  conflict
+- `--keep-nets`: the agent's "these stay" (PMU_IRQ_N pushed DDR_ODT0, LRADC pushed +5V and WL_REG_ON)
+- repair order after a change that closes the target but opens another net: `bridge` (short same-layer gaps; its ends
+  on a pad now go to the pad centre), then `stitch`, then a repair join
+- `tidy`: duplicate vias and the stubs KiCad calls dangling (KiCad decides; a geometric check opened 2 nets)
+- a missing `--workspace` is an error. A reboot emptied /tmp; joins after it saw no high-speed groups and re-routed 7
+  DDR nets (that board was discarded and the steps redone from the last clean board)
+
+Open: the router itself left a 0.083 mm gap at a fixed GND via (EPHY_TXN, not grid rounding: a larger margin did not
+change it); the DDR gate switches from delay to length checks on a board with blind vias; LRADC changes layer 5 times.
