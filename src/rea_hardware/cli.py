@@ -850,6 +850,17 @@ def cmd_join(a) -> int:
             # took KiCad's unconnected 17 -> 18: a mover's DRC rollback left it open and the new tracks split the
             # F.Cu GND fill, neither of which the join count sees
             after = drc_counts(pro, pcb, Path(td) / "d1.json")
+            if after["errors"] <= before["errors"] and after["unconnected"] >= before["unconnected"]:
+                # v183 (15 Dec): the target closed but the new copper left another net open (tau-zero: LRADC closed,
+                # a GND fill island split off). Join what newly opened, once, before giving up on the change
+                d = _drc_nets(Path(td) / "d0.json", Path(td) / "d1.json")
+                if d["closed"] and d["newly_open"]:
+                    print(f"  repair: {', '.join(d['newly_open'])} newly open; joining them", flush=True)
+                    r["repair"] = openfix.join(pcb, groups, d["newly_open"], may_move=may,
+                                               layers=[x for x in (a.layers or "").split(",") if x] or None,
+                                               max_seconds=max(120, a.max_seconds // 2),
+                                               log=lambda *x: print(*x, flush=True))
+                    after = drc_counts(pro, pcb, Path(td) / "d1.json")
             r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
                         "errors": [before["errors"], after["errors"]]}
             if after["errors"] > before["errors"] or after["unconnected"] >= before["unconnected"]:

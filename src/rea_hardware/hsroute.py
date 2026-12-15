@@ -1956,36 +1956,44 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
             log(f"  pathfinder round {it + 1}: {got} of {len(queue)} routed, {len(clash)} nets in conflict "
                 f"(open joins {opened(nets)})")
             queue = sorted(clash, key=lambda m: (-fought[m], m))
-        # merge (monotonic): back to the board as it was, then each net's new route goes in only if it collides
-        # with nothing and leaves the net no less joined; the nets that made way first, then the open ones. Ripping
-        # whatever still collided instead lost more than it gained on a FreeRouting board (16 -> 30 open nets).
+        converged = out["rounds"] > 0 and not queue
+        # v183 (15 Dec): a last round without conflicts is a consistent board as it stands: keep it. The merge below
+        # re-adds routes one by one onto the old board, where a mover collides with the old copper of the net it made
+        # way for; tau-zero's RESET/GPO/IRQ converged to 0 conflicts in 4-7 rounds and the merge dropped them all
+        out["converged"] = converged
         router.soft_table = None
         router.soft_hist = None
-        cand = dict(new)
-        new.clear()
-        gone.clear()
-        bd.tracks, bd.vias = list(snap[0]), list(snap[1])
-        order = [m for m in cand if m not in open0] + [m for m in cand if m in open0]
-        for _pass in range(2):
-            took = 0
-            for m in order:
-                if m in new:
-                    continue
-                r = cand[m]
-                was = len(islands(bd, m, zones))
-                t0_, v0_ = list(bd.tracks), list(bd.vias)
-                g0 = len(gone)
-                rip(m)
-                _add_to_board(bd, r)
-                new[m] = r
-                if conflicts(m) or len(islands(bd, m, zones)) > was:
-                    bd.tracks, bd.vias = t0_, v0_
-                    del gone[g0:]
-                    new.pop(m, None)
-                    continue
-                took += 1
-            if not took:
-                break
+        if not converged:
+            # merge (monotonic): back to the board as it was, then each net's new route goes in only if it collides
+            # with nothing and leaves the net no less joined; the nets that made way first, then the open ones. Ripping
+            # whatever still collided instead lost more than it gained on a FreeRouting board (16 -> 30 open nets).
+            router.soft_table = None
+            router.soft_hist = None
+            cand = dict(new)
+            new.clear()
+            gone.clear()
+            bd.tracks, bd.vias = list(snap[0]), list(snap[1])
+            order = [m for m in cand if m not in open0] + [m for m in cand if m in open0]
+            for _pass in range(2):
+                took = 0
+                for m in order:
+                    if m in new:
+                        continue
+                    r = cand[m]
+                    was = len(islands(bd, m, zones))
+                    t0_, v0_ = list(bd.tracks), list(bd.vias)
+                    g0 = len(gone)
+                    rip(m)
+                    _add_to_board(bd, r)
+                    new[m] = r
+                    if conflicts(m) or len(islands(bd, m, zones)) > was:
+                        bd.tracks, bd.vias = t0_, v0_
+                        del gone[g0:]
+                        new.pop(m, None)
+                        continue
+                    took += 1
+                if not took:
+                    break
         out["merged"] = len(new)
         # what is still open gets one plain try on the merged board
         for m in sorted(n for n in nets if len(islands(bd, n, zones)) > 1 and n not in new
@@ -2003,15 +2011,27 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
     out.update(joins_after=after, open_after=sum(1 for n in nets if len(islands(bd, n, zones)) > 1),
                rerouted=len(new), target_joins_after=opened(tg))
     if after < out["joins_before"]:
+        text0 = pcb.read_text()
         rt.remove_items(pcb, {o.uuid for o in gone if o.uuid})
         uids = _write(pcb, list(new.values()))
         out["kept"] = True
         # DRC: a net whose new copper breaks a rule goes again (it stays open; the rest is kept)
         bad = _drc_bad_uuids(pcb, pcb.with_suffix(".kicad_pro"))
         undo = {n for n, u in uids.items() if u & bad}
-        if undo:
-            rt.remove_items(pcb, set().union(*(uids[n] for n in undo)))
+        for _ in range(3):
+            if not undo:
+                break
+            # v183 (15 Dec): a net rolled back gets its old copper back. Removing only its new copper left a mover
+            # (tau-zero: +1V8) in pieces, KiCad unconnected 4 -> 30. Rewrite from the file as it was, without them
+            pcb.write_text(text0)
+            keep = {n: r for n, r in new.items() if n not in undo}
+            rt.remove_items(pcb, {o.uuid for o in gone if o.uuid and o.net in keep})
+            uids = _write(pcb, list(keep.values()))
             out["rolled_back"] = sorted(hispeed.bare(n) for n in undo)
+            bad = _drc_bad_uuids(pcb, pcb.with_suffix(".kicad_pro"))
+            undo |= {n for n, u in uids.items() if u & bad}
+            if not any(u & bad for u in uids.values()):
+                break
     else:
         bd.tracks, bd.vias = snap
     out["seconds"] = round(time.time() - t0)
