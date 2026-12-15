@@ -2019,7 +2019,9 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
         router.soft_table = None
         router.soft_hist = None
     after = opened(nets)
-    out.update(joins_after=after, open_after=sum(1 for n in nets if len(islands(bd, n, zones)) > 1),
+    still = sorted(hispeed.bare(n) for n in nets if len(islands(bd, n, zones)) > 1)
+    out["still_open"] = still[:12]
+    out.update(joins_after=after, open_after=len(still),
                rerouted=len(new), target_joins_after=opened(tg))
     if after < out["joins_before"]:
         text0 = pcb.read_text()
