@@ -2018,6 +2018,33 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
         # DRC: a net whose new copper breaks a rule goes again (it stays open; the rest is kept)
         bad = _drc_bad_uuids(pcb, pcb.with_suffix(".kicad_pro"))
         undo = {n for n, u in uids.items() if u & bad}
+        if undo and os.environ.get("REA_PF_KEEP_PRE_ROLLBACK"):
+            shutil.copy2(pcb, pcb.with_name(pcb.stem + ".pre-rollback.kicad_pcb"))
+        if undo:
+            # v183 (15 Dec): first re-route just the nets DRC flagged, on the board as written, every other copper
+            # hard. Tau-zero: one WL_BT_ANT via 0.077 mm from a pad (rule 0.09, a grid rounding) made the rollback
+            # below restore old copper that collided with the new routes, and the whole converged join was lost
+            rt.remove_items(pcb, set().union(*(uids[n] for n in undo)))
+            bd2 = rt.load(pcb)
+            r2 = Router(bd2, Settings())
+            r2.zones = rt.filled_zones(pcb)
+            fixed_up = {}
+            for n in sorted(undo):
+                rr = r2.route_net(r2.job_for([n], sig))
+                if rr.ok and rr.segments:
+                    _add_to_board(bd2, rr)
+                    fixed_up[n] = rr
+            if fixed_up:
+                u2 = _write(pcb, list(fixed_up.values()))
+                uids.update(u2)
+            bad = _drc_bad_uuids(pcb, pcb.with_suffix(".kicad_pro"))
+            redo = {n for n, u in uids.items() if u & bad}
+            failed = set(undo) - set(fixed_up)
+            if not redo and not failed:
+                out["rerouted_after_drc"] = sorted(hispeed.bare(n) for n in undo)
+                undo = set()
+            else:
+                undo |= redo
         for _ in range(3):
             if not undo:
                 break
