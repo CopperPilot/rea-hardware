@@ -473,6 +473,10 @@ def cmd_route(a) -> int:
 
 def _ws_of(pcb: Path, ws: str | None) -> Path:
     if ws:
+        # v183 (15 Dec): a named workspace that is not there is an error, not "no high-speed groups". After a reboot
+        # emptied /tmp, joins ran with every DDR net movable and re-routed 7 of them
+        if not (Path(ws) / "rea" / "spec.yaml").exists():
+            raise SystemExit(f"--workspace {ws}: no rea/spec.yaml there (the high-speed groups come from it)")
         return Path(ws)
     for d in [pcb.resolve().parent, *pcb.resolve().parents]:
         if (d / "rea" / "spec.yaml").exists():
@@ -531,6 +535,103 @@ def cmd_escape(a) -> int:
     return 1 if e["problems"] else 0
 
 
+def cmd_via_shorten(a) -> int:
+    """v183 (15 Dec): through vias -> blind where they connect only layers near one surface (HDI); DRC-checked."""
+    import shutil
+    import tempfile
+
+    from . import openfix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
+    region = tuple(float(v) for v in a.region.split(",")) if a.region else None
+    if a.dry_run:
+        print(json.dumps(openfix.via_shorten(pcb, region, spans=openfix.HDI3_SPANS if a.deep else openfix.HDI_SPANS,
+                                             dry_run=True)))
+        return 0
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-vs-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        r = openfix.via_shorten(pcb, region, spans=openfix.HDI3_SPANS if a.deep else openfix.HDI_SPANS)
+        after = drc_counts(pro, pcb, Path(td) / "d1.json")
+        r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
+                    "errors": [before["errors"], after["errors"]]}
+        if after["errors"] > before["errors"] or after["unconnected"] > before["unconnected"]:
+            shutil.copy2(backup, pcb)
+            r["kept"] = False
+        else:
+            r["kept"] = True
+    print(json.dumps(r))
+    return 0 if r["kept"] else 1
+
+
+def cmd_move_part(a) -> int:
+    """v183 (15 Dec): move one named part (nearest legal spot toward a point), clear its stranded copper; DRC after."""
+    from . import placefix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
+    tx, ty = (float(v) for v in a.toward.split(","))
+    r = placefix.move_part(pcb, a.ref, (tx, ty), radius=a.radius, rotate=not a.no_rotate, dry_run=a.dry_run)
+    if r.get("moved") and not a.dry_run:
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="rea-move-") as td:
+            r["drc"] = drc_counts(pcb.with_suffix(".kicad_pro"), pcb, Path(td) / "d.json")
+        r["next"] = r["next"].replace("<pcb>", str(pcb))
+    print(json.dumps(r, default=str))
+    return 0 if r.get("moved") else 1
+
+
+def cmd_place_fix(a) -> int:
+    """v183: open escape room before routing: ESD arrays face their connectors, passives leave fine-pitch ICs'
+    escape zones (placefix.py). Run after fan-out, before hs-route."""
+    import shutil
+    import tempfile
+
+    from . import placefix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
+    if a.dry_run:
+        print(placefix.run(pcb, dry_run=True).summary())
+        print("(dry run: nothing moved)")
+        return 0
+    # v183 (14 Dec): kept only if DRC does not get worse (an agent's run after routing: 21 -> 22 unconnected and a
+    # courtyard overlap, kept silently)
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-placefix-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        rep = placefix.run(pcb)
+        print(rep.summary())
+        if not rep.moved:
+            return 0
+        after = drc_counts(pro, pcb, Path(td) / "d1.json")
+        print(f"DRC: unconnected {before['unconnected']} -> {after['unconnected']}, errors {before['errors']} -> "
+              f"{after['errors']} {after.get('error_types', {})}")
+        if after["errors"] > before["errors"] or after["unconnected"] > before["unconnected"]:
+            shutil.copy2(backup, pcb)
+            print("worse than before: the board is restored (nothing moved). On a routed board, move one part at a "
+                  "time and re-route what it touches.")
+            return 1
+    return 0
+
+
+def cmd_place_decaps(a) -> int:
+    """v183: decoupling caps next to their rail's balls (decap.py). Run after fan-out, before routing."""
+    from . import decap
+
+    rep = decap.place(a.pcb, limit=a.limit, dry_run=a.dry_run)
+    print(rep.summary(a.limit))
+    if a.dry_run:
+        print("(dry run: nothing moved)")
+    return 0
+
+
 def cmd_fanout(a) -> int:
     from . import routing as rt
 
@@ -542,16 +643,24 @@ def cmd_fanout(a) -> int:
         via_nets = rt.lane_via_nets(rt.load(Path(a.pcb)), rt.load_plan(ws, bid), _groups_for(ws, bid))
     except Exception:  # noqa: BLE001 - no workspace or plan: the plain ring rule
         via_nets = set()
+    plan_rings: dict[str, int] = {}
+    try:  # v183: the plan's escape entry says how many rings escape on top (1 when two inner layers are spare)
+        for e in (rt.load_plan(_ws_of(Path(a.pcb), getattr(a, "workspace", None)), getattr(a, "board", None) or "main")
+                  or {}).get("escape") or []:
+            plan_rings[e.get("ref")] = int(e.get("surface_rings", 2))
+    except Exception:  # noqa: BLE001
+        plan_rings = {}
     for ref in refs:
+        rings = a.surface_rings if a.surface_rings is not None else plan_rings.get(ref, 2)
         try:
-            out = rt.fanout(a.pcb, ref, a.style, a.surface_rings, a.via, a.drill,
+            out = rt.fanout(a.pcb, ref, a.style, rings, a.via, a.drill,
                             [x for x in (a.nets or "").split(",") if x] or None, vip_fallback=a.vip_fallback,
                             via_nets=via_nets)
         except ValueError as e:
             print(str(e))
             return 2
         print(f"{ref}: {out['style']} fan-out, {out['added']['vias']} vias ({out['via'][0]}/{out['via'][1]} mm) and "
-              f"{out['added']['stubs']} stubs; signal balls in the outer {a.surface_rings} rings escape on the top layer"
+              f"{out['added']['stubs']} stubs; signal balls in the outer {rings} rings escape on the top layer"
               + (f" (except the {len(via_nets)} nets of lanes planned on an inner layer: every ball has a via)"
                  if via_nets else ""))
         if out["skipped"]:
@@ -589,9 +698,16 @@ def cmd_routing_plan(a) -> int:
     return 0
 
 
+def _set_avoid(a) -> None:
+    if getattr(a, "avoid", None):
+        os.environ["REA_AVOID"] = a.avoid
+
+
 def cmd_hs_route(a) -> int:
     from . import hsroute
     from . import routing as rt
+
+    _set_avoid(a)
 
     pcb = Path(a.pcb)
     ws = _ws_of(pcb, a.workspace)
@@ -619,6 +735,196 @@ def cmd_hs_route(a) -> int:
               "--nets`), try another planned layer (--layers), or re-order the plan; then run again. Nets with copper "
               "are left alone.")
     return 0
+
+
+def cmd_why_open(a) -> int:
+    """Why each open net is open, by name, and the command that should join it (openfix.why_open)."""
+    from . import openfix
+
+    pcb = Path(a.pcb)
+    groups = _groups_for(_ws_of(pcb, a.workspace), a.board)
+    f = openfix.why_open(pcb, groups, nets=[x for x in (a.nets or "").split(",") if x] or None,
+                         layers=[x for x in (a.layers or "").split(",") if x] or None, max_seconds=a.max_seconds)
+    print(json.dumps(f, indent=1) if a.json else openfix.summary(f).replace("<pcb>", str(a.pcb)))
+    return 1 if f else 0
+
+
+def cmd_bridge(a) -> int:
+    """Close tiny gaps between pieces of open nets (openfix.bridge)."""
+    from . import openfix
+
+    r = openfix.bridge(Path(a.pcb), nets=[x for x in (a.nets or "").split(",") if x] or None, max_gap=a.max_gap,
+                       dry_run=a.dry_run)
+    for b in r["bridged"]:
+        print(f"bridged {b['net']} on {b['layer']}: {b['gap_mm']} mm gap at {b['at']}")
+    if r.get("rolled_back"):
+        print(f"rolled back after DRC: {', '.join(r['rolled_back'])}")
+    print(json.dumps({"bridged": len(r["bridged"]), "kept": r["kept"], "dangling_removed": r["dangling_removed"]}))
+    return 0
+
+
+def cmd_via_spots(a) -> int:
+    """Where a through via of a net fits near a point, on every layer (openfix.via_spots)."""
+    from . import openfix
+
+    x, y = (float(v) for v in a.near.split(","))
+    spots = openfix.via_spots(Path(a.pcb), a.net, x, y, radius=a.radius, count=a.count)
+    if a.json:
+        print(json.dumps(spots))
+    elif not spots:
+        print(f"no legal through-via spot for {a.net} within {a.radius} mm of ({x}, {y})")
+    else:
+        for s_ in spots:
+            print(f"via {a.net} at ({s_['x']}, {s_['y']}) - {s_['dist_mm']} mm away, {s_['size']}/{s_['drill']} mm")
+    return 0 if spots else 1
+
+
+def cmd_via_in_pad(a) -> int:
+    """Through vias in the centres of named pads (openfix.via_in_pad; the fab fills and caps them)."""
+    from . import openfix
+
+    r = openfix.via_in_pad(Path(a.pcb), [x for x in a.pads.split(",") if x], size=a.size, drill=a.drill,
+                           dry_run=a.dry_run,
+                           spans=(openfix.HDI3_SPANS if a.deep else openfix.HDI_SPANS) if a.hdi else None)
+    for v in r["placed"]:
+        print(f"via-in-pad {v['pad']} ({v['net']}) at ({v['x']}, {v['y']}), {v['size']}/{v['drill']} mm, "
+              f"{'-'.join(v['layers'])}")
+    for v in r["refused"]:
+        print(f"refused {v['pad']}: {v['why']}")
+    if r["placed"]:
+        print("note for fab: these vias are in pads; order them filled and capped (POFV)")
+    return 0 if r["placed"] else 1
+
+
+def _drc_nets(d0: Path, d1: Path) -> dict:
+    """What changed between two KiCad DRC reports: nets newly unconnected / no longer unconnected, new error types
+    with their nets."""
+    import re as _re
+
+    def load(p):
+        try:
+            d = json.loads(Path(p).read_text())
+        except (OSError, ValueError):
+            return set(), []
+        nets = set()
+        for u in d.get("unconnected_items", []):
+            for i in u.get("items", []):
+                m = _re.search(r"\[([^\]]+)\]", i.get("description", ""))
+                if m:
+                    nets.add(m.group(1))
+        errs = [(v.get("type"), sorted({m.group(1) for i in v.get("items", [])
+                                         for m in [_re.search(r"\[([^\]]+)\]", i.get("description", ""))] if m}))
+                for v in d.get("violations", []) if v.get("severity") == "error"]
+        return nets, errs
+
+    n0, e0 = load(d0)
+    n1, e1 = load(d1)
+    return {"newly_open": sorted(n1 - n0), "closed": sorted(n0 - n1),
+            "new_errors": [e for e in e1 if e not in e0][:10]}
+
+
+def cmd_tidy(a) -> int:
+    """Duplicate vias and dangling stubs out (openfix.tidy), kept only if KiCad DRC is no worse."""
+    import shutil
+    import tempfile
+
+    from . import openfix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-tidy-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        r = openfix.tidy(pcb, dry_run=a.dry_run)
+        if not a.dry_run and (r["duplicate_vias"] or r["stubs"]):
+            after = drc_counts(pro, pcb, Path(td) / "d1.json")
+            r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
+                        "errors": [before["errors"], after["errors"]]}
+            if after["unconnected"] > before["unconnected"] or after["errors"] > before["errors"]:
+                shutil.copy2(backup, pcb)
+                r["kept"] = False
+            else:
+                r["kept"] = True
+    print(json.dumps(r))
+    return 0
+
+
+def cmd_join(a) -> int:
+    """Join named open nets, letting only the nets you name make way (openfix.join); kept only if it helps."""
+    from . import openfix
+
+    _set_avoid(a)
+    pcb = Path(a.pcb)
+    groups = _groups_for(_ws_of(pcb, a.workspace), a.board)
+    import shutil
+    import tempfile
+
+    from .route import drc_counts, hs_classes
+
+    if not groups and hs_classes(pcb.with_suffix(".kicad_pro")):
+        # the board has HS_* classes but no groups were loaded: every DDR/HDMI/USB net would count as movable
+        raise SystemExit("join: the board has high-speed net classes but no high-speed groups were loaded; pass "
+                         "--workspace <dir with rea/spec.yaml> so those nets stay put")
+
+    if getattr(a, "hdi", False):
+        from . import hsroute
+
+        hsroute.BLIND_VIAS = True
+    mm = a.may_move
+    may = "auto" if mm == "auto" else ([x for x in mm.split(",") if x] if mm else None)
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-join-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        keep_nets = [x for x in (a.keep_nets or "").split(",") if x] or None
+        r = openfix.join(pcb, groups, [x for x in a.nets.split(",") if x], may_move=may,
+                         layers=[x for x in (a.layers or "").split(",") if x] or None, max_seconds=a.max_seconds,
+                         log=lambda *x: print(*x, flush=True), keep_nets=keep_nets)
+        if r.get("kept"):
+            # v183 (15 Dec): the board's DRC decides, not the router's own count. On tau-zero a kept SPI1_MOSI join
+            # took KiCad's unconnected 17 -> 18: a mover's DRC rollback left it open and the new tracks split the
+            # F.Cu GND fill, neither of which the join count sees
+            after = drc_counts(pro, pcb, Path(td) / "d1.json")
+            if after["errors"] <= before["errors"] and after["unconnected"] >= before["unconnected"]:
+                # v183 (15 Dec): the target closed but the new copper left another net open (tau-zero: LRADC closed,
+                # a GND fill island split off). Join what newly opened, once, before giving up on the change
+                d = _drc_nets(Path(td) / "d0.json", Path(td) / "d1.json")
+                if d["closed"] and d["newly_open"]:
+                    # cheap and local first: short gaps on one layer (a mover re-routed after DRC left two 0.3 mm
+                    # gaps in +1V8), then a stitching via per cut-off piece of a plane net
+                    r["bridge"] = openfix.bridge(pcb, d["newly_open"], max_gap=1.5)
+                    r["stitch"] = {n: openfix.stitch(pcb, n) for n in d["newly_open"]}
+                    after = drc_counts(pro, pcb, Path(td) / "d1.json")
+                    d = _drc_nets(Path(td) / "d0.json", Path(td) / "d1.json")
+                    print(f"  stitch: {r['stitch']}; KiCad unconnected now {after['unconnected']}", flush=True)
+                if d["closed"] and d["newly_open"] and after["unconnected"] >= before["unconnected"]:
+                    shutil.copy2(pcb, pcb.with_name(pcb.stem + ".pre-repair.kicad_pcb"))
+                    shutil.copy2(Path(td) / "d1.json", pcb.with_name(pcb.stem + ".pre-repair.drc.json"))
+                    print(f"  repair: {', '.join(d['newly_open'])} newly open; joining them", flush=True)
+                    r["repair"] = openfix.join(pcb, groups, d["newly_open"], may_move=may,
+                                               layers=[x for x in (a.layers or "").split(",") if x] or None,
+                                               max_seconds=max(120, a.max_seconds // 2),
+                                               log=lambda *x: print(*x, flush=True), keep_nets=keep_nets)
+                    after = drc_counts(pro, pcb, Path(td) / "d1.json")
+            r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
+                        "errors": [before["errors"], after["errors"]]}
+            if after["errors"] > before["errors"] or after["unconnected"] >= before["unconnected"]:
+                # v183 (15 Dec): keep the rejected board and say which nets KiCad saw open or erroring, so the
+                # agent (and whoever reads the log) knows what to fix instead of only that it failed
+                rej = pcb.with_name(pcb.stem + ".rejected.kicad_pcb")
+                shutil.copy2(pcb, rej)
+                shutil.copy2(backup, pcb)
+                r["kept"] = False
+                r["why"] = (f"restored: KiCad DRC unconnected {before['unconnected']} -> {after['unconnected']}, "
+                            f"errors {before['errors']} -> {after['errors']} (a moved net left open, or a copper "
+                            f"fill split by the new tracks)")
+                r["rejected_board"] = str(rej)
+                r["drc_after"] = _drc_nets(Path(td) / "d0.json", Path(td) / "d1.json")
+    print(json.dumps(r, default=str))
+    return 0 if r.get("kept") else 1
 
 
 def cmd_route_quality(a) -> int:
@@ -1042,12 +1348,40 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("pcb")
     s.add_argument("refs", help="comma-separated references, e.g. U1,UD1")
     s.add_argument("--style", choices=["auto", "dogbone", "vip"], default="auto")
-    s.add_argument("--surface-rings", type=int, default=2, help="outer rings whose signal balls escape on top (no via)")
+    s.add_argument("--surface-rings", type=int, default=None,
+                   help="outer rings whose signal balls escape on top (no via); default: the routing plan's (1 or 2)")
     s.add_argument("--via", type=float, help="via diameter (default: the board minimum)")
     s.add_argument("--drill", type=float, help="via drill (default: the board minimum)")
     s.add_argument("--nets", help="only these nets (globs)")
     s.add_argument("--vip-fallback", action="store_true", help="via in the pad where no dog-bone fits (filled vias)")
     s.set_defaults(fn=cmd_fanout)
+
+    s = sub.add_parser("via-shorten", help="HDI: through vias that use only layers near one surface become blind "
+                                           "(F.Cu-In1/In2, In7/In8-B.Cu), freeing the layers below them")
+    s.add_argument("pcb")
+    s.add_argument("--region", help="x0,y0,x1,y1 (mm); default the whole board")
+    s.add_argument("--deep", action="store_true", help="three-stage HDI too: F.Cu-In3, In6-B.Cu")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_via_shorten)
+    s = sub.add_parser("move-part", help="move one part to the nearest legal spot toward a point (routed board); "
+                                         "its stranded copper goes, then `join` its nets")
+    s.add_argument("pcb")
+    s.add_argument("--ref", required=True)
+    s.add_argument("--toward", required=True, help="x,y in mm")
+    s.add_argument("--radius", type=float, default=2.0)
+    s.add_argument("--no-rotate", action="store_true")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_move_part)
+    s = sub.add_parser("place-fix", help="move/rotate passives and ESD arrays to open escape room (before routing)")
+    s.add_argument("pcb")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_place_fix)
+
+    s = sub.add_parser("place-decaps", help="move decoupling caps far from their BGA rail's balls next to them")
+    s.add_argument("pcb")
+    s.add_argument("--limit", type=float, default=3.0, help="move caps further than this from their rail's ball (mm)")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_place_decaps)
 
     s = sub.add_parser("routing-plan", help="draft (--write) or check rea/routing-plan.yaml: order, layers, steps")
     s.add_argument("pcb")
@@ -1070,7 +1404,67 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-verify", action="store_true", help="skip the DRC check and roll-back")
     s.add_argument("--max-seconds", type=float, default=600, help="stop starting new groups after this long "
                    "(default 600); each group is on the board as soon as it is routed, so run again to go on")
+    s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
     s.set_defaults(fn=cmd_hs_route)
+
+    s = sub.add_parser("why-open", help="each open net: what is in the way (movable nets by name, or fixed copper) "
+                       "and the command that should join it")
+    s.add_argument("pcb")
+    s.add_argument("--workspace")
+    s.add_argument("--board", default="main")
+    s.add_argument("--nets", help="only these nets (globs)")
+    s.add_argument("--layers", help="layers to try, e.g. In2.Cu,In3.Cu (default: every signal layer)")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--max-seconds", type=float, default=600)
+    s.set_defaults(fn=cmd_why_open)
+
+    s = sub.add_parser("bridge", help="close gaps under --max-gap mm between pieces of an open net on one layer "
+                       "(straight segment, exact clearance, DRC-checked)")
+    s.add_argument("pcb")
+    s.add_argument("--nets", help="only these nets (globs)")
+    s.add_argument("--max-gap", type=float, default=0.6)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_bridge)
+
+    s = sub.add_parser("via-in-pad", help="through vias in the centres of named pads (REF.NUM), if clear on every "
+                       "layer; the fab fills and caps them (POFV)")
+    s.add_argument("pcb")
+    s.add_argument("--pads", required=True, help="e.g. ED16.4,ED16.5")
+    s.add_argument("--size", type=float)
+    s.add_argument("--drill", type=float)
+    s.add_argument("--hdi", action="store_true", help="blind microvias (F.Cu-In1/In2, In7/In8-B.Cu) first")
+    s.add_argument("--deep", action="store_true", help="with --hdi: also F.Cu-In3 / In6-B.Cu")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_via_in_pad)
+
+    s = sub.add_parser("via-spots", help="where a through via of a net fits near a point (clear on every layer, "
+                       "exact rules), nearest first")
+    s.add_argument("pcb")
+    s.add_argument("--net", required=True)
+    s.add_argument("--near", required=True, help="x,y in mm")
+    s.add_argument("--radius", type=float, default=2.0)
+    s.add_argument("--count", type=int, default=8)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_via_spots)
+
+    s = sub.add_parser("join", help="join named open nets; only the nets you name (--may-move, or 'auto') make way; "
+                       "kept only if fewer joins stay open, DRC-checked")
+    s.add_argument("pcb")
+    s.add_argument("--workspace")
+    s.add_argument("--board", default="main")
+    s.add_argument("--nets", required=True, help="the open nets to join (globs)")
+    s.add_argument("--may-move", help="nets allowed to be re-routed out of the way (globs), or 'auto' for any "
+                   "signal net; omit for a plain route")
+    s.add_argument("--layers", help="layers to use, e.g. In2.Cu,In3.Cu (default: every signal layer)")
+    s.add_argument("--max-seconds", type=float, default=600)
+    s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
+    s.add_argument("--hdi", action="store_true", help="new vias may be blind (outer layer down two) where no through via fits")
+    s.add_argument("--keep-nets", help="nets that must not move even with --may-move auto (globs), e.g. DDR_*")
+    s.set_defaults(fn=cmd_join)
+    s = sub.add_parser("tidy", help="remove duplicate vias and dangling track stubs (kept only if DRC is no worse)")
+    s.add_argument("pcb")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_tidy)
 
     s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")
     s.add_argument("pcb")

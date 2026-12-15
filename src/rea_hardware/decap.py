@@ -1,0 +1,300 @@
+"""Decoupling capacitors next to the pins they serve (v183).
+
+Tau-zero, 8 Dec 2026: of the board's 60 decoupling capacitors on the SoC (U1) and DRAM (UD1) rails, most sat 5 to 33 mm
+from the nearest ball of their rail (VDD_SYS 0.1 uF caps 26 and 33 mm away, DRAM caps on the far side of the board).
+A cap that far away does nothing at the frequencies it is there for (its loop inductance is the trace's), and the In4
+power islands, which only cover the balls they feed, could not reach it: 25 of the 93 unconnected items after routing
+were those caps and their rails. No gate looked at it.
+
+``audit`` measures it: for every two-pad capacitor between a rail and GND whose rail feeds an area array, the distance
+from its rail pad to the nearest ball of that rail. ``place`` moves the ones further than ``limit`` (same side, same
+footprint) to the closest free spot round that ball: pads clear of every other net's copper, courtyard clear of every
+other courtyard on the side, and a way to the rail (inside the rail's inner-layer pour, or within reach of one of its
+fan-out vias), never in the channel between two packages that share high-speed nets. Every move is logged.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import hispeed
+from . import routing as rt
+
+GND = re.compile(r"(^|/)(GND|VSS|AGND|DGND)$", re.I)
+RAIL = re.compile(r"(^|/)(\+|VDD|VCC)", re.I)
+LIMIT_MM = 3.0  # a decoupling cap further than this from its rail's nearest ball is flagged
+
+
+@dataclass
+class Cap:
+    ref: str
+    rail: str
+    side: str
+    x: float
+    y: float
+    rot: float
+    ball: tuple  # (array ref, ball number, x, y) nearest ball of the rail
+    dist: float  # rail pad to that ball, mm
+
+
+@dataclass
+class DecapReport:
+    caps: list[Cap] = field(default_factory=list)
+    far: list[Cap] = field(default_factory=list)
+    moved: list[tuple] = field(default_factory=list)  # (ref, rail, (x0, y0), (x1, y1), rot, before mm, after mm)
+    stuck: list[tuple] = field(default_factory=list)  # (ref, rail, dist, why)
+    serving: dict = field(default_factory=dict)  # cap -> the other IC it sits at (a regulator's output cap)
+
+    def summary(self, limit: float = LIMIT_MM) -> str:
+        lines = [f"decoupling: {len(self.caps)} caps on area-array rails, {len(self.far)} further than {limit:g} mm "
+                 f"from their rail's nearest ball"]
+        for ref, rail, a, b, rot, d0, d1 in self.moved:
+            lines.append(f"  moved {ref} ({hispeed.bare(rail)}) {d0:.1f} -> {d1:.1f} mm: ({a[0]:.2f},{a[1]:.2f}) -> "
+                         f"({b[0]:.2f},{b[1]:.2f}) rot {rot:g}")
+        for ref, rail, d, why in self.stuck:
+            lines.append(f"  kept {ref} ({hispeed.bare(rail)}) at {d:.1f} mm: {why}")
+        return "\n".join(lines)
+
+
+def audit(bd: rt.Board, limit: float = LIMIT_MM) -> DecapReport:
+    rep = DecapReport()
+    balls: dict[str, list] = {}
+    arr_refs = {a.ref for a in rt.arrays(bd)}
+    for a in rt.arrays(bd):
+        for p in a.pads:
+            if p.net and RAIL.search(p.net):
+                balls.setdefault(p.net, []).append((a.ref, p.num, p.x, p.y))
+    by: dict[str, list] = {}
+    for p in bd.pads:
+        by.setdefault(p.ref, []).append(p)
+    for ref, ps in sorted(by.items()):
+        if not ref.startswith("C") or len(ps) != 2:
+            continue
+        nets = [p.net or "" for p in ps]
+        rail = next((n for n in nets if n in balls), None)
+        if rail is None or not any(GND.search(n) for n in nets):
+            continue
+        rp = next(p for p in ps if p.net == rail)
+        b = min(balls[rail], key=lambda q: math.dist((q[2], q[3]), (rp.x, rp.y)))
+        fp = bd.footprints.get(ref, (0, 0, 0, "F.Cu"))
+        c = Cap(ref, rail, fp[3], fp[0], fp[1], fp[2], b, math.dist((b[2], b[3]), (rp.x, rp.y)))
+        # a cap right at another IC's pin of the rail (a regulator's output, an LDO) is that part's: leave it
+        if any(q.net == rail and q.ref not in arr_refs and q.ref[:1] in "UQL" and
+               math.dist((q.x, q.y), (rp.x, rp.y)) <= limit for q in bd.pads):
+            rep.serving[ref] = next(q.ref for q in bd.pads if q.net == rail and q.ref not in arr_refs and
+                                    q.ref[:1] in "UQL" and math.dist((q.x, q.y), (rp.x, rp.y)) <= limit)
+            continue
+        rep.caps.append(c)
+        if c.dist > limit:
+            rep.far.append(c)
+    rep.far.sort(key=lambda c: -c.dist)
+    return rep
+
+
+_COURTYARDS = r"""
+import json, sys, pcbnew
+b = pcbnew.LoadBoard(sys.argv[1])
+mm = pcbnew.ToMM
+out = {}
+for f in b.GetFootprints():
+    side = "B" if f.IsFlipped() else "F"
+    L = b.GetLayerID(side + ".CrtYd")
+    sp = f.GetCourtyard(L)
+    pts = []
+    if sp.OutlineCount():
+        o = sp.Outline(0)
+        pts = [(mm(o.CPoint(j).x), mm(o.CPoint(j).y)) for j in range(o.PointCount())]
+    if not pts:
+        bb = f.GetBoundingBox(False)
+        pts = [(mm(bb.GetX()), mm(bb.GetY())), (mm(bb.GetRight()), mm(bb.GetY())),
+               (mm(bb.GetRight()), mm(bb.GetBottom())), (mm(bb.GetX()), mm(bb.GetBottom()))]
+    p = f.GetPosition()
+    out[f.GetReference()] = {"side": side, "poly": pts, "at": [mm(p.x), mm(p.y)], "rot": f.GetOrientationDegrees()}
+json.dump(out, open(sys.argv[2], "w"))
+"""
+
+_MOVE = r"""
+import json, sys, pcbnew
+b = pcbnew.LoadBoard(sys.argv[1])
+for ref, x, y, rot in json.load(open(sys.argv[2])):
+    f = b.FindFootprintByReference(ref)
+    f.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
+    f.SetOrientationDegrees(rot)
+b.Save(sys.argv[1])
+"""
+
+
+def courtyards(pcb: Path) -> dict:
+    from .route import kicad_python
+
+    with tempfile.TemporaryDirectory(prefix="rea-cy-") as td:
+        sc, js = Path(td) / "c.py", Path(td) / "c.json"
+        sc.write_text(_COURTYARDS)
+        subprocess.run([kicad_python(), str(sc), str(pcb), str(js)], capture_output=True, timeout=600)
+        return json.loads(js.read_text()) if js.exists() else {}
+
+
+def _gap_boxes(bd: rt.Board):
+    """The channels between two area arrays that share nets (the high-speed lanes run there)."""
+    from shapely.geometry import box
+
+    arrs = rt.arrays(bd)
+    out = []
+    for i, a in enumerate(arrs):
+        na = {p.net for p in a.pads if p.net and not RAIL.search(p.net) and not GND.search(p.net)}
+        for b in arrs[i + 1:]:
+            if len(na & {p.net for p in b.pads if p.net}) < 4:
+                continue
+            ax0, ay0, ax1, ay1 = a.bbox
+            bx0, by0, bx1, by1 = b.bbox
+            if ax1 < bx0 or bx1 < ax0:  # side by side: the channel between their facing edges
+                x0, x1 = (ax1, bx0) if ax1 < bx0 else (bx1, ax0)
+                out.append(box(x0, max(ay0, by0), x1, min(ay1, by1)).buffer(0.3))
+            elif ay1 < by0 or by1 < ay0:
+                y0, y1 = (ay1, by0) if ay1 < by0 else (by1, ay0)
+                out.append(box(max(ax0, bx0), y0, min(ax1, bx1), y1).buffer(0.3))
+    return out
+
+
+def place(pcb: str | Path, limit: float = LIMIT_MM, dry_run: bool = False, radius: float = 6.0,
+          step: float = 0.1, reach: float = 1.2) -> DecapReport:
+    """Move every decoupling cap further than ``limit`` from its rail's nearest ball to the closest legal spot."""
+    from shapely.affinity import rotate, translate
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    rep = audit(bd, limit)
+    if not rep.far:
+        return rep
+    cy = courtyards(pcb)
+    R = bd.rules
+    clr, hole_clr = float(R.get("min_clearance", 0.1)), float(R.get("min_hole_clearance", 0.25))
+    zones = hispeed.load_zones(rt.sx.load(pcb), bd.copper)
+    inner = bd.copper[1:-1]
+    region: dict[str, list] = {}
+    for L, net, poly, rule in zones:
+        if not rule and net and L in inner:
+            region.setdefault(net, []).append(poly)
+    regions = {n: unary_union(v).buffer(-0.3) for n, v in region.items()}
+    outline = bd.outline.buffer(-0.5) if bd.outline is not None else None
+    gaps = unary_union(_gap_boxes(bd)) if _gap_boxes(bd) else None
+    vias_by: dict[str, list] = {}
+    for v in bd.vias:
+        vias_by.setdefault(v.net, []).append((v.x, v.y))
+    pads_by: dict[str, list] = {}
+    for p in bd.pads:
+        pads_by.setdefault(p.ref, []).append(p)
+
+    # obstacles per side: other footprints' courtyards, other copper on that side's outer layer, every via/hole
+    def side_obstacles(side: str, skip: set[str]):
+        L = "F.Cu" if side == "F" else "B.Cu"
+        cyards, copper, cnet = [], [], []
+        for ref, d in cy.items():
+            if d["side"] == side and ref not in skip and len(d["poly"]) >= 3:
+                cyards.append(Polygon(d["poly"]).buffer(0))
+        for p in bd.pads:
+            if p.ref not in skip and p.on(L):
+                copper.append(p.geom())
+                cnet.append(p.net)
+        for t in bd.tracks:
+            if t.layer == L:
+                copper.append(LineString([t.a, t.b]).buffer(t.w / 2, 4))
+                cnet.append(t.net)
+        for v in bd.vias:
+            copper.append(Point(v.x, v.y).buffer(max(v.size / 2, v.drill / 2 + hole_clr - clr), 12))
+            cnet.append(None)  # no pad on a via, own net or not (no via-in-pad)
+        return cyards, copper, cnet
+
+    placed: dict[str, Polygon] = {}
+    copper_added: list = []
+    moves = []
+    for c in sorted(rep.far, key=lambda c: c.dist):  # the nearest first: they need the fewest spots
+        ps = pads_by[c.ref]
+        cyd = cy.get(c.ref)
+        if not cyd:
+            rep.stuck.append((c.ref, c.rail, c.dist, "no courtyard"))
+            continue
+        cyards, copper, cnet = side_obstacles(cyd["side"], {c.ref} | set(placed))
+        copper += [g for g, _ in copper_added]
+        cnet += [n for _, n in copper_added]
+        cyards += list(placed.values())
+        ctree, ptree = STRtree(cyards), STRtree(copper)
+        ax, ay = cyd["at"]
+        base = translate(Polygon(cyd["poly"]).buffer(0), -ax, -ay)
+        rail_pad = next(p for p in ps if p.net == c.rail)
+        bx, by = c.ball[2], c.ball[3]
+        def at(p, x, y, d_rot):
+            dx, dy = p.x - ax, p.y - ay
+            r = math.radians(d_rot)
+            return (x + dx * math.cos(r) + dy * math.sin(r), y - dx * math.sin(r) + dy * math.cos(r))
+
+        n = int(radius / step)
+        cands = []
+        for d_rot in (0.0, 90.0):
+            for i in range(-n, n + 1):
+                for j in range(-n, n + 1):
+                    x, y = bx + i * step, by + j * step
+                    rx, ry = at(rail_pad, x, y, d_rot)
+                    dd = math.dist((rx, ry), (bx, by))
+                    if dd <= min(radius, c.dist - 0.5):
+                        cands.append((dd, x, y, d_rot, rx, ry))
+        cands.sort()
+        best = None
+        reg = regions.get(c.rail)
+        rvias = vias_by.get(c.rail, [])
+        for dd, x, y, d_rot, rx, ry in cands:
+            if not ((reg is not None and reg.contains(Point(rx, ry)))
+                    or any(math.dist((rx, ry), v) <= reach for v in rvias)):
+                continue
+            court = translate(rotate(base, -d_rot, origin=(0, 0)), x, y)
+            if outline is not None and not outline.contains(court):
+                continue
+            if gaps is not None and court.intersects(gaps):
+                continue
+            if any(court.intersects(cyards[k]) for k in ctree.query(court)):
+                continue
+            ok = True
+            for p in ps:
+                px, py = at(p, x, y, d_rot)
+                g = translate(rotate(translate(p.geom(), -p.x, -p.y), -d_rot, origin=(0, 0)), px, py)
+                gg = g.buffer(clr)
+                if any((cnet[k] is None or cnet[k] != p.net) and gg.intersects(copper[k]) for k in ptree.query(gg)):
+                    ok = False
+                    break
+            if ok:
+                best = (dd, x, y, d_rot, court)
+                break
+        if best is None:
+            rep.stuck.append((c.ref, c.rail, c.dist, "no free spot nearer its pins (courtyards, copper, lanes)"))
+            continue
+        dd, x, y, d_rot, court = best
+        rot = (cyd["rot"] + d_rot) % 360
+        placed[c.ref] = court
+        for p in ps:  # later caps see this one's new copper
+            p.x, p.y = at(p, x, y, d_rot)
+            p.rot = (p.rot + d_rot) % 360
+        copper_added.extend((p.geom(), p.net) for p in ps)
+        moves.append((c.ref, round(x, 4), round(y, 4), rot))
+        rep.moved.append((c.ref, c.rail, (ax, ay), (x, y), rot, c.dist, dd))
+    if moves and not dry_run:
+        from .route import kicad_python
+
+        # tracks and vias already on the old pads would dangle; the caps are moved before routing
+        with tempfile.TemporaryDirectory(prefix="rea-mv-") as td:
+            sc, js = Path(td) / "m.py", Path(td) / "m.json"
+            sc.write_text(_MOVE)
+            js.write_text(json.dumps(moves))
+            r = subprocess.run([kicad_python(), str(sc), str(pcb), str(js)], capture_output=True, text=True,
+                               timeout=600)
+            if r.returncode:
+                raise RuntimeError(f"moving caps failed: {r.stderr[-1500:]}")
+    return rep

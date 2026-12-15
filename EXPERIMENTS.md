@@ -4751,3 +4751,138 @@ Physical variants (bench only):
 
 The literature review (Kahng/Lienig, Yan/Ma/Wong, TI SPRAAR7J) is at
 `/media/NG/hs-routing-2026-12-04/literature-review/REPORT.md`.
+
+## v183: the whole board, not just the high-speed groups (7-11 Dec)
+
+Bench as v182 (`/media/NG/hs-routing-2026-12-04/routebench`), now scoring the whole board with the pipeline's own
+router step (`autoroute_board`): KiCad DRC unconnected items by kind, DRC errors, high-speed nets connected
+(islands, not copper length: v182's "routed" counted a net with copper as routed, and 65/75 was really ~50).
+FreeRouting is not deterministic: identical runs differ by up to 5 unconnected items, so every claim below rests on
+two or three runs.
+
+**Decisions taken with the user:** JLC 1080C 6-layer stackup first, then 10 layers when 6 stalled; In4 (In5 on 10
+layers) a split power plane; decoupling caps, passives and ESD arrays may move or rotate; UD1 may slide; DQ bits may
+swap within a byte; GND/power vias may be shared.
+
+**Changes:**
+- Connectivity by islands (`hsroute.islands`), completion mode joins every reachable piece of every net.
+- Impedance to the real planes (asymmetric stripline), `plane_taps` (pad-to-plane vias), `stitch_pours`.
+- FreeRouting DSN fixes (via padstacks inflated for the hole rule, smd-smd clearance, no neck-down, real via size and
+  drill restored after import, strip only what FreeRouting added).
+- `decap.py` + gate `board.decoupling` + `rea-hw place-decaps`: caps next to their rail's balls, placed by the
+  router step after hs-route (before it they cost 2 DDR nets).
+- Power rails joined before FreeRouting; fine-pitch power pins escape straight out of their package.
+- Diagnosis names the copper round the stuck piece itself (either end), not vias from across the board.
+- `routing.escape` reports layer headroom and warns when the SoC escape leaves no layer for the memory lanes.
+- 10-layer boards: JLC profile, scaffold stack (S G S S G P S S G S); the plan escapes one ring on top when two
+  inner layers are spare; serial pairs may use the command-bus inner layer.
+- `placefix.py` + `rea-hw place-fix`: ESD arrays face their connectors, passives leave fine-pitch ICs' escape zones.
+- hs-route recovery: via flip for walled lane bits (no gain measured), last resort routes a still-failing lane bit on
+  every signal layer (DQ20/21/29: connected, 1-2 extra vias, delay to match).
+- Measured and kept opt-in: rip-up of FreeRouting copper (`ripup_rest`), reserved breakout exits, surface stubs,
+  fine-pitch signal escapes, router-driven DQ bit swap, channel-only routing in ball fields.
+
+**Bench** (tau-zero; unconnected items / high-speed nets connected; DRC errors 0 throughout):
+
+| Variant | unconnected (signal/power) | HS |
+|---|---|---|
+| 6 layers, 7 Dec (auto5) | 93 (64/25) | 62/75 |
+| 6 layers, caps after hs-route + power first (x2) | 76-81 (66-70/6-10) | 62/75 |
+| 6 layers, rip-up / reserved exits / 4-30 FreeRouting passes | 80-97 | 62/75 |
+| 10 layers (x2) | 40-44 (36/2-6) | 70/75 |
+| 10 layers, ring-2 vias + serial pairs on In7 (x2) | 24-31 (21-27/1) | 70/75 |
+| **10 layers, + place-fix + last resort (x2)** | **26-28 (24-25/0)** | **73/75** |
+
+Antmicro's testbed: 27/30 throughout (its 5 DRC errors are in Antmicro's file). Still open on tau-zero: USB3 (the
+Wi-Fi chip antenna sits between the USB-C connector and its ESD array) and ~24 signal links at the PMIC, the 40-pin
+header, the SPI flash and the Ethernet ESD parts.
+
+**14 Dec.** ESD placement now test-routes the pairs it protects: a spot is accepted only where hs-route's pair router
+gets each pair through the corner (the pads within 6 mm, at most 40 spots, 3 min on tau-zero). The 11 Dec move had
+turned ED15 to face J1 and parked it 0.17 mm from the antenna's GND pad, boxing USB3_DP's pin in on four sides; now
+ED15 moves 0.2 mm and USB3 dives at J1, runs coupled on In7 and comes up at ED15.
+
+| Variant (x2) | unconnected | HS |
+|---|---|---|
+| 11 Dec best (place-fix + last resort) | 26-28 | 73/75 |
+| **ESD pair trial** | **21 / 21** (signal 19) | **75/75** |
+| + routing crowded pins' nets before FreeRouting (`REA_CRITICAL_FIRST`) | 47-49 (power 9-10) | 73/75 |
+| no FreeRouting, completion only (`REA_FREEROUTING=0`) | 62 / 62, 2x faster | 73/75 |
+| + Ethernet pairs routed as pairs first (`REA_LOOSE_PAIRS`) | 28-40 (power 4-8) | 75/75 |
+
+PathFinder for what completion leaves (`REA_NEGOTIATE`, `hsroute.negotiate_open`): movable nets' copper passable
+at a present cost (doubling per round) x (1 + history); conflicting nets re-route; a monotonic merge keeps only routes
+that collide with nothing; DRC rolls back offenders. Completion-only board: 62 -> 38 unconnected. FreeRouting board
+(21): no gain in 6 rounds (40 nets still in conflict; pure-Python A* is too slow for the 20-30 rounds PathFinder
+usually needs). Bugs found on the way: soft nets hid their pads and dog-bones, through vias crossed soft tracks on other
+layers at no cost, string pulling cut across soft copper, and conflict tests at exactly the clearance flagged legal
+neighbours.
+
+Still open (21): Ethernet TX (J1/ED16, walled in by fixed copper), the PMIC's GPO/IRQ/RESET/RTCLDO pins, U1
+outer-ring balls whose nets go only to bottom-side parts (RESET, PF2), 1-3 GND pour islands. Measured worse and opt-in: `REA_DOWN_VIAS` (those balls take
+their via at fan-out; 27-31, the extra outer-ring vias take the SDIO/UART channels), with `REA_FINE_ESCAPE` 27-29.
+
+**14-15 Dec, the agent loop.** Where time went: FreeRouting always runs to its cap (2 min -> 61 unconnected, 10 ->
+47, 43 -> 21-29, +-8 run to run); eight copies at once starve each other (30-31). The agent's tools run in seconds to
+minutes instead: a greedy loop (`why-open` -> one `join` per open net, 30-45 in parallel, keep the best, stack the
+rest) on the 21-unconnected board:
+
+| Step | unconnected (DRC errors 0, HS 75/75) |
+|---|---|
+| start (best pipeline board) | 21 |
+| signal nets as movers only (35 joins) | 21: every chain needed a net that had nowhere to go |
+| **+ power rails' tracks as movers** (taps stay) | **19, then 17** (EPHY_TXN, DXLDO_OUT, a GND island) |
+| all 16 open nets negotiated at once | 17: 46-50 nets in conflict by round 6, no convergence |
+
+Tools added for the agent: `why-open` names the power rails near a stuck net, `join --may-move 'auto,<rails>'`;
+`move-part` (one named part to the nearest legal spot toward a point; stranded copper goes); "walled in" names the
+side with less free room (it blamed CP12 for Net-(U2-GPO), the agent moved CP12, the PMIC pin was the enclosed side);
+negotiation may put a via over movable copper (before, no via site in the corner was free of some movable track);
+`join` is kept only if KiCad's DRC unconnected drops (a kept SPI1_MOSI join took it 17 -> 18: a mover's DRC rollback
+left it open and the new tracks split the F.Cu GND fill). HDI: `via-shorten` turns through vias that use only layers
+near one surface into blind vias (F.Cu-In1/In2, In7/In8-B.Cu): 96 on tau-zero (56 in the PMIC/SoC corner, where 412 of
+471 vias did not need every layer), DRC clean; hole clearance is now per layer (a blind via's drill stops at its span);
+`join --hdi` lets new vias be blind where no through via fits.
+
+**15 Dec, HDI.** Agent loop on the 17-board after `via-shorten` (96 blind): plain `join --hdi` closed PF2, AP_RESET_N,
+TYPEC2_CC2, USB1_VBUS and SDC0_CLK one after another -> **12**, DRC 0, high-speed nets as the pipeline left them (a
+trial harness without the workspace had let one join move DDR_DQ15, 4 vias; repaired). Pipeline A/B, one FreeRouting
+run (40 min, a busy machine: 226 unrouted) and completion twice from the same board: plain **36**, `REA_HDI=1` (105 vias
+shortened, completion's new vias may be blind) **21**; completion routed 30 instead of 22.
+
+### 15 Dec, morning: the last four nets (LRADC, RESET, GPO, PMU_IRQ_N)
+
+Board lp9/B00 (4 open, 0 errors, HDI 3+N+3 with core vias). Each fix below was found by reading why the previous
+attempt failed; each is in the agent's `join` now.
+
+| Step | What was wrong | Fix | Result |
+|---|---|---|---|
+| via-in-pad | through vias only, every layer checked, pad centre only | blind spans first (shallowest that reaches a routed layer), only crossed layers checked, any spot in the pad | 8/8 end pads take a via (0.25/0.15) |
+| negotiation, round 1 | soft mode offered through sites over movable copper, blind/core only where clear; core bit 16 masked out | soft blind/core bits 32/64/128 in both A*s | GPO: 0 of 1 routed -> 1 of 1 |
+| negotiation, cascade | `_crossed` treated every via as through; 205 vias are blind/buried | conflicts by the layers a via spans | 6 -> 28 -> 66 -> 78 nets became 10 -> 14 -> 8 -> 4 -> 2 -> 0 |
+| merge | a converged board was re-merged onto the old one; movers hit their own old copper | keep a converged board as is | target joins 1 -> 0 on all four |
+| DRC rollback | rolled-back nets lost their copper (+1V8 in pieces, unconnected 4 -> 30); restoring old copper collided with new routes | re-route the flagged net alone first (one WL_BT_ANT via 0.077 mm from a pad); restore old copper only as fallback | |
+| GND split | the new track cut an F.Cu/B.Cu GND pour; repair by `join GND` re-routed 18 nets and lost it | `openfix.stitch`: one blind via per cut-off piece into the GND plane | RESET 4 -> 3, GPO 4 -> 3, 0 errors |
+
+### 15 Dec, afternoon: 0 unconnected, 0 DRC errors, high-speed untouched
+
+Final board: `/media/NG/hs-routing-2026-12-04/r3/DONE_j01/b.kicad_pcb` (from lp9/B00: RESET, GPO, then LRADC, then
+PMU_IRQ_N; each a `join --hdi --may-move auto,<rails> [--keep-nets ...]`, then `tidy`). KiCad DRC (zones refilled):
+0 unconnected, 0 errors. All 75 HS nets identical to the start board; route-quality the same 39 findings; 0 dangling
+tracks. Warnings up: dangling vias 14 -> 17, same-net hole-to-hole 6 -> 13, co-located holes 1 -> 4 (stacked
+blind/core vias). Electrical gates: kicad.drc FAIL -> WARN; every other failing gate failed the same way before (DDR
+length/impedance, lanes off their main layer, stackup, schematic plan, models).
+
+What else it took, each now in `join`:
+- clean rounds checked at 97 % of the clearance (0.077 / 0.083 mm gaps against 0.09 passed the 80 % check)
+- movers left open after convergence get the final plain try; the log names the nets still open and the nets in
+  conflict
+- `--keep-nets`: the agent's "these stay" (PMU_IRQ_N pushed DDR_ODT0, LRADC pushed +5V and WL_REG_ON)
+- repair order after a change that closes the target but opens another net: `bridge` (short same-layer gaps; its ends
+  on a pad now go to the pad centre), then `stitch`, then a repair join
+- `tidy`: duplicate vias and the stubs KiCad calls dangling (KiCad decides; a geometric check opened 2 nets)
+- a missing `--workspace` is an error. A reboot emptied /tmp; joins after it saw no high-speed groups and re-routed 7
+  DDR nets (that board was discarded and the steps redone from the last clean board)
+
+Open: the router itself left a 0.083 mm gap at a fixed GND via (EPHY_TXN, not grid rounding: a larger margin did not
+change it); the DDR gate switches from delay to length checks on a board with blind vias; LRADC changes layer 5 times.

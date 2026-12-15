@@ -31,6 +31,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import math
+import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -577,6 +578,27 @@ def escape(bd: Board, groups: list | None = None) -> dict:
         if not dog_ok:
             out["notes"].append(f"{a.ref}: a {via_d}/{drill} mm via does not fit between four {b} mm balls: fan out "
                                 "with via-in-pad (filled and capped)")
+    # v183 (11 Dec): layer headroom. Tau-zero's SoC escape needed both inner signal layers of its 6-layer stack, the
+    # same layers its LPDDR4 lanes cross to the DRAM on; every route from the SoC to the board edges then had to cross
+    # that corridor too. No router setting moved it (rip-up, reserved exits, 4-30 FreeRouting passes: 66-76 signal
+    # links left). With 2 more signal layers (10 layers, 2 inner layers spare) it fell to 36, high-speed 62 -> 70/75.
+    arrs = arrays(bd)
+    for row in out["arrays"]:
+        used, inner_n = row["layers_used_for_escape"], row["inner_signal_layers"]
+        if used is None:
+            continue
+        row["escape_headroom"] = inner_n - used
+        mem = [b.ref for b in arrs if b.ref != row["ref"] and len(
+            {p.net for p in b.pads if p.net} & {p.net for a in arrs if a.ref == row["ref"] for p in a.pads}
+            & hs_nets) >= 16]
+        if inner_n - used <= 0 and mem:
+            out["notes"].append(
+                f"{row['ref']}: its escape needs {used} of the {inner_n} inner signal layer(s), the same layers the "
+                f"memory lanes to {', '.join(mem)} must cross, and every other route out of {row['ref']} crosses them "
+                "too: no layer is left for the crossing. Expect the whole-board routing to stall well short of done "
+                "(tau-zero, 6 layers: 66-76 links left whatever the router did; 10 layers with 2 spare inner layers: "
+                "36). Add two signal layers (each next to a plane) before routing, or ask for them if the stackup is "
+                "fixed by the spec")
     return out
 
 
@@ -801,6 +823,36 @@ def lane_via_nets(bd: Board, plan: dict | None, groups: list) -> set[str]:
         if g is None or not layers or layers & sides:
             continue
         out |= set(hispeed.match(nets, g.nets))
+    # opt-in: on tau-zero 10L the 24 extra outer-ring vias joined RESET but took channels from the SDIO/UART nets
+    # (27-31 unconnected vs 21, x2 each)
+    return out | down_via_nets(bd, groups) if os.environ.get("REA_DOWN_VIAS", "0") != "0" else out
+
+
+def down_via_nets(bd: Board, groups: list | None = None) -> set[str]:
+    """v183 (14 Dec): signal nets of a BGA ball whose every other pad is on the far side of the board. They change
+    layer anyway, so the ball takes its dog-bone via even in a surface ring, before routing fills the space between
+    the balls. Tau-zero 10L: RESET (A16, to RS7/RS1/CS3 underneath) and PF2 (K1, to RS4) were outer-ring balls left to
+    escape on the top; their top-layer exit was taken, and once routed nothing could fit a via between the balls
+    (``route.rescue_fanout`` found all 8 such balls blocked)."""
+    arrs = arrays(bd)
+    if not arrs:
+        return set()
+    side = _array_side(bd, arrs)
+    hs = {n for g in groups or [] for n in hispeed.match(sorted(bd.nets()), g.nets)}
+    pads_of: dict[str, list] = {}
+    for p in bd.pads:
+        if p.net:
+            pads_of.setdefault(p.net, []).append(p)
+    out: set[str] = set()
+    for a in arrs:
+        top = side[a.ref]
+        for b in a.pads:
+            n = b.net
+            if not n or n in hs or n in out or re.search(r"GND|^\+|VCC|VDD", n, re.I):
+                continue
+            rest = [q for q in pads_of.get(n, []) if q.ref != a.ref]
+            if rest and all(q.kind != "thru_hole" and not q.on(top) for q in rest):
+                out.add(n)
     return out
 
 
@@ -819,6 +871,400 @@ def fanout(pcb: str | Path, ref: str, style: str = "auto", surface_rings: int = 
     return plan
 
 
+def surface_stubs(pcb: str | Path, skip_nets: set[str] | None = None, past: float = 0.35,
+                  dry_run: bool = False) -> dict:
+    """v183 (11 Dec): reserve the way out of every outer-ring signal ball of an area array before the bulk router runs.
+
+    Tau-zero 10L: of the 16 signal nets left, 6 were U1's outer-row balls (A12, A14, A16, A19, G21: no via, they
+    leave on the top layer) sealed by FreeRouting tracks laid along the package edge before anything reached them.
+    For each such ball still bare (no copper of its net touches it), a top-layer stub runs straight out of the field
+    to ``past`` mm beyond its edge, if it clears every other net's copper. Returns {"stubs": n, "skipped": [...]}."""
+    from shapely.geometry import LineString, Point
+
+    pcb = Path(pcb)
+    bd = load(pcb)
+    R = bd.rules
+    clr = float(R.get("min_clearance", 0.1))
+    hole_clr = float(R.get("min_hole_clearance", 0.25))
+    w = float(R.get("min_track_width", 0.1))
+    skip = skip_nets or set()
+    top = bd.copper[0]
+    obs = [(q.geom(), q.net) for q in bd.pads if q.on(top)]
+    obs += [(LineString([t.a, t.b]).buffer(t.w / 2, 4), t.net) for t in bd.tracks if t.layer == top]
+    obs += [(Point(v.x, v.y).buffer(v.size / 2, 12), v.net) for v in bd.vias]
+    from shapely.strtree import STRtree
+
+    tree = STRtree([g for g, _ in obs])
+    touched = {t.net for t in bd.tracks} | {v.net for v in bd.vias}
+    items, skipped, n = [], [], 0
+    for a in arrays(bd):
+        x0, y0, x1, y1 = a.bbox
+        for p in a.pads:
+            if a.ring.get(id(p)) != 0 or not p.net or p.net in skip or net_kind(p.net) != "signal":
+                continue
+            if p.net in touched or not p.on(top):
+                continue
+            d = {(-1, 0): p.x - x0, (1, 0): x1 - p.x, (0, -1): p.y - y0, (0, 1): y1 - p.y}
+            (dx, dy), _ = min(d.items(), key=lambda kv: kv[1])
+            e = (x0 - past if dx < 0 else x1 + past if dx > 0 else p.x,
+                 y0 - past if dy < 0 else y1 + past if dy > 0 else p.y)
+            seg = LineString([(p.x, p.y), e])
+            g = seg.buffer(w / 2 + clr - 1e-6, 4)
+            if any(obs[k][1] != p.net and g.intersects(obs[k][0]) for k in tree.query(g)) or any(
+                    v.net != p.net and seg.distance(Point(v.x, v.y)) < v.drill / 2 + hole_clr + w / 2 - 1e-6
+                    for v in bd.vias) or any(
+                    q.drill and q.net != p.net and seg.distance(Point(q.x, q.y)) < q.drill / 2 + hole_clr + w / 2 - 1e-6
+                    for q in bd.pads):
+                skipped.append(f"{a.ref}.{p.num}")
+                continue
+            items.append(segment_sexpr(p.net, (p.x, p.y), e, w, top))
+            n += 1
+    if items and not dry_run:
+        insert_items(pcb, items)
+    return {"stubs": n, "skipped": skipped}
+
+
+def plane_taps(pcb: str | Path, nets: list[str] | None = None, dry_run: bool = False,
+               reach: tuple[float, ...] = (0.3, 0.45, 0.6, 0.8, 1.0, 1.3), escape_power: bool = True) -> dict:
+    """v183: a via to its plane for every surface pad of a plane net (GND and the rails poured on an inner layer).
+
+    Tau-zero after the In4 power split (7 Dec): 151 power and the GND items still unconnected were mostly decoupling
+    and regulator pads with no via, so the plane under them could not reach them. For each such pad without a via of
+    its net close by, try spots round the pad (8 directions, growing distance) that lie inside its net's inner-layer
+    zone and clear every other net's copper on every layer (copper clearance and hole clearance, exact geometry);
+    place the via and a short stub on the pad's layer. Returns {"vias": [...], "skipped": [(ref.pad, net), ...]}."""
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    pcb = Path(pcb)
+    bd = load(pcb)
+    root = sx.load(pcb)
+    zones = hispeed.load_zones(root, bd.copper)
+    inner = bd.copper[1:-1]
+    region: dict[str, list] = {}
+    for L, net, poly, rule in zones:
+        if not rule and net and L in inner:
+            region.setdefault(net, []).append(poly)
+    want = set(hispeed.match(sorted(bd.nets()), nets)) if nets else set(region)
+    regions = {n: unary_union(v).buffer(-0.3) for n, v in region.items() if n in want}
+    R = bd.rules
+    drill = float(R.get("min_through_hole_diameter", 0.2))
+    via = max(float(R.get("min_via_diameter", 0.4)), drill + 2 * float(R.get("min_via_annular_width", 0.05)))
+    clr, hole_clr = float(R.get("min_clearance", 0.1)), float(R.get("min_hole_clearance", 0.25))
+    h2h = float(R.get("min_hole_to_hole", 0.25))
+    w = max(float(R.get("min_track_width", 0.1)), 0.2)
+    arr_refs = {a.ref for a in arrays(bd)}
+    obs, onet, olay = [], [], []
+    for q in bd.pads:
+        obs.append(q.geom())
+        onet.append(q.net)
+        olay.append(None if q.kind in ("thru_hole", "np_thru_hole") else set(q.layers))
+    for t in bd.tracks:
+        obs.append(LineString([t.a, t.b]).buffer(t.w / 2, 4))
+        onet.append(t.net)
+        olay.append({t.layer})
+    holes = [((v.x, v.y), v.drill) for v in bd.vias] + [((q.x, q.y), q.drill) for q in bd.pads if q.drill]
+    own_holes = [(v.x, v.y, v.net) for v in bd.vias]  # a stub may end on a via of its own net
+    for v in bd.vias:
+        obs.append(Point(v.x, v.y).buffer(v.size / 2, 12))
+        onet.append(v.net)
+        olay.append(None)
+    tree = STRtree(obs)
+    added, skipped = [], []
+
+    def ok_via(c: Point, net: str) -> bool:
+        for (hx, hy), hd in holes:
+            if math.dist((c.x, c.y), (hx, hy)) < hd / 2 + drill / 2 + h2h - 1e-6:
+                return False
+        for i in tree.query(c.buffer(via / 2 + max(clr, hole_clr) + 0.05)):
+            if onet[int(i)] == net and net:
+                continue
+            d = obs[int(i)].distance(c)
+            if d < via / 2 + clr - 1e-6 or d < drill / 2 + hole_clr - 1e-6:
+                return False
+        if any(n != net and g.distance(c) < via / 2 + clr - 1e-6 for g, n, _L in added_segs):
+            return False
+        return all(c.distance(Point(x, y)) >= via + clr - 1e-6 for x, y, _ in added_pts)
+
+    def ok_stub(seg, layer: str, net: str, width: float | None = None) -> bool:
+        width = width or w
+        g = seg.buffer(width / 2, 4)
+        for i in tree.query(g.buffer(clr)):
+            k = int(i)
+            if onet[k] == net and net:
+                continue
+            if olay[k] is not None and layer not in olay[k]:
+                continue
+            if obs[k].distance(seg) < width / 2 + clr - 1e-6:
+                return False
+        for g2, n2, L2 in added_segs:  # this pass's own stubs and vias
+            if n2 != net and (L2 is None or L2 == layer) and g2.distance(seg) < width / 2 + clr - 1e-6:
+                return False
+        # a hole keeps the hole clearance from the stub, not just the copper clearance from its pad (7 Dec: a GND
+        # stub 0.175 mm from HTX1_P's via drill against a 0.20 mm rule)
+        for (hx, hy), hd in holes:
+            if hd and seg.distance(Point(hx, hy)) < hd / 2 + width / 2 + hole_clr - 1e-6 and not any(
+                    math.dist((hx, hy), (x, y)) < 1e-3 for x, y, n in added_pts + own_holes if n == net):
+                return False
+        return True
+
+    added_pts: list = []
+    added_segs: list = []  # (geometry, net, layer or None for a via) placed by this pass
+    tied: list = []
+    # v183 (10 Dec): a power pin of a fine-pitch part with no plane to reach also gets its stub and via first.
+    # Tau-zero's PMIC (U2, 0.4 mm QFN): its +5V, +1V8 and VDD_SYS pins had no via, and the signals routed before them
+    # took the only way out, between the pins (7 +5V items left unconnected).
+    fine: set[int] = set()
+    centre: dict[str, tuple] = {}
+    if escape_power and not nets:
+        rail = re.compile(r"(^|/)(\+|VDD|VCC|VBUS)|_?5V\b", re.I)
+        # v183 (11 Dec): opt-in, the signal pins of fine-pitch ICs too (tau-zero 10L: the PMIC's PMU_SCK, AP_RESET_N,
+        # GPO, RTCLDO were sealed in the same way its power pins had been)
+        sig_too = os.environ.get("REA_FINE_ESCAPE", "0") != "0"
+        touched = {t.net for t in bd.tracks} | {v.net for v in bd.vias}
+        cnt: dict[str, int] = defaultdict(int)
+        for q in bd.pads:
+            cnt[q.net] += 1
+        by_ref: dict[str, list] = defaultdict(list)
+        for q in bd.pads:
+            by_ref[q.ref].append(q)
+        for ref, qs in by_ref.items():
+            if ref in arr_refs:
+                continue
+            centre[ref] = (sum(q.x for q in qs) / len(qs), sum(q.y for q in qs) / len(qs))
+            for q in qs:
+                if (q.net and q.kind == "smd" and (rail.search(q.net) or (
+                        sig_too and ref.startswith("U") and net_kind(q.net) == "signal" and q.net not in touched
+                        and cnt[q.net] >= 2 and not q.net.lower().startswith("unconnected")))
+                        and any(o is not q and o.net != q.net and math.dist((o.x, o.y), (q.x, q.y)) < 0.65 for o in qs)):
+                    fine.add(id(q))
+    for p in bd.pads:
+        if (p.net not in regions and id(p) not in fine) or p.kind != "smd" or p.ref in arr_refs:
+            continue
+        reg = regions.get(p.net)
+        pg = p.geom()
+        if any(v.net == p.net and pg.distance(Point(v.x, v.y)) < 1.0 for v in bd.vias) or any(
+                n == p.net and pg.distance(Point(x, y)) < 1.0 for x, y, n in added_pts):
+            continue
+        layer = "F.Cu" if "F.Cu" in p.layers else "B.Cu"
+        ext = max(p.w, p.h) / 2
+        best = None
+        for reg in ([reg, None] if reg is not None and id(p) in fine else [reg]):  # its plane, else a plain escape
+            if best:
+                break
+            if reg is None:  # a fine-pitch pin escapes straight out of its package, never in front of its neighbours
+                cx, cy = centre[p.ref]
+                ddx, ddy = p.x - cx, p.y - cy
+                angles = [0.0 if ddx >= 0 else math.pi] if abs(ddx) >= abs(ddy) else [
+                    math.pi / 2 if ddy >= 0 else -math.pi / 2]
+            else:
+                angles = [k * math.pi / 4 for k in range(8)]
+            for r in reach:
+                for a in angles:
+                    c = Point(p.x + (ext + via / 2 + r) * math.cos(a), p.y + (ext + via / 2 + r) * math.sin(a))
+                    if (reg is not None and not reg.contains(c)) or not ok_via(c, p.net):
+                        continue
+                    seg = LineString([(p.x, p.y), (c.x, c.y)])
+                    sw = max(min(w, min(p.w, p.h)), float(R.get("min_track_width", 0.1))) if reg is None else w
+                    if ok_stub(seg, layer, p.net, sw):
+                        best = (c, seg, sw)
+                        break
+                if best:
+                    break
+        if best is None:
+            # under a BGA there is no room for a via of its own: tie the pad to the nearest via of its net (a ball's
+            # fan-out via), if the straight stub is clear (decoupling between via rows)
+            near = sorted(((pg.distance(Point(v.x, v.y)), i) for i, v in enumerate(bd.vias) if v.net == p.net))
+            tie = None
+            for d, i in near[:4]:
+                v = bd.vias[i]
+                if d > 1.6:
+                    break
+                seg = LineString([(p.x, p.y), (v.x, v.y)])
+                tie = next(({"net": p.net, "pad": f"{p.ref}.{p.num}", "via": (v.x, v.y), "layer": layer, "w": ww}
+                            for ww in (w, float(R.get("min_track_width", 0.1))) if ok_stub(seg, layer, p.net, ww)),
+                           None)
+                if tie:
+                    break
+            if tie:
+                tied.append(tie)
+                added_segs.append((LineString([(p.x, p.y), tie["via"]]).buffer(tie["w"] / 2, 4), p.net, layer))
+            else:
+                skipped.append((f"{p.ref}.{p.num}", hispeed.bare(p.net)))
+            continue
+        c, seg, sw = best
+        added_segs.append((seg.buffer(sw / 2, 4), p.net, layer))
+        added_segs.append((c.buffer(via / 2, 12), p.net, None))
+        added_pts.append((c.x, c.y, p.net))
+        holes.append(((c.x, c.y), drill))
+        added.append({"net": p.net, "x": round(c.x, 4), "y": round(c.y, 4), "pad": f"{p.ref}.{p.num}", "layer": layer,
+                      "w": sw})
+    items = []
+    if not dry_run and added:
+        for a in added:
+            q = next(pp for pp in bd.pads if f"{pp.ref}.{pp.num}" == a["pad"])
+            items.append(via_sexpr(a["net"], a["x"], a["y"], via, drill))
+            items.append(segment_sexpr(a["net"], (q.x, q.y), (a["x"], a["y"]), a.get("w", w), a["layer"]))
+    if not dry_run and tied:
+        for a in tied:
+            q = next(pp for pp in bd.pads if f"{pp.ref}.{pp.num}" == a["pad"])
+            items.append(segment_sexpr(a["net"], (q.x, q.y), a["via"], a["w"], a["layer"]))
+    if not dry_run and (added or tied):
+        insert_items(pcb, items)
+    return {"vias": added, "tied": tied, "skipped": skipped}
+
+
+_FILLS = r"""
+import json, sys, pcbnew
+b = pcbnew.LoadBoard(sys.argv[1])
+pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+mm = pcbnew.ToMM
+out = []
+for z in b.Zones():
+    if z.GetIsRuleArea() or not z.GetNetname():
+        continue
+    for L in z.GetLayerSet().CuStack():
+        sp = z.GetFilledPolysList(L)
+        for i in range(sp.OutlineCount()):
+            o = sp.Outline(i)
+            out.append([z.GetNetname(), b.GetLayerName(L), [(mm(o.CPoint(j).x), mm(o.CPoint(j).y)) for j in range(o.PointCount())]])
+json.dump(out, open(sys.argv[2], "w"))
+"""
+
+
+def filled_zones(pcb: str | Path) -> list[tuple]:
+    """The zones' filled islands after a refill, as ``hispeed.load_zones`` tuples (layer, net, polygon, ""): what is
+    really connected, where the outline would join pieces a route has cut apart."""
+    import subprocess
+    import tempfile
+
+    from shapely.geometry import Polygon
+
+    from .route import kicad_python
+
+    pcb = Path(pcb)
+    with tempfile.TemporaryDirectory(prefix="rea-fills-") as td:
+        sc, js, cp = Path(td) / "f.py", Path(td) / "f.json", Path(td) / pcb.name
+        sc.write_text(_FILLS)
+        cp.write_bytes(pcb.read_bytes())
+        if pcb.with_suffix(".kicad_pro").exists():
+            (Path(td) / (pcb.stem + ".kicad_pro")).write_bytes(pcb.with_suffix(".kicad_pro").read_bytes())
+        subprocess.run([kicad_python(), str(sc), str(cp), str(js)], capture_output=True, timeout=1800)
+        data = json.loads(js.read_text()) if js.exists() else []
+    out = []
+    for net, L, pts in data:
+        if len(pts) >= 3:
+            g = Polygon(pts).buffer(0)
+            if not g.is_empty:
+                out.append((L, net, g, ""))
+    return out
+
+
+def stitch_pours(pcb: str | Path, dry_run: bool = False, min_area: float = 0.5) -> dict:
+    """v183: a via in every zone island that has none of its net: an outer-layer GND pour cut into pieces by routing
+    is only connected if a via ties each piece to the plane (tau-zero, 7 Dec: 9 GND items left after routing, all
+    B.Cu/F.Cu pour islands). Fills the zones (KiCad), then for each filled island of a plane net with no via or
+    through-hole pad of its net inside, places a via at the first point (grid search from the island's centre) that
+    lies inside the net's inner-layer zone and clears every other net's copper (copper and hole clearance)."""
+    import subprocess
+    import tempfile
+
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    from .route import kicad_python
+
+    pcb = Path(pcb)
+    with tempfile.TemporaryDirectory(prefix="rea-stitch-") as td:
+        sc, js = Path(td) / "f.py", Path(td) / "f.json"
+        sc.write_text(_FILLS)
+        cp = Path(td) / pcb.name
+        cp.write_bytes(pcb.read_bytes())
+        for ext in (".kicad_pro",):
+            if pcb.with_suffix(ext).exists():
+                (Path(td) / (pcb.stem + ext)).write_bytes(pcb.with_suffix(ext).read_bytes())
+        subprocess.run([kicad_python(), str(sc), str(cp), str(js)], capture_output=True, timeout=1800)
+        fills = json.loads(js.read_text()) if js.exists() else []
+    bd = load(pcb)
+    root = sx.load(pcb)
+    inner = bd.copper[1:-1]
+    region: dict[str, list] = {}
+    for L, net, poly, rule in hispeed.load_zones(root, bd.copper):
+        if not rule and net and L in inner:
+            region.setdefault(net, []).append(poly)
+    regions = {n: unary_union(v).buffer(-0.3) for n, v in region.items()}
+    R = bd.rules
+    drill = float(R.get("min_through_hole_diameter", 0.2))
+    via = max(float(R.get("min_via_diameter", 0.4)), drill + 2 * float(R.get("min_via_annular_width", 0.05)))
+    clr, hole_clr = float(R.get("min_clearance", 0.1)), float(R.get("min_hole_clearance", 0.25))
+    h2h = float(R.get("min_hole_to_hole", 0.25))
+    obs, onet = [], []
+    for q in bd.pads:
+        obs.append(q.geom())
+        onet.append(q.net)
+    for t in bd.tracks:
+        obs.append(LineString([t.a, t.b]).buffer(t.w / 2, 4))
+        onet.append(t.net)
+    for v in bd.vias:
+        obs.append(Point(v.x, v.y).buffer(v.size / 2, 12))
+        onet.append(v.net)
+    tree = STRtree(obs)
+    holes = [((v.x, v.y), v.drill) for v in bd.vias] + [((q.x, q.y), q.drill) for q in bd.pads if q.drill]
+    added: list[dict] = []
+    skipped = 0
+    for net, L, pts in fills:
+        if net not in regions or len(pts) < 3:
+            continue
+        isl = Polygon(pts).buffer(0)
+        if isl.area < min_area:
+            continue
+        mine = [Point(v.x, v.y) for v in bd.vias if v.net == net] + [
+            Point(q.x, q.y) for q in bd.pads if q.net == net and q.kind == "thru_hole"] + [
+            Point(a["x"], a["y"]) for a in added if a["net"] == net]
+        if any(isl.contains(m) for m in mine):
+            continue
+        spot = isl.buffer(-(via / 2 + 0.02))
+        if spot.is_empty:
+            skipped += 1
+            continue
+        c = spot.representative_point()
+        cands = [c]
+        x0, y0, x1, y1 = spot.bounds
+        k = 0.05  # islands between connector pins are under a millimetre wide
+        xs = [x0 + k * i for i in range(int((x1 - x0) / k) + 1)]
+        ys = [y0 + k * j for j in range(int((y1 - y0) / k) + 1)]
+        cands += sorted((Point(x, y) for x in xs for y in ys), key=lambda q: q.distance(c))
+        done = False
+        for q in cands[:20000]:
+            if not spot.contains(q) or not regions[net].contains(q):
+                continue
+            if any(math.dist((q.x, q.y), hp) < hd / 2 + drill / 2 + h2h - 1e-6 for hp, hd in holes):
+                continue
+            ok = True
+            for i in tree.query(q.buffer(via / 2 + max(clr, hole_clr) + 0.05)):
+                if onet[int(i)] == net:
+                    continue
+                d = obs[int(i)].distance(q)
+                if d < via / 2 + clr - 1e-6 or d < drill / 2 + hole_clr - 1e-6:
+                    ok = False
+                    break
+            if ok:
+                added.append({"net": net, "x": round(q.x, 4), "y": round(q.y, 4), "layer": L})
+                holes.append(((q.x, q.y), drill))
+                obs.append(q.buffer(via / 2, 12))
+                onet.append(net)
+                tree = STRtree(obs)
+                done = True
+                break
+        if not done:
+            skipped += 1
+    if added and not dry_run:
+        insert_items(pcb, [via_sexpr(a["net"], a["x"], a["y"], via, drill) for a in added])
+    return {"vias": added, "skipped": skipped}
+
+
 def _new_uuid() -> str:
     import uuid
 
@@ -835,7 +1281,8 @@ def segment_sexpr(net: str, a, b, w: float, layer: str) -> str:
 
 
 def via_sexpr(net: str, x: float, y: float, size: float, drill: float, layers=("F.Cu", "B.Cu")) -> str:
-    return (f"(via (at {x:.4f} {y:.4f}) (size {size:g}) (drill {drill:g}) (layers \"{layers[0]}\" \"{layers[1]}\") "
+    kind = "" if tuple(layers) == ("F.Cu", "B.Cu") else "blind "
+    return (f"(via {kind}(at {x:.4f} {y:.4f}) (size {size:g}) (drill {drill:g}) (layers \"{layers[0]}\" \"{layers[1]}\") "
             f"(net {_q(net)}) (uuid \"{_new_uuid()}\"))")
 
 
@@ -1450,14 +1897,24 @@ def draft_plan(bd: Board, groups: list, board: str = "main") -> dict:
             if other:
                 layers.append(other[0])
                 why += f"; some balls are below the surface rings, so it breaks out through their vias to {other[0]}"
+        if r >= 3 and cmd_layer in inner_good and cmd_layer not in layers and len(sig) >= 6:
+            # v183 (11 Dec): tau-zero 10L: USB0/USB3 planned on F.Cu/B.Cu only were walled in at the SoC and the
+            # USB-C connector, where both outer layers are full. The command bus layer is free away from the
+            # memory corridor, and a stripline next to a plane suits a USB 2.0 / TMDS pair as well
+            layers.append(cmd_layer)
+            why += f"; {cmd_layer} (the command bus layer, used only between the SoC and the DRAM) where the outer layers are full"
         breakout = [] if bd.copper[0] in layers else [bd.copper[0]]  # parts and balls sit on top: escape there
         order.append({"group": g.name, "layers": layers, "escape_layers": breakout, "why": why})
     roles = {L: ("plane" if L in planes else "signal") for L in bd.copper}
     return {
         "board": board,
         "stackup": {L: {"role": roles[L], "reference": adjacent_plane(L)} for L in bd.copper},
+        # v183 (11 Dec): with two inner signal layers to spare, only the outer ring escapes on top and ring 2 takes
+        # vias too: tau-zero 10L, signal links left 32-36 -> 23-25 over three runs (ring 2's top-layer channels between
+        # ring-1 balls were the ones the other nets' fan-out vias and tracks closed)
         "escape": [{"ref": a["ref"], "pitch": a["pitch"], "style": "dogbone" if a["dog_bone_fits"] else "vip",
-                    "surface_rings": 2, "via": a["via"]} for a in esc["arrays"]],
+                    "surface_rings": 1 if (a.get("escape_headroom") or 0) >= 2 else 2, "via": a["via"]}
+                   for a in esc["arrays"]],
         "problems": esc["problems"],
         "order": order,
         "steps": {s: {"done": False, "note": STEP_TEXT[s]} for s in STEPS},
@@ -1560,15 +2017,12 @@ def plan_progress(plan: dict | None) -> str:
 
 
 def hs_routed(bd: Board, groups: list) -> tuple[int, int]:
-    """(routed, total) high-speed nets. A net counts as routed when it has copper beyond its fan-out: a short stub
-    from a BGA ball to its via is not a route (v174: fan-out alone read as 56 of 75 nets routed on tau-zero)."""
+    """(routed, total) high-speed nets. A net counts as routed when all its pads are one connected piece of copper.
+
+    v183: connectivity, not copper length. v174 counted copper beyond the fan-out stubs, so a board with exact
+    breakout escapes on every ball read as 72 of 75 nets routed while KiCad found all 73 of them open (bench, 7 Dec)."""
+    from .hsroute import islands
+
     nets = sorted(bd.nets())
     members = sorted({n for g in groups for n in hispeed.match(nets, g.nets)})
-    balls = {(round(p.x, 3), round(p.y, 3)) for a in arrays(bd) for p in a.pads}
-    length: dict[str, float] = {}
-    for t in bd.tracks:
-        stub = t.length < 0.8 and ((round(t.a[0], 3), round(t.a[1], 3)) in balls
-                                   or (round(t.b[0], 3), round(t.b[1], 3)) in balls)
-        if t.net and not stub:
-            length[t.net] = length.get(t.net, 0.0) + t.length
-    return sum(1 for m in members if length.get(m, 0.0) > 0.3), len(members)
+    return sum(1 for m in members if len(islands(bd, m)) == 1), len(members)

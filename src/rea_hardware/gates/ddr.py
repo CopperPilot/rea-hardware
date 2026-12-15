@@ -211,7 +211,7 @@ def ps_per_mm(st: hispeed.Stack, layer: str, w: float) -> float | None:
     g = hispeed._geometry(st, layer)
     if g is None:
         return None
-    kind, h, t, er = g
+    kind, h, er = g[0], g[1], g[-1]  # v183: a stripline is (kind, h1, h2, t, er)
     if kind == "microstrip" and w > 0:
         u = w / h
         eff = (er + 1) / 2 + (er - 1) / 2 * ((1 + 12 / u) ** -0.5 + (0.04 * (1 - u) ** 2 if u < 1 else 0.0))

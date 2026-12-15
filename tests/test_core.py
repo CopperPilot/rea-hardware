@@ -4525,7 +4525,16 @@ def test_v174_fanout_stubs_are_not_routes():
     bd = _rt_board(pads, [stub])
     g = SimpleNamespace(name="B0", nets=["DQ0"], kind="length_match", max_vias=2)
     assert rt.hs_routed(bd, [g]) == (0, 1)
-    bd.tracks.append(rt.Track("DQ0", "In2.Cu", 0.1, (ball.x + 0.325, ball.y + 0.325), (30, 12)))
+    # v183: routed means connected. A long escape that ends short of U2 is not a route (tau-zero's breakout escapes
+    # read as 72 of 75 nets routed while KiCad found 73 open) ...
+    end = (ball.x + 0.325, ball.y + 0.325)
+    bd.vias.append(rt.Via("DQ0", end[0], end[1], 0.25, 0.15, ("F.Cu", "B.Cu")))
+    bd.tracks.append(rt.Track("DQ0", "In2.Cu", 0.1, end, (20, 12)))
+    assert rt.hs_routed(bd, [g]) == (0, 1)
+    # ... and the route that reaches U2's pad (through the fan-out via, then In2, then a via up to F.Cu) is
+    bd.tracks.append(rt.Track("DQ0", "In2.Cu", 0.1, (20, 12), (29, 12)))
+    bd.vias.append(rt.Via("DQ0", 29, 12, 0.25, 0.15, ("F.Cu", "B.Cu")))
+    bd.tracks.append(rt.Track("DQ0", "F.Cu", 0.1, (29, 12), (30, 12)))
     assert rt.hs_routed(bd, [g]) == (1, 1)
 
 
@@ -4924,3 +4933,350 @@ def test_v182_freerouting_gets_the_ignored_classes_after_its_jar(monkeypatch, tm
     fr = next(c for c in seen if "-jar" in c)
     assert fr[fr.index("-jar") + 1] == "/x/freerouting.jar"  # the jar right after -jar (agent check, 6 Dec)
     assert fr[fr.index("-inc") + 1] == "HS_DDR,HS_USB"
+
+
+def test_v183_impedance_is_measured_to_the_real_planes():
+    from rea_hardware import hispeed
+
+    # tau-zero's JLC 3313 stackup: In2 sits 0.55 mm from In1 (GND) and 0.17 mm from In3, a signal layer. Before v183
+    # In3 counted as a plane and a 0.09 mm track read ~77 ohm; a field solve gives ~99 ohm.
+    st = hispeed.Stack(copper=["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"],
+                       cu_t={"F.Cu": 0.035, "B.Cu": 0.035, "In1.Cu": 0.0152, "In2.Cu": 0.0152, "In3.Cu": 0.0152,
+                             "In4.Cu": 0.0152},
+                       gaps=[(0.0994, 4.05), (0.55, 4.6), (0.1704, 4.2), (0.55, 4.6), (0.0994, 4.05)])
+    st.planes = {"In1.Cu": object(), "In4.Cu": object()}
+    assert hispeed.reference_layers(st, "In2.Cu") == ["In1.Cu", "In4.Cu"]
+    assert 88 < hispeed.z0(st, "In2.Cu", 0.09) < 102
+    # JLC 1080C: 0.075 mm cores put each inner signal layer next to its plane: ~55 ohm at 0.09 mm (field solve 54.6)
+    st.gaps = [(0.0764, 3.91), (0.075, 4.6), (1.1208, 4.53), (0.075, 4.6), (0.0764, 3.91)]
+    assert 51 < hispeed.z0(st, "In2.Cu", 0.09) < 58
+    assert hispeed.z0(st, "In2.Cu", 0.11) < 50.5
+
+
+def test_v183_islands_count_pieces_and_routed_means_connected():
+    from types import SimpleNamespace
+
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    # a CA net reaches one SoC ball and the DRAM's two channel balls; per part the DRAM was one terminal, so the route
+    # stopped at its first ball and the net read as routed (KiCad: 25 of tau-zero's high-speed nets open)
+    pads = [rt.Pad("U1", "A1", "CA0", 10, 10, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"]),
+            rt.Pad("U2", "A1", "CA0", 20, 10, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"]),
+            rt.Pad("U2", "B1", "CA0", 20, 14, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"])]
+    bd = _rt_board(pads, [rt.Track("CA0", "F.Cu", 0.1, (10, 10), (20, 10))])
+    assert len(hsroute.islands(bd, "CA0")) == 2
+    g = SimpleNamespace(name="CA", nets=["CA0"], kind="length_match", max_vias=3)
+    assert rt.hs_routed(bd, [g]) == (0, 1)
+    assert len(hsroute.island_terminals(bd, "CA0", ["F.Cu"])) == 2
+    bd.tracks.append(rt.Track("CA0", "F.Cu", 0.1, (20, 10), (20, 14)))
+    assert rt.hs_routed(bd, [g]) == (1, 1)
+    # a plane joins every via of its net inside its outline
+    from shapely.geometry import box
+
+    vias = [rt.Via("P", 5, 5, 0.4, 0.2), rt.Via("P", 30, 30, 0.4, 0.2)]
+    bd2 = _rt_board([rt.Pad("C1", "1", "P", 5, 5, 0.5, 0.5, 0, "rect", "smd", ["F.Cu"]),
+                     rt.Pad("C2", "1", "P", 30, 30, 0.5, 0.5, 0, "rect", "smd", ["F.Cu"])], [], vias)
+    assert len(hsroute.islands(bd2, "P")) == 2
+    assert len(hsroute.islands(bd2, "P", [("In1.Cu", "P", box(0, 0, 40, 40), "")])) == 1
+
+
+def test_v183_breakout_gives_each_ball_one_exit_and_each_channel_one_track():
+    from rea_hardware import breakout
+    from rea_hardware import routing as rt
+
+    # a 6x6 field, every signal ball with a dog-bone via: the plan never puts two exits through one ball position of
+    # a layer (one track per channel between via rows), and gets every ball out with three routing layers
+    pads = _bga(n=6, pitch=0.8, net=lambda i, j: f"S{i}_{j}")
+    pads += [rt.Pad("U9", "1", f"S{i}_{j}", 40, 5 + i + j * 0.1, 0.3, 0.3, 0, "rect", "smd", ["F.Cu"])
+             for i in range(6) for j in range(6)]
+    vias = [rt.Via(p.net, p.x + 0.4, p.y + 0.4, 0.4, 0.2) for p in pads if p.ref == "U1"]
+    stubs = [rt.Track(p.net, "F.Cu", 0.1, (p.x, p.y), (p.x + 0.4, p.y + 0.4)) for p in pads if p.ref == "U1"]
+    bd = _rt_board(pads, stubs, vias, copper=("F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "B.Cu"))
+    rep = breakout.plan_breakout(bd, [], None)
+    assert rep.wanted == 36
+    used = set()
+    for e in rep.escapes:
+        (bx, by), end = e.pts[1], e.pts[2]
+        steps = max(1, round(math.dist((bx, by), end) / 0.8))
+        for k in range(steps):
+            cell = (e.layer, round(bx + (end[0] - bx) * k / steps, 2), round(by + (end[1] - by) * k / steps, 2))
+            assert cell not in used
+            used.add(cell)
+    assert len(rep.escapes) >= 30
+
+
+def test_v183_decoupling_audit_flags_far_caps_and_leaves_regulator_caps():
+    from rea_hardware import decap
+    from rea_hardware import routing as rt
+
+    # a 10x10 BGA at (10..15.85, 10..15.85) with +0V9_VDD_CPU on the centre ball; three 0402 caps on the bottom
+    pads = _bga(net=lambda i, j: "+0V9_VDD_CPU" if (i, j) == (5, 5) else ("GND" if (i + j) % 3 == 0 else f"S{i}_{j}"))
+
+    def cap(ref, x, y):
+        return [rt.Pad(ref, "1", "+0V9_VDD_CPU", x, y, 0.56, 0.62, 0, "rect", "smd", ["B.Cu"]),
+                rt.Pad(ref, "2", "GND", x + 0.96, y, 0.56, 0.62, 0, "rect", "smd", ["B.Cu"])]
+
+    pads += cap("C1", 13.5, 14.0)  # 0.9 mm from the ball: fine
+    pads += cap("C2", 40.0, 30.0)  # far away: flagged
+    pads += cap("C3", 50.0, 10.0)  # beside the regulator's output pin: the regulator's cap, left alone
+    pads.append(rt.Pad("U5", "3", "+0V9_VDD_CPU", 50.0, 11.0, 0.3, 0.6, 0, "rect", "smd", ["F.Cu"]))
+    bd = _rt_board(pads)
+    bd.footprints = {r: (x, y, 0.0, "B.Cu") for r, x, y in (("C1", 13.98, 14), ("C2", 40.48, 30), ("C3", 50.48, 10))}
+    rep = decap.audit(bd)
+    assert {c.ref for c in rep.caps} == {"C1", "C2"}
+    assert [c.ref for c in rep.far] == ["C2"] and rep.far[0].ball[:2] == ("U1", "5-5")
+    assert rep.serving == {"C3": "U5"}
+
+
+def test_v183_escape_flags_no_layer_headroom_for_memory_lanes():
+    from types import SimpleNamespace
+
+    from rea_hardware import routing as rt
+
+    # an SoC (8 signal rings deep) and a DRAM sharing 20 high-speed nets: with two inner signal layers the SoC's escape
+    # uses both and the lanes have none to cross on (tau-zero's 6-layer stall); with four there is headroom
+    def board(copper, planes):
+        ring = lambda i, j: min(i, j, 15 - i, 15 - j)
+        soc = _bga("U1", n=16, x0=10.0, y0=10.0,
+                   net=lambda i, j: "GND" if ring(i, j) > 3 else (f"D{i}_{j}" if (i + j) % 3 else f"S{i}_{j}"))
+        dram = _bga("U2", n=10, x0=30.0, y0=12.0, net=lambda i, j: f"D{i}_{j}")
+        bd = _rt_board(soc + dram, copper=copper, rules={"min_hole_clearance": 0.2, "min_clearance": 0.09,
+                                                         "min_track_width": 0.09, "min_via_diameter": 0.25,
+                                                         "min_through_hole_diameter": 0.15,
+                                                         "min_via_annular_width": 0.05})
+        bd.power_layers = set(planes)
+        return bd
+
+    groups = [SimpleNamespace(name="DDR", kind="length_match", nets=[f"D{i}_{j}" for i in range(10) for j in range(10)],
+                              board="main")]
+    six = rt.escape(board(("F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"), ["In1.Cu", "In4.Cu"]), groups)
+    ten = rt.escape(board(("F.Cu",) + tuple(f"In{i}.Cu" for i in range(1, 9)) + ("B.Cu",),
+                          ["In1.Cu", "In4.Cu", "In5.Cu", "In8.Cu"]), groups)
+    u1 = lambda e: next(r for r in e["arrays"] if r["ref"] == "U1")
+    assert u1(ten)["escape_headroom"] > u1(six)["escape_headroom"]
+    flagged = lambda e: any("no layer is left for the crossing" in n for n in e["notes"])
+    if u1(six)["escape_headroom"] <= 0:
+        assert flagged(six)
+    assert not flagged(ten)
+
+
+def test_v183_bit_swap_moves_the_dram_labels_on_its_sheet(tmp_path):
+    from rea_hardware import hsroute
+
+    soc = ('(kicad_sch (symbol (property "Reference" "U1")) (global_label "DDR_DQ21" (at 1 2 0)) '
+           '(global_label "DDR_DQ23" (at 1 3 0)))')
+    dram = ('(kicad_sch (symbol (property "Reference" "UD1")) (global_label "DDR_DQ21" (at 5 2 180)) '
+            '(global_label "DDR_DQ23" (at 5 3 180)))')
+    (tmp_path / "soc.kicad_sch").write_text(soc)
+    (tmp_path / "mem.kicad_sch").write_text(dram)
+    out = hsroute.swap_bits_in_schematic(tmp_path, "UD1", [{"a_net": "/DDR_DQ21", "b_net": "DDR_DQ23"}])
+    assert out == ["mem.kicad_sch: UD1 pins of DDR_DQ21 and DDR_DQ23 swapped"]
+    t = (tmp_path / "mem.kicad_sch").read_text()
+    assert t.index('"DDR_DQ23" (at 5 2') < t.index('"DDR_DQ21" (at 5 3')  # the DRAM's pins traded nets
+    assert (tmp_path / "soc.kicad_sch").read_text() == soc  # the SoC side is untouched
+
+
+def test_v183_compiled_astar_matches_python():
+    import random
+
+    import pytest
+
+    from rea_hardware import astar_nb, hsroute
+
+    if not astar_nb.AVAILABLE:
+        pytest.skip("numba not installed")
+    rnd = random.Random(7)
+    W, H, L = 60, 40, 2
+
+    class Win:
+        pass
+
+    win = Win()
+    win.W, win.H, win.res = W, H, 0.025
+    free = [bytes(0 if rnd.random() < 0.12 else 1 for _ in range(W * H)) for _ in range(L)]
+    free = [bytes([1]) * W + f[W:] for f in free]
+    vf = bytes(1 if rnd.random() < 0.3 else 0 for _ in range(W * H))
+    cf = [bytes(rnd.choice((0, 0, 0, 1, 2)) for _ in range(W * H)) for _ in range(L)]
+    st = hsroute.Settings()
+    starts = [(0, 0, 0)]
+    goals = {(1 * H + 39) * W + 59, (0 * H + 39) * W + 59}
+    gp = [(59, 39)]
+    table = [1.0] + [6.0 * (1 + 0.5 * (v - 1)) for v in range(1, 256)]
+    a = hsroute._astar_cells_py(win, free, starts, goals, gp, st, vf, [1.0, 1.3], cf, 6.0, cost_table=table)
+    b = astar_nb.astar_cells(win, free, starts, goals, gp, st, vf, [1.0, 1.3], cf, 6.0, cost_table=table)
+    assert a[0] is not None and len(a[0]) > 60
+    assert a[0] == b[0] and a[1] == b[1]
+
+
+def test_v183_down_via_nets_ball_whose_other_pads_are_underneath():
+    from rea_hardware import routing as rt
+
+    # tau-zero RESET: an outer-ring ball whose net goes only to bottom-side parts takes its via at the ball
+    pads = _bga(n=8)
+    pads.append(rt.Pad("R1", "1", "S0_0", 5, 5, 0.5, 0.5, 0, "rect", "smd", ["B.Cu"]))  # only underneath: needs a via
+    pads.append(rt.Pad("R2", "1", "S0_1", 5, 7, 0.5, 0.5, 0, "rect", "smd", ["F.Cu"]))  # on top: escapes on top
+    pads.append(rt.Pad("J9", "1", "S0_2", 5, 9, 1.0, 1.0, 0, "circle", "thru_hole", ["F.Cu", "B.Cu"]))  # through
+    got = rt.down_via_nets(_rt_board(pads))
+    assert got == {"S0_0"}
+
+
+def test_v183_placefix_esd_data_pin_needs_its_own_way_out():
+    from shapely.geometry import LineString, Point
+    from shapely.strtree import STRtree
+
+    from rea_hardware import placefix
+    from rea_hardware import routing as rt
+
+    # 14 Dec, tau-zero ED15: turned to face J1 it sat 0.17 mm from the antenna's GND pad and its DP pin was boxed in
+    pl = object.__new__(placefix._Placer)
+    pl.min_w, pl.clr, pl._Point, pl._Line = 0.1, 0.1, Point, LineString
+    esd = [rt.Pad("ED15", "1", "DM", 0, 0, 0.2, 0.665, 270, "rect", "smd", ["F.Cu"]),
+           rt.Pad("ED15", "2", "DP", 0, 0.5, 0.2, 0.665, 270, "rect", "smd", ["F.Cu"]),
+           rt.Pad("ED15", "3", "GND", 0, 1.0, 0.4, 0.665, 270, "rect", "smd", ["F.Cu"])]
+    own = [(p.geom(), p.net) for p in esd]
+    pxys = [(p.x, p.y) for p in esd[:2]]
+
+    def ok(copper):
+        nets = ["GND"] * len(copper)
+        return pl._exits(esd[:2], pxys, own, copper, nets, STRtree(copper) if copper else None)
+
+    assert ok([])
+    # a wall left of the pins and one 0.17 mm right of them (the antenna's pad): DP, between DM and GND, is sealed
+    walls = [LineString([(-0.6, -2), (-0.6, 3)]).buffer(0.15), LineString([(0.6, -2), (0.6, 3)]).buffer(0.08)]
+    assert not ok(walls)
+
+
+def test_v183_placefix_finds_board_style_passive_refs_and_fine_pitch():
+    from rea_hardware import placefix
+    from rea_hardware import routing as rt
+
+    # tau-zero names its PMIC caps CP6/CS7 and inductors LP1: the first pattern (letter then digit) missed them all
+    assert all(placefix.PASSIVE.match(r) for r in ("C40", "CP6", "CS7", "LP1", "RS8", "FB2"))
+    assert not any(placefix.PASSIVE.match(r) for r in ("U2", "J1", "ED15", "Q3"))
+    assert placefix.ESD.match("ED15") and not placefix.ESD.match("U2")
+    qfn = [rt.Pad("U2", str(i), f"N{i}", 10 + 0.4 * i, 10, 0.2, 0.6, 0, "rect", "smd", ["F.Cu"]) for i in range(5)]
+    assert abs(placefix._pitch(qfn) - 0.4) < 1e-9
+
+
+def test_why_open_names_power_rails_near_a_stuck_net():
+    """v183 (15 Dec): chains that signal movers alone could not clear closed once nearby power tracks could move."""
+    from types import SimpleNamespace
+
+    from rea_hardware import openfix
+    from rea_hardware import routing as rt
+
+    tracks = [rt.Track("+3V3_VCC_IO", "F.Cu", 0.2, (5, 5), (9, 5)), rt.Track("+5V", "F.Cu", 0.3, (40, 30), (50, 30)),
+              rt.Track("GND", "F.Cu", 0.2, (5, 6), (9, 6)), rt.Track("SIG", "F.Cu", 0.1, (5, 7), (9, 7))]
+    bd = _rt_board([], tracks)
+    rules = openfix.Rules(bd, [])
+    terms = [SimpleNamespace(centre=(4, 4)), SimpleNamespace(centre=(12, 8))]
+    assert openfix._power_near(bd, rules, terms) == ["+3V3_VCC_IO"]
+    assert openfix._power_near(bd, rules, []) == []
+
+
+def test_v183_blind_via_joins_only_layers_inside_its_span():
+    """15 Dec: via raster bit 4 = a top blind via fits (F.Cu..In2); it may join window layers 0 and 1 (F, In2) but
+    not reach In6/B.Cu, in both A*s."""
+    from rea_hardware import astar_nb, hsroute
+
+    W, H, L = 20, 5, 3  # window layers: F.Cu, In2.Cu, B.Cu
+
+    class Win:
+        pass
+
+    win = Win()
+    win.W, win.H, win.res = W, H, 0.025
+    free = [bytes([1]) * (W * H) for _ in range(L)]
+    vf = bytearray(W * H)
+    vf[2 * W + 10] = 4  # one top blind site, no through site
+    st = hsroute.Settings()
+    top, bot = [True, True, False], [False, False, True]
+    for fn in [hsroute._astar_cells_py] + ([astar_nb.astar_cells] if astar_nb.AVAILABLE else []):
+        to_in2 = {(1 * H + 2) * W + 19}
+        p, _ = fn(win, free, [(0, 0, 2)], to_in2, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0], blind_top=top,
+                  blind_bot=bot)
+        assert p is not None and any(a[0] != b[0] for a, b in zip(p, p[1:], strict=False))
+        to_b = {(2 * H + 2) * W + 19}
+        p, _ = fn(win, free, [(0, 0, 2)], to_b, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0], blind_top=top,
+                  blind_bot=bot)
+        assert p is None
+        p, _ = fn(win, free, [(0, 0, 2)], to_in2, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0])
+        assert p is None  # no blind masks given: the blind site is not a via
+
+
+def test_v183_via_in_pad_uses_a_blind_span_when_a_through_via_cannot_clear(monkeypatch):
+    """15 Dec: tau-zero's last open nets start on a 0.4 mm QFN pin and a 0.65 mm BGA ball, where a through via never
+    clears the inner layers. via_in_pad tries blind spans first (a span ending on a routed layer before one ending on
+    a plane), checks only the layers the via crosses, and accepts any spot inside the pad."""
+    from rea_hardware import openfix
+    from rea_hardware import routing as rt
+
+    pads = [rt.Pad("U2", "8", "SIG", 10.0, 10.0, 0.665, 0.2, 0, "rect", "smd", ["F.Cu"])]
+    tracks = [rt.Track("X", "B.Cu", 0.1, (5, 10), (15, 10)),  # under the pad on the far side: no through via
+              rt.Track("Y", "In2.Cu", 0.1, (30, 30), (40, 30))]  # In2 carries tracks; In1 is a plane
+    bd = _rt_board(pads, tracks, rules={"min_via_diameter": 0.2, "min_through_hole_diameter": 0.1})
+    monkeypatch.setattr(rt, "load", lambda p: bd)
+    assert openfix.via_in_pad("x.kicad_pcb", ["U2.8"], size=0.2, drill=0.1, dry_run=True)["placed"] == []
+    r = openfix.via_in_pad("x.kicad_pcb", ["U2.8"], size=0.2, drill=0.1, dry_run=True,
+                           spans=(("F.Cu", "In1.Cu"), ("F.Cu", "In2.Cu")))
+    assert [v["layers"] for v in r["placed"]] == [["F.Cu", "In2.Cu"]]
+
+
+def test_v183_soft_blind_via_sites_cost_more_and_keep_their_span():
+    """15 Dec: in negotiation a blind site over movable copper (32 = soft top span) is usable at the soft via cost, only
+    between layers of its span, in both A*s; the soft-mode via raster used to drop the core bit (16) as well."""
+    from rea_hardware import astar_nb, hsroute
+
+    W, H, L = 20, 5, 3
+
+    class Win:
+        pass
+
+    win = Win()
+    win.W, win.H, win.res = W, H, 0.025
+    free = [bytes([1]) * (W * H) for _ in range(L)]
+    vf = bytearray(W * H)
+    vf[2 * W + 10] = 32
+    st = hsroute.Settings()
+    top, bot = [True, True, False], [False, False, True]
+    for fn in [hsroute._astar_cells_py] + ([astar_nb.astar_cells] if astar_nb.AVAILABLE else []):
+        to_in2, to_b = {(1 * H + 2) * W + 19}, {(2 * H + 2) * W + 19}
+        p, _ = fn(win, free, [(0, 0, 2)], to_in2, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0], blind_top=top,
+                  blind_bot=bot, via_soft_k=3.0)
+        assert p is not None and any(a[0] != b[0] for a, b in zip(p, p[1:], strict=False))
+        p, _ = fn(win, free, [(0, 0, 2)], to_b, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0], blind_top=top,
+                  blind_bot=bot, via_soft_k=3.0)
+        assert p is None
+
+
+def test_v183_pathfinder_conflicts_see_vias_only_on_the_layers_they_span():
+    """15 Dec: a blind F.Cu-In1 via does not collide with a B.Cu track under it (it did: every via counted as through,
+    and the false conflicts grew PathFinder's cascade); a through via still does, in both directions."""
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    under = rt.Track("X", "B.Cu", 0.1, (9, 10), (11, 10))
+    bd = _rt_board([], [under])
+    blind = hsroute.Result("S", True, vias=[{"x": 10, "y": 10, "size": 0.3, "drill": 0.15,
+                                             "layers": ("F.Cu", "In1.Cu")}])
+    through = hsroute.Result("S", True, vias=[{"x": 10, "y": 10, "size": 0.3, "drill": 0.15}])
+    assert hsroute._crossed(bd, blind, {"X"}, 0.1, set()) == set()
+    assert hsroute._crossed(bd, through, {"X"}, 0.1, set()) == {"X"}
+    seg = hsroute.Result("S", True, segments=[{"layer": "F.Cu", "a": (9, 10), "b": (11, 10), "w": 0.1}])
+    bd2 = _rt_board([], [], [rt.Via("X", 10, 10, 0.3, 0.15, ("In2.Cu", "B.Cu"))])
+    assert hsroute._crossed(bd2, seg, {"X"}, 0.1, set()) == set()
+    bd3 = _rt_board([], [], [rt.Via("X", 10, 10, 0.3, 0.15)])
+    assert hsroute._crossed(bd3, seg, {"X"}, 0.1, set()) == {"X"}
+
+
+def test_v183_a_named_workspace_that_is_missing_is_an_error(tmp_path):
+    """15 Dec: after a reboot emptied /tmp, `join --workspace /tmp/agent1` loaded no high-speed groups and re-routed 7
+    DDR nets; a named workspace without rea/spec.yaml now stops the command."""
+    from rea_hardware import cli
+
+    with pytest.raises(SystemExit):
+        cli._ws_of(tmp_path / "b.kicad_pcb", str(tmp_path / "gone"))
+    (tmp_path / "ws" / "rea").mkdir(parents=True)
+    (tmp_path / "ws" / "rea" / "spec.yaml").write_text("x: 1\n")
+    assert cli._ws_of(tmp_path / "b.kicad_pcb", str(tmp_path / "ws")) == tmp_path / "ws"

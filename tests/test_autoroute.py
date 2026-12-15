@@ -111,7 +111,10 @@ def test_autoroute_keeps_a_better_board(tmp_path, monkeypatch):
                                   {"unconnected": 40, "errors": 4})
     size = pcb.stat().st_size
     out = route.autoroute_board(pro, pcb, GROUPS)
-    assert out["kept"] and pcb.stat().st_size == size + 1 and calls[0]["refill"] and calls[0]["memory"] == "16G"
+    # v183: the completion router runs after FreeRouting and may add copper (here it joins the fake board's GND pads),
+    # so the kept board is the routed copy plus whatever completion added
+    assert out["kept"] and pcb.stat().st_size >= size + 1 and calls[0]["refill"] and calls[0]["memory"] == "16G"
+    assert "completion" in out["timing"]
     assert "HS_BYTE0" in pro.read_text()
     # v170: FreeRouting is told to leave the high-speed classes alone
     assert set(calls[0]["ignore_classes"]) == {"HS_BYTE0", "HS_CK"}

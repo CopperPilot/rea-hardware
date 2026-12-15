@@ -80,6 +80,16 @@ _LAYERS_6 = ['(0 "F.Cu" signal)', '(4 "In1.Cu" signal)', '(6 "In2.Cu" signal)', 
              '(10 "In4.Cu" signal)', '(2 "B.Cu" signal)']
 _LAYERS_8 = ['(0 "F.Cu" signal)', '(4 "In1.Cu" signal)', '(6 "In2.Cu" signal)', '(8 "In3.Cu" signal)',
              '(10 "In4.Cu" signal)', '(12 "In5.Cu" signal)', '(14 "In6.Cu" signal)', '(2 "B.Cu" signal)']
+# v183: 10 layers for an SoC with LPDDR (tau-zero, 11 Dec 2026): S G S S G P S S G S, every signal layer next to a plane,
+# the two signal pairs 0.21 mm apart (7628) to keep broadside coupling down, the split power plane on In5.
+_LAYERS_10 = ['(0 "F.Cu" signal)', '(4 "In1.Cu" power)', '(6 "In2.Cu" signal)', '(8 "In3.Cu" signal)',
+              '(10 "In4.Cu" power)', '(12 "In5.Cu" power)', '(14 "In6.Cu" signal)', '(16 "In7.Cu" signal)',
+              '(18 "In8.Cu" power)', '(2 "B.Cu" signal)']
+# JLC's own materials (https://jlcpcb.com/impedance: 1080 0.0764 mm Dk 3.91, 7628 0.2104 mm Dk 4.4, core Dk 4.6). JLC
+# publishes no 10-layer table: the stack is reviewed at quote. Inner signal Z0 at 0.09 mm ~49.6 ohm, outer ~54.8 ohm.
+_JLC_10L_1MM6 = [("prepreg", 0.0764, "1080", 3.91), ("core", 0.075, "FR4", 4.6), ("prepreg", 0.2104, "7628", 4.4),
+                 ("core", 0.075, "FR4", 4.6), ("prepreg", 0.5208, "7628+core+7628", 4.45), ("core", 0.075, "FR4", 4.6),
+                 ("prepreg", 0.2104, "7628", 4.4), ("core", 0.075, "FR4", 4.6), ("prepreg", 0.0764, "1080", 3.91)]
 OUTER_CU_MM, INNER_CU_MM, MASK_MM, ER = 0.035, 0.0152, 0.01, 4.1
 
 
@@ -88,6 +98,17 @@ def _stackup(layers: int, thickness: float) -> str:
     prepreg next to the outer layers and cores in the middle. The impedance gate (board.high_speed) reads its
     dielectric heights; confirm the real stack in the fab's impedance calculator before ordering."""
     names = ["F.Cu"] + [f"In{i}.Cu" for i in range(1, layers - 1)] + ["B.Cu"]
+    if layers == 10 and abs(thickness - 1.6) < 0.05:
+        parts = ['(layer "F.Mask" (type "Top Solder Mask") (thickness 0.01))']
+        for i, n in enumerate(names):
+            cu = OUTER_CU_MM if n in ("F.Cu", "B.Cu") else INNER_CU_MM
+            parts.append(f'(layer "{n}" (type "copper") (thickness {cu}))')
+            if i < 9:
+                kind, th, mat, er = _JLC_10L_1MM6[i]
+                parts.append(f'(layer "dielectric {i + 1}" (type "{kind}") (thickness {th}) (material "{mat}") '
+                             f'(epsilon_r {er}) (loss_tangent 0.02))')
+        parts.append('(layer "B.Mask" (type "Bottom Solder Mask") (thickness 0.01))')
+        return "(stackup " + " ".join(parts) + " (copper_finish \"ENIG\") (dielectric_constraints yes))"
     copper = 2 * OUTER_CU_MM + (layers - 2) * INNER_CU_MM
     gaps = layers - 1
     total = max(thickness - copper - 2 * MASK_MM, 0.05 * gaps)
@@ -278,9 +299,9 @@ def _create_board_project(hw: Path, slug: str, spec: Spec, b, layers: int, overw
                 "*5V*", "*3V3*", "*12V*", "GND", "/GND", "*PGND*")]},
         "rea_hardware": {"generated_from": "rea/spec.yaml", "fab": fab["id"]},
     }, indent=2))
-    if layers not in (2, 4, 6, 8):
-        raise ValueError(f"{layers}-layer boards are not supported (2, 4, 6 or 8)")
-    copper = {2: _LAYERS_2, 4: _LAYERS_4, 6: _LAYERS_6, 8: _LAYERS_8}[layers]
+    if layers not in (2, 4, 6, 8, 10):
+        raise ValueError(f"{layers}-layer boards are not supported (2, 4, 6, 8 or 10)")
+    copper = {2: _LAYERS_2, 4: _LAYERS_4, 6: _LAYERS_6, 8: _LAYERS_8, 10: _LAYERS_10}[layers]
     stack = _stackup(layers, spec.fab.thickness_mm) if layers >= 4 else ""
     # The board sits in the middle of its drawing sheet; spec coordinates stay relative to the outline's top-left,
     # which is also the board's grid and auxiliary (drill/place) origin, so KiCad shows them as they are in the spec.
