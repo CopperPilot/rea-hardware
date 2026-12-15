@@ -842,9 +842,10 @@ def cmd_join(a) -> int:
         backup = Path(td) / pcb.name
         shutil.copy2(pcb, backup)
         before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        keep_nets = [x for x in (a.keep_nets or "").split(",") if x] or None
         r = openfix.join(pcb, groups, [x for x in a.nets.split(",") if x], may_move=may,
                          layers=[x for x in (a.layers or "").split(",") if x] or None, max_seconds=a.max_seconds,
-                         log=lambda *x: print(*x, flush=True))
+                         log=lambda *x: print(*x, flush=True), keep_nets=keep_nets)
         if r.get("kept"):
             # v183 (15 Dec): the board's DRC decides, not the router's own count. On tau-zero a kept SPI1_MOSI join
             # took KiCad's unconnected 17 -> 18: a mover's DRC rollback left it open and the new tracks split the
@@ -865,7 +866,7 @@ def cmd_join(a) -> int:
                     r["repair"] = openfix.join(pcb, groups, d["newly_open"], may_move=may,
                                                layers=[x for x in (a.layers or "").split(",") if x] or None,
                                                max_seconds=max(120, a.max_seconds // 2),
-                                               log=lambda *x: print(*x, flush=True))
+                                               log=lambda *x: print(*x, flush=True), keep_nets=keep_nets)
                     after = drc_counts(pro, pcb, Path(td) / "d1.json")
             r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
                         "errors": [before["errors"], after["errors"]]}
@@ -1417,6 +1418,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-seconds", type=float, default=600)
     s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
     s.add_argument("--hdi", action="store_true", help="new vias may be blind (outer layer down two) where no through via fits")
+    s.add_argument("--keep-nets", help="nets that must not move even with --may-move auto (globs), e.g. DDR_*")
     s.set_defaults(fn=cmd_join)
 
     s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")

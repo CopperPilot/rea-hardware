@@ -254,7 +254,7 @@ def _fixed_advice(fixed_hits: list[str], rules: Rules, net: str) -> str:
 
 def join(pcb: str | Path, groups: list, nets: list[str], may_move: list[str] | str | None = None,
          layers: list[str] | None = None, max_seconds: float = 600, keep: set | None = None,
-         log=print) -> dict:
+         log=print, keep_nets: list[str] | None = None) -> dict:
     """Join the open nets matching ``nets``. ``may_move``: globs of nets allowed to make way, "auto" for every movable
     signal net, None for none (a plain route). Kept only if fewer joins are open; DRC-checked."""
     pcb = Path(pcb)
@@ -275,11 +275,15 @@ def join(pcb: str | Path, groups: list, nets: list[str], may_move: list[str] | s
         allowed = (allowed or set()) | targets
         named = allowed - targets
 
+    stay = (_match(bd, keep_nets) or set()) - targets if keep_nets else set()
+
     def movable(n: str) -> bool:
         # a power net moves only when the agent names it (its tracks re-route, its plane taps stay); high-speed and
         # GND never do
         if n in targets:
             return True
+        if n in stay:  # v183 (15 Dec): the agent's "these stay" (tau-zero: PMU_IRQ_N closed but left DDR_ODT0 open)
+            return False
         if n in named and rules.kind(n) == "power":
             return True
         return rules.movable(n) and (allowed is None or n in allowed)
