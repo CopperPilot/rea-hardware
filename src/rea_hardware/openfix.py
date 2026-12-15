@@ -498,11 +498,12 @@ def bridge(pcb: str | Path, nets: list[str] | None = None, max_gap: float = BRID
 
 
 def via_spots(pcb: str | Path, net: str, x: float, y: float, radius: float = 2.0, count: int = 8,
-              size: float | None = None, drill: float | None = None) -> list[dict]:
+              size: float | None = None, drill: float | None = None, layers: tuple | None = None) -> list[dict]:
     """v183 (14 Dec): where a through via of ``net`` fits near (x, y): clear of every other net's copper and holes on
     every layer (exact rules: clearance, hole clearance, hole-to-hole, board edge). The agent's first run placed vias
     by hand in the dense area and shorted inner-layer tracks each time. Nearest first; each with the free layers'
-    distance to the nearest other copper."""
+    distance to the nearest other copper. ``layers`` (v183, 15 Dec): a blind via's span, e.g. ("F.Cu", "In2.Cu"):
+    only the layers it crosses must be clear."""
     import numpy as np
 
     pcb = Path(pcb)
@@ -512,11 +513,23 @@ def via_spots(pcb: str | Path, net: str, x: float, y: float, radius: float = 2.0
     c = rt.net_class(bd.rules, full)
     vd = size or float(c.get("via_diameter") or bd.rules.get("min_via_diameter", 0.4))
     vh = drill or float(c.get("via_drill") or bd.rules.get("min_through_hole_diameter", 0.2))
+    span = layers
     layers = list(bd.copper)
+    if span:
+        a, b = layers.index(span[0]), layers.index(span[1])
+        layers = layers[min(a, b):max(a, b) + 1]
     win = hsroute.Window(bd, (x - radius, y - radius, x + radius, y + radius), layers, 0.025)
     job = hsroute.Job([full], router.min_track, router.min_track, router.min_clr, 0.0, (vd, vh), layers)
-    _free, via_free = router._free(win, job, {full})
-    vf = np.frombuffer(via_free, dtype=np.uint8).reshape(win.H, win.W)
+    if span:  # only the layers the blind via crosses must be clear (_free checks every layer)
+        r = win.res * 0.71
+        vf = np.ones((win.H, win.W), dtype=bool)
+        for L in layers:
+            vf &= hsroute.free_space(win, bd, L, {full}, max(vd / 2 + router.min_clr, vh / 2 + router.hole_clr) + r,
+                                     max(vd / 2 + router.hole_clr, vh / 2 + router.hole_to_hole) + r,
+                                     router.edge + vd / 2 + r)
+    else:
+        _free, via_free = router._free(win, job, {full})
+        vf = np.frombuffer(via_free, dtype=np.uint8).reshape(win.H, win.W)
     cand = []
     step = max(1, int(0.05 / win.res))
     for j in range(0, win.H, step):
@@ -532,17 +545,20 @@ def via_spots(pcb: str | Path, net: str, x: float, y: float, radius: float = 2.0
         if any(math.hypot(px - a, py - b) < vd + router.min_clr for a, b in taken):
             continue  # distinct spots, not the same one a grid cell apart
         taken.append((px, py))
-        out.append({"x": round(px, 3), "y": round(py, 3), "dist_mm": round(d, 3), "size": vd, "drill": vh})
+        out.append({"x": round(px, 3), "y": round(py, 3), "dist_mm": round(d, 3), "size": vd, "drill": vh,
+                    "layers": [layers[0], layers[-1]]})
         if len(out) >= count:
             break
     return out
 
 
 def via_in_pad(pcb: str | Path, pads: list[str], size: float | None = None, drill: float | None = None,
-               dry_run: bool = False) -> dict:
-    """v183 (14 Dec, Aditya: via-in-pad allowed, filled and capped at the fab): a through via at the centre of each
-    pad ("REF.NUM"), if it clears every other net's copper and holes on every layer. For pins walled in on the surface
-    (tau-zero: ED16's Ethernet pins, the PMIC's GPO/RTCLDO pins). Returns {"placed": [...], "refused": [...]}."""
+               dry_run: bool = False, spans: tuple | None = None) -> dict:
+    """v183 (14 Dec, Aditya: via-in-pad allowed, filled and capped at the fab): a via inside each pad ("REF.NUM"), if
+    it clears every other net's copper and holes on the layers it crosses. For pins walled in on the surface
+    (tau-zero: ED16's Ethernet pins, the PMIC's GPO/RTCLDO pins). ``spans`` (15 Dec, HDI): try these blind spans,
+    shallowest first, before a through via; a through via in a 0.4 mm QFN pad or a 0.65 mm BGA ball never clears
+    the inner layers. The via may sit anywhere inside the pad. Returns {"placed": [...], "refused": [...]}."""
     pcb = Path(pcb)
     bd = rt.load(pcb)
     placed, refused, items = [], [], []
@@ -555,14 +571,29 @@ def via_in_pad(pcb: str | Path, pads: list[str], size: float | None = None, dril
         if any(v.net == p.net and math.hypot(v.x - p.x, v.y - p.y) < 0.05 for v in bd.vias):
             refused.append({"pad": spec, "why": "already has a via"})
             continue
-        spots = via_spots(pcb, p.net, p.x, p.y, radius=0.06, count=1, size=size, drill=drill)
-        if not spots:
+        side = "B.Cu" if "B.Cu" in p.layers and "F.Cu" not in p.layers else "F.Cu"
+        tries = [s for s in (spans or ()) if side in s]
+        routed = {t.layer for t in bd.tracks}  # a span ending on a plane layer (no tracks) reaches nothing
+        tries.sort(key=lambda s: (not ({s[0], s[1]} - {side}) & routed,
+                                  abs(bd.copper.index(s[0]) - bd.copper.index(s[1]))))
+        tries.append(None)
+        geom = p.geom()
+        s_ = None
+        for span in tries:
+            for c in via_spots(pcb, p.net, p.x, p.y, radius=0.4, count=12, size=size, drill=drill, layers=span):
+                from shapely.geometry import Point
+                if geom.contains(Point(c["x"], c["y"]).buffer(c["size"] / 2 * 0.5)):
+                    s_ = c
+                    break
+            if s_:
+                break
+        if not s_:
             refused.append({"pad": spec, "why": "a via there would come too close to other copper or holes"})
             continue
-        s_ = spots[0]
-        items.append(rt.via_sexpr(p.net, round(p.x, 4), round(p.y, 4), s_["size"], s_["drill"]))
-        placed.append({"pad": spec, "net": hispeed.bare(p.net), "x": round(p.x, 3), "y": round(p.y, 3),
-                       "size": s_["size"], "drill": s_["drill"]})
+        lay = tuple(s_["layers"])
+        items.append(rt.via_sexpr(p.net, s_["x"], s_["y"], s_["size"], s_["drill"], layers=lay))
+        placed.append({"pad": spec, "net": hispeed.bare(p.net), "x": s_["x"], "y": s_["y"],
+                       "size": s_["size"], "drill": s_["drill"], "layers": list(lay)})
     if items and not dry_run:
         rt.insert_items(pcb, items)
     return {"placed": placed, "refused": refused}

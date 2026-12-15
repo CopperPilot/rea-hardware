@@ -469,13 +469,19 @@ def _astar_cells_py(win, free, starts, goals, goal_pts, st, via_free, layer_cost
                 heapq.heappush(openq, (ng + h(nx, ny), ng, ni))
         if via_free is not None and L > 1 and via_free[rem]:
             vv = via_free[rem]
-            vc = bvia * via_soft_k if (vv & 3) == 2 else bvia  # 2: a via over movable copper (negotiation)
             for nl in range(L):
                 if nl == ly or not free[nl][rem]:
                     continue
-                if not vv & 3 and not (vv & 4 and blind_top and blind_top[ly] and blind_top[nl]) and \
-                        not (vv & 8 and blind_bot and blind_bot[ly] and blind_bot[nl]) and \
-                        not (vv & 16 and blind_core and blind_core[ly] and blind_core[nl]):
+                # hard: through (1) or a blind/core span (4/8/16) holding both layers; soft (negotiation, a via
+                # over movable copper, at the pressure's cost): 2 through, 32/64/128 the same spans
+                tp = bool(blind_top and blind_top[ly] and blind_top[nl])
+                bt = bool(blind_bot and blind_bot[ly] and blind_bot[nl])
+                co = bool(blind_core and blind_core[ly] and blind_core[nl])
+                if vv & 1 or (vv & 4 and tp) or (vv & 8 and bt) or (vv & 16 and co):
+                    vc = bvia
+                elif vv & 2 or (vv & 32 and tp) or (vv & 64 and bt) or (vv & 128 and co):
+                    vc = bvia * via_soft_k
+                else:
                     continue
                 ni = nl * HW + rem
                 if ni in closed:
@@ -1071,7 +1077,12 @@ class Router:
                 # every via site there touched some movable track on one of 8 layers (tau-zero, 17 open nets)
                 hv = np.frombuffer(via_free, dtype=np.uint8)
                 sv = np.frombuffer(soft_vias, dtype=np.uint8)
-                via_free = ((hv & 13) | np.where(((hv & 1) == 0) & ((sv & 1) > 0), 2, 0)).astype(np.uint8).tobytes()
+                # v183 (15 Dec): blind and core sites over movable copper too (32/64/128 = soft 4/8/16): a pin on the
+                # PMIC's 0.4 mm QFN could only leave by a blind via onto In2, whose copper under it was movable
+                soft = np.where(((hv & 1) == 0) & ((sv & 1) > 0), 2, 0)
+                for hb in (4, 8, 16):
+                    soft |= np.where(((hv & hb) == 0) & ((sv & hb) > 0), hb * 8, 0)
+                via_free = ((hv & 29) | soft).astype(np.uint8).tobytes()
                 via_k = (self.soft_table[1] if self.soft_table else self.soft_k) * SOFT_VIA_K
             soft_field = []
             for li_, (a, b) in enumerate(zip(sfree, free, strict=True)):
@@ -1343,16 +1354,19 @@ class Router:
         if not BLIND_VIAS or vr is None or not (0 <= i < win.W and 0 <= j < win.H):
             return full
         v = vr[j * win.W + i]
-        if v & 3:
+        if v & 1:
             return full
         top, bot = blind_spans(self.bd.copper)
-        if v & 4 and layers[la] in top and layers[lb] in top:
-            return (top[0], top[-1])
-        if v & 8 and layers[la] in bot and layers[lb] in bot:
-            return (bot[0], bot[-1])
         core = core_span(self.bd.copper)
-        if v & 16 and layers[la] in core and layers[lb] in core:
-            return (core[0], core[-1])
+        # hard spans first, then soft (over movable copper) blind/core spans before a soft through via: the
+        # shorter via crosses fewer layers' movable copper
+        for shift in (1, 8):
+            if v & (4 * shift) and layers[la] in top and layers[lb] in top:
+                return (top[0], top[-1])
+            if v & (8 * shift) and layers[la] in bot and layers[lb] in bot:
+                return (bot[0], bot[-1])
+            if v & (16 * shift) and core and layers[la] in core and layers[lb] in core:
+                return (core[0], core[-1])
         return full
 
     def _via_minus(self, win: Window, via_free: bytes, other: Result, job: Job) -> bytes:

@@ -780,9 +780,11 @@ def cmd_via_in_pad(a) -> int:
     from . import openfix
 
     r = openfix.via_in_pad(Path(a.pcb), [x for x in a.pads.split(",") if x], size=a.size, drill=a.drill,
-                           dry_run=a.dry_run)
+                           dry_run=a.dry_run,
+                           spans=(openfix.HDI3_SPANS if a.deep else openfix.HDI_SPANS) if a.hdi else None)
     for v in r["placed"]:
-        print(f"via-in-pad {v['pad']} ({v['net']}) at ({v['x']}, {v['y']}), {v['size']}/{v['drill']} mm")
+        print(f"via-in-pad {v['pad']} ({v['net']}) at ({v['x']}, {v['y']}), {v['size']}/{v['drill']} mm, "
+              f"{'-'.join(v['layers'])}")
     for v in r["refused"]:
         print(f"refused {v['pad']}: {v['why']}")
     if r["placed"]:
@@ -1338,6 +1340,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--pads", required=True, help="e.g. ED16.4,ED16.5")
     s.add_argument("--size", type=float)
     s.add_argument("--drill", type=float)
+    s.add_argument("--hdi", action="store_true", help="blind microvias (F.Cu-In1/In2, In7/In8-B.Cu) first")
+    s.add_argument("--deep", action="store_true", help="with --hdi: also F.Cu-In3 / In6-B.Cu")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_via_in_pad)
 

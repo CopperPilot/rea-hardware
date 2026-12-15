@@ -5203,3 +5203,48 @@ def test_v183_blind_via_joins_only_layers_inside_its_span():
         assert p is None
         p, _ = fn(win, free, [(0, 0, 2)], to_in2, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0])
         assert p is None  # no blind masks given: the blind site is not a via
+
+
+def test_v183_via_in_pad_uses_a_blind_span_when_a_through_via_cannot_clear(monkeypatch):
+    """15 Dec: tau-zero's last open nets start on a 0.4 mm QFN pin and a 0.65 mm BGA ball, where a through via never
+    clears the inner layers. via_in_pad tries blind spans first (a span ending on a routed layer before one ending on
+    a plane), checks only the layers the via crosses, and accepts any spot inside the pad."""
+    from rea_hardware import openfix
+    from rea_hardware import routing as rt
+
+    pads = [rt.Pad("U2", "8", "SIG", 10.0, 10.0, 0.665, 0.2, 0, "rect", "smd", ["F.Cu"])]
+    tracks = [rt.Track("X", "B.Cu", 0.1, (5, 10), (15, 10)),  # under the pad on the far side: no through via
+              rt.Track("Y", "In2.Cu", 0.1, (30, 30), (40, 30))]  # In2 carries tracks; In1 is a plane
+    bd = _rt_board(pads, tracks, rules={"min_via_diameter": 0.2, "min_through_hole_diameter": 0.1})
+    monkeypatch.setattr(rt, "load", lambda p: bd)
+    assert openfix.via_in_pad("x.kicad_pcb", ["U2.8"], size=0.2, drill=0.1, dry_run=True)["placed"] == []
+    r = openfix.via_in_pad("x.kicad_pcb", ["U2.8"], size=0.2, drill=0.1, dry_run=True,
+                           spans=(("F.Cu", "In1.Cu"), ("F.Cu", "In2.Cu")))
+    assert [v["layers"] for v in r["placed"]] == [["F.Cu", "In2.Cu"]]
+
+
+def test_v183_soft_blind_via_sites_cost_more_and_keep_their_span():
+    """15 Dec: in negotiation a blind site over movable copper (32 = soft top span) is usable at the soft via cost, only
+    between layers of its span, in both A*s; the soft-mode via raster used to drop the core bit (16) as well."""
+    from rea_hardware import astar_nb, hsroute
+
+    W, H, L = 20, 5, 3
+
+    class Win:
+        pass
+
+    win = Win()
+    win.W, win.H, win.res = W, H, 0.025
+    free = [bytes([1]) * (W * H) for _ in range(L)]
+    vf = bytearray(W * H)
+    vf[2 * W + 10] = 32
+    st = hsroute.Settings()
+    top, bot = [True, True, False], [False, False, True]
+    for fn in [hsroute._astar_cells_py] + ([astar_nb.astar_cells] if astar_nb.AVAILABLE else []):
+        to_in2, to_b = {(1 * H + 2) * W + 19}, {(2 * H + 2) * W + 19}
+        p, _ = fn(win, free, [(0, 0, 2)], to_in2, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0], blind_top=top,
+                  blind_bot=bot, via_soft_k=3.0)
+        assert p is not None and any(a[0] != b[0] for a, b in zip(p, p[1:], strict=False))
+        p, _ = fn(win, free, [(0, 0, 2)], to_b, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0], blind_top=top,
+                  blind_bot=bot, via_soft_k=3.0)
+        assert p is None

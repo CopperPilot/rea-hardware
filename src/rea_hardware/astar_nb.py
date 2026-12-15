@@ -124,13 +124,19 @@ if AVAILABLE:
                     heapq.heappush(heap, (ng + hh, ng, np.int64(ni)))
             if has_via and L > 1 and via_free[rem]:
                 vv = via_free[rem]
-                vc = bvia_soft if (vv & 3) == 2 else bvia
                 for nl in range(L):
                     if nl == ly or not free[nl, y, x]:
                         continue
-                    if (vv & 3) == 0 and not ((vv & 4) and btop[ly] and btop[nl]) and \
-                            not ((vv & 8) and bbot[ly] and bbot[nl]) and \
-                            not ((vv & 16) and bcore[ly] and bcore[nl]):
+                    # hard: through (1) or a blind/core span (4/8/16) holding both layers; soft (negotiation, over
+                    # movable copper): 2 through, 32/64/128 the same spans
+                    tp = btop[ly] and btop[nl]
+                    bt = bbot[ly] and bbot[nl]
+                    co = bcore[ly] and bcore[nl]
+                    if (vv & 1) or ((vv & 4) and tp) or ((vv & 8) and bt) or ((vv & 16) and co):
+                        vc = bvia
+                    elif (vv & 2) or ((vv & 32) and tp) or ((vv & 64) and bt) or ((vv & 128) and co):
+                        vc = bvia_soft
+                    else:
                         continue
                     ni = nl * HW + rem
                     if closed[ni]:
