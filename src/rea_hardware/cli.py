@@ -855,6 +855,12 @@ def cmd_join(a) -> int:
                 # a GND fill island split off). Join what newly opened, once, before giving up on the change
                 d = _drc_nets(Path(td) / "d0.json", Path(td) / "d1.json")
                 if d["closed"] and d["newly_open"]:
+                    # a cut-off piece of a plane net: one stitching via into its plane first (cheap, local)
+                    r["stitch"] = {n: openfix.stitch(pcb, n) for n in d["newly_open"]}
+                    after = drc_counts(pro, pcb, Path(td) / "d1.json")
+                    d = _drc_nets(Path(td) / "d0.json", Path(td) / "d1.json")
+                    print(f"  stitch: {r['stitch']}; KiCad unconnected now {after['unconnected']}", flush=True)
+                if d["closed"] and d["newly_open"] and after["unconnected"] >= before["unconnected"]:
                     print(f"  repair: {', '.join(d['newly_open'])} newly open; joining them", flush=True)
                     r["repair"] = openfix.join(pcb, groups, d["newly_open"], may_move=may,
                                                layers=[x for x in (a.layers or "").split(",") if x] or None,

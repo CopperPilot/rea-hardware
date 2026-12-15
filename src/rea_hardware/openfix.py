@@ -672,3 +672,50 @@ def via_shorten(pcb: str | Path, region: tuple[float, float, float, float] | Non
     text = _re.sub(r"\(via\s+\(at[^()]*\)(?:\s*\((?:[^()]|\([^()]*\))*\))*\s*\)", fix, text)
     pcb.write_text(text)
     return out
+
+
+def stitch(pcb: str | Path, net: str = "GND", dry_run: bool = False, size: float | None = None,
+           drill: float | None = None) -> dict:
+    """v183 (15 Dec): reconnect pieces of a plane net that new tracks cut off, with one via per piece into the net's
+    nearest plane layer, inside the piece's refilled pour. Tau-zero: closing RESET or GPO split an F.Cu GND pour; a
+    join of GND then re-routed 18 nets and lost the change. Returns {"placed": [...], "refused": [...]}."""
+    from shapely.geometry import Point
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    zones = rt.filled_zones(pcb)
+    full = next((n for n in bd.nets() if hispeed.bare(n) == net or n == net), net)
+    planes = [L for L, zn, poly, rule in zones if zn == full and not rule and L not in (bd.copper[0], bd.copper[-1])]
+    pieces = hsroute.islands(bd, full, zones)
+    out = {"placed": [], "refused": [], "pieces": len(pieces)}
+    if len(pieces) < 2 or not planes:
+        return out
+    main = max(pieces, key=lambda g: len(g["pads"]) + len(g["vias"]))
+    items = []
+    cu = list(bd.copper)
+    for g in pieces:
+        if g is main:
+            continue
+        done = False
+        for p in g["pads"]:
+            side = next((L for L in (cu[0], cu[-1]) if p.on(L)), None)
+            if side is None:
+                continue
+            plane = min(planes, key=lambda L: abs(cu.index(L) - cu.index(side)))
+            span = (side, plane) if cu.index(side) < cu.index(plane) else (plane, side)
+            pours = [poly for L, zn, poly, rule in zones if L == side and zn == full and not rule
+                     and poly.distance(p.geom()) < 0.01]
+            for c in via_spots(pcb, full, p.x, p.y, radius=2.0, count=24, size=size, drill=drill, layers=span):
+                pt = Point(c["x"], c["y"])
+                if p.geom().buffer(0.01).contains(pt) or any(q.buffer(-c["size"] / 2).contains(pt) for q in pours):
+                    items.append(rt.via_sexpr(full, c["x"], c["y"], c["size"], c["drill"], layers=span))
+                    out["placed"].append({"near": f"{p.ref}.{p.num}", "x": c["x"], "y": c["y"], "layers": list(span)})
+                    done = True
+                    break
+            if done:
+                break
+        if not done:
+            out["refused"].append({"piece": [f"{p.ref}.{p.num}" for p in g["pads"][:4]]})
+    if items and not dry_run:
+        rt.insert_items(pcb, items)
+    return out
