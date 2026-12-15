@@ -792,6 +792,33 @@ def cmd_via_in_pad(a) -> int:
     return 0 if r["placed"] else 1
 
 
+def _drc_nets(d0: Path, d1: Path) -> dict:
+    """What changed between two KiCad DRC reports: nets newly unconnected / no longer unconnected, new error types
+    with their nets."""
+    import re as _re
+
+    def load(p):
+        try:
+            d = json.loads(Path(p).read_text())
+        except (OSError, ValueError):
+            return set(), []
+        nets = set()
+        for u in d.get("unconnected_items", []):
+            for i in u.get("items", []):
+                m = _re.search(r"\[([^\]]+)\]", i.get("description", ""))
+                if m:
+                    nets.add(m.group(1))
+        errs = [(v.get("type"), sorted({m.group(1) for i in v.get("items", [])
+                                         for m in [_re.search(r"\[([^\]]+)\]", i.get("description", ""))] if m}))
+                for v in d.get("violations", []) if v.get("severity") == "error"]
+        return nets, errs
+
+    n0, e0 = load(d0)
+    n1, e1 = load(d1)
+    return {"newly_open": sorted(n1 - n0), "closed": sorted(n0 - n1),
+            "new_errors": [e for e in e1 if e not in e0][:10]}
+
+
 def cmd_join(a) -> int:
     """Join named open nets, letting only the nets you name make way (openfix.join); kept only if it helps."""
     from . import openfix
@@ -826,11 +853,17 @@ def cmd_join(a) -> int:
             r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
                         "errors": [before["errors"], after["errors"]]}
             if after["errors"] > before["errors"] or after["unconnected"] >= before["unconnected"]:
+                # v183 (15 Dec): keep the rejected board and say which nets KiCad saw open or erroring, so the
+                # agent (and whoever reads the log) knows what to fix instead of only that it failed
+                rej = pcb.with_name(pcb.stem + ".rejected.kicad_pcb")
+                shutil.copy2(pcb, rej)
                 shutil.copy2(backup, pcb)
                 r["kept"] = False
                 r["why"] = (f"restored: KiCad DRC unconnected {before['unconnected']} -> {after['unconnected']}, "
                             f"errors {before['errors']} -> {after['errors']} (a moved net left open, or a copper "
                             f"fill split by the new tracks)")
+                r["rejected_board"] = str(rej)
+                r["drc_after"] = _drc_nets(Path(td) / "d0.json", Path(td) / "d1.json")
     print(json.dumps(r, default=str))
     return 0 if r.get("kept") else 1
 

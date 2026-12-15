@@ -1800,24 +1800,39 @@ def _crossed(bd: rt.Board, r: Result, nets: set[str], clr: float, pre_items: set
     mine: dict[str, list] = {}
     for s_ in r.segments:
         mine.setdefault(s_["layer"], []).append(LineString([s_["a"], s_["b"]]).buffer(s_["w"] / 2 + clr, 4))
-    vias = [Point(v["x"], v["y"]).buffer(v["size"] / 2 + clr, 8) for v in r.vias]
+    # v183 (15 Dec): vias by the layers they span. With 205 tau-zero vias made blind/buried, a blind F.Cu-In2 via
+    # counted as hitting In6 tracks, and the false conflicts fed PathFinder's cascade (6 -> 28 -> 66 -> 78 nets)
+    cu = list(bd.copper)
+
+    def vspan(lay) -> list[str]:
+        if not lay or lay[0] not in cu or lay[1] not in cu:
+            return cu
+        i, j = sorted((cu.index(lay[0]), cu.index(lay[1])))
+        return cu[i:j + 1]
+
+    vby: dict[str, list] = {}
+    for v in r.vias:
+        g = Point(v["x"], v["y"]).buffer(v["size"] / 2 + clr, 8)
+        for L in vspan(v.get("layers")):
+            vby.setdefault(L, []).append(g)
     out: set[str] = set()
     trees = {L: STRtree(g) for L, g in mine.items()}
-    vtree = STRtree(vias) if vias else None
+    vtrees = {L: STRtree(g) for L, g in vby.items()}
     for t in bd.tracks:
         if t.net not in nets or t.net in out or id(t) in pre_items:
             continue
         g = LineString([t.a, t.b]).buffer(t.w / 2, 4) if t.length > 0 else Point(t.a).buffer(t.w / 2)
-        tr = trees.get(t.layer)
+        tr, vt = trees.get(t.layer), vtrees.get(t.layer)
         if (tr is not None and len(tr.query(g, predicate="intersects"))) or (
-                vtree is not None and len(vtree.query(g, predicate="intersects"))):
+                vt is not None and len(vt.query(g, predicate="intersects"))):
             out.add(t.net)
     for v in bd.vias:
         if v.net not in nets or v.net in out or id(v) in pre_items:
             continue
         g = Point(v.x, v.y).buffer(v.size / 2, 8)
-        if any(len(tr.query(g, predicate="intersects")) for tr in trees.values()) or (
-                vtree is not None and len(vtree.query(g, predicate="intersects"))):
+        sp = bd.span(v)
+        if any(len(trees[L].query(g, predicate="intersects")) for L in sp if L in trees) or any(
+                len(vtrees[L].query(g, predicate="intersects")) for L in sp if L in vtrees):
             out.add(v.net)
     return out
 

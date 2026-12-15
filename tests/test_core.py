@@ -5248,3 +5248,23 @@ def test_v183_soft_blind_via_sites_cost_more_and_keep_their_span():
         p, _ = fn(win, free, [(0, 0, 2)], to_b, [(19, 2)], st, bytes(vf), [1.0, 1.0, 1.0], blind_top=top,
                   blind_bot=bot, via_soft_k=3.0)
         assert p is None
+
+
+def test_v183_pathfinder_conflicts_see_vias_only_on_the_layers_they_span():
+    """15 Dec: a blind F.Cu-In1 via does not collide with a B.Cu track under it (it did: every via counted as through,
+    and the false conflicts grew PathFinder's cascade); a through via still does, in both directions."""
+    from rea_hardware import hsroute
+    from rea_hardware import routing as rt
+
+    under = rt.Track("X", "B.Cu", 0.1, (9, 10), (11, 10))
+    bd = _rt_board([], [under])
+    blind = hsroute.Result("S", True, vias=[{"x": 10, "y": 10, "size": 0.3, "drill": 0.15,
+                                             "layers": ("F.Cu", "In1.Cu")}])
+    through = hsroute.Result("S", True, vias=[{"x": 10, "y": 10, "size": 0.3, "drill": 0.15}])
+    assert hsroute._crossed(bd, blind, {"X"}, 0.1, set()) == set()
+    assert hsroute._crossed(bd, through, {"X"}, 0.1, set()) == {"X"}
+    seg = hsroute.Result("S", True, segments=[{"layer": "F.Cu", "a": (9, 10), "b": (11, 10), "w": 0.1}])
+    bd2 = _rt_board([], [], [rt.Via("X", 10, 10, 0.3, 0.15, ("In2.Cu", "B.Cu"))])
+    assert hsroute._crossed(bd2, seg, {"X"}, 0.1, set()) == set()
+    bd3 = _rt_board([], [], [rt.Via("X", 10, 10, 0.3, 0.15)])
+    assert hsroute._crossed(bd3, seg, {"X"}, 0.1, set()) == {"X"}
