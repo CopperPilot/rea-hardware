@@ -5268,3 +5268,15 @@ def test_v183_pathfinder_conflicts_see_vias_only_on_the_layers_they_span():
     assert hsroute._crossed(bd2, seg, {"X"}, 0.1, set()) == set()
     bd3 = _rt_board([], [], [rt.Via("X", 10, 10, 0.3, 0.15)])
     assert hsroute._crossed(bd3, seg, {"X"}, 0.1, set()) == {"X"}
+
+
+def test_v183_a_named_workspace_that_is_missing_is_an_error(tmp_path):
+    """15 Dec: after a reboot emptied /tmp, `join --workspace /tmp/agent1` loaded no high-speed groups and re-routed 7
+    DDR nets; a named workspace without rea/spec.yaml now stops the command."""
+    from rea_hardware import cli
+
+    with pytest.raises(SystemExit):
+        cli._ws_of(tmp_path / "b.kicad_pcb", str(tmp_path / "gone"))
+    (tmp_path / "ws" / "rea").mkdir(parents=True)
+    (tmp_path / "ws" / "rea" / "spec.yaml").write_text("x: 1\n")
+    assert cli._ws_of(tmp_path / "b.kicad_pcb", str(tmp_path / "ws")) == tmp_path / "ws"

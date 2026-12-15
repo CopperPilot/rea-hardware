@@ -473,6 +473,10 @@ def cmd_route(a) -> int:
 
 def _ws_of(pcb: Path, ws: str | None) -> Path:
     if ws:
+        # v183 (15 Dec): a named workspace that is not there is an error, not "no high-speed groups". After a reboot
+        # emptied /tmp, joins ran with every DDR net movable and re-routed 7 of them
+        if not (Path(ws) / "rea" / "spec.yaml").exists():
+            raise SystemExit(f"--workspace {ws}: no rea/spec.yaml there (the high-speed groups come from it)")
         return Path(ws)
     for d in [pcb.resolve().parent, *pcb.resolve().parents]:
         if (d / "rea" / "spec.yaml").exists():
@@ -819,6 +823,34 @@ def _drc_nets(d0: Path, d1: Path) -> dict:
             "new_errors": [e for e in e1 if e not in e0][:10]}
 
 
+def cmd_tidy(a) -> int:
+    """Duplicate vias and dangling stubs out (openfix.tidy), kept only if KiCad DRC is no worse."""
+    import shutil
+    import tempfile
+
+    from . import openfix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-tidy-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        r = openfix.tidy(pcb, dry_run=a.dry_run)
+        if not a.dry_run and (r["duplicate_vias"] or r["stubs"]):
+            after = drc_counts(pro, pcb, Path(td) / "d1.json")
+            r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
+                        "errors": [before["errors"], after["errors"]]}
+            if after["unconnected"] > before["unconnected"] or after["errors"] > before["errors"]:
+                shutil.copy2(backup, pcb)
+                r["kept"] = False
+            else:
+                r["kept"] = True
+    print(json.dumps(r))
+    return 0
+
+
 def cmd_join(a) -> int:
     """Join named open nets, letting only the nets you name make way (openfix.join); kept only if it helps."""
     from . import openfix
@@ -829,7 +861,12 @@ def cmd_join(a) -> int:
     import shutil
     import tempfile
 
-    from .route import drc_counts
+    from .route import drc_counts, hs_classes
+
+    if not groups and hs_classes(pcb.with_suffix(".kicad_pro")):
+        # the board has HS_* classes but no groups were loaded: every DDR/HDMI/USB net would count as movable
+        raise SystemExit("join: the board has high-speed net classes but no high-speed groups were loaded; pass "
+                         "--workspace <dir with rea/spec.yaml> so those nets stay put")
 
     if getattr(a, "hdi", False):
         from . import hsroute
@@ -1424,6 +1461,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--hdi", action="store_true", help="new vias may be blind (outer layer down two) where no through via fits")
     s.add_argument("--keep-nets", help="nets that must not move even with --may-move auto (globs), e.g. DDR_*")
     s.set_defaults(fn=cmd_join)
+    s = sub.add_parser("tidy", help="remove duplicate vias and dangling track stubs (kept only if DRC is no worse)")
+    s.add_argument("pcb")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_tidy)
 
     s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")
     s.add_argument("pcb")

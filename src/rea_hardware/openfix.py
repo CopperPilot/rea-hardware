@@ -735,3 +735,70 @@ def stitch(pcb: str | Path, net: str = "GND", dry_run: bool = False, size: float
     if items and not dry_run:
         rt.insert_items(pcb, items)
     return out
+
+
+def tidy(pcb: str | Path, dry_run: bool = False) -> dict:
+    """v183 (15 Dec): after the agent's joins, remove exact duplicate vias (same net, place and span) and the track
+    stubs KiCad's DRC calls dangling (a free end: it carries no connection), repeatedly. KiCad is the judge of what
+    is connected; a geometric re-implementation flagged 17 stubs where KiCad saw 11 and opened 2 nets. Tau-zero after
+    the last joins: 4 duplicate vias, 11 stubs."""
+    import tempfile
+
+    from . import kicad
+
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    seen, dup = set(), set()
+    for v in bd.vias:
+        k = (v.net, round(v.x, 3), round(v.y, 3), tuple(bd.span(v)))
+        if k in seen and v.uuid:
+            dup.add(v.uuid)
+        seen.add(k)
+    out = {"duplicate_vias": len(dup), "stubs": 0}
+    if dry_run:
+        return out
+    import re as _re
+
+    def drc():
+        with tempfile.TemporaryDirectory(prefix="rea-tidy-") as td:
+            return kicad.drc(kicad.Project(pcb.parent, pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_sch"),
+                                           pcb), Path(td) / "d.json", parity=False, refill=True)
+
+    def open_nets(data) -> set[str]:
+        return {m.group(1) for u in data.get("unconnected_items", []) for i in u.get("items", [])
+                for m in [_re.search(r"\[([^\]]+)\]", i.get("description", ""))] if m}
+
+    data = drc()
+    base = open_nets(data)
+    if dup:
+        rt.remove_items(pcb, dup)
+        data = drc()
+    for _ in range(6):
+        stubs = {}
+        for v in data.get("violations", []):
+            if v.get("type") == "track_dangling":
+                for i in v.get("items", []):
+                    m = _re.search(r"\[([^\]]+)\]", i.get("description", ""))
+                    if i.get("uuid") and m:
+                        stubs[i["uuid"]] = m.group(1)
+        if not stubs:
+            break
+        text = pcb.read_text()
+        rt.remove_items(pcb, set(stubs))
+        data = drc()
+        broke = open_nets(data) - base
+        if broke:  # a "dangling" track that still carried a connection along its length: keep that net's stubs
+            pcb.write_text(text)
+            rest = {u for u, n in stubs.items() if n not in broke}
+            if not rest:
+                break
+            rt.remove_items(pcb, rest)
+            data = drc()
+            if open_nets(data) - base:
+                pcb.write_text(text)
+                break
+            out["stubs"] += len(rest)
+            out.setdefault("kept_stubs_of", []).extend(sorted(broke))
+            break
+        out["stubs"] += len(stubs)
+    return out
