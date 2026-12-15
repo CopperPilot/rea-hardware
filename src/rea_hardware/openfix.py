@@ -472,6 +472,18 @@ def bridge(pcb: str | Path, nets: list[str] | None = None, max_gap: float = BRID
             if best is None:
                 break
             d, L, a, b = best
+            # v183 (15 Dec): an end on a pad's outline goes to the pad's centre; rounded to 0.1 um it fell just outside
+            # the pad and KiCad did not count the bridge as connected (tau-zero +1V8 on B.Cu)
+            from shapely.geometry import Point as _Pt
+
+            def _inward(q):
+                for g in isl:
+                    for p_ in g["pads"]:
+                        if (p_.on(L) or p_.kind == "thru_hole") and p_.geom().distance(_Pt(q)) < 1e-3:
+                            return (round(p_.x, 4), round(p_.y, 4))
+                return q
+
+            a, b = _inward(a), _inward(b)
             ws = [t.w for g in isl for t in g["tracks"] if t.layer == L]
             w = min(ws) if ws else router.min_track
             seg = {"a": a, "b": b, "w": w, "layer": L}

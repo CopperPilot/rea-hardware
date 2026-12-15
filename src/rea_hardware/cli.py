@@ -856,12 +856,16 @@ def cmd_join(a) -> int:
                 # a GND fill island split off). Join what newly opened, once, before giving up on the change
                 d = _drc_nets(Path(td) / "d0.json", Path(td) / "d1.json")
                 if d["closed"] and d["newly_open"]:
-                    # a cut-off piece of a plane net: one stitching via into its plane first (cheap, local)
+                    # cheap and local first: short gaps on one layer (a mover re-routed after DRC left two 0.3 mm
+                    # gaps in +1V8), then a stitching via per cut-off piece of a plane net
+                    r["bridge"] = openfix.bridge(pcb, d["newly_open"], max_gap=1.5)
                     r["stitch"] = {n: openfix.stitch(pcb, n) for n in d["newly_open"]}
                     after = drc_counts(pro, pcb, Path(td) / "d1.json")
                     d = _drc_nets(Path(td) / "d0.json", Path(td) / "d1.json")
                     print(f"  stitch: {r['stitch']}; KiCad unconnected now {after['unconnected']}", flush=True)
                 if d["closed"] and d["newly_open"] and after["unconnected"] >= before["unconnected"]:
+                    shutil.copy2(pcb, pcb.with_name(pcb.stem + ".pre-repair.kicad_pcb"))
+                    shutil.copy2(Path(td) / "d1.json", pcb.with_name(pcb.stem + ".pre-repair.drc.json"))
                     print(f"  repair: {', '.join(d['newly_open'])} newly open; joining them", flush=True)
                     r["repair"] = openfix.join(pcb, groups, d["newly_open"], may_move=may,
                                                layers=[x for x in (a.layers or "").split(",") if x] or None,
