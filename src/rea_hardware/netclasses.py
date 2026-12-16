@@ -155,13 +155,28 @@ def solve_gap(st, layer: str, w: float, target: float, lo: float, hi: float = 1.
     return (lo + hi) / 2
 
 
+CLASS_TOL = 0.05  # a class is on target within 5% (the gates allow 10%: margin for etch and Dk)
+
+
 def _inner(st) -> list[str]:
-    return st.copper[1:-1] or list(st.copper)
+    """Inner layers a track can run on. v184: layers the layer table types "power" (planes) are not routing layers;
+    tau-zero's DDR classes were solved on In1 (a GND plane) and HDMI's on In4, so no signal layer met them."""
+    planes = getattr(st, "plane_layers", set())
+    inner = [c for c in st.copper[1:-1] if c not in planes]
+    return inner or st.copper[1:-1] or list(st.copper)
+
+
+def _plane_layers(root) -> set[str]:
+    lay = sx.child(root, "layers")
+    if lay is None:
+        return set()
+    return {str(e[1]) for e in lay[1:] if isinstance(e, list) and len(e) > 2 and str(e[2]) == "power"}
 
 
 def plan(pcb: str | Path, groups: list, rules: Rules) -> Plan:
     root = sx.load(pcb)
     st = hispeed.load_stack(root)
+    st.plane_layers = _plane_layers(root)
     nets = sorted(hispeed.board_nets(root))
     gs = grids(root)
     clr = rules.min_clearance
@@ -215,8 +230,15 @@ def _single_class(g, members, st, rules: Rules, hi_w: float, pitch, vias: dict) 
     nc.target_ohm = target
     sols = [(s, L) for L in _inner(st) if (s := solve_width(st, L, target, rules.min_track, 1.5))]
     if not sols:
-        nc.layer = _inner(st)[0]
-        nc.note = f"{target:g} ohm is out of reach on this stackup at widths {rules.min_track}-1.5 mm"
+        # v184: the narrowest legal track may already be on target within tolerance (tau-zero: 0.09 mm is 49.6
+        # ohm against 50, and the old code called 50 "out of reach" and left the class at 0.1 mm = 47 ohm)
+        L = _inner(st)[0]
+        z = hispeed.z0(st, L, rules.min_track)
+        nc.layer = L
+        if z is not None and abs(z - target) <= CLASS_TOL * target:
+            nc.track = rules.min_track
+        else:
+            nc.note = f"{target:g} ohm is out of reach on this stackup at widths {rules.min_track}-1.5 mm"
     else:
         s, nc.layer = min(sols)
         w = _round(s)
@@ -244,7 +266,10 @@ def _pair_class(g, members, st, rules: Rules, hi_w: float, pitch, vias: dict) ->
             while gap <= 0.4 + 1e-9:
                 zd = hispeed.zdiff(st, L, w, gap)
                 if zd is not None:
-                    key = (abs(zd - target), gap, -w)
+                    # v184: any width/gap within CLASS_TOL of the target is as good; among those the tightest gap
+                    # (coupled pairs; tau-zero's 100 ohm came back at 0.4 mm gap, effectively uncoupled)
+                    err = abs(zd - target)
+                    key = (0.0 if err <= CLASS_TOL * target else err, gap, -w)
                     if best is None or key < best[0]:
                         best = (key, L, round(w, 4), round(gap, 4), zd)
                 gap += STEP

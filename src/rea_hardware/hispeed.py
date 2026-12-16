@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import sexpr as sx
 
-IMPEDANCE_TOL = 0.15
+IMPEDANCE_TOL = 0.10  # v184: +-10% as the fabs and the DDR guides state it (was 15%)
 # Share of a controlled-impedance net's length that must lie over a copper plane on each reference layer. The
 # formulas assume a plane there; tablet i1's DDR "passed" on an 8-layer stackup with no zones on any layer.
 PLANE_COVER_MIN = 0.9
@@ -362,7 +362,10 @@ def pair_gap(segs: list[Seg], p: str, n: str, layer: str) -> float | None:
     return gaps[len(gaps) // 2]
 
 
-def check_group(group, segs: list[Seg], st: Stack, all_nets: list[str]) -> tuple[list[str], dict]:
+def check_group(group, segs: list[Seg], st: Stack, all_nets: list[str], path_len: dict | None = None,
+                branched: set | None = None) -> tuple[list[str], dict]:
+    """``path_len``: the source-to-farthest-end length of nets that branch (v184); ``branched``: those nets, whose
+    pair skew is checked branch by branch in board.ddr instead of by total copper."""
     probs: list[str] = []
     m: dict = {}
     nets = match(all_nets, group.nets)
@@ -370,6 +373,10 @@ def check_group(group, segs: list[Seg], st: Stack, all_nets: list[str]) -> tuple
     if not nets:
         return [f"{group.name}: no net matches {group.nets}"], m
     L = lengths(segs)
+    branched = branched or set()
+    for n, v in (path_len or {}).items():
+        if L.get(n, 0.0) > 0:
+            L[n] = v
     unrouted = [bare(n) for n in nets if L.get(n, 0.0) <= 0]
     if unrouted:
         probs.append(f"{group.name}: {len(unrouted)} nets have no routed track: {unrouted[:8]}")
@@ -387,7 +394,7 @@ def check_group(group, segs: list[Seg], st: Stack, all_nets: list[str]) -> tuple
         if lone:
             probs.append(f"{group.name}: nets without a P/N partner: {[bare(n) for n in lone][:8]}")
         for p, n in prs:
-            if p in routed and n in routed:
+            if p in routed and n in routed and not ({p, n} & branched):
                 skew = abs(routed[p] - routed[n])
                 if skew > group.tolerance_mm:
                     probs.append(f"{group.name}: {bare(p)}/{bare(n)} skew {skew:.2f} mm (allowed "

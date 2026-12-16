@@ -251,9 +251,14 @@ def place(pcb: str | Path, limit: float = LIMIT_MM, dry_run: bool = False, radiu
         best = None
         reg = regions.get(c.rail)
         rvias = vias_by.get(c.rail, [])
+        # v184: a ball of the rail counts as a way in too (its fan-out via lands beside it). Before, a rail with no
+        # inner-layer pour and no vias yet (tau-zero's VDD18_LPDDR on an unrouted board) had nowhere to go, and its
+        # two caps stayed 5.9 and 31 mm away
+        rballs = [(q.x, q.y) for q in bd.pads if q.net == c.rail and q.ref == c.ball[0]]
         for dd, x, y, d_rot, rx, ry in cands:
             if not ((reg is not None and reg.contains(Point(rx, ry)))
-                    or any(math.dist((rx, ry), v) <= reach for v in rvias)):
+                    or any(math.dist((rx, ry), v) <= reach for v in rvias)
+                    or any(math.dist((rx, ry), q) <= reach for q in rballs)):
                 continue
             court = translate(rotate(base, -d_rot, origin=(0, 0)), x, y)
             if outline is not None and not outline.contains(court):

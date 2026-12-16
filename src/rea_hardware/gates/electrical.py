@@ -829,8 +829,25 @@ def _high_speed(res, bid: str, proj, groups) -> None:
         return
     segs, st = hispeed.load(proj.pcb)
     nets = sorted({s.net for s in segs if s.net} | hispeed.board_nets(sx.load(proj.pcb)))
+    # v184: nets that fan out to several pads (a CK/CA tree to both LPDDR4 channels) are measured along the copper
+    # from their source pad to each end; their total copper is no path's length (tau-zero: "CK skew 11.4 mm")
+    path_len: dict[str, float] = {}
+    branched: set[str] = set()
+    try:
+        from . import ddr
+
+        bd = ddr.load(proj.pcb)
+        for g in groups:
+            for n in hispeed.match(nets, g.nets):
+                if ddr._branched(bd, n):
+                    branched.add(n)
+                    ps = ddr.paths(bd, n)
+                    if ps:
+                        path_len[n] = max(v[0] for v in ps.values())
+    except Exception:  # noqa: BLE001 - totals are the fallback
+        pass
     for g in groups:
-        probs, m = hispeed.check_group(g, segs, st, nets)
+        probs, m = hispeed.check_group(g, segs, st, nets, path_len=path_len, branched=branched)
         res.metrics[g.name] = m
         for p in probs:
             res.error(p, g.name)

@@ -141,6 +141,8 @@ class Pad:
     xy: tuple[float, float]
     layers: set
     r: float
+    ref: str = ""
+    dram: bool = False
 
 
 @dataclass
@@ -196,7 +198,8 @@ def load(pcb) -> BoardDDR:
                 lys |= set(st.copper) or {"F.Cu", "B.Cu"}
             size = sx.child(pad, "size")
             net = _net(pad, names)
-            pads.append(Pad(net, xy, lys, max(sx.num(size, 1, 0.3), sx.num(size, 2, 0.3)) / 2))
+            pads.append(Pad(net, xy, lys, max(sx.num(size, 1, 0.3), sx.num(size, 2, 0.3)) / 2,
+                            props.get("Reference", ""), is_dram))
             if is_dram and net:
                 dram_nets.add(net)
     nets = sorted({s.net for s in segs if s.net} | set(names.values()) | dram_nets)
@@ -262,6 +265,10 @@ class Meas:
     main: tuple | None = None  # (layer, width)
     ps_mm: float = 0.0  # delay per mm on the main layer
     longest: tuple | None = None  # (layer, (x, y), length) of its longest segment
+    # v184: SoC pad -> each DRAM pad along the copper, {(x, y) of the DRAM pad: (mm, ps)}. A CK/CA net that feeds
+    # both channels of a x32 LPDDR4 is a tree; its total copper is not the length of any path (tau-zero's CK P/N
+    # "skew" of 11.4 mm was the two halves' branch shapes, not a skew).
+    paths: dict = field(default_factory=dict)
 
 
 def measure(b: BoardDDR, net: str) -> Meas | None:
@@ -281,11 +288,129 @@ def measure(b: BoardDDR, net: str) -> Meas | None:
     m.vias = via_spans(b, net)
     m.mm = m.track_mm + sum(v[3] for v in m.vias)
     m.ps += sum(v[4] for v in m.vias)
+    m.paths = paths(b, net)
+    if len(m.paths) > 1 or (m.paths and _branched(b, net)):
+        # a tree: match its longest SoC-to-DRAM path (every branch is checked against the others separately)
+        m.mm = max(v[0] for v in m.paths.values())
+        m.ps = max(v[1] for v in m.paths.values()) if ok else float("nan")
     m.main = hispeed._main_layer(b.segs, net)
     m.ps_mm = (ps_per_mm(b.st, *m.main) if m.main else None) or 0.0
     if not ok:
         m.ps = float("nan")
     return m
+
+
+def _point_seg_dist(p, a, b) -> float:
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / L2))
+    return math.dist(p, (ax + t * dx, ay + t * dy))
+
+
+def _branched(b: BoardDDR, net: str) -> bool:
+    return sum(1 for p in b.pads if p.net == net) > 2
+
+
+def paths(b: BoardDDR, net: str) -> dict:
+    """Length and delay along the copper from the net's non-DRAM pad (the SoC ball) to each of its DRAM pads."""
+    import heapq
+
+    ps_pads = [p for p in b.pads if p.net == net]
+    src = [p for p in ps_pads if not p.dram]
+    dst = [p for p in ps_pads if p.dram]
+    if len(src) != 1 or not dst:
+        return {}
+    zc = _z_centres(b.st)
+    segs = [s for s in b.segs if s.net == net]
+    vias = [v for v in b.vias if v.net == net]
+    nodes: list[tuple[str, tuple[float, float]]] = []
+    adj: dict[int, list[tuple[int, float, float]]] = {}
+
+    def node(layer, xy) -> int:
+        for i, (ly, q) in enumerate(nodes):
+            if ly == layer and math.dist(q, xy) <= 0.005:
+                return i
+        nodes.append((layer, xy))
+        adj[len(nodes) - 1] = []
+        return len(nodes) - 1
+
+    def edge(a, c, mm, ps):
+        adj[a].append((c, mm, ps))
+        adj[c].append((a, mm, ps))
+
+    # a branch may end on the middle of another track (a T): split tracks at every same-layer end lying on them
+    pts_by_layer: dict[str, list] = {}
+    for sg in segs:
+        pts_by_layer.setdefault(sg.layer, []).extend([sg.a, sg.b])
+    for v in vias:
+        for ly in b.st.copper:
+            pts_by_layer.setdefault(ly, []).append(v.xy)
+    for sg in segs:
+        k = ps_per_mm(b.st, sg.layer, sg.width) or 0.0
+        cuts = [sg.a, sg.b]
+        L2 = sg.length
+        for q in pts_by_layer.get(sg.layer, []):
+            if L2 <= 0 or math.dist(q, sg.a) < 0.005 or math.dist(q, sg.b) < 0.005:
+                continue
+            if _point_seg_dist(q, sg.a, sg.b) <= sg.width / 2 + 0.005:
+                cuts.append(q)
+        cuts.sort(key=lambda q: math.dist(q, sg.a))
+        for a, c in zip(cuts, cuts[1:]):
+            d = math.dist(a, c)
+            edge(node(sg.layer, a), node(sg.layer, c), d, d * k)
+    ends = list(range(len(nodes)))
+    for v in vias:
+        rr = v.size / 2 + 0.02
+        lo, hi = sorted((b.st.copper.index(v.layers[0]), b.st.copper.index(v.layers[1])))
+        here = [i for i in ends if lo <= b.st.copper.index(nodes[i][0]) <= hi and math.dist(nodes[i][1], v.xy) <= rr]
+        for i in here:
+            for j in here:
+                if i < j and nodes[i][0] != nodes[j][0]:
+                    dz = abs(zc.get(nodes[i][0], 0) - zc.get(nodes[j][0], 0))
+                    er = hispeed._span(b.st, nodes[i][0], nodes[j][0])[1]
+                    edge(i, j, dz, dz * math.sqrt(er) / C_MM_PER_PS)
+                elif i < j:
+                    edge(i, j, 0.0, 0.0)
+
+    def at_pad(p) -> list[tuple[int, float, float]]:
+        """(node, extra mm, extra ps): nodes on the pad's own layer, or a via in the pad plus its barrel to the pad."""
+        hit = [(i, 0.0, 0.0) for i in ends if nodes[i][0] in p.layers and math.dist(nodes[i][1], p.xy) <= p.r + 0.02]
+        for v in vias:
+            if math.dist(v.xy, p.xy) <= p.r + v.size / 2:
+                lo, hi = sorted((b.st.copper.index(v.layers[0]), b.st.copper.index(v.layers[1])))
+                pl = [ly for ly in p.layers if ly in zc]
+                for i in ends:
+                    ly = nodes[i][0]
+                    if lo <= b.st.copper.index(ly) <= hi and math.dist(nodes[i][1], v.xy) <= v.size / 2 + 0.02 and pl:
+                        dz = min(abs(zc[ly] - zc[q]) for q in pl)
+                        er = hispeed._span(b.st, ly, pl[0])[1] if ly != pl[0] else 4.0
+                        hit.append((i, dz, dz * math.sqrt(er) / C_MM_PER_PS))
+        return hit
+
+    starts = at_pad(src[0])
+    if not starts:
+        return {}
+    dist = {}
+    q = []
+    for i, e_mm, e_ps in starts:
+        if i not in dist or e_mm < dist[i][0]:
+            dist[i] = (e_mm, e_ps)
+            heapq.heappush(q, (e_mm, e_ps, i))
+    while q:
+        d, t, i = heapq.heappop(q)
+        if d > dist[i][0] + 1e-12:
+            continue
+        for j, mm, ps in adj[i]:
+            if j not in dist or d + mm < dist[j][0] - 1e-12:
+                dist[j] = (d + mm, t + ps)
+                heapq.heappush(q, (d + mm, t + ps, j))
+    out = {}
+    for p in dst:
+        hit = [(dist[i][0] + e_mm, dist[i][1] + e_ps) for i, e_mm, e_ps in at_pad(p) if i in dist]
+        if hit:
+            out[(round(p.xy[0], 3), round(p.xy[1], 3))] = min(hit)
+    return out
 
 
 def _xy(p) -> str:
@@ -341,6 +466,33 @@ def ddr_nets(b: BoardDDR, groups) -> tuple[dict[str, DNet], list[str]]:
     return dn, unnamed
 
 
+def _spec_impedance(R: dict, dn, groups, b: BoardDDR) -> None:
+    """v184: the spec's own impedance targets win when its groups state them with a source (the SoC vendor's or
+    another LPDDR4 guide; Microchip's PolarFire memory guide allows 40/80 or 50/100). One target per role kind;
+    Rockchip's 40/80-90 stays the default."""
+    se: dict[str, tuple[float, str]] = {}
+    diff: list[tuple[float, str]] = []
+    for g in groups:
+        nets = [n for n in hispeed.match(b.nets, g.nets) if n in dn]
+        if not nets or not getattr(g, "source", None):
+            continue
+        roles = {dn[n].role for n in nets}
+        if g.diff_impedance_ohm and roles & {"dqs", "ck", "wck"}:
+            diff.append((g.diff_impedance_ohm, g.source))
+        if g.impedance_ohm:
+            for r in roles:
+                se.setdefault(r, (g.impedance_ohm, g.source))
+    for key, roles in (("z_dq", ("dq", "dm")), ("z_ca", ("ca", "cs")), ("z_cke", ("cke",))):
+        vals = {se[r][0] for r in roles if r in se}
+        if len(vals) == 1:
+            v = vals.pop()
+            R[key] = (v, v)
+            R["z_src"] = next(se[r][1] for r in roles if r in se)
+    if diff and len({d[0] for d in diff}) == 1:
+        R["z_diff"] = (diff[0][0], diff[0][0])
+        R["z_src"] = R.get("z_src") or diff[0][1]
+
+
 def rules_key(b: BoardDDR) -> tuple[bool, str]:
     """(HDI board?, key into RULES) for this board's DRAM and vias."""
     text = " ".join(t for _, t in b.dram)
@@ -366,7 +518,8 @@ def check(res, b: BoardDDR, groups) -> bool:
                   "signal", "", "name the nets after the DRAM balls (DQ0_A, DQS0_t_A, CA0_A, CK_t_A...)")
         return True
     hdi, key = rules_key(b)
-    R = RULES[key]
+    R = dict(RULES[key])
+    _spec_impedance(R, dn, groups, b)
     res.metrics["ddr_rules"] = f"{R['name']}: {R['src']}"
     res.metrics["ddr_nets"] = len(dn)
     if key == "lp5" and not hdi:
@@ -493,7 +646,19 @@ def _matching(res, dn, meas, R) -> None:
             mp, mn = meas[pn["P"]], meas[pn["N"]]
             if mp is None or mn is None:
                 continue
-            _cmp(res, R, kind + "_pn", pn["P"], mp, hispeed.bare(pn["N"]), _val(R, mn), tol, f"{label} P/N skew")
+            if len(mp.paths) > 1 and len(mn.paths) == len(mp.paths):
+                # v184: a pair that feeds two channels: each P branch against the N branch beside it
+                for xy, (mm_p, ps_p) in sorted(mp.paths.items()):
+                    nxy = min(mn.paths, key=lambda q, xy=xy: math.dist(q, xy))
+                    mm_n, ps_n = mn.paths[nxy]
+                    d = (ps_p - ps_n) if R["unit"] == "ps" else (mm_p - mm_n)
+                    if not math.isnan(d) and abs(d) > tol + 1e-9:
+                        res.error(f"{hispeed.bare(pn['P'])} is {_fmt(R, abs(d))} {'longer' if d > 0 else 'shorter'} "
+                                  f"than {hispeed.bare(pn['N'])} on the branch to the DRAM ball at {_xy(xy)} "
+                                  f"({label} P/N skew; allowed {_fmt(R, tol)}, {R['src']})", pn["P"],
+                                  f"match the two halves of that branch (serpentine on the shorter one)")
+            else:
+                _cmp(res, R, kind + "_pn", pn["P"], mp, hispeed.bare(pn["N"]), _val(R, mn), tol, f"{label} P/N skew")
             mid = (_val(R, mp) + _val(R, mn)) / 2
             out[k] = (f"{label} {hispeed.bare(pn['P'])}/{hispeed.bare(pn['N'])}", mid)
         return out
@@ -626,6 +791,8 @@ def _vias(res, b: BoardDDR, dn, meas, groups) -> None:
         if m is None:
             continue
         lim = limit.get(n, DEFAULT_MAX_VIAS)
+        ends = sum(1 for p in b.pads if p.net == n)
+        lim = max(lim, ends)  # v184: one via per end; a CA/CK tree to both channels has three ends
         if len(m.vias) > lim:
             res.error(f"{hispeed.bare(n)} has {len(m.vias)} vias (limit {lim}; {GUIDE} §3.4.3.2 item 4 routes DDR "
                       "on one inner layer with one via at each end; tables 3-12 to 3-14 cap high-speed signals at 2)",
@@ -679,7 +846,7 @@ def _impedance(res, b: BoardDDR, dn, meas, R) -> None:
                           "(the pair is not routed side by side)", n, "route the pair coupled, at a constant gap")
             elif not lo * (1 - Z_TOL) <= zd <= hi * (1 + Z_TOL):
                 res.error(f"{hispeed.bare(n)}/{hispeed.bare(mate)} is about {zd:.0f} ohm differential on {layer} "
-                          f"(width {w} mm, gap {gap:.3f} mm); target {lo}-{hi} ohm +-10% ({R['src']})", n,
+                          f"(width {w} mm, gap {gap:.3f} mm); target {lo}-{hi} ohm +-10% ({R.get('z_src', R['src'])})", n,
                           f"{'narrow the tracks or widen the gap' if zd < lo else 'widen the tracks or close the gap'}"
                           f" on {layer} (compute it on this stackup)")
             continue
@@ -693,5 +860,5 @@ def _impedance(res, b: BoardDDR, dn, meas, R) -> None:
             want = _width_for(b.st, layer, (lo + hi) / 2)
             tgt = f"{lo}" if lo == hi else f"{lo}-{hi}"
             res.error(f"{hispeed.bare(n)} is about {z:.0f} ohm on {layer} at {w} mm; target {tgt} ohm +-10% "
-                      f"({d.role.upper()}, {R['src']})", n,
+                      f"({d.role.upper()}, {R.get('z_src', R['src'])})", n,
                       f"route it {want:.3f} mm wide on {layer}" if want else f"change its width on {layer}")

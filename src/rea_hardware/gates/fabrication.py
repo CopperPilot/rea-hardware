@@ -78,12 +78,14 @@ def _check(ctx: Context, res, proj) -> None:
     vias = _vias(root)
     if not vias:
         raise Skip("no vias")
-    fab = ctx.fab()
+    spec = ctx.spec()
+    check_vias(res, st, vias, getattr(spec.fab, "hdi", "none"), bool(getattr(spec.fab, "buried_core", False)),
+               ctx.fab())
+
+
+def check_vias(res, st, vias: list[dict], hdi: str, core: bool, fab: dict) -> None:
     hdi_caps = fab.get("hdi", {}) or {}
     pcb_caps = fab.get("pcb", {}) or {}
-    spec = ctx.spec()
-    hdi = getattr(spec.fab, "hdi", "none")
-    core = bool(getattr(spec.fab, "buried_core", False))
     if hdi != "none" and hdi_caps and int(hdi.split("+")[0]) > hdi_caps.get("max_order", 0):
         res.error(f"fab.hdi is {hdi}; {fab.get('id')} builds at most {hdi_caps.get('max_order')} orders")
     spans = allowed_spans(st.copper, hdi, core)
