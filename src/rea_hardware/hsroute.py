@@ -768,6 +768,7 @@ def islands(bd: rt.Board, net: str, zones: list | None = None, every: bool = Fal
 # Routed branch by branch instead: SoC -> channel A on one layer, SoC -> channel B on another, both from the SoC's
 # fan-out via (three vias per net, one per end).
 POINT_FILTER: dict = {}
+DDR_SPACING = float(os.environ.get("REA_DDR_SPACING_W", "0") or 0)  # v185: centre-to-centre spacing in widths (3 = 3w)
 # v184: net -> [(layer, x, y), ...]: a two-ended net is routed through these points in order (length targeting)
 WAYPOINTS: dict = {}
 # v184: net -> shapely polygon the net's route must stay inside (a byte lane's corridor between its two ball groups)
@@ -896,6 +897,10 @@ class Router:
         c = rt.net_class(self.bd.rules, nets[0])
         w = float(c.get("track_width") or self.min_track)
         clr = max(float(c.get("clearance") or self.min_clr), self.min_clr)
+        if DDR_SPACING and re.search(r"DDR|DRAM", str(c.get("name", "")), re.I):
+            # v185: TI SPRAD06C 3w centre to centre outside the ball fields (inside them tracks neck to the board
+            # minimum, which TI allows near the ends); KiCad's class clearance stays at the minimum for the breakout
+            clr = max(clr, DDR_SPACING * w - w)
         gap = float(c.get("diff_pair_gap") or clr) if len(nets) == 2 else 0.0
         if len(nets) == 2:
             w = float(c.get("diff_pair_width") or w)
