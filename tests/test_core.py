@@ -5473,3 +5473,61 @@ def test_v184_pair_serpentine_keeps_the_pair_coupled_and_equal():
     assert added == pytest.approx(1.0)
     assert lp.length == pytest.approx(11.0, abs=1e-3) and ln.length == pytest.approx(11.0, abs=1e-3)
     assert lp.distance(ln) == pytest.approx(0.21, abs=1e-3) and {e.kind for e in eds} == {"pair"}
+
+
+# ----------------------------------------------------------------------------------------- v185 (16 Dec): TI LPDDR4 rules
+def _ti_board(dq_len=10.0, dqs_len=10.0, gap=0.3, vias_dq=2):
+    from rea_hardware import hispeed
+    from rea_hardware.gates import ddr
+
+    st = hispeed.Stack(copper=["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], gaps=[(0.1, 4.0), (0.2, 4.0), (0.1, 4.0)],
+                       cu_t={"F.Cu": 0.035, "In1.Cu": 0.0152, "In2.Cu": 0.0152, "B.Cu": 0.035})
+    S = hispeed.Seg
+    segs = [S("DDR_DQ0", "In2.Cu", 0.09, (0, 0), (dq_len, 0), dq_len),
+            S("DDR_DQS0_P", "In2.Cu", 0.09, (0, gap), (dqs_len, gap), dqs_len),
+            S("DDR_DQS0_N", "In2.Cu", 0.09, (0, gap + 0.21), (dqs_len, gap + 0.21), dqs_len)]
+    nets = ["DDR_DQ0", "DDR_DQS0_P", "DDR_DQS0_N"]
+    pads = []
+    vias = []
+    for n, y, L in (("DDR_DQ0", 0, dq_len), ("DDR_DQS0_P", gap, dqs_len), ("DDR_DQS0_N", gap + 0.21, dqs_len)):
+        pads += [ddr.Pad(n, (0, y), {"In2.Cu"}, 0.15, "U1", False), ddr.Pad(n, (L, y), {"In2.Cu"}, 0.15, "UD1", True)]
+    b = ddr.BoardDDR(segs, st, vias, pads, [], nets, dram=[("UD1", "MT53E256M32D2DS LPDDR4")], dram_nets=set(nets))
+    return b
+
+
+def test_v185_ti_rules_window_spread_and_spacing():
+    """TI SPRAD06C (selected by electrical.ddr_rules: ti-am62x): shortest DQ >= DQS - 49 ps, the byte within 150 ps,
+    3w centre to centre within the byte (2w allowed for 12.7 mm)."""
+    from rea_hardware.gates import ddr
+
+    r = _Res()
+    ddr.check(r, _ti_board(10.0, 10.0, gap=0.3), [], "ti-am62x")
+    assert not [e for e in r.errors if "shortest DQ/DM" in e or "spreads" in e or "closer than 3w" in e], r.errors
+    r = _Res()
+    ddr.check(r, _ti_board(2.0, 10.0, gap=0.3), [], "ti-am62x")  # ~55 ps short of its DQS
+    assert any("shortest DQ/DM vs its DQS" in e for e in r.errors)
+    r = _Res()
+    ddr.check(r, _ti_board(14.0, 14.0, gap=0.18), [], "ti-am62x")  # 2w for 14 mm: over the 12.7 mm relaxation
+    assert any("closer than 3w" in e for e in r.errors)
+    r = _Res()
+    ddr.check(r, _ti_board(10.0, 10.0, gap=0.3), [], None)  # Rockchip default keeps its own (no spacing) checks
+    assert not any("closer than 3w" in e for e in r.errors)
+
+
+def test_v185_fanout_puts_vias_into_an_internal_gap():
+    """An LPDDR4 has an empty centre column: the balls beside it put their via into it (their channel), not into the
+    crowded field (tau-zero: the DRAM's inner columns sealed DQ17/18/21 in)."""
+    from rea_hardware import routing as rt
+
+    pads = []
+    cols = [0.0, 0.8, 1.6, 4.0, 4.8, 5.6]  # a gap of three pitches between x=1.6 and x=4.0
+    for i, x in enumerate(cols):
+        for j in range(6):
+            pads.append(rt.Pad("UD1", f"{i}_{j}", f"S{i}_{j}", 10 + x, 10 + 0.65 * j, 0.3, 0.3, 0, "circle", "smd",
+                               ["F.Cu"]))
+    bd = _rt_board(pads, rules={"min_via_diameter": 0.25, "min_through_hole_diameter": 0.15, "min_clearance": 0.09,
+                                "min_hole_clearance": 0.2, "min_via_annular_width": 0.05, "min_hole_to_hole": 0.25})
+    plan = rt.fanout_plan(bd, "UD1", "dogbone", surface_rings=0)
+    via = {v["ball"]: v for v in plan["vias"]}
+    assert via["2_3"]["x"] > 11.6 and via["3_3"]["x"] < 14.0  # beside the gap: into it
+    assert via["0_3"]["x"] < 10.0  # outer column: outward as before

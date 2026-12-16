@@ -71,6 +71,7 @@ NAMED_RULES = {
                      # LP4_ACRS10-14 / LP4_DRS10-13: centre-to-centre spacing in track widths; notes 7/10: down to
                      # 2w for up to 500 mil of a net's routed length, near its ends
                      space_same=3.0, space_other=5.0, space_min=2.0, space_relax_mm=12.7,
+                     return_via_mm=250 * MIL,  # 3.13: GND vias within +-250 mil of every layer transition
                      z_dq=(40, 40), z_ca=(40, 40), z_cke=(40, 40), z_diff=(80, 80)),
 }
 ACTIVE_RULES: str | None = None  # set from the spec by the gate and by `rea-hw tune`
@@ -853,7 +854,8 @@ def _vias(res, b: BoardDDR, dn, meas, groups, R: dict | None = None) -> None:
                       n, f"reroute {hispeed.bare(n)} on one layer between its end vias, removing "
                       f"{len(m.vias) - lim} of the vias at {', '.join(_xy(v[0].xy) for v in m.vias)}")
         for v in m.vias:
-            if v[3] > 0 and not any(math.dist(v[0].xy, g) <= RETURN_VIA_MM + 1e-6 for g in gnd_vias):
+            if v[3] > 0 and not any(math.dist(v[0].xy, g) <= R.get("return_via_mm", RETURN_VIA_MM) + 1e-6
+                                    for g in gnd_vias):
                 no_return.append(f"{hispeed.bare(n)} at {_xy(v[0].xy)}")
     if "data_via_diff" in R:  # TI DRS9 / ACRS9: the nets of a byte take the same via count; CA within ca_via_diff
         by_lane: dict = {}
@@ -873,8 +875,10 @@ def _vias(res, b: BoardDDR, dn, meas, groups, R: dict | None = None) -> None:
                           f"by {cnt[hi] - cnt[lo]} ({hispeed.bare(hi)} {cnt[hi]}, {hispeed.bare(lo)} {cnt[lo]}; "
                           f"allowed {lim}, {R['src']})", hi, "route the group's nets with the same layer changes")
     if no_return:
-        res.warn(f"{len(no_return)} DDR signal vias have no GND via within 25 mil (0.635 mm, centre to centre; "
-                 f"{GUIDE} §3.4.3.2 item 2): {no_return[:6]}", "",
+        rv = R.get("return_via_mm", RETURN_VIA_MM)
+        src = R["src"] if "return_via_mm" in R else f"{GUIDE} §3.4.3.2 item 2"
+        res.warn(f"{len(no_return)} DDR signal vias have no GND via within {rv / MIL:.0f} mil ({rv:.3f} mm, centre "
+                 f"to centre; {src}): {no_return[:6]}", "",
                  "add a GND stitching via beside each signal via, joining the reference planes on both sides")
 
 

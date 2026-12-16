@@ -668,6 +668,9 @@ def unroute(pcb: str | Path, nets: list[str] | None = None, keep_zones: bool = T
 
 
 # --------------------------------------------------------------------------------------------------- fan-out
+GAP_INWARD = os.environ.get("REA_FANOUT_GAP_INWARD", "1") != "0"
+
+
 def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2, via: float | None = None,
                 drill: float | None = None, nets: list[str] | None = None, vip_fallback: bool = False,
                 via_nets: set[str] | None = None) -> dict:
@@ -726,6 +729,10 @@ def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2
 
     vias, stubs, skipped = [], [], []
     cx, cy = arr.centre
+    ball_xy = {(round(q.x, 2), round(q.y, 2)) for q in arr.pads}
+
+    def occupied(x, y) -> bool:
+        return any(abs(x - bx) < 0.05 and abs(y - by) < 0.05 for bx, by in ball_xy)
     want = set(hispeed.match(sorted(bd.nets()), nets)) if nets else None
     # v176: both halves of a differential pair leave the same way. A pair with one ball in the surface rings and one
     # deeper got a via on one half only (tau-zero HTX2_P/N), so the halves could never run together on one layer.
@@ -743,6 +750,18 @@ def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2
             cands = [(p.x, p.y)]
         else:
             sx_, sy_ = (1 if p.x >= cx else -1), (1 if p.y >= cy else -1)
+            if GAP_INWARD:
+                # v185: a ball beside an empty gap inside the package (an LPDDR4's centre column / middle rows) puts its
+                # via into the gap: it leaves the field interior free, and the gap is a channel. tau-zero: the DRAM's
+                # inner columns, vias pointing outward, sealed DQ17/18/21 in on every run
+                px_, py_ = axis_pitches(arr)
+                if not occupied(p.x - sx_ * px_, p.y) and not occupied(p.x - 2 * sx_ * px_, p.y) and \
+                        any(abs(q.x - (p.x - 3 * sx_ * px_)) < 1e-3 or abs(q.x - (p.x - 4 * sx_ * px_)) < 1e-3
+                            for q in arr.pads):
+                    sx_ = -sx_
+                if not occupied(p.x, p.y - sy_ * py_) and not occupied(p.x, p.y - 2 * sy_ * py_) and \
+                        any(abs(q.y - (p.y - 3 * sy_ * py_)) < 1e-3 for q in arr.pads):
+                    sy_ = -sy_
             h = arr.pitch / 2
             # outward first (vias form a regular grid with open channels), then the other three diagonals
             cands = [(p.x + a * h, p.y + b * h) for a, b in ((sx_, sy_), (sx_, -sy_), (-sx_, sy_), (-sx_, -sy_))]

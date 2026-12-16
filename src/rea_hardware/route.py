@@ -882,9 +882,15 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                     ddr_nets = sorted({hispeed.bare(n) for g in groups if re.search(r"DDR|DRAM", g.name, re.I)
                                        for n in hispeed.match(sorted(rt.load(cp_pcb).nets()), g.nets)})
                     if ddr_nets:
+                        snap = cp_pcb.read_text()
+                        d0 = drc_counts(cp_pro, cp_pcb, Path(td) / "drc-rv0.json")
                         rv = openfix.return_vias(cp_pcb, ddr_nets)
+                        d1 = drc_counts(cp_pro, cp_pcb, Path(td) / "drc-rv1.json") if rv["placed"] else d0
+                        kept_rv = d1["errors"] <= d0["errors"] and d1["unconnected"] <= d0["unconnected"]
+                        if not kept_rv:  # tau-zero 16 Dec: 10 hole-clearance errors lost a whole router step
+                            cp_pcb.write_text(snap)
                         out["return_vias"] = {"needed": rv["needed"], "placed": len(rv["placed"]),
-                                              "refused": len(rv["refused"])}
+                                              "refused": len(rv["refused"]), "kept": kept_rv}
                 except Exception as exc:  # noqa: BLE001
                     out["return_vias"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
                 tm["return_vias"] = round(time.time() - t1)
