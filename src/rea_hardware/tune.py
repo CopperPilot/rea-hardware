@@ -431,7 +431,8 @@ def _obstacles_skip(bd: Board, layer: str, skip: set, extra: list):
     return (STRtree(geoms) if geoms else None), geoms
 
 
-def place_pair(bd: Board, p: str, n: str, need: float, placed: list[Edit]) -> tuple[list[Edit], float]:
+def place_pair(bd: Board, p: str, n: str, need: float, placed: list[Edit], skew: float = 0.0
+               ) -> tuple[list[Edit], float]:
     """v184: serpentines on both halves of a differential pair at once, the inner half's bumps nested inside the
     outer half's at the pair gap, so the pair stays coupled and each half gains the same length. tau-zero: every DQS
     pair was "blocked" for one-sided bumps, each half boxed in by its own partner. Works on parallel P/N segments at
@@ -487,12 +488,17 @@ def place_pair(bd: Board, p: str, n: str, need: float, placed: list[Edit]) -> tu
                 continue
             for side in (1, -1):
                 # side +1 bumps to a's left. The half on the bump side is the outer one: its bumps are wider by the
-                # pair pitch each side and as tall, so both halves gain exactly 2*amp per bump and stay at the gap
-                if side == nside:
-                    core_n = _outer(pb0, pb1, nb, a_exact, pitch, side, d)
+                # pair pitch each side and as tall, so both halves gain exactly 2*amp per bump and stay at the gap.
+                # v185: a skew goes on the outer half as taller bumps (the shorter half must be the outer one)
+                n_outer = side == nside
+                if skew and (skew > 0) == n_outer:
+                    continue
+                extra = abs(skew) / (2 * nb)
+                if n_outer:
+                    core_n = _outer(pb0, pb1, nb, a_exact + extra, pitch, side, d)
                     core_p = serpentine(pa0, pa1, nb, a_exact, pitch, side)
                 else:
-                    core_p = _outer(pa0, pa1, nb, a_exact, pitch, side, d)
+                    core_p = _outer(pa0, pa1, nb, a_exact + extra, pitch, side, d)
                     core_n = serpentine(pb0, pb1, nb, a_exact, pitch, side)
                 lp, ln = LineString(core_p), LineString(core_n)
                 if bd.outline is not None and not (bd.outline.contains(lp) and bd.outline.contains(ln)):
@@ -511,6 +517,7 @@ def place_pair(bd: Board, p: str, n: str, need: float, placed: list[Edit]) -> tu
         if best is None:
             continue
         core_p, core_n, added = best
+        skew = 0.0  # applied once
         for seg, core, net in ((a, core_p, p), (b, core_n, n)):
             if math.dist(seg["a"], core[0]) > math.dist(seg["a"], core[-1]):
                 core = list(reversed(core))
@@ -850,6 +857,13 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
             got_p = add(ln.p, want_p / kp, f"{ln.label} P to {target:.1f} {ln.unit}") * kp if _wanted(ln.p, nets) and want_p / kp > MIN_ADD else 0.0
             got_n = add(ln.n, want_n / kn, f"{ln.label} N to {target:.1f} {ln.unit}") * kn if _wanted(ln.n, nets) and want_n / kn > MIN_ADD else 0.0
             lp, lnv = vp + got_p, vn + got_n
+            if abs(lp - lnv) > ln.pn_tol and _wanted(ln.p, nets) and _wanted(ln.n, nets):
+                # v185: the skew as one pair serpentine, the short half outside with taller bumps
+                sk = (lnv - lp) / kp  # mm the P half is short (+) or long (-)
+                got_s, done_s = place_pair(bd, ln.p, ln.n, max(2 * MIN_ADD, 0.2), edits + placed, skew=sk)
+                if got_s:
+                    placed.extend(got_s)
+                    lp, lnv = lp + (done_s + max(sk, 0)) * kp, lnv + (done_s + max(-sk, 0)) * kn
             if abs(lp - lnv) > ln.pn_tol and max(lp, lnv) > max(vp, vn):
                 # one leg could not keep up: hold the higher one back to its partner (exactly), never below where it
                 # started; the pair's skew must not grow and ends as small as the copper allows
