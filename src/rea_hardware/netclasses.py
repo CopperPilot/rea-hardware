@@ -155,6 +155,7 @@ def solve_gap(st, layer: str, w: float, target: float, lo: float, hi: float = 1.
     return (lo + hi) / 2
 
 
+PAIR_GAP_MARGIN = 0.02  # mm above the clearance rule for a pair's own gap
 CLASS_TOL = 0.05  # a class is on target within 5% (the gates allow 10%: margin for etch and Dk)
 
 
@@ -262,7 +263,9 @@ def _pair_class(g, members, st, rules: Rules, hi_w: float, pitch, vias: dict) ->
     for L in _inner(st):
         w = rules.min_track
         while w <= max(hi_w, rules.min_track) + 1e-9:
-            gap = rules.min_clearance
+            # v184: a pair gap at exactly the clearance rule fails DRC at the router's diagonal bends (tau-zero USB:
+            # 0.077-0.087 mm against 0.09, every USB pair rolled back)
+            gap = rules.min_clearance + PAIR_GAP_MARGIN
             while gap <= 0.4 + 1e-9:
                 zd = hispeed.zdiff(st, L, w, gap)
                 if zd is not None:

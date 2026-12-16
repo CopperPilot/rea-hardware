@@ -5441,3 +5441,35 @@ def test_v184_net_classes_skip_planes_and_accept_an_on_target_minimum():
     gp = SimpleNamespace(name="DQS0", impedance_ohm=None, diff_impedance_ohm=target)
     cp = nc._pair_class(gp, ["P", "N"], st, rules, 0.1, 0.65, {"via": 0.25, "drill": 0.15})
     assert cp.dp_gap <= 0.2 and abs(cp.achieved_ohm - target) <= 0.05 * target
+    assert cp.dp_gap >= rules.min_clearance + nc.PAIR_GAP_MARGIN - 1e-9  # bends on the grid close a gap at the rule
+
+
+def test_v184_tune_keepout_is_per_layer():
+    """A BGA's balls are copper on its own outer layer only. tau-zero: the all-layer hull (+0.8 mm) covered the 2 mm
+    gap between SoC and DRAM and the DRAM's empty centre cross on every inner layer; 25 of 53 DDR nets found no room."""
+    from shapely.geometry import box
+
+    from rea_hardware import tune
+
+    bd = tune.Board(text="", copper=["F.Cu", "In1.Cu", "B.Cu"])
+    bd.keepouts = [box(0, 0, 10, 10)]
+    bd.keep_layers = [{"F.Cu"}]
+    assert bd.keep_on("F.Cu") is not None and bd.keep_on("In1.Cu") is None
+    assert bd.keep is not None  # the old all-layer view stays for straightening across a field
+
+
+def test_v184_pair_serpentine_keeps_the_pair_coupled_and_equal():
+    """Both halves of a DQS/CK pair gain the same length and keep their gap; one-sided bumps on each half were
+    blocked by the partner on every tau-zero DQS pair."""
+    from shapely.geometry import LineString
+
+    from rea_hardware import tune
+
+    bd = tune.Board(text="", clearance=0.09, copper=["In2.Cu"])
+    bd.segs = [{"uuid": "p", "net": "P", "layer": "In2.Cu", "width": 0.09, "a": (0, 0), "b": (10, 0)},
+               {"uuid": "n", "net": "N", "layer": "In2.Cu", "width": 0.09, "a": (0, 0.21), "b": (10, 0.21)}]
+    eds, added = tune.place_pair(bd, "P", "N", 1.0, [])
+    lp, ln = LineString(eds[0].points), LineString(eds[1].points)
+    assert added == pytest.approx(1.0)
+    assert lp.length == pytest.approx(11.0, abs=1e-3) and ln.length == pytest.approx(11.0, abs=1e-3)
+    assert lp.distance(ln) == pytest.approx(0.21, abs=1e-3) and {e.kind for e in eds} == {"pair"}

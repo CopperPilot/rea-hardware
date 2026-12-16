@@ -768,6 +768,10 @@ def islands(bd: rt.Board, net: str, zones: list | None = None, every: bool = Fal
 # Routed branch by branch instead: SoC -> channel A on one layer, SoC -> channel B on another, both from the SoC's
 # fan-out via (three vias per net, one per end).
 POINT_FILTER: dict = {}
+# v184: net -> [(layer, x, y), ...]: a two-ended net is routed through these points in order (length targeting)
+WAYPOINTS: dict = {}
+# v184: net -> shapely polygon the net's route must stay inside (a byte lane's corridor between its two ball groups)
+CORRIDOR: dict = {}
 
 
 def island_terminals(bd: rt.Board, net: str, layers: list[str], zones: list | None = None) -> list[Terminal]:
@@ -840,6 +844,10 @@ class Router:
         """v183 (14 Dec): regions (x0, y0, x1, y1) that nets with no pad inside stay out of (the agent's "keep the
         through traffic out of here"). Tau-zero: 147 mm of copper in the PMIC's area belonged to 26 nets passing
         through, the USB pairs among them, while the nets that end there had no room."""
+        poly = CORRIDOR.get(job.nets[0])
+        if poly is not None:  # v184: the net stays inside its lane's corridor (no loops round the ball fields)
+            inside = win.raster([poly]).reshape(-1).astype(np.uint8)
+            free = [(np.frombuffer(f, dtype=np.uint8) & inside).tobytes() for f in free]
         regions = self.avoid if self.avoid is not None else _env_regions()
         if not regions:
             return free
@@ -1127,6 +1135,17 @@ class Router:
                                     key=lambda t: math.dist(t.centre, root.centre))
         else:
             terms = _ordered(terms)
+        chain = WAYPOINTS.get(net) if follow is None else None  # a pair's second half follows the first's corridor
+        if chain and len(terms) == 2:
+            # v184: through waypoints, in order (a length-targeted route: the agent or the tuner picks the points)
+            a, b = terms
+            w0 = (chain[0][1], chain[0][2])
+            if math.dist(b.centre, w0) < math.dist(a.centre, w0):
+                a, b = b, a
+            terms = [a] + [Terminal(f"waypoint{k}", [tuple(w)], (w[1], w[2])) for k, w in enumerate(chain)
+                           if w[0] in layers] + [b]
+        else:
+            chain = None
         skipped: list[str] = []
         li = {L: i for i, L in enumerate(layers)}
         layer_cost = [3.0 if L in job.escape else self.st.layer_cost.get(L, 1.0) for L in layers]
@@ -1166,11 +1185,12 @@ class Router:
         connected = [terms[0]]
         for tgt in terms[1:]:
             starts = []
-            for t in connected:
+            for t in (connected[-1:] if chain else connected):  # a chain leg starts at the previous point only
                 for (L, x, y) in t.points:
                     i, j = win.cell(x, y)
                     starts.append((li[L], i, j))
-            starts += tree
+            if not chain:
+                starts += tree
             goals, gpts = set(), []
             for (L, x, y) in tgt.points:
                 i, j = win.cell(x, y)
