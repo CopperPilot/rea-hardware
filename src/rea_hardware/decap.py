@@ -16,6 +16,7 @@ fan-out vias), never in the channel between two packages that share high-speed n
 from __future__ import annotations
 
 import json
+import os
 import math
 import re
 import subprocess
@@ -29,6 +30,7 @@ from . import routing as rt
 GND = re.compile(r"(^|/)(GND|VSS|AGND|DGND)$", re.I)
 RAIL = re.compile(r"(^|/)(\+|VDD|VCC)", re.I)
 LIMIT_MM = 3.0  # a decoupling cap further than this from its rail's nearest ball is flagged
+VIA_IN_PAD = os.environ.get("REA_DECAP_VIA_IN_PAD", "1") != "0"
 
 
 @dataclass
@@ -211,12 +213,15 @@ def place(pcb: str | Path, limit: float = LIMIT_MM, dry_run: bool = False, radiu
                 cnet.append(t.net)
         for v in bd.vias:
             copper.append(Point(v.x, v.y).buffer(max(v.size / 2, v.drill / 2 + hole_clr - clr), 12))
-            cnet.append(None)  # no pad on a via, own net or not (no via-in-pad)
+            # v185: a cap pad may sit on a via of its own net (filled and capped via-in-pad, the spec's POFV): under a
+            # BGA the fan-out vias leave no free spot, and a cap on its rail's and GND's vias has no trace at all
+            cnet.append(v.net if VIA_IN_PAD else None)
         return cyards, copper, cnet
 
     placed: dict[str, Polygon] = {}
     copper_added: list = []
     moves = []
+    vals = values(pcb)
     for c in sorted(rep.far, key=lambda c: c.dist):  # the nearest first: they need the fewest spots
         ps = pads_by[c.ref]
         cyd = cy.get(c.ref)
@@ -237,7 +242,10 @@ def place(pcb: str | Path, limit: float = LIMIT_MM, dry_run: bool = False, radiu
             r = math.radians(d_rot)
             return (x + dx * math.cos(r) + dy * math.sin(r), y - dx * math.sin(r) + dy * math.cos(r))
 
-        n = int(radius / step)
+        # v185: a bulk cap (> 1 uF) may sit further out (board.decoupling allows 12 mm); search twice as far
+        uf = microfarads(vals.get(c.ref, ""))
+        rad = radius * 2 if uf is not None and uf > HF_MAX_UF else radius
+        n = int(rad / step)
         cands = []
         for d_rot in (0.0, 90.0):
             for i in range(-n, n + 1):
@@ -245,7 +253,7 @@ def place(pcb: str | Path, limit: float = LIMIT_MM, dry_run: bool = False, radiu
                     x, y = bx + i * step, by + j * step
                     rx, ry = at(rail_pad, x, y, d_rot)
                     dd = math.dist((rx, ry), (bx, by))
-                    if dd <= min(radius, c.dist - 0.5):
+                    if dd <= min(rad, c.dist - 0.5):
                         cands.append((dd, x, y, d_rot, rx, ry))
         cands.sort()
         best = None
@@ -258,8 +266,8 @@ def place(pcb: str | Path, limit: float = LIMIT_MM, dry_run: bool = False, radiu
         for dd, x, y, d_rot, rx, ry in cands:
             if not ((reg is not None and reg.contains(Point(rx, ry)))
                     or any(math.dist((rx, ry), v) <= reach for v in rvias)
-                    or any(math.dist((rx, ry), q) <= reach for q in rballs)):
-                continue
+                    or any(math.dist((rx, ry), q) <= (3.0 if rad > radius else reach) for q in rballs)):
+                continue  # a bulk cap may be 3 mm from a ball: its own via reaches the rail's plane area
             court = translate(rotate(base, -d_rot, origin=(0, 0)), x, y)
             if outline is not None and not outline.contains(court):
                 continue

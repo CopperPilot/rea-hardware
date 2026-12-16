@@ -68,6 +68,9 @@ NAMED_RULES = {
     "ti-am62x": dict(name="LPDDR4, TI AM62x guide (per-bit trained controller, <= 3200 MT/s)",
                      src="TI SPRAD06C Tables 3-6/3-7", unit="ps", dq_dqs=49.0, dq_lo=49.0, lane_spread=150.0,
                      ca_ck=312.5, dqs_pn=1.5, ck_pn=0.75, dqs_ck=3 * 625.0, data_via_diff=0, ca_via_diff=1,
+                     # LP4_ACRS10-14 / LP4_DRS10-13: centre-to-centre spacing in track widths; notes 7/10: down to
+                     # 2w for up to 500 mil of a net's routed length, near its ends
+                     space_same=3.0, space_other=5.0, space_min=2.0, space_relax_mm=12.7,
                      z_dq=(40, 40), z_ca=(40, 40), z_cke=(40, 40), z_diff=(80, 80)),
 }
 ACTIVE_RULES: str | None = None  # set from the spec by the gate and by `rea-hw tune`
@@ -575,6 +578,8 @@ def check(res, b: BoardDDR, groups, rules_name: str | None = None) -> bool:
     _planes(res, b, dn, key)
     _vias(res, b, dn, meas, groups, R)
     _impedance(res, b, dn, meas, R)
+    if "space_same" in R:
+        _spacing(res, b, dn, R)
     if len(b.st.copper) == 8:
         allowed = {b.st.copper[0], b.st.copper[5], b.st.copper[7]}
         off = sorted({(hispeed.bare(s.net), s.layer) for s in b.segs if s.net in dn and s.layer not in allowed
@@ -871,6 +876,62 @@ def _vias(res, b: BoardDDR, dn, meas, groups, R: dict | None = None) -> None:
         res.warn(f"{len(no_return)} DDR signal vias have no GND via within 25 mil (0.635 mm, centre to centre; "
                  f"{GUIDE} §3.4.3.2 item 2): {no_return[:6]}", "",
                  "add a GND stitching via beside each signal via, joining the reference planes on both sides")
+
+
+def _group_of(d) -> tuple:
+    return ("byte", d.chan, d.byte) if d.role in ("dq", "dm", "dqs") else ("ca", d.chan)
+
+
+def _spacing(res, b: BoardDDR, dn, R: dict) -> None:
+    """v185 (TI SPRAD06C LP4_ACRS10-14, LP4_DRS10-13): centre-to-centre spacing from each DDR track to other tracks on
+    its layer: 3w within its own group (a byte with its DQS, or CA/CK), 5w to anything else; down to 2w for at most
+    ``space_relax_mm`` of a net's length (near its ends). tau-zero's lanes ran at 2w (0.09 mm gaps) end to end."""
+    from shapely.geometry import LineString, Point
+    from shapely.strtree import STRtree
+
+    by_layer: dict[str, list] = {}
+    for sg in b.segs:
+        by_layer.setdefault(sg.layer, []).append(sg)
+    trees = {L: (STRtree([LineString([q.a, q.b]) for q in ss]), ss) for L, ss in by_layer.items()}
+    tight: dict[str, float] = {}
+    worst: dict[str, tuple] = {}
+    for sg in b.segs:
+        d = dn.get(sg.net)
+        if d is None or d.role not in DATA | CMD | {"ck"} or sg.length <= 0:
+            continue
+        tree, ss = trees[sg.layer]
+        w = sg.width
+        mine = _group_of(d)
+        k = max(2, int(sg.length / 0.1) + 1)
+        step = sg.length / (k - 1)
+        for j in range(k):
+            t = j / (k - 1)
+            pt = Point(sg.a[0] + t * (sg.b[0] - sg.a[0]), sg.a[1] + t * (sg.b[1] - sg.a[1]))
+            need, cc_min = 0.0, None
+            for i in tree.query(pt.buffer(R["space_other"] * w + 0.2)):
+                o = ss[int(i)]
+                if o.net == sg.net:
+                    continue
+                cc = LineString([o.a, o.b]).distance(pt)
+                od = dn.get(o.net)
+                req = R["space_same"] if od is not None and _group_of(od) == mine else R["space_other"]
+                if cc < req * w - 1e-6:
+                    need = max(need, req)
+                    cc_min = cc if cc_min is None else min(cc_min, cc)
+            if need:
+                tight[sg.net] = tight.get(sg.net, 0.0) + step
+                if cc_min < R["space_min"] * w - 1e-6 and (sg.net not in worst or cc_min < worst[sg.net][0]):
+                    worst[sg.net] = (cc_min, sg.layer, (pt.x, pt.y))
+    over = {n: L for n, L in tight.items() if L > R["space_relax_mm"] + 1e-6}
+    res.metrics["ddr_spacing_over_relax"] = len(over)
+    res.metrics["ddr_spacing_below_2w"] = len(worst)
+    for n, L in sorted(over.items(), key=lambda kv: -kv[1]):
+        res.error(f"{hispeed.bare(n)}: {L:.1f} mm of track closer than 3w (own group) / 5w (others) centre to centre; "
+                  f"{R['src']} allows 2w for at most {R['space_relax_mm']} mm near the ends", n,
+                  "spread the lane outside the ball fields (3w within the byte or CA group, 5w to other nets)")
+    for n, (cc, L, xy) in sorted(worst.items()):
+        res.error(f"{hispeed.bare(n)}: {cc:.3f} mm centre to centre on {L} at {_xy(xy)}, under 2w ({R['src']})", n,
+                  "move the neighbour away (2w is the minimum anywhere)")
 
 
 def _width_for(st, layer: str, target: float) -> float | None:
