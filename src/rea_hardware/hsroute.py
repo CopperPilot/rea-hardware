@@ -763,6 +763,13 @@ def islands(bd: rt.Board, net: str, zones: list | None = None, every: bool = Fal
     return [g for g in groups.values() if g["pads"]] + [g for g in groups.values() if not g["pads"] and g["vias"]]
 
 
+# v184: net -> predicate(layer, x, y) on terminal points. A CA/CK net to both channels of a x32 LPDDR4 is a tree; on
+# one layer twelve such trees cannot be laid out without crossing (each tree's two branches enclose the others).
+# Routed branch by branch instead: SoC -> channel A on one layer, SoC -> channel B on another, both from the SoC's
+# fan-out via (three vias per net, one per end).
+POINT_FILTER: dict = {}
+
+
 def island_terminals(bd: rt.Board, net: str, layers: list[str], zones: list | None = None) -> list[Terminal]:
     """One terminal per connected piece of the net (``islands``), with every pad, via and track point of the piece on
     the allowed layers: completion routes only join pieces, never re-route what is already connected."""
@@ -1103,6 +1110,10 @@ class Router:
         # the net counted as done; KiCad found 25 of tau-zero's "routed" high-speed nets open (7 Dec).
         terms = (island_terminals(bd, net, layers, self.zones) if os.environ.get("REA_HSROUTE_PART_TERMS") != "1"
                  else terminals(bd, net, layers))
+        flt = POINT_FILTER.get(net)
+        if flt is not None:  # v184: route one branch of a tree (an LPDDR4 CA net's channel A or B) on its own layers
+            terms = [Terminal(t.ref, [q for q in t.points if flt(*q)], t.centre) for t in terms]
+            terms = [t for t in terms if t.points]
         if len(terms) < 2:
             return Result(net, False, "fewer than two parts to connect on the allowed layers "
                                       f"({', '.join(layers)}); fan the BGA out first")
@@ -1561,7 +1572,7 @@ def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
 def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: list[str] | None = None,
                  nets: list[str] | None = None, layers: list[str] | None = None, st: Settings | None = None,
                  verify: bool = True, dry_run: bool = False, log=print, max_seconds: float | None = 600,
-                 complete: bool = False, zones: list | None = None) -> dict:
+                 complete: bool = False, zones: list | None = None, reroute_copper: bool = False) -> dict:
     """Route high-speed groups (in the plan's order) or some nets, on the board, in place.
 
     ``only``: group names (or parts of them); ``nets``: net names/globs (pairs found by name); ``layers``
@@ -1578,7 +1589,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
     order = (plan or {}).get("order") or [{"group": g.name, "layers": []} for g in groups]
     by = {g.name: g for g in groups}
     all_nets = sorted(bd.nets())
-    routed_already = routed_nets(bd)
+    routed_already = set() if reroute_copper else routed_nets(bd)  # v184: a second branch joins a routed net
     jobs: list[tuple[str, list[str], list[str]]] = []
     escape_of: dict[str, list[str]] = {}
     if nets:

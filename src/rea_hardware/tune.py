@@ -97,9 +97,21 @@ class Board:
     clearance: float = 0.1
     copper: list = field(default_factory=list)
 
+    keep_layers: list = field(default_factory=list)  # v184: the copper layers each keepout's balls sit on
+
     @property
     def keep(self):
         return unary_union(self.keepouts) if self.keepouts else None
+
+    def keep_on(self, layer: str):
+        """v184: the BGA fields on ``layer``. Balls are copper only on their own outer layer; on the inner layers a
+        field holds just its fan-out vias, which the obstacle check already keeps clear of. tau-zero (16 Dec): the
+        all-layer hull (+0.8 mm) covered the whole 2 mm gap between SoC and DRAM and the DRAM's empty centre cross,
+        and 25 of 53 DDR nets found no room for a single bump."""
+        if not self.keep_layers:
+            return self.keep
+        polys = [k for k, lys in zip(self.keepouts, self.keep_layers, strict=False) if not lys or layer in lys]
+        return unary_union(polys) if polys else None
 
 
 def _seg_dicts(root, names) -> list[dict]:
@@ -138,6 +150,7 @@ def board_from_text(text: str, clearance: float) -> Board:
         x, y, rot = sx.num(at, 1), sx.num(at, 2), sx.num(at, 3, 0.0)
         t = math.radians(rot)
         pts = []
+        pad_layers: set[str] = set()
         for pad in sx.children(fp, "pad"):
             pat = sx.child(pad, "at")
             if pat is None:
@@ -160,10 +173,12 @@ def board_from_text(text: str, clearance: float) -> Board:
                 geom = Point(xy).buffer(max(w_, h_) / 2)
             bd.pads.append((hispeed._seg_net(pad, names), xy[0], xy[1], geom, lys))
             pts.append(xy)
+            pad_layers |= {q for q in lys if q in bd.copper}
         if len(pts) >= 36:
             xs_, ys_ = Counter(round(p[0], 2) for p in pts), Counter(round(p[1], 2) for p in pts)
             if len(xs_) >= 6 and len(ys_) >= 6 and len(pts) >= 0.35 * len(xs_) * len(ys_):
                 bd.keepouts.append(MultiPoint(pts).convex_hull.buffer(BGA_KEEPOUT))
+                bd.keep_layers.append(pad_layers)
     return bd
 
 
@@ -328,9 +343,9 @@ def _pitch(bd: Board, w: float) -> float:
 
 def _runs(bd: Board, net: str) -> list[tuple]:
     """(segment, run start, run end) for the net's segments, clipped to the part outside the BGA fields."""
-    keep = bd.keep
     runs = []
     for s in (s for s in bd.segs if s["net"] == net):
+        keep = bd.keep_on(s["layer"])
         a, b = s["a"], s["b"]
         if keep is not None:
             free = LineString([a, b]).difference(keep.buffer(s["width"] / 2 + bd.clearance + MARGIN))
@@ -351,11 +366,11 @@ def place(bd: Board, net: str, need: float, placed: list[Edit]) -> tuple[list[Ed
     """Serpentines adding up to ``need`` mm on ``net``, longest free runs first. Returns (edits, mm added)."""
     left = need
     out: list[Edit] = []
-    keep = bd.keep
     trees: dict[str, tuple] = {}
     for s, ra, rb in _runs(bd, net):
         if left <= MIN_ADD:
             break
+        keep = bd.keep_on(s["layer"])
         w = s["width"]
         L = math.dist(ra, rb)
         pitch = _pitch(bd, w)
@@ -400,8 +415,8 @@ def why_no_room(bd: Board, net: str) -> tuple[str, str]:
     """(reason, detail) for a net that took less than it needed."""
     segs = [s for s in bd.segs if s["net"] == net]
     total = sum(math.dist(s["a"], s["b"]) for s in segs) or 1e-9
-    keep = bd.keep
-    inside = sum(LineString([s["a"], s["b"]]).intersection(keep).length for s in segs) if keep is not None else 0.0
+    inside = sum(LineString([s["a"], s["b"]]).intersection(k).length for s in segs
+                 if (k := bd.keep_on(s["layer"])) is not None)
     runs = _runs(bd, net)
     longest = max((math.dist(r[1], r[2]) for r in runs), default=0.0)
     w = segs[0]["width"] if segs else 0.1

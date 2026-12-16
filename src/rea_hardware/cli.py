@@ -851,6 +851,32 @@ def cmd_tidy(a) -> int:
     return 0
 
 
+def cmd_return_vias(a) -> int:
+    """v184: a GND via within 0.635 mm of every DDR signal via (openfix.return_vias), kept only if DRC is no worse."""
+    import shutil
+    import tempfile
+
+    from . import openfix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-rv-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        r = openfix.return_vias(pcb, [n.strip() for n in a.nets.split(",")], dry_run=a.dry_run)
+        if not a.dry_run and r["placed"]:
+            after = drc_counts(pro, pcb, Path(td) / "d1.json")
+            r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
+                        "errors": [before["errors"], after["errors"]]}
+            r["kept"] = not (after["unconnected"] > before["unconnected"] or after["errors"] > before["errors"])
+            if not r["kept"]:
+                shutil.copy2(backup, pcb)
+    print(json.dumps({k: (v if k != "placed" else len(v)) for k, v in r.items()}))
+    return 0
+
+
 def cmd_join(a) -> int:
     """Join named open nets, letting only the nets you name make way (openfix.join); kept only if it helps."""
     from . import openfix
@@ -1483,6 +1509,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("pcb")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_tidy)
+
+    s = sub.add_parser("return-vias", help="a GND via beside every DDR signal via (0.635 mm), kept if DRC is no worse")
+    s.add_argument("pcb")
+    s.add_argument("--nets", default="DDR_*", help="signal nets whose vias need a return via (globs)")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_return_vias)
 
     s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")
     s.add_argument("pcb")
