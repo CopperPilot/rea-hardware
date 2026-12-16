@@ -970,6 +970,11 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                     e1, k1 = _drc_nets(cp_pcb, cp_pro, Path(td) / f"drc{rnd + 1}.json")
                     worse = {net for (t, net), c in k1.items() if c > k0.get((t, net), 0)}
                     bad = {e.net for e in all_edits if any(_bare_eq(e.net, w) for w in worse)}
+                    # v184: a pair's halves go back together (tau-zero CK: N rolled back, P kept, skew 7 -> 18 ps)
+                    partner = {}
+                    for ln_ in lane_list:
+                        partner[ln_.p], partner[ln_.n] = ln_.n, ln_.p
+                    bad |= {partner[n_] for n_ in bad if n_ in partner}
                     if not bad:
                         break
                     for net in bad:

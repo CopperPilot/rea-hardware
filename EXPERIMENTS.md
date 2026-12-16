@@ -4886,3 +4886,64 @@ What else it took, each now in `join`:
 
 Open: the router itself left a 0.083 mm gap at a fixed GND via (EPHY_TXN, not grid rounding: a larger margin did not
 change it); the DDR gate switches from delay to length checks on a board with blind vias; LRADC changes layer 5 times.
+
+## v184: the review gates: what a first human review of tau-zero found, checked by machine (16 Dec)
+
+A hardware engineer's five-minute review of the published tau-zero board (github.com/CopperPilot/tau-zero-rpi-clone)
+raised four points: too many via types, "several unrouted nets", no proper DDR clock pair / impedance control, and
+decoupling caps not laid out to standard practice. Checked against the board:
+
+- **Unrouted nets:** the routing was complete, but the saved board carried zone fills from before a cleanup pass. Opened
+  in KiCad it showed 15 unconnected items and 723 clearance errors, and the Gerbers were plotted from those fills
+  (copper shorts). Every DRC we ran used `--refill-zones`, and `fab` plotted whatever fills the file held.
+- **Via types:** eight drill spans (through; F.Cu to In1/In2/In3; In6/In7/In8 to B.Cu; buried In3-In6), three of them
+  mechanical blind holes through two or three dielectrics. No gate looked at spans.
+- **DDR pairs / impedance:** the pairs were routed coupled, but at the 0.09 mm default width (98-109 ohm against 90);
+  the net classes had been solved on In1 (a GND plane). The CK "skew 11.4 mm" the gates reported was the two
+  branches of a tree measured as one net.
+- **Decoupling:** 44 of 65 cap GND pads had no GND via within 1 mm; the DRAM's 1.8 V caps sat 5.9 and 31 mm away.
+- And the board had been published by hand while its own gates said FAIL (board.ddr 115 errors).
+
+**Changes:**
+- `kicad.drc` also checks the board as saved; fills that differ from a refill are an error. `fab` refills and saves
+  before plotting (`kicad.refill_zones`); `fab.package` plots a refilled copy and compares every copper layer with the
+  zip.
+- `board.via_structure` (new): the spec declares the build (`fab.hdi`: none, 1+N+1, 2+N+2, 3+N+3; `fab.buried_core`);
+  every via must be one of its spans, laser vias within the fab's drill, pad and dielectric limits
+  (`fab_profiles/jlcpcb.yaml` `hdi:`), through vias within the aspect ratio; more than two through-via sizes warn.
+- `board.decoupling`: a high-frequency cap (<= 1 uF) more than 3 mm from its rail's ball is an error (bulk: 12 mm);
+  each pad needs a via of its net reaching a zone of that net within 0.7 mm; every BGA rail wants one cap per 8 balls
+  within 5 mm. `place-decaps` may use a rail ball as the way in (a rail with no pour and no vias had nowhere to go).
+- `rea-hw release-check <ws> --publish-dir <dir>` (new): electrical + package gates pass, and the published board and
+  fab files are byte-for-byte the checked ones. `opensource` refuses failing gates (`--allow-failing` to override).
+- DDR lengths along the copper: `gates.ddr.paths` measures SoC ball to each DRAM ball (T junctions, vias in pads);
+  P/N skew per branch; a via per end; `board.high_speed` uses the same path lengths for branched nets. The spec's
+  impedance targets (with a source) override Rockchip's 40 ohm default.
+- Net classes: solved on signal layers only (not "power" planes), the narrowest track accepted when within 5% of the
+  target, pair gaps at least clearance + 0.02 mm (USB pairs at exactly 0.09 mm failed DRC at the router's bends),
+  tightest coupling within tolerance. `hispeed.IMPEDANCE_TOL` 15% -> 10%.
+- Routing tools: `hsroute.POINT_FILTER` (route one branch of a tree on its own layer; tau-zero's CA/CK split by
+  channel, In7 and In6: 24/24 branches routed in a minute), `WAYPOINTS`, `CORRIDOR`, `reroute_copper`;
+  `lengthroute.reroute_to` (length-targeted re-route through a waypoint); `rea-hw return-vias` (a GND via within
+  0.635 mm of every DDR signal via, also run by the pipeline's router step, DRC-checked).
+- `tune`: BGA keepouts per layer (balls are copper on their own outer layer only); coupled pair serpentines
+  (`place_pair`, bump inside bump, gap kept, both halves +2*amp per bump); a pair's halves roll back together.
+
+**Measured** (the published board, rea `main` vs this branch, electrical + package gates):
+
+| Gate | main | v184 |
+|---|---|---|
+| kicad.drc (stale fills) | WARN | FAIL: 15 unconnected / 724 errors as saved |
+| fab.package (Gerbers from stale fills) | PASS | FAIL: 6 copper layers differ |
+| board.via_structure (8 spans) | not checked | FAIL: 7 spans outside the declared build |
+| board.decoupling | FAIL: 5 | FAIL: 47 (40 pads without a via, 1 rail short of caps) |
+| board.high_speed | 25 errors | 19 (the false 11.4 mm CK skew gone) |
+| board.ddr | 115 | 62 (tree paths, spec impedance, per-end via limit) |
+
+After `rea-hw fab` with the refill, `kicad.drc` and `fab.package` pass on the same board. Tuning on a re-routed
+board (`tune`, tau-zero run H): DDR errors 47 -> 38; with per-layer keepouts the dry run fits 11 nets instead of 6 and
+calls 15 nets "no room" instead of 25.
+
+**Still open (tau-zero):** DDR length matching to Rockchip's PTH table (+-16 ps): 87-90% of every DDR route runs
+inside a ball field (SoC and DRAM 2 mm apart); the natural in-lane spread is 25-37 ps; reference pairs have little
+room even for coupled bumps.
