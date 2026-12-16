@@ -1056,8 +1056,16 @@ class Router:
         # a part whose pads are only on another layer (a bottom-side termination resistor) is reached by a short run
         # on its own layer, at the escape cost
         planes = set(rt.plane_layers(bd))
+        own_vias = [v for v in bd.vias if v.net == net]
         for p in bd.pads:
             if p.net == net and not any(p.on(L) for L in layers):
+                # v185: a pad whose fan-out via already reaches an allowed layer needs no escape layer (tau-zero:
+                # the channel-B CA branches on In6 hopped up to F.Cu and back, 4-5 vias instead of 3)
+                # opt-in: without the escape layer 6 of 24 tau-zero branches found no way at all (run I, 16 Dec)
+                if os.environ.get("REA_NO_ESCAPE_HOP", "0") != "0" and any(
+                        math.dist((v.x, v.y), (p.x, p.y)) <= 1.2 and any(L in bd.span(v) for L in layers)
+                        for v in own_vias):
+                    continue
                 extra_l = next((L for L in bd.copper if p.on(L) and L not in planes), None)
                 if extra_l and extra_l not in layers:
                     layers.append(extra_l)

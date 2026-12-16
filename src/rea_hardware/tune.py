@@ -642,7 +642,7 @@ def measure_all(pcb: Path, groups) -> dict:
     out = {"ddr": {}, "unit": None, "lanes": [], "mm": hispeed.lengths(b.segs), "dn": {}, "nets": b.nets}
     dn, R = (ddr.ddr_nets(b, groups)[0], None)
     if dn and b.st.gaps:
-        R = ddr.RULES[ddr.rules_key(b)[1]]
+        R = ddr.rules_for(b)[1]  # v185: the spec's named rule set when the caller set ddr.ACTIVE_RULES
     out["dn"] = dn
     if not dn or R is None:
         return out

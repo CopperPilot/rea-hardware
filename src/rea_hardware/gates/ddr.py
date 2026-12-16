@@ -57,6 +57,31 @@ RULES = {
                 z_dq=(40, 40), z_ca=(40, 50), z_cke=(40, 50), z_diff=(80, 90)),
 }
 
+# v184+ (tau-zero, 16 Dec): a second published LPDDR4 rule set, for SoCs whose controller trains per bit and runs
+# LPDDR4 at up to 3200 MT/s. TI SPRAD06C "AM62x, AM62Lx DDR Board Design and Layout Guidelines" (rev C, Mar 2025):
+# Table 3-6 (CK0 and ADDR_CTRL): CK P/N skew <= 0.75 ps (LP4_ACRS3), ADDR_CTRL vs CK -312.5..312.5 ps (LP4_ACRS6),
+# <= 3 vias per trace, via count difference <= 1 (ACRS7/9); Table 3-7 (data): DQS P/N skew <= 1.5 ps (LP4_DRS4),
+# skew across DQS and its byte <= 150 ps (DRS5), shortest DQ/DM >= DQS - 49 ps (DRS6), CK vs DQS 0..3 tCK (DRS3),
+# <= 2 vias per trace, via count difference 0 (DRS7/9). TI's limits include the SoC package delay (not on the board
+# file, not included here). A spec selects it with `electrical.ddr_rules: ti-am62x` and says why in its source.
+NAMED_RULES = {
+    "ti-am62x": dict(name="LPDDR4, TI AM62x guide (per-bit trained controller, <= 3200 MT/s)",
+                     src="TI SPRAD06C Tables 3-6/3-7", unit="ps", dq_dqs=49.0, dq_lo=49.0, lane_spread=150.0,
+                     ca_ck=312.5, dqs_pn=1.5, ck_pn=0.75, dqs_ck=3 * 625.0, data_via_diff=0, ca_via_diff=1,
+                     z_dq=(40, 40), z_ca=(40, 40), z_cke=(40, 40), z_diff=(80, 80)),
+}
+ACTIVE_RULES: str | None = None  # set from the spec by the gate and by `rea-hw tune`
+
+
+def rules_for(b, name: str | None = None) -> tuple[str, dict]:
+    """(key, rule dict) for this board: a named rule set from the spec, else Rockchip's by DRAM type and vias."""
+    name = name or ACTIVE_RULES
+    if name and name in NAMED_RULES:
+        return name, dict(NAMED_RULES[name])
+    key = rules_key(b)[1]
+    return key, dict(RULES[key])
+
+
 _LP5 = re.compile(r"LPDDR5|MT62F|K3K|K3L|H58G", re.I)
 _NOT_LP = re.compile(r"(?<!LP)DDR[234]|MT4[01]|K4A|K4B", re.I)
 _GND = re.compile(r"^(?:[ADP]?GND\w*|VSS\w*)$", re.I)
@@ -427,8 +452,10 @@ def ddr_gate(ctx: Context, res: GateResult) -> None:
     groups = ctx.spec().electrical.high_speed
     applied: list[str] = []
 
+    rules_name = getattr(ctx.spec().electrical, "ddr_rules", None)
+
     def one(r, bid, proj, bs, layers):
-        if proj.pcb.exists() and check(r, load(proj.pcb), [g for g in groups if g.board == bid]):
+        if proj.pcb.exists() and check(r, load(proj.pcb), [g for g in groups if g.board == bid], rules_name):
             applied.append(bid)
 
     per_board(ctx, res, one)
@@ -500,7 +527,7 @@ def rules_key(b: BoardDDR) -> tuple[bool, str]:
     return hdi, "lp5" if _LP5.search(text) else ("lp4x_hdi" if hdi else "lp4x_pth")
 
 
-def check(res, b: BoardDDR, groups) -> bool:
+def check(res, b: BoardDDR, groups, rules_name: str | None = None) -> bool:
     """Run every board.ddr rule on one board; findings go to res. False when the board carries no LPDDR."""
     text = " ".join(t for _, t in b.dram)
     dn, unnamed = ddr_nets(b, groups)
@@ -517,15 +544,17 @@ def check(res, b: BoardDDR, groups) -> bool:
         res.error(f"the board carries DRAM ({', '.join(r for r, _ in b.dram)}) but no net on it is named as a DDR "
                   "signal", "", "name the nets after the DRAM balls (DQ0_A, DQS0_t_A, CA0_A, CK_t_A...)")
         return True
-    hdi, key = rules_key(b)
-    R = dict(RULES[key])
+    hdi, _k = rules_key(b)
+    key, R = rules_for(b, rules_name)
     _spec_impedance(R, dn, groups, b)
     res.metrics["ddr_rules"] = f"{R['name']}: {R['src']}"
     res.metrics["ddr_nets"] = len(dn)
     if key == "lp5" and not hdi:
         res.warn("LPDDR5 on a board without HDI vias: Rockchip's LPDDR5 template is a 10-layer HDI board "
                  f"({GUIDE} §3.4.3); Table 3-7's length rules are applied")
-    if b.soc_text == "" and b.dram:
+    if key in NAMED_RULES:
+        res.info(f"DDR rules from the spec (electrical.ddr_rules: {key}): {R['name']}, {R['src']}")
+    elif b.soc_text == "" and b.dram:
         res.info(f"no Rockchip RK35xx on this board: {GUIDE}'s LPDDR rules are applied as the default")
     if R["unit"] == "ps":
         if not b.st.gaps:
@@ -544,7 +573,7 @@ def check(res, b: BoardDDR, groups) -> bool:
                   "route them (by hand, before the autorouter) per the rules below")
     _matching(res, dn, meas, R)
     _planes(res, b, dn, key)
-    _vias(res, b, dn, meas, groups)
+    _vias(res, b, dn, meas, groups, R)
     _impedance(res, b, dn, meas, R)
     if len(b.st.copper) == 8:
         allowed = {b.st.copper[0], b.st.copper[5], b.st.copper[7]}
@@ -679,6 +708,23 @@ def _matching(res, dn, meas, R) -> None:
             res.error(f"byte lane {_lane(*lane)} has no routed DQS pair to match against", "",
                       "route the lane's DQS_P/N (named DQS<byte>_P/N in the same channel)")
             continue
+        if "dq_lo" in R:  # TI: shortest DQ/DM >= DQS - dq_lo, and the byte (with DQS) within lane_spread
+            vals = {n: _val(R, meas[n]) for n, d in dn.items()
+                    if (d.chan, d.byte) == lane and d.role in ("dq", "dm") and meas[n] is not None}
+            vals = {n: v for n, v in vals.items() if not math.isnan(v)}
+            for n, v in sorted(vals.items()):
+                if v < ref[1] - R["dq_lo"] - 1e-9:
+                    res.error(f"{hispeed.bare(n)} is {_fmt(R, ref[1] - v)} shorter than {ref[0]} (shortest DQ/DM vs "
+                              f"its DQS; allowed {_fmt(R, R['dq_lo'])}, {R['src']})", n,
+                              f"lengthen {hispeed.bare(n)} by {_to_mm(R, meas[n], ref[1] - R['dq_lo'] - v):.2f} mm "
+                              "(serpentine), or shorten the DQS pair")
+            allv = list(vals.values()) + [ref[1]]
+            if allv and max(allv) - min(allv) > R["lane_spread"] + 1e-9:
+                hi = max(vals, key=vals.get) if vals else ""
+                res.error(f"byte lane {_lane(*lane)} spreads {_fmt(R, max(allv) - min(allv))} from its shortest to "
+                          f"its longest net with DQS (allowed {_fmt(R, R['lane_spread'])}, {R['src']}); longest "
+                          f"{hispeed.bare(hi)}", hi, "shorten the longest nets or lengthen the shortest")
+            continue
         for n, d in sorted(dn.items()):
             if (d.chan, d.byte) == lane and d.role in ("dq", "dm") and meas[n] is not None:
                 _cmp(res, R, "dq_dqs", n, meas[n], ref[0], ref[1], R["dq_dqs"], f"{d.role.upper()} vs its byte's DQS")
@@ -778,7 +824,8 @@ def _planes(res, b: BoardDDR, dn, key) -> None:
                  f"one power reference for CA only, §3.4.3.1 item 4): {sorted(supply_only)[:6]}")
 
 
-def _vias(res, b: BoardDDR, dn, meas, groups) -> None:
+def _vias(res, b: BoardDDR, dn, meas, groups, R: dict | None = None) -> None:
+    R = R or {}
     limit: dict[str, int] = {}
     for g in groups:
         if g.max_vias is not None:
@@ -794,13 +841,32 @@ def _vias(res, b: BoardDDR, dn, meas, groups) -> None:
         ends = sum(1 for p in b.pads if p.net == n)
         lim = max(lim, ends)  # v184: one via per end; a CA/CK tree to both channels has three ends
         if len(m.vias) > lim:
-            res.error(f"{hispeed.bare(n)} has {len(m.vias)} vias (limit {lim}; {GUIDE} §3.4.3.2 item 4 routes DDR "
-                      "on one inner layer with one via at each end; tables 3-12 to 3-14 cap high-speed signals at 2)",
+            why = (f"{R['src']}: <= 2 per data trace, 3 per CA/CK trace" if "data_via_diff" in R else
+                   f"{GUIDE} §3.4.3.2 item 4 routes DDR on one inner layer with one via at each end; tables 3-12 to "
+                   "3-14 cap high-speed signals at 2")
+            res.error(f"{hispeed.bare(n)} has {len(m.vias)} vias (limit {lim}; {why})",
                       n, f"reroute {hispeed.bare(n)} on one layer between its end vias, removing "
                       f"{len(m.vias) - lim} of the vias at {', '.join(_xy(v[0].xy) for v in m.vias)}")
         for v in m.vias:
             if v[3] > 0 and not any(math.dist(v[0].xy, g) <= RETURN_VIA_MM + 1e-6 for g in gnd_vias):
                 no_return.append(f"{hispeed.bare(n)} at {_xy(v[0].xy)}")
+    if "data_via_diff" in R:  # TI DRS9 / ACRS9: the nets of a byte take the same via count; CA within ca_via_diff
+        by_lane: dict = {}
+        for n, m in meas.items():
+            if m is None:
+                continue
+            d = dn[n]
+            key = ("byte", d.chan, d.byte) if d.role in ("dq", "dm", "dqs") else ("ca", d.chan) \
+                if d.role in ("ca", "cs", "cke", "ck") else None
+            if key:
+                by_lane.setdefault(key, {})[n] = len(m.vias)
+        for key, cnt in sorted(by_lane.items(), key=lambda kv: str(kv[0])):
+            lim = R["data_via_diff"] if key[0] == "byte" else R["ca_via_diff"]
+            if cnt and max(cnt.values()) - min(cnt.values()) > lim:
+                lo, hi = min(cnt, key=cnt.get), max(cnt, key=cnt.get)
+                res.error(f"via counts in {'byte ' + _lane(*key[1:]) if key[0] == 'byte' else 'the CA group'} differ "
+                          f"by {cnt[hi] - cnt[lo]} ({hispeed.bare(hi)} {cnt[hi]}, {hispeed.bare(lo)} {cnt[lo]}; "
+                          f"allowed {lim}, {R['src']})", hi, "route the group's nets with the same layer changes")
     if no_return:
         res.warn(f"{len(no_return)} DDR signal vias have no GND via within 25 mil (0.635 mm, centre to centre; "
                  f"{GUIDE} §3.4.3.2 item 2): {no_return[:6]}", "",
