@@ -157,6 +157,8 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
     gerb.mkdir(parents=True)
     log: dict = {"profile": fab["id"], "files": []}
 
+    # v184: plot fresh fills, and keep them in the file (the board people open is the board that was plotted)
+    kicad.refill_zones(proj)
     board = kicad.load_board(proj.pcb)
     layers = board.copper_layers + ["F.Paste", "B.Paste", "F.Silkscreen", "B.Silkscreen", "F.Mask", "B.Mask",
                                     "Edge.Cuts"]

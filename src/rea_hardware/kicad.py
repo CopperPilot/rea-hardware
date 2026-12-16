@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import json
+import tempfile
 import os
 import re
 import shutil
@@ -137,6 +138,26 @@ def drc(project: Project, out: Path, parity: bool = True, refill: bool = True) -
     if not out.exists():
         raise KiCadError(f"DRC failed: {proc.stderr[-2000:]}")
     return json.loads(out.read_text())
+
+
+def refill_zones(project: Project) -> None:
+    """Refill every zone and save the fills into the .kicad_pcb (v184). The plotters (Gerbers, renders) draw the fills
+    stored in the file; DRC with --refill-zones checks fresh ones. tau-zero, 16 Dec: a cleanup pass removed tracks
+    after the last fill, DRC (refilled) said 0/0, the published file and its Gerbers carried the stale pours: 15
+    unconnected and 723 clearance errors when opened, copper shorts in the fab zip."""
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "refill.json"
+        proc = run_cli("pcb", "drc", "--refill-zones", "--save-board", "--format", "json", "-o", str(out),
+                       str(project.pcb))
+        if not out.exists():
+            raise KiCadError(f"zone refill failed: {proc.stderr[-2000:]}")
+
+
+def gerber_body(text: str) -> str:
+    """A Gerber file without its comments and file attributes (dates, versions): two plots of the same copper
+    compare equal."""
+    return "\n".join(ln for ln in text.splitlines()
+                     if not ln.startswith(("G04", "%TF", "%TA", "%TD", "%TO")) and ln.strip())
 
 
 # The world/mesh frame puts the outline's top-left at (0, 0). kicad-cli's 3D exports use absolute file coordinates

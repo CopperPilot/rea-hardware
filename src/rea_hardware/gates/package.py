@@ -66,6 +66,46 @@ def _fab_board(ctx: Context, res, proj, fab_dir: Path) -> None:
     if amin and (min(w, h) < min(amin) or max(w, h) < max(amin)):
         res.warn(f"board {w:.1f}x{h:.1f} mm is below {fab['id']} assembly minimum {amin}; order with rails/panel")
     res.metrics.update(bom_lines=len(bom), placements=len(cpl), gerber_files=len(gerbers))
+    _gerbers_match_board(res, proj, board, zips[0])
+
+
+def _gerbers_match_board(res, proj, board, zpath: Path) -> None:
+    """v184: the copper in the fab zip is the copper of the board with fresh fills. tau-zero (16 Dec): the zip was
+    plotted from stale pours (shorts) while the refilled board passed DRC; and a board edited after `rea-hw fab`
+    ships old Gerbers. Plots a refilled copy and compares every copper layer, ignoring comments and dates."""
+    import shutil
+    import tempfile
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        for src in (proj.pcb, proj.pcb.with_suffix(".kicad_pro")):
+            if src.exists():
+                shutil.copy2(src, tdir / src.name)
+        pcb = tdir / proj.pcb.name
+        copy = kicad.Project(tdir, pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_sch"), pcb)
+        try:
+            kicad.refill_zones(copy)
+        except kicad.KiCadError as exc:
+            res.warn(f"could not refill a copy of the board to compare the Gerbers: {exc}"[:300])
+            return
+        out = tdir / "g"
+        out.mkdir()
+        kicad.run_cli("pcb", "export", "gerbers", "-o", str(out) + "/", "-l", ",".join(board.copper_layers),
+                      "--subtract-soldermask", str(pcb))
+        fresh = {f.name: kicad.gerber_body(f.read_text(errors="replace")) for f in out.iterdir()
+                 if f.suffix != ".gbrjob"}  # the job file is JSON with dates, not copper
+    with zipfile.ZipFile(zpath) as z:
+        shipped = {n: kicad.gerber_body(z.read(n).decode(errors="replace")) for n in z.namelist() if n in fresh}
+    missing = sorted(set(fresh) - set(shipped))
+    differ = sorted(n for n in shipped if shipped[n] != fresh[n])
+    res.metrics.update(gerber_copper_layers_checked=len(fresh), gerber_copper_layers_differ=len(differ))
+    if missing:
+        res.error(f"copper layers missing from {zpath.name}: {missing[:6]}")
+    if differ:
+        res.error(f"{len(differ)} copper layer(s) in {zpath.name} differ from the board with fresh zone fills "
+                  f"({', '.join(differ[:4])}): the Gerbers are stale (old pours or edits after `rea-hw fab`) and "
+                  "would be built as plotted", zpath.name, "refill zones and save the board, then run `rea-hw fab`")
 
 
 def _frame_stats(path: Path) -> tuple[float, int, float]:

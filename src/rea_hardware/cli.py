@@ -1052,9 +1052,27 @@ def cmd_publish(a) -> int:
 
 def cmd_opensource(a) -> int:
     from .opensource import export
+    from .release import check
 
+    # v184: the export is a release; it needs passing gates (tau-zero went out with board.ddr failing)
+    problems = [] if a.allow_failing else check(a.workspace)
+    if problems:
+        print("refusing to export: " + "; ".join(problems[:6]) + " (fix them, or --allow-failing and say so in the "
+              "README)", file=sys.stderr)
+        return 1
     print(export(a.workspace, a.out, a.meta))
     return 0
+
+
+def cmd_release_check(a) -> int:
+    """v184: run before anything leaves the workspace (a repo, a fab order, a blog post's files)."""
+    from .release import check
+
+    problems = check(a.workspace, a.publish_dir, offline=not a.online)
+    for p in problems:
+        print(f"BLOCK {p}")
+    print("release check: " + ("PASS" if not problems else f"FAIL ({len(problems)} problems)"))
+    return 0 if not problems else 1
 
 
 def cmd_showcase(a) -> int:
@@ -1505,8 +1523,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_publish)
 
+    s = sub.add_parser("release-check", help="gates pass and the files about to be published are the checked ones")
+    s.add_argument("workspace")
+    s.add_argument("--publish-dir", help="the directory about to be published (repo checkout, fab order folder)")
+    s.add_argument("--online", action="store_true", help="also run the gates that need the network")
+    s.set_defaults(fn=cmd_release_check)
+
     s = sub.add_parser("opensource", help="export a finished build as a clean public repo (design, reviews, film)")
     s.add_argument("workspace")
+    s.add_argument("--allow-failing", action="store_true", help="export with failing gates (the README says so)")
     s.add_argument("out")
     s.add_argument("--meta", required=True, help="examples/<name>/opensource.yaml")
     s.set_defaults(fn=cmd_opensource)

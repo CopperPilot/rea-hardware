@@ -39,6 +39,20 @@ pcb:
   min_solder_mask_bridge_mm: 0.10
   min_board_mm: [5, 5]
   max_board_mm: [400, 500]
+  # Through-via aspect ratio (board thickness : drill), mechanical holes "<=16:1" (jlcpcb.com/pcb-fabrication/hdi-pcb,
+  # read 2026-12-16).
+  max_via_aspect_ratio: 16
+# HDI (blind/buried vias), jlcpcb.com/pcb-fabrication/hdi-pcb and /help/article/hdi-pcb-capabilities-faq (read
+# 2026-12-16): 1st to 3rd order (one lamination + one laser drilling per order), laser microvias 0.075-0.125 mm
+# (default 0.10), capture pad = hole + 6 mil, laser dielectric 0.05-0.127 mm with aspect <= 1:1, skip vias (L1-L3)
+# built as stacked microvias, mechanical buried vias 0.15-0.55 mm, buried core >= 0.30 mm. The order is a choice made
+# in the spec (fab.hdi), not a default: every extra span is another lamination/drill cycle (v184, tau-zero review).
+hdi:
+  max_order: 3
+  laser_drill_mm: [0.075, 0.125]
+  laser_pad_over_drill_mm: 0.15
+  laser_max_dielectric_mm: 0.127
+  buried_drill_mm: [0.15, 0.55]
 assembly:
   min_board_mm: [10, 10]          # below this, add rails / panelize (conservative; verify on order page)
   sides: [top, bottom]

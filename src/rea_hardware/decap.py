@@ -298,3 +298,92 @@ def place(pcb: str | Path, limit: float = LIMIT_MM, dry_run: bool = False, radiu
             if r.returncode:
                 raise RuntimeError(f"moving caps failed: {r.stderr[-1500:]}")
     return rep
+
+
+# --------------------------------------------------------------------------- v184: connection and coverage
+# tau-zero review (16 Dec): "the decoupling capacitors do not appear to be routed according to standard practice".
+# 44 of its 65 cap GND pads had no GND via within 1 mm (they reached ground through a long run of bottom pour), and
+# the DRAM's 1.8 V rail had its two caps 11.7 and 36 mm away. The distance gate only looked at the rail pad's distance
+# to a ball, with a 10 mm error threshold, and never at how either pad reaches its plane.
+PAD_VIA_MM = 0.7  # pad centre to the via that takes it to its plane (0402: the via just off the pad's end)
+HF_MAX_UF = 1.0  # caps up to this value are high-frequency decoupling: they must sit at the balls
+HF_LIMIT_MM = 3.0
+BULK_LIMIT_MM = 12.0
+BALLS_PER_CAP = 8  # a rail with n balls wants ceil(n / 8) caps within COVER_MM of its balls
+COVER_MM = 5.0
+
+_UNITS = {"p": 1e-6, "n": 1e-3, "u": 1.0, "µ": 1.0, "m": 1e3}
+
+
+def microfarads(value: str) -> float | None:
+    """'100nF' -> 0.1, '4.7uF' -> 4.7, '4u7' -> 4.7; None if not a capacitance."""
+    v = (value or "").strip().replace("μ", "u").replace("µ", "u")
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([pnum])F?", v, re.I) or re.fullmatch(r"(\d+)([pnum])(\d+)F?", v, re.I)
+    if not m:
+        return None
+    if len(m.groups()) == 3:
+        num = float(f"{m.group(1)}.{m.group(3)}")
+    else:
+        num = float(m.group(1))
+    return num * _UNITS[m.group(2).lower()]
+
+
+def values(pcb: str | Path) -> dict[str, str]:
+    from . import sexpr as sx
+
+    root = sx.parse(Path(pcb).read_text())
+    out = {}
+    for fp in sx.children(root, "footprint"):
+        props = {str(p[1]): str(p[2]) for p in sx.children(fp, "property") if len(p) > 2}
+        if props.get("Reference"):
+            out[props["Reference"]] = props.get("Value", "")
+    return out
+
+
+def _reaches(bd: rt.Board, v: rt.Via, net: str) -> bool:
+    """The via lands on a layer where ``net`` has a zone (its plane or pour)."""
+    lo, hi = sorted((bd.copper.index(v.layers[0]), bd.copper.index(v.layers[1])))
+    span = set(bd.copper[lo:hi + 1])
+    return any(z[1] == net and z[0] in span for z in bd.zones)
+
+
+def pad_vias(bd: rt.Board, rep: DecapReport) -> list[tuple[str, str, float | None]]:
+    """(cap, pad net, distance to the nearest via of that net that reaches its plane, None if there is none) for
+    every pad of every audited cap that is further than PAD_VIA_MM from such a via."""
+    by_net: dict[str, list[rt.Via]] = {}
+    for v in bd.vias:
+        by_net.setdefault(v.net, []).append(v)
+    out = []
+    caps = {c.ref for c in rep.caps}
+    for p in bd.pads:
+        if p.ref not in caps or not p.net:
+            continue
+        vs = [v for v in by_net.get(p.net, []) if _reaches(bd, v, p.net)]
+        d = min((math.dist((v.x, v.y), (p.x, p.y)) for v in vs), default=None)
+        if d is None or d > PAD_VIA_MM:
+            out.append((p.ref, p.net, d))
+    return out
+
+
+def coverage(bd: rt.Board, rep: DecapReport, vals: dict[str, str]) -> list[tuple[str, str, int, int, int]]:
+    """(array, rail, balls, caps within COVER_MM of a ball of the rail, caps wanted) for every under-covered rail."""
+    out = []
+    caps_by_rail: dict[str, list[Cap]] = {}
+    for c in rep.caps:
+        caps_by_rail.setdefault(c.rail, []).append(c)
+    pad_of = {(p.ref, p.net): p for p in bd.pads}
+    for a in rt.arrays(bd):
+        rails: dict[str, list] = {}
+        for p in a.pads:
+            if p.net and RAIL.search(p.net):
+                rails.setdefault(p.net, []).append(p)
+        for rail, balls in rails.items():
+            need = max(1, math.ceil(len(balls) / BALLS_PER_CAP))
+            near = 0
+            for c in caps_by_rail.get(rail, []):
+                rp = pad_of.get((c.ref, rail))
+                if rp and min(math.dist((b.x, b.y), (rp.x, rp.y)) for b in balls) <= COVER_MM:
+                    near += 1
+            if near < need:
+                out.append((a.ref, rail, len(balls), near, need))
+    return out

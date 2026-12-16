@@ -93,6 +93,11 @@ class Fab(_M):
     profile: str = "jlcpcb"
     layers: int = 2
     thickness_mm: float = 1.6
+    # v184: the via build the board is designed for. "none": through vias only. "N+X+N" (1+N+1, 2+N+2, 3+N+3): laser
+    # microvias between the outer N layers on each side (stacked for skips), through vias, and with buried_core a
+    # mechanical buried via over the core. board.via_structure fails every via outside it.
+    hdi: Literal["none", "1+N+1", "2+N+2", "3+N+3"] = "none"
+    buried_core: bool = False
     assembly_sides: list[Literal["top", "bottom"]] = Field(default_factory=lambda: ["top"])
 
 
@@ -603,7 +608,7 @@ def semantic_problems(spec: Spec) -> list[str]:
         for p in bs.placement:
             if p.feature and p.feature not in feature_ids:
                 problems.append(f"[{bid}] placement {p.ref} references unknown feature {p.feature}")
-    if spec.fab.layers not in (1, 2, 4, 6, 8):
+    if spec.fab.layers not in (1, 2, 4, 6, 8, 10, 12):
         problems.append(f"unsupported layer count {spec.fab.layers}")
     for pp in spec.purchased:
         if len(pp.dims_mm) != 3 or len(pp.position_mm) != 3:
