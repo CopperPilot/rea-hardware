@@ -357,6 +357,8 @@ def _reaches(bd: rt.Board, v: rt.Via, net: str) -> bool:
     """The via lands on a layer where ``net`` has a zone (its plane or pour)."""
     lo, hi = sorted((bd.copper.index(v.layers[0]), bd.copper.index(v.layers[1])))
     span = set(bd.copper[lo:hi + 1])
+    if not any(z[1] == net for z in bd.zones):
+        return True  # a rail with no plane (routed as tracks): the via at the pad is its way to the balls
     return any(z[1] == net and z[0] in span for z in bd.zones)
 
 
