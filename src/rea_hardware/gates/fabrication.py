@@ -1,0 +1,152 @@
+"""board.via_structure: every via is one the declared build can make (v184).
+
+tau-zero (16 Dec 2026): the router was free to pick any blind/buried span where a through via did not fit. The board
+came back with eight drill spans (through; F.Cu to In1, In2 and In3; In6, In7 and In8 to B.Cu; buried In3-In6),
+three of them controlled-depth mechanical blind holes through two or three dielectrics. Every gate passed; the first
+human reviewer's first point was "minimise the number of via types, keep the stack-up simple".
+
+The rule: the spec names the build (``fab.hdi``: none, 1+N+1, 2+N+2, 3+N+3; ``fab.buried_core``), and every via
+must be one of its spans:
+
+* through, F.Cu to B.Cu, with the fab's aspect ratio (thickness : drill);
+* laser microvia: between two adjacent copper layers inside the outer N on its side, drill and capture pad within the
+  fab's laser limits, dielectric no thicker than the laser can drill (aspect <= 1:1);
+* skip / stacked microvia inside the outer N (JLCPCB builds L1-L3 as stacked microvias): each dielectric it crosses
+  must be laser-drillable;
+* buried core via (buried_core only): from layer N+1 to layer L-N, mechanically drilled.
+
+Anything else (a mechanical blind hole, an arbitrary buried span) is an error: it is another lamination and drill
+cycle, the cost and yield risk the reviewer meant. The metric ``via_types`` counts distinct (span, drill, pad).
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+
+from .. import hispeed
+from .. import sexpr as sx
+from . import Context, GateResult, Skip, gate
+from .electrical import per_board
+
+
+def _vias(root) -> list[dict]:
+    names = hispeed._net_names(root)
+    out = []
+    for v in sx.children(root, "via"):
+        lay = sx.child(v, "layers")
+        layers = [str(x) for x in lay[1:]] if lay is not None else ["F.Cu", "B.Cu"]
+        at = sx.child(v, "at")
+        kind = "micro" if "micro" in [str(x) for x in v[1:3]] else ("blind" if "blind" in [str(x) for x in v[1:3]]
+                                                                     else "through")
+        out.append(dict(top=layers[0], bot=layers[-1], drill=round(sx.num(sx.child(v, "drill"), 1, 0.0), 3),
+                        pad=round(sx.num(sx.child(v, "size"), 1, 0.0), 3), kind=kind,
+                        at=(round(sx.num(at, 1, 0.0), 3), round(sx.num(at, 2, 0.0), 3)),
+                        net=hispeed._seg_net(v, names)))
+    return out
+
+
+def allowed_spans(copper: list[str], hdi: str, buried_core: bool) -> dict[tuple[str, str], str]:
+    """(top, bottom) -> what builds it, for the declared build."""
+    n = len(copper)
+    spans = {(copper[0], copper[-1]): "through"}
+    order = 0 if hdi == "none" else int(hdi.split("+")[0])
+    order = min(order, max(0, (n - 2) // 2))
+    for side in (copper, list(reversed(copper))):
+        for i in range(order):
+            for j in range(i + 1, order + 1):
+                a, b = side[i], side[j]
+                key = tuple(sorted((a, b), key=copper.index))
+                spans[key] = "laser" if j == i + 1 else "stacked laser"
+    if buried_core and order and n - 2 * order >= 2:
+        spans[(copper[order], copper[n - 1 - order])] = "buried core"
+    return spans
+
+
+@gate("board.via_structure", "electrical",
+      "Every via is a span the declared build makes (fab.hdi): no stray blind/buried spans, laser and drill limits")
+def via_structure_gate(ctx: Context, res: GateResult) -> None:
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _check(ctx, r, proj))
+
+
+def _check(ctx: Context, res, proj) -> None:
+    if not proj.pcb.exists():
+        raise Skip("no PCB")
+    root = sx.parse(proj.pcb.read_text())
+    st = hispeed.load_stack(root)
+    if len(st.copper) < 2:
+        raise Skip("no copper stackup in the board file")
+    vias = _vias(root)
+    if not vias:
+        raise Skip("no vias")
+    spec = ctx.spec()
+    check_vias(res, st, vias, getattr(spec.fab, "hdi", "none"), bool(getattr(spec.fab, "buried_core", False)),
+               ctx.fab())
+
+
+def check_vias(res, st, vias: list[dict], hdi: str, core: bool, fab: dict) -> None:
+    hdi_caps = fab.get("hdi", {}) or {}
+    pcb_caps = fab.get("pcb", {}) or {}
+    if hdi != "none" and hdi_caps and int(hdi.split("+")[0]) > hdi_caps.get("max_order", 0):
+        res.error(f"fab.hdi is {hdi}; {fab.get('id')} builds at most {hdi_caps.get('max_order')} orders")
+    spans = allowed_spans(st.copper, hdi, core)
+    thick = sum(g for g, _ in st.gaps) + sum(st.cu_t.values())
+    by_span: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for v in vias:
+        by_span[(v["top"], v["bot"])].append(v)
+    types = Counter((v["top"], v["bot"], v["drill"], v["pad"]) for v in vias)
+    res.metrics.update(vias=len(vias), via_spans=len(by_span), via_types=len(types), hdi=hdi,
+                       spans={f"{a}-{b}": len(vs) for (a, b), vs in sorted(by_span.items(),
+                                                                          key=lambda kv: -len(kv[1]))})
+    lmin, lmax = (hdi_caps.get("laser_drill_mm") or [0.075, 0.125])
+    pad_over = hdi_caps.get("laser_pad_over_drill_mm", 0.15)
+    diel_max = hdi_caps.get("laser_max_dielectric_mm", 0.127)
+    aspect = pcb_caps.get("max_via_aspect_ratio", 16)
+    for (a, b), vs in sorted(by_span.items(), key=lambda kv: -len(kv[1])):
+        what = spans.get((a, b))
+        ex = vs[0]
+        where = f"{ex['net']} at ({ex['at'][0]}, {ex['at'][1]})"
+        if what is None:
+            i, j = st.copper.index(a), st.copper.index(b)
+            depth = "buried" if 0 < i and j < len(st.copper) - 1 else "blind"
+            res.error(f"{len(vs)} {depth} vias {a}-{b}: not a span of the declared build ({hdi}"
+                      f"{', buried core' if core else ''}; allowed: {', '.join(f'{x}-{y}' for x, y in spans)}). "
+                      "Each extra span is another lamination/drill cycle: cost, lead time and yield", where,
+                      "re-route these nets with the declared spans (through vias, or microvias in the outer layers),"
+                      " or change fab.hdi in the spec deliberately and say why")
+            continue
+        if what == "through":
+            bad = [v for v in vs if v["drill"] and thick / v["drill"] > aspect]
+            if bad:
+                res.error(f"{len(bad)} through vias have aspect ratio {thick / bad[0]['drill']:.1f}:1 "
+                          f"(board {thick:.2f} mm, drill {bad[0]['drill']} mm); {fab.get('id')} drills <= {aspect}:1",
+                          f"{bad[0]['net']} at {bad[0]['at']}")
+            continue
+        if what in ("laser", "stacked laser"):
+            i, j = sorted((st.copper.index(a), st.copper.index(b)))
+            thick_gaps = [st.gaps[k][0] for k in range(i, j)]
+            if max(thick_gaps) > diel_max + 1e-6:
+                res.error(f"{len(vs)} microvias {a}-{b} cross {max(thick_gaps):.3f} mm of dielectric; a laser drills "
+                          f"<= {diel_max} mm per layer pair", where,
+                          "use a thinner prepreg between the outer layers in the stackup")
+            drills = sorted({v["drill"] for v in vs})
+            if drills[0] < lmin - 1e-6 or drills[-1] > lmax + 1e-6:
+                res.error(f"microvias {a}-{b} have drills {drills}; laser vias are {lmin}-{lmax} mm", where)
+            thin = [v for v in vs if v["pad"] + 1e-6 < v["drill"] + pad_over]
+            if thin:
+                res.error(f"{len(thin)} microvias {a}-{b} have pads under drill + {pad_over} mm "
+                          f"({thin[0]['pad']} on {thin[0]['drill']})", f"{thin[0]['net']} at {thin[0]['at']}")
+            shallow = [v for v in vs if v["drill"] + 1e-6 < max(thick_gaps)]
+            if shallow:
+                res.error(f"{len(shallow)} microvias {a}-{b}: drill {shallow[0]['drill']} mm is smaller than the "
+                          f"{max(thick_gaps):.3f} mm dielectric (laser aspect ratio must be <= 1:1)", where)
+            continue
+        if what == "buried core":
+            bmin, bmax = hdi_caps.get("buried_drill_mm") or [0.15, 0.55]
+            odd = [v for v in vs if not bmin - 1e-6 <= v["drill"] <= bmax + 1e-6]
+            if odd:
+                res.error(f"{len(odd)} buried vias {a}-{b} have drill {odd[0]['drill']} mm; buried vias are "
+                          f"{bmin}-{bmax} mm", f"{odd[0]['net']} at {odd[0]['at']}")
+    sizes = Counter((v["drill"], v["pad"]) for v in vias if (v["top"], v["bot"]) == (st.copper[0], st.copper[-1]))
+    if len(sizes) > 2:
+        res.warn(f"{len(sizes)} through-via sizes ({', '.join(f'{d}/{p} x{n}' for (d, p), n in sizes.most_common())}):"
+                 " use one signal via and at most one power via")

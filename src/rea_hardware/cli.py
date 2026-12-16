@@ -851,6 +851,32 @@ def cmd_tidy(a) -> int:
     return 0
 
 
+def cmd_return_vias(a) -> int:
+    """v184: a GND via within 0.635 mm of every DDR signal via (openfix.return_vias), kept only if DRC is no worse."""
+    import shutil
+    import tempfile
+
+    from . import openfix
+    from .route import drc_counts
+
+    pcb = Path(a.pcb)
+    pro = pcb.with_suffix(".kicad_pro")
+    with tempfile.TemporaryDirectory(prefix="rea-rv-") as td:
+        backup = Path(td) / pcb.name
+        shutil.copy2(pcb, backup)
+        before = drc_counts(pro, pcb, Path(td) / "d0.json")
+        r = openfix.return_vias(pcb, [n.strip() for n in a.nets.split(",")], dry_run=a.dry_run)
+        if not a.dry_run and r["placed"]:
+            after = drc_counts(pro, pcb, Path(td) / "d1.json")
+            r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
+                        "errors": [before["errors"], after["errors"]]}
+            r["kept"] = not (after["unconnected"] > before["unconnected"] or after["errors"] > before["errors"])
+            if not r["kept"]:
+                shutil.copy2(backup, pcb)
+    print(json.dumps({k: (v if k != "placed" else len(v)) for k, v in r.items()}))
+    return 0
+
+
 def cmd_join(a) -> int:
     """Join named open nets, letting only the nets you name make way (openfix.join); kept only if it helps."""
     from . import openfix
@@ -1052,9 +1078,27 @@ def cmd_publish(a) -> int:
 
 def cmd_opensource(a) -> int:
     from .opensource import export
+    from .release import check
 
+    # v184: the export is a release; it needs passing gates (tau-zero went out with board.ddr failing)
+    problems = [] if a.allow_failing else check(a.workspace)
+    if problems:
+        print("refusing to export: " + "; ".join(problems[:6]) + " (fix them, or --allow-failing and say so in the "
+              "README)", file=sys.stderr)
+        return 1
     print(export(a.workspace, a.out, a.meta))
     return 0
+
+
+def cmd_release_check(a) -> int:
+    """v184: run before anything leaves the workspace (a repo, a fab order, a blog post's files)."""
+    from .release import check
+
+    problems = check(a.workspace, a.publish_dir, offline=not a.online)
+    for p in problems:
+        print(f"BLOCK {p}")
+    print("release check: " + ("PASS" if not problems else f"FAIL ({len(problems)} problems)"))
+    return 0 if not problems else 1
 
 
 def cmd_showcase(a) -> int:
@@ -1466,6 +1510,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_tidy)
 
+    s = sub.add_parser("return-vias", help="a GND via beside every DDR signal via (0.635 mm), kept if DRC is no worse")
+    s.add_argument("pcb")
+    s.add_argument("--nets", default="DDR_*", help="signal nets whose vias need a return via (globs)")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_return_vias)
+
     s = sub.add_parser("route-quality", help="what looks autorouted: odd angles, staircases, bends, detours, pairs apart")
     s.add_argument("pcb")
     s.add_argument("--workspace")
@@ -1505,8 +1555,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_publish)
 
+    s = sub.add_parser("release-check", help="gates pass and the files about to be published are the checked ones")
+    s.add_argument("workspace")
+    s.add_argument("--publish-dir", help="the directory about to be published (repo checkout, fab order folder)")
+    s.add_argument("--online", action="store_true", help="also run the gates that need the network")
+    s.set_defaults(fn=cmd_release_check)
+
     s = sub.add_parser("opensource", help="export a finished build as a clean public repo (design, reviews, film)")
     s.add_argument("workspace")
+    s.add_argument("--allow-failing", action="store_true", help="export with failing gates (the README says so)")
     s.add_argument("out")
     s.add_argument("--meta", required=True, help="examples/<name>/opensource.yaml")
     s.set_defaults(fn=cmd_opensource)

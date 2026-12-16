@@ -874,6 +874,20 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             except Exception as exc:  # noqa: BLE001
                 out["stitched"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             tm["stitch"] = round(time.time() - t1)
+            if os.environ.get("REA_RETURN_VIAS", "1") != "0" and groups:
+                t1 = time.time()
+                try:  # v184: a GND via beside every DDR signal via (RK3588 HDG 3.4.3.2 item 2), checked below by DRC
+                    from . import hispeed, openfix
+
+                    ddr_nets = sorted({hispeed.bare(n) for g in groups if re.search(r"DDR|DRAM", g.name, re.I)
+                                       for n in hispeed.match(sorted(rt.load(cp_pcb).nets()), g.nets)})
+                    if ddr_nets:
+                        rv = openfix.return_vias(cp_pcb, ddr_nets)
+                        out["return_vias"] = {"needed": rv["needed"], "placed": len(rv["placed"]),
+                                              "refused": len(rv["refused"])}
+                except Exception as exc:  # noqa: BLE001
+                    out["return_vias"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+                tm["return_vias"] = round(time.time() - t1)
             after = drc_counts(cp_pro, cp_pcb, Path(td) / f"drc-after-{int(clear)}.json")
             att = {"clear": clear, "after": after, "blocked": r.get("blocked", 0),
                    "router": {k: r.get(k) for k in ("unrouted", "violations", "seconds")}}

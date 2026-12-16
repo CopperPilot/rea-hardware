@@ -763,6 +763,17 @@ def islands(bd: rt.Board, net: str, zones: list | None = None, every: bool = Fal
     return [g for g in groups.values() if g["pads"]] + [g for g in groups.values() if not g["pads"] and g["vias"]]
 
 
+# v184: net -> predicate(layer, x, y) on terminal points. A CA/CK net to both channels of a x32 LPDDR4 is a tree; on
+# one layer twelve such trees cannot be laid out without crossing (each tree's two branches enclose the others).
+# Routed branch by branch instead: SoC -> channel A on one layer, SoC -> channel B on another, both from the SoC's
+# fan-out via (three vias per net, one per end).
+POINT_FILTER: dict = {}
+# v184: net -> [(layer, x, y), ...]: a two-ended net is routed through these points in order (length targeting)
+WAYPOINTS: dict = {}
+# v184: net -> shapely polygon the net's route must stay inside (a byte lane's corridor between its two ball groups)
+CORRIDOR: dict = {}
+
+
 def island_terminals(bd: rt.Board, net: str, layers: list[str], zones: list | None = None) -> list[Terminal]:
     """One terminal per connected piece of the net (``islands``), with every pad, via and track point of the piece on
     the allowed layers: completion routes only join pieces, never re-route what is already connected."""
@@ -833,6 +844,10 @@ class Router:
         """v183 (14 Dec): regions (x0, y0, x1, y1) that nets with no pad inside stay out of (the agent's "keep the
         through traffic out of here"). Tau-zero: 147 mm of copper in the PMIC's area belonged to 26 nets passing
         through, the USB pairs among them, while the nets that end there had no room."""
+        poly = CORRIDOR.get(job.nets[0])
+        if poly is not None:  # v184: the net stays inside its lane's corridor (no loops round the ball fields)
+            inside = win.raster([poly]).reshape(-1).astype(np.uint8)
+            free = [(np.frombuffer(f, dtype=np.uint8) & inside).tobytes() for f in free]
         regions = self.avoid if self.avoid is not None else _env_regions()
         if not regions:
             return free
@@ -1103,6 +1118,10 @@ class Router:
         # the net counted as done; KiCad found 25 of tau-zero's "routed" high-speed nets open (7 Dec).
         terms = (island_terminals(bd, net, layers, self.zones) if os.environ.get("REA_HSROUTE_PART_TERMS") != "1"
                  else terminals(bd, net, layers))
+        flt = POINT_FILTER.get(net)
+        if flt is not None:  # v184: route one branch of a tree (an LPDDR4 CA net's channel A or B) on its own layers
+            terms = [Terminal(t.ref, [q for q in t.points if flt(*q)], t.centre) for t in terms]
+            terms = [t for t in terms if t.points]
         if len(terms) < 2:
             return Result(net, False, "fewer than two parts to connect on the allowed layers "
                                       f"({', '.join(layers)}); fan the BGA out first")
@@ -1116,6 +1135,17 @@ class Router:
                                     key=lambda t: math.dist(t.centre, root.centre))
         else:
             terms = _ordered(terms)
+        chain = WAYPOINTS.get(net) if follow is None else None  # a pair's second half follows the first's corridor
+        if chain and len(terms) == 2:
+            # v184: through waypoints, in order (a length-targeted route: the agent or the tuner picks the points)
+            a, b = terms
+            w0 = (chain[0][1], chain[0][2])
+            if math.dist(b.centre, w0) < math.dist(a.centre, w0):
+                a, b = b, a
+            terms = [a] + [Terminal(f"waypoint{k}", [tuple(w)], (w[1], w[2])) for k, w in enumerate(chain)
+                           if w[0] in layers] + [b]
+        else:
+            chain = None
         skipped: list[str] = []
         li = {L: i for i, L in enumerate(layers)}
         layer_cost = [3.0 if L in job.escape else self.st.layer_cost.get(L, 1.0) for L in layers]
@@ -1155,11 +1185,12 @@ class Router:
         connected = [terms[0]]
         for tgt in terms[1:]:
             starts = []
-            for t in connected:
+            for t in (connected[-1:] if chain else connected):  # a chain leg starts at the previous point only
                 for (L, x, y) in t.points:
                     i, j = win.cell(x, y)
                     starts.append((li[L], i, j))
-            starts += tree
+            if not chain:
+                starts += tree
             goals, gpts = set(), []
             for (L, x, y) in tgt.points:
                 i, j = win.cell(x, y)
@@ -1561,7 +1592,7 @@ def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
 def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: list[str] | None = None,
                  nets: list[str] | None = None, layers: list[str] | None = None, st: Settings | None = None,
                  verify: bool = True, dry_run: bool = False, log=print, max_seconds: float | None = 600,
-                 complete: bool = False, zones: list | None = None) -> dict:
+                 complete: bool = False, zones: list | None = None, reroute_copper: bool = False) -> dict:
     """Route high-speed groups (in the plan's order) or some nets, on the board, in place.
 
     ``only``: group names (or parts of them); ``nets``: net names/globs (pairs found by name); ``layers``
@@ -1578,7 +1609,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
     order = (plan or {}).get("order") or [{"group": g.name, "layers": []} for g in groups]
     by = {g.name: g for g in groups}
     all_nets = sorted(bd.nets())
-    routed_already = routed_nets(bd)
+    routed_already = set() if reroute_copper else routed_nets(bd)  # v184: a second branch joins a routed net
     jobs: list[tuple[str, list[str], list[str]]] = []
     escape_of: dict[str, list[str]] = {}
     if nets:

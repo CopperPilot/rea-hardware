@@ -156,6 +156,11 @@ planned layers. `board.route_quality` fails geometry an engineer would not draw.
   - never one tall tooth;
   - for a pair, fix intra-pair skew with a small bump on the short leg, at the bend that caused it.
 - If a net's topology wanders (detour warning) re-route it before you tune it.
+- `{rhw} tune` puts a DQS/CK pair's length in as one coupled serpentine (both halves, bump inside bump, the gap
+  kept); inner-layer serpentines may sit in a ball field's free channels (only the BGA's own outer layer is fenced).
+- A CA/CK net to both channels of a x32 LPDDR4 is a tree: lengths are measured SoC ball to each DRAM ball. Route its
+  channel A branches on one layer and channel B on another, both from the SoC's fan-out via (three vias per net); on
+  one layer twelve such trees cannot be laid out without crossing.
 
 ## 6. The rest, then pours
 
@@ -164,7 +169,19 @@ planned layers. `board.route_quality` fails geometry an engineer would not draw.
   - Each decoupling capacitor goes right at its pins, with its via to the plane less than 1 mm away.
   - A buck regulator's hot loop (input cap → switch → inductor → output cap → ground) is tiny, and it stays away from
     DDR and HDMI.
-- Refill the zones. Stitch outer GND pours to In1/In4. Put a GND via beside every high-speed layer change.
+- Refill the zones. Stitch outer GND pours to In1/In4. Put a GND via beside every high-speed layer change
+  (`{rhw} return-vias hardware/<board>.kicad_pcb` places one within 0.635 mm of every DDR signal via).
+- Vias: only the spans the spec's `fab.hdi` declares (`board.via_structure`). Through vias only unless the spec says
+  1+N+1 / 2+N+2; never a mechanical blind hole through two or three dielectrics "because it fitted".
+- Decoupling (`board.decoupling`): every high-frequency cap (<= 1 uF) within 3 mm of a ball of its rail, a via of its
+  net to the plane within 0.7 mm of each of its pads, and one cap per 8 balls of every BGA rail.
+
+## Release
+
+- Before anything leaves the workspace (a repo, a fab order, files for a post): `{rhw} release-check .
+  --publish-dir <the folder you are about to publish>`. It runs the electrical and package gates and checks that the
+  published board and fab files are byte-for-byte the checked ones. The fab step refills zones before plotting; a
+  board saved with stale fills fails `kicad.drc` and its Gerbers fail `fab.package`.
 
 ## Checks
 

@@ -5280,3 +5280,196 @@ def test_v183_a_named_workspace_that_is_missing_is_an_error(tmp_path):
     (tmp_path / "ws" / "rea").mkdir(parents=True)
     (tmp_path / "ws" / "rea" / "spec.yaml").write_text("x: 1\n")
     assert cli._ws_of(tmp_path / "b.kicad_pcb", str(tmp_path / "ws")) == tmp_path / "ws"
+
+
+# ----------------------------------------------------------------------------------------- v184 (16 Dec): review gates
+class _Res:
+    def __init__(self):
+        self.errors, self.warnings, self.metrics = [], [], {}
+
+    def error(self, msg, *a, **k):
+        self.errors.append(msg)
+
+    def warn(self, msg, *a, **k):
+        self.warnings.append(msg)
+
+    def info(self, msg, *a, **k):
+        pass
+
+
+_CU10 = ["F.Cu"] + [f"In{i}.Cu" for i in range(1, 9)] + ["B.Cu"]
+
+
+def _stack10(gaps=None):
+    from rea_hardware import hispeed
+
+    g = gaps or [0.0764, 0.075, 0.2104, 0.075, 0.5208, 0.075, 0.2104, 0.075, 0.0764]
+    return hispeed.Stack(copper=list(_CU10), gaps=[(x, 4.4) for x in g],
+                         cu_t={c: (0.035 if c in ("F.Cu", "B.Cu") else 0.0152) for c in _CU10})
+
+
+def test_v184_via_structure_spans_follow_the_declared_build():
+    """A reviewer's first point on tau-zero: eight drill spans. The build is declared (fab.hdi) and only its spans
+    are allowed: through only, 1+N+1 microvias on the outer pair, 2+N+2 with stacked skips and a buried core."""
+    from rea_hardware.gates.fabrication import allowed_spans
+
+    assert set(allowed_spans(_CU10, "none", False)) == {("F.Cu", "B.Cu")}
+    assert set(allowed_spans(_CU10, "1+N+1", False)) == {("F.Cu", "B.Cu"), ("F.Cu", "In1.Cu"), ("In8.Cu", "B.Cu")}
+    two = allowed_spans(_CU10, "2+N+2", True)
+    assert two[("F.Cu", "In2.Cu")] == "stacked laser" and two[("In2.Cu", "In7.Cu")] == "buried core"
+    assert ("F.Cu", "In3.Cu") not in two and ("In3.Cu", "In6.Cu") not in two
+
+
+def _via(top, bot, drill=0.15, pad=0.25, net="N"):
+    return dict(top=top, bot=bot, drill=drill, pad=pad, kind="", at=(1.0, 1.0), net=net)
+
+
+def test_v184_via_structure_errors():
+    from rea_hardware.gates.fabrication import check_vias
+
+    fab = {"id": "jlcpcb", "pcb": {"max_via_aspect_ratio": 16},
+           "hdi": {"max_order": 3, "laser_drill_mm": [0.075, 0.125], "laser_pad_over_drill_mm": 0.15,
+                   "laser_max_dielectric_mm": 0.127}}
+    st = _stack10()
+    r = _Res()  # tau-zero's mix on a through-only build: every blind/buried span is an error
+    check_vias(r, st, [_via("F.Cu", "B.Cu"), _via("F.Cu", "In3.Cu"), _via("In3.Cu", "In6.Cu")], "none", False, fab)
+    assert len(r.errors) == 2 and all("not a span of the declared build" in e for e in r.errors)
+    r = _Res()  # 1+N+1: a 0.15 mm "microvia" is a mechanical hole; a 0.10/0.25 one is fine
+    check_vias(r, st, [_via("F.Cu", "In1.Cu", 0.15, 0.25), _via("In8.Cu", "B.Cu", 0.10, 0.25)], "1+N+1", False, fab)
+    assert any("laser vias are" in e for e in r.errors) and all("F.Cu-In1.Cu" in e for e in r.errors)
+    r = _Res()  # a laser span over the 0.21 mm prepreg cannot be drilled
+    check_vias(r, st, [_via("F.Cu", "In3.Cu", 0.10, 0.25)], "3+N+3", False, fab)
+    assert any("dielectric" in e for e in r.errors)
+    r = _Res()
+    check_vias(r, st, [_via("F.Cu", "B.Cu", 0.15, 0.25), _via("F.Cu", "B.Cu", 0.15, 0.38),
+                       _via("F.Cu", "B.Cu", 0.2, 0.45)], "none", False, fab)
+    assert not r.errors and r.warnings and "through-via sizes" in r.warnings[0]
+
+
+def test_v184_gerber_body_ignores_comments_and_dates():
+    from rea_hardware import kicad
+
+    a = "G04 made 2026-12-15*\n%TF.CreationDate,2026-12-15*%\nX1Y1D02*\nX2Y2D01*\n"
+    b = "G04 made 2026-12-16*\n%TF.CreationDate,2026-12-16*%\nX1Y1D02*\nX2Y2D01*\n"
+    assert kicad.gerber_body(a) == kicad.gerber_body(b)
+    assert kicad.gerber_body(a) != kicad.gerber_body(b.replace("X2Y2", "X3Y2"))
+
+
+def test_v184_release_check_blocks_failing_gates_and_files_that_are_not_the_checked_ones(tmp_path):
+    """tau-zero went public by hand with failing gates and with a .kicad_pcb whose fills were not the checked state."""
+    from rea_hardware import release
+
+    ws, pub = tmp_path / "ws", tmp_path / "pub"
+    (ws / "hardware").mkdir(parents=True)
+    (pub / "hardware").mkdir(parents=True)
+    (ws / "hardware" / "b.kicad_pcb").write_text("checked")
+    (pub / "hardware" / "b.kicad_pcb").write_text("checked")
+    ok = {"gates": [{"id": "kicad.drc", "status": "PASS", "findings": []}]}
+    assert release.check(ws, pub, gates_report=ok) == []
+    (pub / "hardware" / "b.kicad_pcb").write_text("edited after the gates")
+    assert any("differs from the checked" in p for p in release.check(ws, pub, gates_report=ok))
+    bad = {"gates": [{"id": "board.ddr", "status": "FAIL", "findings": [{"severity": "error", "message": "skew"}]}]}
+    assert any("board.ddr FAIL" in p for p in release.check(ws, None, gates_report=bad))
+
+
+def test_v184_decoupling_pads_need_their_own_via_and_rails_need_caps():
+    """tau-zero review: 44 of 65 cap GND pads reached ground through the pour, and the DRAM 1.8 V rail had no cap near
+    its balls. A pad needs a via of its net (reaching a zone of that net) within 0.7 mm; a BGA rail wants one cap per
+    8 balls within 5 mm."""
+    from rea_hardware import decap
+    from rea_hardware import routing as rt
+
+    balls = [rt.Pad("U1", f"A{i}", "+1V1", 10 + 0.65 * i, 10, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"])
+             for i in range(9)]
+    cap = [rt.Pad("C1", "1", "+1V1", 11.0, 11.0, 0.5, 0.5, 0, "rect", "smd", ["B.Cu"]),
+           rt.Pad("C1", "2", "GND", 12.0, 11.0, 0.5, 0.5, 0, "rect", "smd", ["B.Cu"])]
+    vias = [rt.Via("+1V1", 11.0, 11.5, 0.25, 0.15), rt.Via("GND", 14.0, 11.0, 0.25, 0.15)]
+    bd = _rt_board(balls + cap, [], vias, copper=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"))
+    bd.zones = [("In1.Cu", "GND", None, None), ("In2.Cu", "+1V1", None, None)]
+    rep = decap.DecapReport(caps=[decap.Cap("C1", "+1V1", "B", 11.5, 11.0, 0, ("U1", "A1", 10.65, 10), 1.2)])
+    far = decap.pad_vias(bd, rep)
+    assert [(r, n) for r, n, _ in far] == [("C1", "GND")]
+    monkey = rt.arrays
+    try:
+        rt.arrays = lambda b: [SimpleNamespace(ref="U1", pads=balls)]
+        thin = decap.coverage(bd, rep, {"C1": "100nF"})
+    finally:
+        rt.arrays = monkey
+    assert thin == [("U1", "+1V1", 9, 1, 2)]
+    assert decap.microfarads("100nF") == pytest.approx(0.1) and decap.microfarads("4u7") == pytest.approx(4.7)
+    assert decap.microfarads("10k") is None
+
+
+def test_v184_ddr_paths_follow_a_tree_to_each_end():
+    """A CK/CA net that feeds both channels of a x32 LPDDR4 is a tree; its total copper is no path's length. The
+    branch here leaves from the middle of the trunk (a T), and one DRAM ball is reached by a via in its pad."""
+    from rea_hardware import hispeed
+    from rea_hardware.gates import ddr
+
+    st = hispeed.Stack(copper=["F.Cu", "In1.Cu", "B.Cu"], gaps=[(0.1, 4.0), (1.0, 4.0)],
+                       cu_t={"F.Cu": 0.035, "In1.Cu": 0.0152, "B.Cu": 0.035})
+    S = hispeed.Seg
+    segs = [S("CK", "F.Cu", 0.1, (0, 0), (10, 0), 10.0),  # trunk SoC -> DRAM ball A
+            S("CK", "F.Cu", 0.1, (4, 0), (4, 3), 3.0),  # T from the middle of the trunk
+            S("CK", "F.Cu", 0.1, (4, 3), (8, 3), 4.0)]  # to the via in ball B
+    pads = [ddr.Pad("CK", (0, 0), {"F.Cu"}, 0.15, "U1", False), ddr.Pad("CK", (10, 0), {"F.Cu"}, 0.15, "UD1", True),
+            ddr.Pad("CK", (8, 3.1), {"B.Cu"}, 0.15, "UD1", True)]
+    vias = [ddr.Via("CK", (8, 3), 0.25, ("F.Cu", "B.Cu"), "")]
+    b = ddr.BoardDDR(segs, st, vias, pads, [], ["CK"])
+    p = ddr.paths(b, "CK")
+    assert p[(10, 0)][0] == pytest.approx(10.0)
+    assert p[(8, 3.1)][0] == pytest.approx(4 + 3 + 4 + 0.1 + 0.0152 + 1.0 + 0.035, abs=0.02)  # + the via barrel
+    assert ddr._branched(b, "CK")
+
+
+def test_v184_net_classes_skip_planes_and_accept_an_on_target_minimum():
+    """tau-zero's DDR classes were solved on In1 (a GND plane); 50 ohm "out of reach" when the 0.09 mm minimum was
+    49.6 ohm; a 100 ohm pair came back at a 0.4 mm gap (uncoupled)."""
+    from rea_hardware import netclasses as nc
+
+    st = _stack10()
+    st.plane_layers = {"In1.Cu", "In4.Cu", "In5.Cu", "In8.Cu"}
+    assert nc._inner(st) == ["In2.Cu", "In3.Cu", "In6.Cu", "In7.Cu"]
+    from rea_hardware import hispeed
+
+    rules = SimpleNamespace(min_track=0.09, min_clearance=0.09)
+    z09 = hispeed.z0(st, "In2.Cu", 0.09)  # the target sits just above what the narrowest track gives
+    g = SimpleNamespace(name="BYTE0", impedance_ohm=round(z09 * 1.02, 1), diff_impedance_ohm=None)
+    c = nc._single_class(g, ["DQ0"], st, rules, 0.1, 0.65, {"via": 0.25, "drill": 0.15})
+    assert c.track == 0.09 and not c.note
+    target = round(2 * z09 * 0.99, 1)  # just under two uncoupled halves: the old solver went to its 0.4 mm limit
+    gp = SimpleNamespace(name="DQS0", impedance_ohm=None, diff_impedance_ohm=target)
+    cp = nc._pair_class(gp, ["P", "N"], st, rules, 0.1, 0.65, {"via": 0.25, "drill": 0.15})
+    assert cp.dp_gap <= 0.2 and abs(cp.achieved_ohm - target) <= 0.05 * target
+    assert cp.dp_gap >= rules.min_clearance + nc.PAIR_GAP_MARGIN - 1e-9  # bends on the grid close a gap at the rule
+
+
+def test_v184_tune_keepout_is_per_layer():
+    """A BGA's balls are copper on its own outer layer only. tau-zero: the all-layer hull (+0.8 mm) covered the 2 mm
+    gap between SoC and DRAM and the DRAM's empty centre cross on every inner layer; 25 of 53 DDR nets found no room."""
+    from shapely.geometry import box
+
+    from rea_hardware import tune
+
+    bd = tune.Board(text="", copper=["F.Cu", "In1.Cu", "B.Cu"])
+    bd.keepouts = [box(0, 0, 10, 10)]
+    bd.keep_layers = [{"F.Cu"}]
+    assert bd.keep_on("F.Cu") is not None and bd.keep_on("In1.Cu") is None
+    assert bd.keep is not None  # the old all-layer view stays for straightening across a field
+
+
+def test_v184_pair_serpentine_keeps_the_pair_coupled_and_equal():
+    """Both halves of a DQS/CK pair gain the same length and keep their gap; one-sided bumps on each half were
+    blocked by the partner on every tau-zero DQS pair."""
+    from shapely.geometry import LineString
+
+    from rea_hardware import tune
+
+    bd = tune.Board(text="", clearance=0.09, copper=["In2.Cu"])
+    bd.segs = [{"uuid": "p", "net": "P", "layer": "In2.Cu", "width": 0.09, "a": (0, 0), "b": (10, 0)},
+               {"uuid": "n", "net": "N", "layer": "In2.Cu", "width": 0.09, "a": (0, 0.21), "b": (10, 0.21)}]
+    eds, added = tune.place_pair(bd, "P", "N", 1.0, [])
+    lp, ln = LineString(eds[0].points), LineString(eds[1].points)
+    assert added == pytest.approx(1.0)
+    assert lp.length == pytest.approx(11.0, abs=1e-3) and ln.length == pytest.approx(11.0, abs=1e-3)
+    assert lp.distance(ln) == pytest.approx(0.21, abs=1e-3) and {e.kind for e in eds} == {"pair"}

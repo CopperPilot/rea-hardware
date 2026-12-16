@@ -802,3 +802,36 @@ def tidy(pcb: str | Path, dry_run: bool = False) -> dict:
             break
         out["stubs"] += len(stubs)
     return out
+
+
+RETURN_VIA_MM = 0.635  # Rockchip RK3588 HDG 3.4.3.2 item 2: a GND via within 25 mil of every DDR signal via
+
+
+def return_vias(pcb: str | Path, nets: list[str], radius: float = RETURN_VIA_MM, dry_run: bool = False,
+                net: str = "GND") -> dict:
+    """v184: a GND via beside every signal via of ``nets`` (DDR) that has none within ``radius`` (centre to
+    centre): the return current changes reference plane with the signal. tau-zero (16 Dec): 133 DDR signal vias had
+    none; board.ddr warned, nothing placed them. Placed one at a time (each sees the ones before it), nearest legal
+    spot first; GND ball pads that cross every layer count as GND vias."""
+    pcb = Path(pcb)
+    bd = rt.load(pcb)
+    full = next((n for n in bd.nets() if hispeed.bare(n) == net or n == net), net)
+    want = _match(bd, nets) or set()
+    gnd = [(v.x, v.y) for v in bd.vias if v.net == full]
+    gnd += [(p.x, p.y) for p in bd.pads if p.net == full and p.kind == "thru_hole"]
+    todo = [(v.net, v.x, v.y) for v in bd.vias if v.net in want
+            and not any(math.hypot(v.x - a, v.y - b) <= radius + 1e-6 for a, b in gnd)]
+    out = {"needed": len(todo), "placed": [], "refused": []}
+    for sig, x, y in todo:
+        if any(math.hypot(x - a, y - b) <= radius + 1e-6 for a, b in gnd):  # a via placed for a neighbour serves
+            continue
+        spots = via_spots(pcb, full, x, y, radius=radius, count=1)
+        if not spots:
+            out["refused"].append({"net": hispeed.bare(sig), "x": round(x, 3), "y": round(y, 3)})
+            continue
+        c = spots[0]
+        gnd.append((c["x"], c["y"]))
+        out["placed"].append({"for": hispeed.bare(sig), "x": c["x"], "y": c["y"]})
+        if not dry_run:
+            rt.insert_items(pcb, [rt.via_sexpr(full, c["x"], c["y"], c["size"], c["drill"])])
+    return out

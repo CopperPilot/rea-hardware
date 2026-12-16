@@ -97,9 +97,21 @@ class Board:
     clearance: float = 0.1
     copper: list = field(default_factory=list)
 
+    keep_layers: list = field(default_factory=list)  # v184: the copper layers each keepout's balls sit on
+
     @property
     def keep(self):
         return unary_union(self.keepouts) if self.keepouts else None
+
+    def keep_on(self, layer: str):
+        """v184: the BGA fields on ``layer``. Balls are copper only on their own outer layer; on the inner layers a
+        field holds just its fan-out vias, which the obstacle check already keeps clear of. tau-zero (16 Dec): the
+        all-layer hull (+0.8 mm) covered the whole 2 mm gap between SoC and DRAM and the DRAM's empty centre cross,
+        and 25 of 53 DDR nets found no room for a single bump."""
+        if not self.keep_layers:
+            return self.keep
+        polys = [k for k, lys in zip(self.keepouts, self.keep_layers, strict=False) if not lys or layer in lys]
+        return unary_union(polys) if polys else None
 
 
 def _seg_dicts(root, names) -> list[dict]:
@@ -138,6 +150,7 @@ def board_from_text(text: str, clearance: float) -> Board:
         x, y, rot = sx.num(at, 1), sx.num(at, 2), sx.num(at, 3, 0.0)
         t = math.radians(rot)
         pts = []
+        pad_layers: set[str] = set()
         for pad in sx.children(fp, "pad"):
             pat = sx.child(pad, "at")
             if pat is None:
@@ -160,10 +173,12 @@ def board_from_text(text: str, clearance: float) -> Board:
                 geom = Point(xy).buffer(max(w_, h_) / 2)
             bd.pads.append((hispeed._seg_net(pad, names), xy[0], xy[1], geom, lys))
             pts.append(xy)
+            pad_layers |= {q for q in lys if q in bd.copper}
         if len(pts) >= 36:
             xs_, ys_ = Counter(round(p[0], 2) for p in pts), Counter(round(p[1], 2) for p in pts)
             if len(xs_) >= 6 and len(ys_) >= 6 and len(pts) >= 0.35 * len(xs_) * len(ys_):
                 bd.keepouts.append(MultiPoint(pts).convex_hull.buffer(BGA_KEEPOUT))
+                bd.keep_layers.append(pad_layers)
     return bd
 
 
@@ -328,9 +343,9 @@ def _pitch(bd: Board, w: float) -> float:
 
 def _runs(bd: Board, net: str) -> list[tuple]:
     """(segment, run start, run end) for the net's segments, clipped to the part outside the BGA fields."""
-    keep = bd.keep
     runs = []
     for s in (s for s in bd.segs if s["net"] == net):
+        keep = bd.keep_on(s["layer"])
         a, b = s["a"], s["b"]
         if keep is not None:
             free = LineString([a, b]).difference(keep.buffer(s["width"] / 2 + bd.clearance + MARGIN))
@@ -351,11 +366,14 @@ def place(bd: Board, net: str, need: float, placed: list[Edit]) -> tuple[list[Ed
     """Serpentines adding up to ``need`` mm on ``net``, longest free runs first. Returns (edits, mm added)."""
     left = need
     out: list[Edit] = []
-    keep = bd.keep
     trees: dict[str, tuple] = {}
+    taken = {u for e in placed for u in e.uuids}  # a segment another edit already replaces
     for s, ra, rb in _runs(bd, net):
         if left <= MIN_ADD:
             break
+        if s["uuid"] in taken:
+            continue
+        keep = bd.keep_on(s["layer"])
         w = s["width"]
         L = math.dist(ra, rb)
         pitch = _pitch(bd, w)
@@ -396,12 +414,140 @@ def place(bd: Board, net: str, need: float, placed: list[Edit]) -> tuple[list[Ed
     return out, sum(e.added_mm for e in out)
 
 
+def _obstacles_skip(bd: Board, layer: str, skip: set, extra: list):
+    geoms = []
+    for s in bd.segs:
+        if s["layer"] == layer and s["net"] not in skip:
+            geoms.append(LineString([s["a"], s["b"]]).buffer(s["width"] / 2))
+    for net, x, y, r in bd.vias:
+        if net not in skip:
+            geoms.append(Point(x, y).buffer(r))
+    for net, _x, _y, geom, lys in bd.pads:
+        if layer in lys and net not in skip:
+            geoms.append(geom)
+    for e in extra:
+        if e.layer == layer and e.net not in skip:
+            geoms.append(LineString(e.points).buffer(e.width / 2))
+    return (STRtree(geoms) if geoms else None), geoms
+
+
+def place_pair(bd: Board, p: str, n: str, need: float, placed: list[Edit]) -> tuple[list[Edit], float]:
+    """v184: serpentines on both halves of a differential pair at once, the inner half's bumps nested inside the
+    outer half's at the pair gap, so the pair stays coupled and each half gains the same length. tau-zero: every DQS
+    pair was "blocked" for one-sided bumps, each half boxed in by its own partner. Works on parallel P/N segments at
+    the pair pitch; returns (edits, mm added to each half)."""
+    out: list[Edit] = []
+    left = need
+    sp = [s for s in bd.segs if s["net"] == p]
+    sn = [s for s in bd.segs if s["net"] == n]
+    cands = []
+    for a in sp:
+        for b in sn:
+            if a["layer"] != b["layer"]:
+                continue
+            ax, ay = a["a"]
+            dx, dy = a["b"][0] - ax, a["b"][1] - ay
+            La = math.hypot(dx, dy)
+            bx, by = b["b"][0] - b["a"][0], b["b"][1] - b["a"][1]
+            Lb = math.hypot(bx, by)
+            if La < 1.0 or Lb < 1.0:
+                continue
+            ux, uy = dx / La, dy / La
+            if abs(abs(ux * bx + uy * by) / Lb - 1) > 1e-3:
+                continue
+            off = (b["a"][0] - ax) * -uy + (b["a"][1] - ay) * ux  # b's line, along a's left normal
+            if not (a["width"] / 2 + b["width"] / 2 < abs(off) < a["width"] + 0.4):
+                continue
+            t = sorted([(b["a"][0] - ax) * ux + (b["a"][1] - ay) * uy, (b["b"][0] - ax) * ux + (b["b"][1] - ay) * uy])
+            t0, t1 = max(0.0, t[0]), min(La, t[1])
+            if t1 - t0 >= 1.0:
+                cands.append((t1 - t0, a, b, ux, uy, off, t0, t1))
+    cands.sort(key=lambda c: -c[0])
+    for _L, a, b, ux, uy, off, t0, t1 in cands:
+        if left <= MIN_ADD:
+            break
+        w = a["width"]
+        keep = bd.keep_on(a["layer"])
+        tree, geoms = _obstacles_skip(bd, a["layer"], {p, n}, placed + out)
+        d = abs(off)
+        pitch = _pitch(bd, w) + 2 * d  # the outer bump spans the inner one plus the pair pitch each side
+        room = (t1 - t0) - 2 * END_GAP
+        if room < 2 * pitch:
+            continue
+        pa0 = (a["a"][0] + ux * t0, a["a"][1] + uy * t0)
+        pa1 = (a["a"][0] + ux * t1, a["a"][1] + uy * t1)
+        pb0 = (pa0[0] - uy * off, pa0[1] + ux * off)
+        pb1 = (pa1[0] - uy * off, pa1[1] + ux * off)
+        nside = 1 if off > 0 else -1  # n lies on the left of p (seen along a) when off > 0
+        best = None
+        for amp in AMPLITUDES:
+            nb = min(int((room + pitch) // (2 * pitch)), max(1, math.ceil(left / (2 * amp))))
+            a_exact = min(amp, left / (2 * nb))
+            if a_exact < w:
+                continue
+            for side in (1, -1):
+                # side +1 bumps to a's left. The half on the bump side is the outer one: its bumps are wider by the
+                # pair pitch each side and as tall, so both halves gain exactly 2*amp per bump and stay at the gap
+                if side == nside:
+                    core_n = _outer(pb0, pb1, nb, a_exact, pitch, side, d)
+                    core_p = serpentine(pa0, pa1, nb, a_exact, pitch, side)
+                else:
+                    core_p = _outer(pa0, pa1, nb, a_exact, pitch, side, d)
+                    core_n = serpentine(pb0, pb1, nb, a_exact, pitch, side)
+                lp, ln = LineString(core_p), LineString(core_n)
+                if bd.outline is not None and not (bd.outline.contains(lp) and bd.outline.contains(ln)):
+                    continue
+                if keep is not None and (keep.intersects(lp.buffer(w / 2)) or keep.intersects(ln.buffer(w / 2))):
+                    continue
+                body = unary_union([lp.buffer(w / 2 + bd.clearance + MARGIN), ln.buffer(w / 2 + bd.clearance + MARGIN)])
+                if not _clear(tree, geoms, body):
+                    continue
+                if lp.distance(ln) < bd.clearance - 1e-6:
+                    continue
+                best = (core_p, core_n, 2 * nb * a_exact)
+                break
+            if best:
+                break
+        if best is None:
+            continue
+        core_p, core_n, added = best
+        for seg, core, net in ((a, core_p, p), (b, core_n, n)):
+            if math.dist(seg["a"], core[0]) > math.dist(seg["a"], core[-1]):
+                core = list(reversed(core))
+            out.append(Edit(net, [seg["uuid"]], seg["layer"], seg["width"], [seg["a"]] + core + [seg["b"]],
+                            round(added, 4), kind="pair"))
+        left -= added
+    return out, need - left
+
+
+def _outer(a, b, n: int, amp: float, pitch: float, side: int, off: float) -> list:
+    """The outer half of a pair serpentine: bumps as tall as its partner's, each starting ``off`` earlier and ending
+    ``off`` later, so the partner's bump sits inside it at the pair pitch (adds exactly 2*amp per bump)."""
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    L = math.hypot(dx, dy)
+    ux, uy = dx / L, dy / L
+    nx, ny = -uy * side, ux * side
+    span = n * 2 * pitch - pitch
+    s0 = END_GAP + (L - 2 * END_GAP - span) / 2
+    pts = [a]
+    for i in range(n):
+        s = s0 + i * 2 * pitch - off
+        p0 = (ax + ux * s, ay + uy * s)
+        p1 = (p0[0] + nx * amp, p0[1] + ny * amp)
+        p2 = (p1[0] + ux * (pitch + 2 * off), p1[1] + uy * (pitch + 2 * off))
+        p3 = (p0[0] + ux * (pitch + 2 * off), p0[1] + uy * (pitch + 2 * off))
+        pts += [p0, p1, p2, p3]
+    pts.append(b)
+    return [(round(x, 4), round(y, 4)) for x, y in pts]
+
+
 def why_no_room(bd: Board, net: str) -> tuple[str, str]:
     """(reason, detail) for a net that took less than it needed."""
     segs = [s for s in bd.segs if s["net"] == net]
     total = sum(math.dist(s["a"], s["b"]) for s in segs) or 1e-9
-    keep = bd.keep
-    inside = sum(LineString([s["a"], s["b"]]).intersection(keep).length for s in segs) if keep is not None else 0.0
+    inside = sum(LineString([s["a"], s["b"]]).intersection(k).length for s in segs
+                 if (k := bd.keep_on(s["layer"])) is not None)
     runs = _runs(bd, net)
     longest = max((math.dist(r[1], r[2]) for r in runs), default=0.0)
     w = segs[0]["width"] if segs else 0.1
@@ -688,6 +834,19 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                 window = max(ln.dqs_ck - 4.0, ln.dqs_ck * 0.8) if ln.unit == "ps" else ln.dqs_ck * 0.8
                 target = min(target, max(ck + window, max(vp, vn)))
             want_p, want_n = target - vp, target - vn
+            # v184: the length both halves need goes in as one coupled pair serpentine first
+            common = min(want_p / kp, want_n / kn) if _wanted(ln.p, nets) and _wanted(ln.n, nets) else 0.0
+            if common > MIN_ADD:
+                got_pair, done_pair = place_pair(bd, ln.p, ln.n, common, edits + placed)
+                if got_pair:
+                    placed.extend(got_pair)
+                    for hn in (ln.p, ln.n):
+                        r_ = res(hn)
+                        r_.added_mm = round(r_.added_mm + done_pair, 3)
+                        r_.need_mm = round(r_.need_mm + done_pair, 3)
+                        r_.why = f"{ln.label} pair serpentine to {target:.1f} {ln.unit}"
+                    vp, vn = vp + done_pair * kp, vn + done_pair * kn
+                    want_p, want_n = target - vp, target - vn
             got_p = add(ln.p, want_p / kp, f"{ln.label} P to {target:.1f} {ln.unit}") * kp if _wanted(ln.p, nets) and want_p / kp > MIN_ADD else 0.0
             got_n = add(ln.n, want_n / kn, f"{ln.label} N to {target:.1f} {ln.unit}") * kn if _wanted(ln.n, nets) and want_n / kn > MIN_ADD else 0.0
             lp, lnv = vp + got_p, vn + got_n
@@ -696,7 +855,7 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                 # started; the pair's skew must not grow and ends as small as the copper allows
                 hi, hi_k, hi_v0 = (ln.p, kp, vp) if lp > lnv else (ln.n, kn, vn)
                 level = max(hi_v0, min(lp, lnv))
-                placed[:] = [e for e in placed if e.net != hi]
+                placed[:] = [e for e in placed if e.net != hi or e.kind == "pair"]
                 r = res(hi)
                 r.added_mm, r.need_mm = 0.0, 0.0
                 redo = (level - hi_v0) / hi_k
@@ -811,6 +970,11 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                     e1, k1 = _drc_nets(cp_pcb, cp_pro, Path(td) / f"drc{rnd + 1}.json")
                     worse = {net for (t, net), c in k1.items() if c > k0.get((t, net), 0)}
                     bad = {e.net for e in all_edits if any(_bare_eq(e.net, w) for w in worse)}
+                    # v184: a pair's halves go back together (tau-zero CK: N rolled back, P kept, skew 7 -> 18 ps)
+                    partner = {}
+                    for ln_ in lane_list:
+                        partner[ln_.p], partner[ln_.n] = ln_.n, ln_.p
+                    bad |= {partner[n_] for n_ in bad if n_ in partner}
                     if not bad:
                         break
                     for net in bad:
