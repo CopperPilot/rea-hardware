@@ -402,3 +402,73 @@ def coverage(bd: rt.Board, rep: DecapReport, vals: dict[str, str]) -> list[tuple
             if near < need:
                 out.append((a.ref, rail, len(balls), near, need))
     return out
+
+
+def offset_moves(rep, offsets):
+    """Agent-specified small translations, with the existing side and orientation locked."""
+    caps = {c.ref: c for c in rep.caps}
+    moves = []
+    for ref, (dx, dy) in offsets.items():
+        if ref not in caps or not 0 < math.hypot(dx, dy) <= PAD_VIA_MM:
+            raise ValueError(f"{ref}: expected an audited capacitor and a shift up to {PAD_VIA_MM} mm")
+        c = caps[ref]
+        moves.append((ref, round(c.x + dx, 6), round(c.y + dy, 6), c.rot))
+    return moves
+
+
+def refine(pcb, offsets, max_seconds):
+    """Move only nominated capacitors. Verify fewer via misses and unchanged connectivity."""
+    import shutil
+    import time
+
+    from .padbridge import opens
+    from .route import kicad_python
+
+    deadline = time.monotonic() + max_seconds
+    if not math.isfinite(deadline) or max_seconds <= 0:
+        raise ValueError("Provide a finite positive time budget")
+    pcb = Path(pcb).resolve()
+    bd = rt.load(pcb)
+    rep = audit(bd)
+    moves = offset_moves(rep, offsets)
+    misses = pad_vias(bd, rep)
+    result = dict(status="rolled back", before=misses, attempted=moves)
+    with tempfile.TemporaryDirectory(dir=pcb.parent) as td:
+        work = Path(td)
+        trial = work / pcb.name
+        for path in (pcb, pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_dru")):
+            if path.exists():
+                shutil.copy2(path, work)
+        script, plan, report = work / "move.py", work / "moves.json", work / "drc.json"
+        script.write_text(_MOVE)
+        plan.write_text(json.dumps(moves))
+
+        def run(args):
+            subprocess.run(args, capture_output=True, check=True, timeout=max(0, deadline - time.monotonic()))
+
+        def verify(*args):
+            run(["kicad-cli", "pcb", "drc", "--format", "json", "-o", str(report), *args, str(trial)])
+            return json.loads(report.read_text())
+
+        try:
+            baseline = opens(verify("--refill-zones"))
+            run([kicad_python(), str(script), str(trial), str(plan)])
+            for options in [("--refill-zones", "--save-board"), ()]:
+                drc = verify(*options)
+                errors = [v for v in drc["violations"] if v["severity"] == "error"]
+                if errors or opens(drc) != baseline:
+                    return dict(result, reason="DRC or connectivity changed", errors=errors,
+                                remaining=drc["unconnected_items"])
+        except subprocess.TimeoutExpired:
+            return dict(result, reason="Budget expired")
+        new = rt.load(trial)
+        check = audit(new)
+        after = pad_vias(new, check)
+        if ({c.ref for c in rep.caps} != {c.ref for c in check.caps}
+                or {c.ref for c in check.far} - {c.ref for c in rep.far}
+                or not {(r, n) for r, n, _ in after} < {(r, n) for r, n, _ in misses}):
+            return dict(result, reason="No strict improvement in audited pads", trial=after)
+        if time.monotonic() >= deadline:
+            return dict(result, reason="Budget expired")
+        trial.replace(pcb)
+        return dict(result, status="kept", after=after, unconnected=sum(baseline.values()))

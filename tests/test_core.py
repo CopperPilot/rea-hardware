@@ -5718,3 +5718,16 @@ def test_fab_archive_checks_excellon_and_mask(tmp_path):
             z.writestr("old.drl", drill)
             z.writestr("top.gts", mask.replace("Negative", "Positive"))
             assert _compare_plots(fresh, z) == ["old.drl", "top.gts", "via.drl"]
+
+
+def test_postroute_cap_offsets_are_bounded_and_keep_orientation():
+    import pytest
+
+    from rea_hardware import decap
+
+    c = decap.Cap("C4", "+1V8", "B.Cu", 10, 7, 90, ("U1", "B3", 10, 8), 1)
+    rep = decap.DecapReport(caps=[c])
+    assert decap.offset_moves(rep, {"C4": [0.05, -0.1]}) == [("C4", 10.05, 6.9, 90)]
+    for bad in [{"U1": [0.1, 0]}, {"C4": [0.6, 0.6]}, {"C4": [float("nan"), 0]}]:
+        with pytest.raises(ValueError):
+            decap.offset_moves(rep, bad)

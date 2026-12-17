@@ -5105,3 +5105,20 @@ The local Tau Zero hold package passed on all 17 Gerbers and four Excellon files
 7.18 seconds. Changing only the front-to-In1 drill tool from 0.100 to 0.150 mm in a
 copy of the ZIP failed on exactly that file. The unchanged board still has 32 opens.
 Plot agreement is independent of design readiness. Core and tuning tests 268 passed, one skipped.
+
+## v192 — Refine capacitor positions after routing (17 December 2026)
+
+Use `rea-hw place-decaps board.kicad_pcb --offsets offsets.json --max-seconds 60` with
+a JSON map of audited capacitor references to relative [dx, dy] shifts in mm.
+Moves preserve face and rotation and do not rip tracks or vias. Accept only if
+both saved and refilled DRC have zero errors, per-net open counts stay fixed,
+the same capacitors remain audited, no new ball distance fails and the set of
+pads missing nearby plane vias strictly shrinks. A failed trial leaves the original.
+
+Tau Zero after the CD8 and ODT1 edit: nine 0.025–0.145 mm translations reduced
+decoupling errors from 16 to seven. A direct shift of CS12 toward its rail via
+violated hole clearance. Moving it 0.12 mm left and 0.08 mm up cleared both holes.
+An initial ten-cap plan also had courtyard conflicts. The selected plan reproduced
+the independently edited PCB byte for byte. Still 31 opens, zero errors and 386
+warnings saved and refilled. This measures proximity, not power integrity.
+Core and tuning tests 269 passed, one skipped.

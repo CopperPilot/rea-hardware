@@ -625,6 +625,12 @@ def cmd_place_decaps(a) -> int:
     """v183: decoupling caps next to their rail's balls (decap.py). Run after fan-out, before routing."""
     from . import decap
 
+    if a.offsets:
+        if a.dry_run or a.max_seconds is None:
+            raise ValueError("--offsets needs --max-seconds and cannot be combined with --dry-run")
+        result = decap.refine(a.pcb, json.loads(Path(a.offsets).read_text()), a.max_seconds)
+        print(json.dumps(result, indent=2))
+        return int(result["status"] != "kept")
     rep = decap.place(a.pcb, limit=a.limit, dry_run=a.dry_run)
     print(rep.summary(a.limit))
     if a.dry_run:
@@ -1456,6 +1462,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("pcb")
     s.add_argument("--limit", type=float, default=3.0, help="move caps further than this from their rail's ball (mm)")
     s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--offsets", help="post-route trial JSON mapping capacitor references to [dx, dy] mm")
+    s.add_argument("--max-seconds", type=float, help="time budget for a placement trial")
     s.set_defaults(fn=cmd_place_decaps)
 
     s = sub.add_parser("routing-plan", help="draft (--write) or check rea/routing-plan.yaml: order, layers, steps")
