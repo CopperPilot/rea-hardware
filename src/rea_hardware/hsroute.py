@@ -798,6 +798,28 @@ def island_terminals(bd: rt.Board, net: str, layers: list[str], zones: list | No
     return out
 
 
+def _branch_cells(win: Window, segments: list[dict], vias: list[dict]):
+    """Only attach later branches to copper that survived simplification and channel snapping."""
+    seen = set()
+    for s in segments:
+        layer = win.layers.index(s["layer"])
+        ax, ay = s["a"]
+        bx, by = s["b"]
+        steps = max(1, math.ceil(max(abs(bx - ax), abs(by - ay)) / win.res))
+        for k in range(steps + 1):
+            x, y = ax + (bx - ax) * k / steps, ay + (by - ay) * k / steps
+            i, j = win.cell(x, y)
+            cell = (layer, i, j)
+            if cell not in seen and math.dist(win.xy(i, j), (x, y)) <= s["w"] / 2:
+                seen.add(cell)
+                yield cell
+    for via in vias:
+        i, j = win.cell(via["x"], via["y"])
+        for layer in via["layers"]:
+            if layer in win.layers and (win.layers.index(layer), i, j) not in seen:
+                yield win.layers.index(layer), i, j
+
+
 def _ordered(terms: list[Terminal]) -> list[Terminal]:
     """Route the two farthest-apart terminals first, then attach the rest nearest-first (a short tree)."""
     if len(terms) <= 2:
@@ -1298,7 +1320,6 @@ class Router:
                     continue
                 return Result(net, False, f"{why} to {tgt.ref} ({', '.join(layers)})", expansions=total_exp,
                               seconds=round(time.time() - t0, 1))
-            tree += path
             connected.append(tgt)
             if soft_field is not None:
                 for (pl_, pi_, pj_) in path:
@@ -1324,6 +1345,8 @@ class Router:
                     ca = np.frombuffer(bytes(c), dtype=np.uint8).reshape(win.H, win.W).astype(bool)
                     pull_fr.append(bytearray((fa & (ca | self._near_pads(win, job))).astype(np.uint8).tobytes()))
             s2, v2 = self._emit(win, path, job, layers, pull_fr, tgt)
+            if not chain and tgt is not terms[-1]:
+                tree.extend(_branch_cells(win, s2, v2))
             segs += s2
             vias += v2
         length = sum(math.dist(s["a"], s["b"]) for s in segs)

@@ -5891,3 +5891,20 @@ def test_capped_drc_does_not_certify_missing_branches(monkeypatch):
     report = {"routed": nets}
     hsroute._check_routed_connections(report, data, lambda _: None)
     assert not report["routed"] and report["unverified"] == nets
+
+
+def test_branch_starts_follow_emitted_copper_after_straightening():
+    from rea_hardware.hsroute import Window, _branch_cells
+
+    win = Window(None, (0, 0, 12, 12), ["F.Cu", "In2.Cu"], 0.025)
+    # The search took a dogleg through (2, 1.15). The emitted run was straightened
+    # and snapped to y=2.017. Starting at the old bend would strand the branch.
+    segments = [{"layer": "In2.Cu", "a": (1, 2.017), "b": (4, 2.017), "w": .09},
+                {"layer": "In2.Cu", "a": (4, 2.017), "b": (5, 3.017), "w": .09}]
+    vias = [{"x": 1, "y": 2.017, "layers": ("F.Cu", "B.Cu")}]
+    cells = set(_branch_cells(win, segments, vias))
+    assert (1, *win.cell(2, 1.15)) not in cells
+    assert (1, *win.cell(2, 2.017)) in cells
+    assert (1, *win.cell(4.5, 2.517)) in cells
+    assert (0, *win.cell(1, 2.017)) in cells
+    assert (0, *win.cell(2, 2.017)) not in cells
