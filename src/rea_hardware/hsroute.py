@@ -842,8 +842,14 @@ def _branch_cells(win: Window, segments: list[dict], vias: list[dict]):
                 yield win.layers.index(layer), i, j
 
 
-def _ordered(terms: list[Terminal]) -> list[Terminal]:
+def _ordered(terms: list[Terminal], *, narrow_first: bool = False) -> list[Terminal]:
     """Route the two farthest-apart terminals first, then attach the rest nearest-first (a short tree)."""
+    if narrow_first and len(terms) == 2:
+        # Start at the only escape. A plated pad is cheap as a goal but seeds a frontier on every layer.
+        a, b = terms
+        if (len(b.points) == 1 and len({layer for layer, _, _ in a.points}) > 1
+                and len({(x, y) for _, x, y in a.points}) == 1):
+            return [b, a]
     if len(terms) <= 2:
         return terms
     a, b = max(((x, y) for x in terms for y in terms if x is not y), key=lambda p: math.dist(p[0].centre, p[1].centre))
@@ -1262,7 +1268,9 @@ class Router:
             terms = [root] + sorted((t for t in terms if t is not root),
                                     key=lambda t: math.dist(t.centre, root.centre))
         else:
-            terms = _ordered(terms)
+            narrow = (len(job.nets) == 1 and follow is None and lane_follow is None and not own_vias
+                      and not WAYPOINTS.get(net) and flt is None and not any(t.net == net for t in bd.tracks))
+            terms = _ordered(terms, narrow_first=narrow)
         chain = WAYPOINTS.get(net) if follow is None else None  # a pair's second half follows the first's corridor
         if chain and len(terms) == 2:
             # v184: through waypoints, in order (a length-targeted route: the agent or the tuner picks the points)
