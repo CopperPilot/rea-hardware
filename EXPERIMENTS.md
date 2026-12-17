@@ -5416,3 +5416,24 @@ saved and refilled reports showed 84 off-center warnings, down from 98,
 partial. Tests cover traversal order, independent tail correction and a
 removable stub. The board in Tau PR 28 also uses a shorter distribution
 path, so these timing and edit counts apply to the controlled trial only.
+
+## v210 · Identify both sides of a blocked connection
+
+The Tau Zero USB host switch trial placed R45 at x 146.75, y 112.92.
+In a 40 second replay on F, In2, In3, In6, In7 and B, v209 said U4#1
+was walled in. The number was an island index. U4 pin 1 is VBUS.
+The current-setting pin is U4 pin 3.
+
+The replay now names R45.1 and U4.3 and reports 5,089 reachable grid
+cells on the resistor side versus 568,498 on the switch side. This
+identifies the smaller search region without attributing a cause to
+the destination. Moving R45 was effective in the separate placement
+experiment in Tau Zero PR 32. The counts depend on grid and layer
+constraints. They cannot prove that a particular obstacle must move.
+
+Both replays connected enable, left ISET open and went from 137 to
+136 opens with zero other KiCad errors saved and refilled. Connectivity
+and route selection are unchanged. Display at most four pad labels per
+piece and three source pieces. Keep the island key for openfix and the
+complete KiCad groups in trial.json. Core and tuning tests cover
+multi-pad pieces and copper without pads.

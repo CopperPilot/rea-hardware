@@ -100,6 +100,22 @@ class Terminal:
     ref: str
     points: list[tuple[str, float, float]]
     centre: tuple[float, float]
+    pads: tuple[str, ...] = ()
+
+    def describe(self) -> str:
+        if not self.pads:
+            return f"{self.ref} at ({self.centre[0]:.3f}, {self.centre[1]:.3f})"
+        suffix = f" (+{len(self.pads) - 4} more)" if len(self.pads) > 4 else ""
+        return ", ".join(self.pads[:4]) + suffix
+
+
+def _blocked_link(connected: list[Terminal], target: Terminal, sizes: dict) -> str:
+    """Compare reachable regions without inferring which endpoint caused the blockage."""
+    source = " / ".join(t.describe() for t in connected[:3])
+    if len(connected) > 3:
+        source += f" (+{len(connected) - 3} more pieces)"
+    return (f"{source} to {target.describe()} disconnected on the search grid "
+            f"({sizes['start']} vs {sizes['goal']} reachable cells)")
 
 
 @dataclass
@@ -799,7 +815,8 @@ def island_terminals(bd: rt.Board, net: str, layers: list[str], zones: list | No
         cx = sum(x for _, x, _ in pts) / len(pts)
         cy = sum(y for _, _, y in pts) / len(pts)
         ref = g["pads"][0].ref if g["pads"] else f"island{k}"
-        out.append(Terminal(f"{ref}#{k}", pts, (cx, cy)))
+        names = tuple(sorted({f"{p.ref}.{p.num}" for p in g["pads"] if p.num}))
+        out.append(Terminal(f"{ref}#{k}", pts, (cx, cy), names))
     return out
 
 
@@ -1231,7 +1248,7 @@ class Router:
                  else terminals(bd, net, layers))
         flt = POINT_FILTER.get(net)
         if flt is not None:  # v184: route one branch of a tree (an LPDDR4 CA net's channel A or B) on its own layers
-            terms = [Terminal(t.ref, [q for q in t.points if flt(*q)], t.centre) for t in terms]
+            terms = [Terminal(t.ref, [q for q in t.points if flt(*q)], t.centre, t.pads) for t in terms]
             terms = [t for t in terms if t.points]
         if len(terms) < 2:
             return Result(net, False, "fewer than two parts to connect on the allowed layers "
@@ -1310,9 +1327,9 @@ class Router:
                     gpts.append((i, j))
             if not goals:
                 if partial:
-                    skipped.append(f"{tgt.ref}: on none of the layers")
+                    skipped.append(f"{tgt.describe()}: on none of the layers")
                     continue
-                return Result(net, False, f"{tgt.ref}'s pad is on none of the layers {', '.join(layers)} and has no "
+                return Result(net, False, f"{tgt.describe()}'s pad is on none of the layers {', '.join(layers)} and has no "
                                           "via there")
             # the pad and via cells themselves may sit inside their own inflated copper: free them
             fr = [bytearray(f) for f in free]
@@ -1324,17 +1341,12 @@ class Router:
                 self._open(fr[ly], win, ii, jj)
             sizes: dict = {}
             if not _reachable(win, fr, via_free, starts, goals, sizes):
+                reason = _blocked_link(connected, tgt, sizes)
                 if partial:
-                    if sizes.get("start", 0) < sizes.get("goal", 0):
-                        own = sorted({t.ref for t in connected})
-                        skipped.append(f"{tgt.ref}: unreachable, the walled-in side is {'/'.join(own)} "
-                                       f"({sizes['start']} free cells round it vs {sizes['goal']})")
-                    else:
-                        skipped.append(f"{tgt.ref}: walled in")
+                    skipped.append(reason)
                     continue
-                return Result(net, False, f"{tgt.ref} cannot be reached on {', '.join(layers)}: its pad or via is walled "
-                                          "in by other copper (a ball without a fan-out via, or a corridor already "
-                                          "taken)", expansions=total_exp, seconds=round(time.time() - t0, 1))
+                return Result(net, False, f"{reason} on {', '.join(layers)}",
+                              expansions=total_exp, seconds=round(time.time() - t0, 1))
             search = astar_cells if self.st.cells else astar
             st_ = self.st
             if job.via_budget is not None:
@@ -1374,7 +1386,7 @@ class Router:
                         path = p2
                         nv = sum(1 for a_, b_ in zip(path, path[1:], strict=False) if a_[0] != b_[0])
                 if own + nv > job.via_budget and self._hard(net):
-                    return Result(net, False, f"no route to {tgt.ref} within the group's {job.via_budget} vias "
+                    return Result(net, False, f"no route to {tgt.describe()} within the group's {job.via_budget} vias "
                                               f"({', '.join(layers)})", expansions=total_exp,
                                   seconds=round(time.time() - t0, 1))
             if path is not None and self._hard(net) and self.st.detour_cap:
@@ -1385,15 +1397,15 @@ class Router:
                 dx, dy = abs(gx - sx), abs(gy - sy)
                 octile = max(dx, dy) + (SQ2 - 1) * min(dx, dy)
                 if plen * win.res > self.st.detour_cap * octile * win.res + DETOUR_SLACK:
-                    return Result(net, False, f"only a detour of {plen / max(octile, 1):.1f}x to {tgt.ref} "
+                    return Result(net, False, f"only a detour of {plen / max(octile, 1):.1f}x to {tgt.describe()} "
                                               f"(at most {self.st.detour_cap}x)", expansions=total_exp,
                                   seconds=round(time.time() - t0, 1))
             if path is None:
                 why = "search limit reached" if n > self.st.max_expansions else "no free path on the allowed layers"
                 if partial:
-                    skipped.append(f"{tgt.ref}: {why}")
+                    skipped.append(f"{tgt.describe()}: {why}")
                     continue
-                return Result(net, False, f"{why} to {tgt.ref} ({', '.join(layers)})", expansions=total_exp,
+                return Result(net, False, f"{why} to {tgt.describe()} ({', '.join(layers)})", expansions=total_exp,
                               seconds=round(time.time() - t0, 1))
             connected.append(tgt)
             if soft_field is not None:

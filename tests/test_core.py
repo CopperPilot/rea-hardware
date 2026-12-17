@@ -6117,3 +6117,18 @@ def test_via_centering_preserves_short_escape_inside_annulus():
             "tail": [[2050000, 2090000], [2050000, 4770000]]
         }
     assert cv.fit(branch[:1], [via]) == {"escape": None}
+
+
+def test_blocked_link_reports_pad_numbers_on_both_islands_without_guessing_a_cause():
+    from rea_hardware import hsroute as hs, routing as rt
+
+    pads = [rt.Pad(ref, pin, "D", x, 10, .3, .3, 0, "circle", "smd", ["F.Cu"])
+            for ref, pin, x in [("R45", "1", 10), ("U4", "3", 20), ("J2", "A6", 22)]]
+    bd = _rt_board(pads, [rt.Track("D", "F.Cu", .1, (20, 10), (22, 10))])
+    start, target = hs.island_terminals(bd, "D", ["F.Cu"])
+    assert target.ref == "U4#1"  # openfix uses the original component reference
+    message = hs._blocked_link([start], target, {"start": 12, "goal": 500})
+    assert "R45.1 to J2.A6, U4.3" in message and "12 vs 500" in message
+    assert "U4#1" not in message and "walled" not in message
+    via = hs.Terminal("island2", [("F.Cu", 3., 4.)], (3., 4.))
+    assert "island2 at (3.000, 4.000)" in hs._blocked_link([target], via, {"start": 1, "goal": 1})
