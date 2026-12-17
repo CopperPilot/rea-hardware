@@ -4481,7 +4481,18 @@ def test_v170_freerouting_ignores_hs_classes(tmp_path, monkeypatch):
     assert route.hs_classes(pro) == ["HS_DDR_BYTE0", "HS_USB"]
     src = Path(route.__file__).read_text()
     assert '["-inc", ",".join(ignore_classes)]' in src and "ignore_classes=ignore" in src
-    assert "after[\"errors\"] <= before[\"errors\"] + NEW_ERRORS_OK" in src
+    assert "route_improves(before, after)" in src
+
+
+def test_critical_routes_cannot_buy_opens_with_new_errors():
+    from rea_hardware.route import route_improves
+
+    base = dict(unconnected=338, errors=0)
+    assert not route_improves(base, dict(unconnected=75, errors=1))
+    assert not route_improves(base, base)
+    assert not route_improves(dict(unconnected=30, errors=1), dict(unconnected=31, errors=0))
+    assert route_improves(base, dict(unconnected=66, errors=0))
+    assert route_improves(dict(unconnected=30, errors=1), dict(unconnected=30, errors=0))
 
 
 def test_v170_hs_router_routes_octilinear_and_pairs_together():
