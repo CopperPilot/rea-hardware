@@ -156,6 +156,8 @@ def _drc(ctx: Context, res, bid: str, proj) -> None:
             # laptop i12 usb_left: 23 GND islands, three 45-minute turns
             hint = (f"all {n_top} are {top} pour islands: put a via to the other layer's {top} pour inside each "
                     "isolated island (or join it with a short track), then refill zones")
+        if nets.get("GND") and ctx.spec().fab.hdi != "none":
+            hint += "; try `rea-hw stitch-ground <pcb>` for isolated GND pours, then refill zones"
         res.error(f"{len(unconnected)} unconnected items ({', '.join(f'{k} x{v}' for k, v in nets.most_common(4))})",
                   "; ".join(i.get("description", "") for i in ex.get("items", [])[:2]), hint)
     for kind, n in Counter(p.get("type") for p in parity).most_common():

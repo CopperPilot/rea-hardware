@@ -745,7 +745,7 @@ def hs_classes(pro: str | Path) -> list[str]:
 
 
 def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int = 20, timeout: int = 2400,
-                    memory: str = "16G", heap: str = "10g") -> dict:
+                    memory: str = "16G", heap: str = "10g", ground_microvias: bool = False) -> dict:
     """The pipeline's router step for one board. On a copy: size the net classes for the stackup and BGA pitch
     (``netclasses.plan``), keep every existing track, let FreeRouting route the rest, refill zones, and DRC it.
     The copy replaces the board only if it leaves fewer unconnected items and errors in total than before; the
@@ -908,6 +908,10 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
             try:  # the pours stage: a via into every pour island that routing cut off from its plane
                 st_ = rt.stitch_pours(cp_pcb)
                 out["stitched"] = {"vias": len(st_["vias"]), "skipped": st_["skipped"]}
+                if ground_microvias:
+                    from . import openfix
+
+                    out["ground_microvias"] = openfix.stitch_ground(cp_pcb)
             except Exception as exc:  # noqa: BLE001
                 out["stitched"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
             tm["stitch"] = round(time.time() - t1)
