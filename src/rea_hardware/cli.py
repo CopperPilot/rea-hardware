@@ -727,6 +727,10 @@ def cmd_hs_route(a) -> int:
         print("no routing plan: write one first (`rea-hw routing-plan <board> --write`, then review it)")
         return 2
     st = hsroute.Settings()
+    if a.layers is not None:
+        st.allowed_layers = tuple(_csv(a.layers) or ())
+        if not st.allowed_layers:
+            raise SystemExit("--layers requires at least one copper layer")
     if a.res:
         st.res = a.res
     rep = hsroute.route_groups(pcb, groups, plan, reserved=reserved,
@@ -1496,7 +1500,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--board", default="main")
     s.add_argument("--group", help="only these groups (comma-separated, parts of names work)")
     s.add_argument("--nets", help="only these nets (globs; P/N pairs found by name)")
-    s.add_argument("--layers", help="override the plan's layers, e.g. In2.Cu,F.Cu")
+    s.add_argument("--layers", help="allowed trace layers including escapes, e.g. In2.Cu,F.Cu")
     s.add_argument("--res", type=float, help="grid in mm (default 0.025)")
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--no-verify", action="store_true", help="skip the DRC check and roll-back")

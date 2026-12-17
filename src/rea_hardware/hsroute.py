@@ -89,6 +89,7 @@ class Settings:
     field_ortho: bool = os.environ.get("REA_HSROUTE_FIELD_ORTHO", "0") != "0"
     field_cost: float = float(os.environ.get("REA_HSROUTE_FIELD_COST", "1"))  # v182: track inside a ball field, away
     # from the net's own balls, costs this many times its length: a route leaves the field by the shortest way
+    allowed_layers: tuple[str, ...] = ()  # explicit CLI trace layers, including pad escapes
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
 
 
@@ -1090,12 +1091,16 @@ class Router:
         net = job.nets[0]
         bd = self.bd
         layers = list(job.layers or [L for L in bd.copper if L not in rt.plane_layers(bd)])
+        if self.st.allowed_layers:
+            layers = [layer for layer in layers if layer in self.st.allowed_layers]
+            if not layers:
+                return Result(net, False, "no route layers permitted by --layers")
         # a part whose pads are only on another layer (a bottom-side termination resistor) is reached by a short run
         # on its own layer, at the escape cost
         planes = set(rt.plane_layers(bd))
         own_vias = [v for v in bd.vias if v.net == net]
         for p in bd.pads:
-            if p.net == net and not any(p.on(L) for L in layers):
+            if not self.st.allowed_layers and p.net == net and not any(p.on(L) for L in layers):
                 # v185: a pad whose fan-out via already reaches an allowed layer needs no escape layer (tau-zero:
                 # the channel-B CA branches on In6 hopped up to F.Cu and back, 4-5 vias instead of 3)
                 # opt-in: without the escape layer 6 of 24 tau-zero branches found no way at all (run I, 16 Dec)
@@ -1712,6 +1717,11 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
     pro = pcb.with_suffix(".kicad_pro")
     bd = rt.load(pcb)
     st = st or Settings()
+    if st.allowed_layers:
+        unknown = set(st.allowed_layers) - set(bd.copper)
+        if unknown:
+            raise ValueError("unknown copper layers: " + ", ".join(sorted(unknown)))
+        layers = list(st.allowed_layers)
     order = (plan or {}).get("order") or [{"group": g.name, "layers": []} for g in groups]
     by = {g.name: g for g in groups}
     all_nets = sorted(bd.nets())
@@ -1762,7 +1772,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
         for n in hispeed.match(all_nets, g.nets):
             by.setdefault(f"net:{n}", g)
     first_escapes: dict[str, list] = {}
-    if st.escapes_first and plan and not dry_run:
+    if not st.allowed_layers and st.escapes_first and plan and not dry_run:
         from . import escape_route
 
         want_nets = {n for _, ns, _ in jobs for n in ns if not any(m in routed_already for m in ns)}
@@ -1858,7 +1868,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 for n, es in first_escapes.items() if n not in routed_set}
         bd.tracks = [t for t in bd.tracks if not (t.net in segs and (tuple(t.a), tuple(t.b)) in segs[t.net])]
         first_escapes = {n: es for n, es in first_escapes.items() if n in routed_set}
-    if report["failed"] and not dry_run and st.exact_escapes and plan:
+    if not st.allowed_layers and report["failed"] and not dry_run and st.exact_escapes and plan:
         _rescue_with_escapes(pcb, bd, router, groups, plan, jobs, by, escape_of, results, report, uids, t0, max_seconds,
                              log)
     if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_QUEUE", "0") != "0":
@@ -1868,7 +1878,8 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
         _reorder_lanes(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
     if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_VIA_FLIP", "1") != "0":
         _flip_vias(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
-    if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_LAST_RESORT", "1") != "0":
+    if (not st.allowed_layers and report["failed"] and not dry_run and results
+            and os.environ.get("REA_HSROUTE_LAST_RESORT", "1") != "0"):
         _last_resort(pcb, bd, router, jobs, by, escape_of, results, report, uids, t0, max_seconds, log)
     if report["failed"] and not dry_run and results and os.environ.get("REA_HSROUTE_BIT_SWAP", "0") != "0":
         _swap_bits(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)

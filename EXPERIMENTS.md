@@ -5306,3 +5306,21 @@ returned in 11.57 s, joining U1.K19 and K20 to ED15 and J1. Opens dropped
 to 400, adding 18 segments, 57.4196 mm and zero vias. Both source hashes
 matched. These are connectivity tests. Pair geometry remains under review.
 Core and tuning tests passed 287 with one skip.
+
+## v204 · Enforce the CLI layer list during escape and recovery
+
+On Tau Zero's 379-open oscillator checkpoint an explicit In7.Cu-only
+SPI0_CLK run searched F.Cu too, then recovered on In2.Cu. It returned
+success with ten traces outside the permitted layer.
+
+The CLI now constrains the search including pad escapes. It rejects unknown
+layers and skips plan-based escape and all-layer recovery when the user
+supplies --layers. Include F.Cu explicitly when a new top escape is needed.
+Via spans are unchanged. Without the flag, plans retain their existing
+fallback behavior.
+
+With the same checkpoint and 25 s trial budget the In7 result now reports
+the failed endpoint and adds no copper, preserving 379 opens. The allowed
+In2 trial closes U1.B1 to U61.6 in 14.063 mm on ten segments, leaving
+378 opens with no new vias. Both have zero other errors saved and after
+refill. Core and tuning tests passed 288 with one skip.
