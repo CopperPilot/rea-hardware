@@ -5661,3 +5661,20 @@ def test_v188_drc_distinguishes_new_copper_from_a_complete_net():
 
     assert report["routed"] == [txp]
     assert report["partial"] == [{**txn, "unconnected": 1}]
+
+
+def test_pad_bridge_verdict():
+    from rea_hardware.padbridge import assess
+
+    def drc(*nets):
+        return {"violations": [], "unconnected_items": [
+            {"items": [{"description": f"Pad 2 [{n}] of ED16"}]} for n in nets]}
+
+    base = drc("RX", "RX", "GND")
+    partial = assess(base, drc("RX", "GND"), "RX")
+    assert partial["status"] == "partial" and len(partial["remaining"]) == 1
+    assert assess(base, drc("GND"), "RX")["status"] == "complete"
+    assert assess(base, drc("RX", "RX"), "RX")["status"] == "rolled back"
+    assert assess(base, drc("TX", "GND"), "RX")["status"] == "rolled back"
+    short = dict(drc("GND"), violations=[{"severity": "error"}])
+    assert assess(base, short, "RX")["status"] == "rolled back"

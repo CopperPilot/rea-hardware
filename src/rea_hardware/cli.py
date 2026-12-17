@@ -794,6 +794,14 @@ def cmd_stitch_ground(a) -> int:
     return 0
 
 
+def cmd_pad_bridge(a) -> int:
+    from .padbridge import bridge
+
+    result = bridge(a.pcb, a.source, a.target, a.size, a.drill, a.width, a.max_seconds)
+    print(json.dumps(result, indent=2))
+    return int(result["status"] == "rolled back")
+
+
 def cmd_via_in_pad(a) -> int:
     """Through vias in the centres of named pads (openfix.via_in_pad; the fab fills and caps them)."""
     from . import openfix
@@ -1489,6 +1497,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("pcb")
     s.add_argument("--workspace")
     s.set_defaults(fn=cmd_stitch_ground)
+
+    s = sub.add_parser("pad-bridge", help="join opposite SMD pads with a filled and capped through via")
+    s.add_argument("pcb")
+    s.add_argument("source", help="REF.NUM for via in pad")
+    s.add_argument("target", help="opposite REF.NUM")
+    for arg in ("size", "drill", "width", "max-seconds"):
+        s.add_argument("--" + arg, type=float, required=True)
+    s.set_defaults(fn=cmd_pad_bridge)
 
     s = sub.add_parser("via-in-pad", help="through vias in the centres of named pads (REF.NUM), if clear on every "
                        "layer; the fab fills and caps them (POFV)")
