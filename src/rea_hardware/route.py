@@ -710,14 +710,17 @@ AUTOROUTE_MIN_UNCONNECTED = 10
 CLEAR_MIN_UNCONNECTED = 100  # below this the agent finishes by hand: a router pass costs minutes on a big board
 
 
-NEW_ERRORS_OK = 5  # v170: an autoroute adding more DRC errors than this is not kept, however many it connects
+def route_improves(before: dict, after: dict) -> bool:
+    """Never trade new DRC errors for fewer open connections or vice versa."""
+    return (after["errors"] <= before["errors"] and after["unconnected"] <= before["unconnected"]
+            and (after["errors"] < before["errors"] or after["unconnected"] < before["unconnected"]))
 
 
-def drc_counts(pro: Path, pcb: Path, out: Path) -> dict:
-    """{unconnected, errors} from kicad-cli DRC (zones refilled, no schematic parity)."""
+def drc_counts(pro: Path, pcb: Path, out: Path, *, refill: bool = True) -> dict:
+    """{unconnected, errors} from kicad-cli DRC (optionally refilled, no schematic parity)."""
     from . import kicad
 
-    data = kicad.drc(kicad.Project(pcb.parent, pro, pcb.with_suffix(".kicad_sch"), pcb), out, parity=False, refill=True)
+    data = kicad.drc(kicad.Project(pcb.parent, pro, pcb.with_suffix(".kicad_sch"), pcb), out, parity=False, refill=refill)
     errs = [v for v in data.get("violations", []) if v.get("severity") == "error"]
     return {"unconnected": len(data.get("unconnected_items", [])), "errors": len(errs),
             "error_types": dict(Counter(v.get("type") for v in errs).most_common(8))}
@@ -750,7 +753,7 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                     memory: str = "16G", heap: str = "10g", ground_microvias: bool = False) -> dict:
     """The pipeline's router step for one board. On a copy: size the net classes for the stackup and BGA pitch
     (``netclasses.plan``), keep every existing track, let FreeRouting route the rest, refill zones, and DRC it.
-    The copy replaces the board only if it leaves fewer unconnected items and errors in total than before; the
+    The copy replaces the board only if it leaves fewer opens or errors without increasing either count; the
     agent then length-tunes and finishes the leftovers. Returns the before/after numbers and the plan's notes."""
     from . import netclasses
 
@@ -760,6 +763,8 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
         cp_pro, cp_pcb = Path(td) / pro.name, Path(td) / pcb.name
         shutil.copy2(pro, cp_pro)
         shutil.copy2(pcb, cp_pcb)
+        if pcb.with_suffix(".kicad_dru").exists():
+            shutil.copy2(pcb.with_suffix(".kicad_dru"), cp_pcb.with_suffix(".kicad_dru"))
         before = drc_counts(cp_pro, cp_pcb, Path(td) / "drc-before.json")
         plan = netclasses.plan(cp_pcb, groups, netclasses.Rules.of(json.loads(cp_pro.read_text())))
         applied = netclasses.apply(cp_pro, plan)
@@ -842,7 +847,6 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                 return out
         _b0 = rt.load(cp_pcb)
         pre_uuids = {copper_key(t) for t in _b0.tracks} | {copper_key(v) for v in _b0.vias}
-        score0 = before["unconnected"] + before["errors"]
         # First keep every existing track. If those block the router (fixed vias and stubs it cannot move round:
         # RK3588's 199 dangling fan-out vias gave 2040 such violations and FreeRouting escaped no BGA pin), try again
         # from bare pads. Either result replaces the board only if it is better than before.
@@ -937,20 +941,31 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                 except Exception as exc:  # noqa: BLE001
                     out["return_vias"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
                 tm["return_vias"] = round(time.time() - t1)
-            after = drc_counts(cp_pro, cp_pcb, Path(td) / f"drc-after-{int(clear)}.json")
+            from . import kicad
+
+            kicad.refill_zones(kicad.Project(cp_pcb.parent, cp_pro, cp_pcb.with_suffix(".kicad_sch"), cp_pcb))
+            report = Path(td) / f"drc-after-{int(clear)}.json"
+            after = drc_counts(cp_pro, cp_pcb, report)
+            saved = drc_counts(cp_pro, cp_pcb, Path(td) / "saved.json", refill=False)
+            data = json.loads(report.read_text())
             att = {"clear": clear, "after": after, "blocked": r.get("blocked", 0),
                    "router": {k: r.get(k) for k in ("unrouted", "violations", "seconds")}}
             out.setdefault("attempts", []).append(att)
             out.update(after=after, router=att["router"], blocked=att["blocked"], cleared=clear,
                        unrouted_nets=r.get("unrouted_nets", [])[:20], log=r.get("log", "")[-2000:])
             out.pop("error", None)
-            # v170: kept only if it closes connections without adding DRC errors (tau-zero 19 Nov: 0 -> 205 errors
-            # was kept because unconnected fell by more than the errors rose)
-            if after["unconnected"] + after["errors"] < score0 and after["errors"] <= before["errors"] + NEW_ERRORS_OK:
+            att["as_saved"] = saved
+            att["remaining"] = data["unconnected_items"]
+            att["errors"] = [v for v in data["violations"] if v["severity"] == "error"]
+            if after == saved and route_improves(before, after):
+                att["status"] = "partial" if after["unconnected"] else "connected"
                 shutil.copy2(cp_pcb, pcb)
                 shutil.copy2(cp_pro, pro)
                 out["kept"] = True
                 break
+            att["status"] = "rolled back"
+            att["reason"] = ("saved and refilled DRC disagree" if saved != after
+                             else "no improvement without a DRC or connectivity regression")
             if not r.get("blocked"):
                 break  # nothing in the way: a bare-pad run would not do better
     out["seconds"] = round(time.time() - t0, 1)

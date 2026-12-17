@@ -5137,3 +5137,20 @@ The 30-open checkpoint moves R49 and restores ED11 power. Overlapping pairs fall
 from three to one. ANT1.3 still overlaps J1.26 by 1.4175 mm². The new gate blocks
 both packages despite exact Gerber and drill matches. The 30-open CPL and BOM have
 zero placement discrepancies. Core and tuning tests 271 passed, one skipped.
+
+## v194 — Reject connectivity gains that introduce DRC errors (17 December 2026)
+
+Matched Tau Zero completion passes, no FreeRouting, unchanged stack, 550 seconds
+for completion and 950 seconds overall. The control started after Ethernet TX
+and ended at 66 opens, 0 errors in 801 s. Prioritizing Bluetooth, Wi-Fi and header
+escape in either order first improved the early count from 345 to 338. Completing
+the Wi-Fi-first board ended at 75 opens and a DRAM rail to GND via hole-clearance
+error in 846 s. The old allowance of five new errors kept the latter on the trial copy.
+
+Replay of both outputs through the new decision path, using the captured copper
+instead of repeating the search and running KiCad again, kept the control as partial
+and rejected the regression byte for byte. Save fills before acceptance, copy custom
+DRC rules, require saved and refilled counts to agree, and keep a strict improvement
+without raising either count. Return remaining endpoints and DRC items for each
+attempt. Neither early run beats the independent 30-open whole board.
+Core and tuning tests 272 passed, one skipped.
