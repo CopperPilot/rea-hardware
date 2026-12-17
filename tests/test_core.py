@@ -5908,3 +5908,27 @@ def test_branch_starts_follow_emitted_copper_after_straightening():
     assert (1, *win.cell(4.5, 2.517)) in cells
     assert (0, *win.cell(1, 2.017)) in cells
     assert (0, *win.cell(2, 2.017)) not in cells
+
+
+def test_hs_route_explicit_reservation_near_an_endpoint():
+    from rea_hardware.hsroute import Job, Router, Window, _enters_reservation, parse_regions
+
+    bd = SimpleNamespace(pads=[SimpleNamespace(x=1.8, y=2.5, net="feed")])
+    regions = parse_regions("4,4,2,2;")
+    assert regions == [(2, 2, 4, 4)]
+    for bad in ("1,2,3", "1,2,nan,3", "1,2,1,4"):
+        with pytest.raises(ValueError):
+            parse_regions(bad)
+    router = Router.__new__(Router)
+    router.bd, router.avoid, router.reserved = bd, [], regions
+    win = Window(bd, (0, 0, 5, 5), ["F.Cu"], .025)
+    job = Job(["feed"], .108, .09, .09)
+    free = router._avoid(win, [bytes([1]) * (win.W * win.H)], job)[0]
+    assert not free[100 * win.W + 100]
+    assert free[100 * win.W + 72]
+    track = {"a": (1, 1.95), "b": (4, 1.95), "w": .108}
+    via = {"x": 1.9, "y": 3, "size": .25}
+    assert _enters_reservation(bd, job.nets, regions, [track], [])
+    assert _enters_reservation(bd, job.nets, regions, [], [via])
+    bd.pads[0].x = 2.1
+    assert not _enters_reservation(bd, job.nets, regions, [track], [via])

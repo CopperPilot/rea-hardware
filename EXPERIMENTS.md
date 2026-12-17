@@ -5249,3 +5249,20 @@ At 270° KiCad counted 793 → 791 opens and verified D1 and D3. Saved and
 refilled checks both gave zero other errors, 143 → 141 warnings. The test
 contains no zones. Reference continuity, timing, assembly and RF remain open.
 All four new router runs reported 2.2–2.6 seconds before verification.
+
+## v201 · Honor explicit hs-route clearance regions
+
+The hs-route CLI put --avoid into REA_AVOID, which high-speed jobs normally
+ignore. The old ambient region logic also exempted an endpoint 0.19 mm
+outside a reserved edge. Pass explicit rectangles to the router per run,
+exempt pads centred inside the requested region, allow for trace width and
+check final segments and via radii. Ambient defaults are unchanged.
+
+For the Tau Zero 2.4 GHz radio trial, route RF_LINE on F.Cu with a 0.0125 mm
+grid and a 25 second budget. The requested rectangle was 145.45,90 to
+150.55,93.06 mm. Against the 5 × 3 mm antenna clearance at 145.5,90, the
+unconstrained 0.108 mm feed intruded by 0.09402 mm². The constrained route
+cleared by 0.10156 mm, length 35.9337 → 36.0801 mm, no vias, verified by
+KiCad. At 0.09 mm the intrusion changed from 0.07611 mm² to zero. This only
+constrains the requested new tracks. Check pads, existing copper and zones
+separately. No antenna tuning or impedance sign-off.

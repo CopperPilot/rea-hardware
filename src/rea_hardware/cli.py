@@ -713,7 +713,7 @@ def cmd_hs_route(a) -> int:
     from . import hsroute
     from . import routing as rt
 
-    _set_avoid(a)
+    reserved = hsroute.parse_regions(a.avoid) if getattr(a, "avoid", None) else []
 
     pcb = Path(a.pcb)
     ws = _ws_of(pcb, a.workspace)
@@ -725,7 +725,7 @@ def cmd_hs_route(a) -> int:
     st = hsroute.Settings()
     if a.res:
         st.res = a.res
-    rep = hsroute.route_groups(pcb, groups, plan,
+    rep = hsroute.route_groups(pcb, groups, plan, reserved=reserved,
                                only=[x for x in (a.group or "").split(",") if x] or None,
                                nets=[x for x in (a.nets or "").split(",") if x] or None,
                                layers=[x for x in (a.layers or "").split(",") if x] or None,
