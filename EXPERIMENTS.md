@@ -5483,3 +5483,17 @@ Run `rea-hw gates . --only board.critical --offline --json` in a single-board wo
 On Tau Zero 33b02ab the screen finds 41 spacing pairs, 35 unknowns, 46 decoupling findings, 33 DDR findings, two high-speed findings and 18 USB findings in about 7 s. The USB1 A and B skews are 16.35 and 6.83 ps. Its longest branch including the far ED12 pad is 14.16 mm. On the separate placement trial the pair count falls to 34 with unchanged DDR and USB metrics.
 
 The board graph uses shortest paths and a tree-distance estimate for branches. The TI template is a proxy. A separate evidence check binds the declared positive margins and report hashes to the current project, board, sheets and profile. It checks provenance and completeness of supplied results, without running a solver or validating report contents. No model-backed results were available for Tau Zero. No timing or compliance pass is claimed.
+
+## v218 · Measure controller-to-memory paths through shunt trees
+
+Tau Zero #71 reported a 20.08 mm control spread by mixing total copper
+on ODT pull networks with endpoint lengths and planar lengths. Resolve a
+two-terminal resistor to ground or a DRAM supply as a shunt and include
+vertical travel on single-load paths too. Flag unresolved classified
+memory paths. The same copper now measures 15.45 mm against 15 mm,
+still failing. A separate ODT1 reroute measures 10.40 mm while increasing
+the pull branch. Loading and reflections still need electrical review.
+
+Core and tuning suites passed 304 tests with one skip. A T network
+measures 10 mm to the load despite 16 mm of copper. A series connection
+or a second controller remains ambiguous.

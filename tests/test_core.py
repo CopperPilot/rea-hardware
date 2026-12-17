@@ -6302,3 +6302,28 @@ def test_v217_usb_endpoint_identity_and_missing_protection_are_blocking(monkeypa
     board.pads.pop()
     with pytest.raises(ValueError, match="protection"):
         critical._leg(board, port, 0)
+
+
+def test_v218_ddr_path_ignores_only_confirmed_shunt_resistors():
+    from rea_hardware import hispeed
+    from rea_hardware.gates import ddr
+
+    st = hispeed.Stack(copper=["F.Cu", "B.Cu"], gaps=[(1.0, 4.0)],
+                       cu_t={"F.Cu": .035, "B.Cu": .035})
+    net = "DDR_ODT1"
+    segs = [hispeed.Seg(net, "F.Cu", .1, (0, 0), (10, 0), 10),
+            hispeed.Seg(net, "F.Cu", .1, (3, 0), (3, 6), 6)]
+    pads = [ddr.Pad(net, (0, 0), {"F.Cu"}, .1, "U1"),
+            ddr.Pad(net, (10, 0), {"F.Cu"}, .1, "UD1", True),
+            ddr.Pad(net, (3, 6), {"F.Cu"}, .1, "RD2"),
+            ddr.Pad("+1V1_VCC_DRAM", (4, 6), {"F.Cu"}, .1, "RD2")]
+    board = ddr.BoardDDR(segs, st, [], pads, [], [net], dram_nets={net})
+    assert ddr.measure(board, net).track_mm == 16
+    assert ddr.measure(board, net).mm == pytest.approx(10)
+    pads[-1].net = "GND"
+    assert ddr.paths(board, net)[(10, 0)][0] == pytest.approx(10)
+    pads[-1].net = "SERIES"
+    assert not ddr.paths(board, net)
+    pads[-1].net = "GND"
+    pads[2].ref = "U2"
+    assert not ddr.paths(board, net)
