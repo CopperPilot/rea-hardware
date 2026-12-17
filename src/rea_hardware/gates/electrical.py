@@ -163,7 +163,11 @@ def _drc(ctx: Context, res, bid: str, proj) -> None:
         where = "; ".join(i.get("description", "") for i in ex.get("items", [])[:2])
         res.error(f"schematic parity {kind} x{n}: {ex.get('description', '')}", where,
                   "update PCB from schematic (same footprints, same nets); never edit nets on the PCB only")
-    for kind, n in Counter(v.get("type") for v in warns).most_common(5):
+    warning_types = Counter(v.get("type") for v in warns)
+    if n := warning_types.pop("via_dangling", 0):
+        res.warn(f"DRC warning via_dangling x{n}", proj.pcb.name,
+                 "run `rea-hw tidy <pcb> --dry-run` to find unused signal vias on complete nets, then tidy and refill")
+    for kind, n in warning_types.most_common(5):
         res.warn(f"DRC warning {kind} x{n}")
     _stale_fills(ctx, res, bid, proj, len(errs), len(unconnected))
 
