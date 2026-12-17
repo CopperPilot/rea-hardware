@@ -5697,3 +5697,24 @@ def test_pair_trial_locks_chain_and_layer():
                    dict(after=[[0, 0], [2, 0]]), dict(after=[[0, 0], [0.4, 0.3], [1, 0]])]:
         with pytest.raises(ValueError):
             replacements(board, [dict(leg, **change)])
+
+
+def test_fab_archive_checks_excellon_and_mask(tmp_path):
+    import zipfile
+
+    from rea_hardware.gates.package import _compare_plots, _plot_body
+
+    drill = "; #@! TF.CreationDate,yesterday\n; #@! TF.FileFunction,Plated,1,2,Blind\nT1C0.100\nX2Y3"
+    mask = "%TF.CreationDate,yesterday*%\n%TF.FilePolarity,Negative*%\nX10Y20D03*"
+    fresh = {"via.drl": _plot_body("via.drl", drill), "top.gts": _plot_body("top.gts", mask)}
+    with zipfile.ZipFile(tmp_path / "ok.zip", "w") as z:
+        z.writestr("via.drl", drill.replace("yesterday", "today"))
+        z.writestr("top.gts", mask.replace("yesterday", "today"))
+        assert not _compare_plots(fresh, z)
+    for i, wrong in enumerate([drill.replace("1,2", "1,3"), drill.replace("0.100", "0.150"),
+                               drill.replace("X2", "X4")]):
+        with zipfile.ZipFile(tmp_path / f"wrong{i}.zip", "w") as z:
+            z.writestr("via.drl", wrong)
+            z.writestr("old.drl", drill)
+            z.writestr("top.gts", mask.replace("Negative", "Positive"))
+            assert _compare_plots(fresh, z) == ["old.drl", "top.gts", "via.drl"]

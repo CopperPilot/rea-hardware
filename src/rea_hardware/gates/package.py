@@ -69,17 +69,35 @@ def _fab_board(ctx: Context, res, proj, fab_dir: Path) -> None:
     _gerbers_match_board(res, proj, board, zips[0])
 
 
+def _plot_body(name: str, text: str) -> list[str]:
+    """Keep drill spans, tool sizes, plating and X2 attributes. Ignore only volatile headers."""
+    volatile = (("; DRILL file KiCad ", "; #@! TF.CreationDate,", "; #@! TF.GenerationSoftware,")
+                if name.lower().endswith(".drl") else
+                ("G04 Created by KiCad", "%TF.CreationDate,", "%TF.GenerationSoftware,",
+                 "G04 #@! TF.CreationDate,", "G04 #@! TF.GenerationSoftware,"))
+    return [line for line in text.splitlines() if line.strip() and not line.startswith(volatile)]
+
+
+def _compare_plots(fresh, archive):
+    from collections import Counter
+
+    counts = Counter(n for n in archive.namelist() if not n.endswith(".gbrjob"))
+    bad = set(counts).symmetric_difference(fresh)
+    for name in set(counts).intersection(fresh):
+        if counts[name] != 1 or _plot_body(name, archive.read(name).decode()) != fresh[name]:
+            bad.add(name)
+    return sorted(bad)
+
+
 def _gerbers_match_board(res, proj, board, zpath: Path) -> None:
-    """v184: the copper in the fab zip is the copper of the board with fresh fills. tau-zero (16 Dec): the zip was
-    plotted from stale pours (shorts) while the refilled board passed DRC; and a board edited after `rea-hw fab`
-    ships old Gerbers. Plots a refilled copy and compares every copper layer, ignoring comments and dates."""
+    """Replot a refilled project and compare the complete machine files in the actual upload archive."""
     import shutil
     import tempfile
     import zipfile
 
     with tempfile.TemporaryDirectory() as td:
         tdir = Path(td)
-        for src in (proj.pcb, proj.pcb.with_suffix(".kicad_pro")):
+        for src in (proj.pcb, proj.pcb.with_suffix(".kicad_pro"), proj.pcb.with_suffix(".kicad_dru")):
             if src.exists():
                 shutil.copy2(src, tdir / src.name)
         pcb = tdir / proj.pcb.name
@@ -87,25 +105,32 @@ def _gerbers_match_board(res, proj, board, zpath: Path) -> None:
         try:
             kicad.refill_zones(copy)
         except kicad.KiCadError as exc:
-            res.warn(f"could not refill a copy of the board to compare the Gerbers: {exc}"[:300])
+            res.error(f"Could not refill board for plot comparison: {exc}"[:300])
             return
         out = tdir / "g"
         out.mkdir()
-        kicad.run_cli("pcb", "export", "gerbers", "-o", str(out) + "/", "-l", ",".join(board.copper_layers),
-                      "--subtract-soldermask", str(pcb))
-        fresh = {f.name: kicad.gerber_body(f.read_text(errors="replace")) for f in out.iterdir()
-                 if f.suffix != ".gbrjob"}  # the job file is JSON with dates, not copper
-    with zipfile.ZipFile(zpath) as z:
-        shipped = {n: kicad.gerber_body(z.read(n).decode(errors="replace")) for n in z.namelist() if n in fresh}
-    missing = sorted(set(fresh) - set(shipped))
-    differ = sorted(n for n in shipped if shipped[n] != fresh[n])
-    res.metrics.update(gerber_copper_layers_checked=len(fresh), gerber_copper_layers_differ=len(differ))
-    if missing:
-        res.error(f"copper layers missing from {zpath.name}: {missing[:6]}")
-    if differ:
-        res.error(f"{len(differ)} copper layer(s) in {zpath.name} differ from the board with fresh zone fills "
-                  f"({', '.join(differ[:4])}): the Gerbers are stale (old pours or edits after `rea-hw fab`) and "
-                  "would be built as plotted", zpath.name, "refill zones and save the board, then run `rea-hw fab`")
+        layers = board.copper_layers + ["F.Paste", "B.Paste", "F.Silkscreen", "B.Silkscreen",
+                                        "F.Mask", "B.Mask", "Edge.Cuts"]
+        for fmt, args in [("gerbers", ["-l", ",".join(layers), "--subtract-soldermask"]),
+                          ("drill", ["--format", "excellon", "--excellon-separate-th"])]:
+            run = kicad.run_cli("pcb", "export", fmt, "-o", str(out) + "/", *args, str(pcb))
+            if run.returncode:
+                res.error(f"Could not export {fmt} for comparison: {run.stderr[-300:]}")
+                return
+        fresh = {f.name: _plot_body(f.name, f.read_text()) for f in out.iterdir() if f.suffix != ".gbrjob"}
+    drills = sum(n.endswith(".drl") for n in fresh)
+    if not drills or len(fresh) - drills != len(layers) or not all(fresh.values()):
+        res.error("Incomplete fresh plot or drill export")
+        return
+    with zipfile.ZipFile(zpath) as archive:
+        bad = _compare_plots(fresh, archive)
+    res.metrics.update(gerber_copper_layers_checked=len(board.copper_layers),
+                       gerber_copper_layers_differ=sum("_Cu." in n for n in bad),
+                       gerber_layers_checked=len(layers), drill_files_checked=drills,
+                       plot_mismatches=bad)
+    if bad:
+        res.error(f"Missing, extra, duplicated or stale machine files in {zpath.name}: {bad[:8]}",
+                  zpath.name, "refill zones, save the board and regenerate the entire fab package")
 
 
 def _frame_stats(path: Path) -> tuple[float, int, float]:
