@@ -668,6 +668,61 @@ def unroute(pcb: str | Path, nets: list[str] | None = None, keep_zones: bool = T
 
 
 # --------------------------------------------------------------------------------------------------- fan-out
+GAP_INWARD = os.environ.get("REA_FANOUT_GAP_INWARD", "1") != "0"
+# v185: 1+N+1 HDI. GND balls and GND pads drop to the GND plane under them by a laser microvia in the pad (the spec's
+# fab.hdi decides; the flows set REA_HDI_GND=1). JLCPCB laser vias: 0.10 mm hole, pad hole + 0.15 mm.
+HDI_GND = os.environ.get("REA_HDI_GND", "0") != "0"
+MICRO_VIA = (0.25, 0.10)
+
+
+def gnd_plane_below(bd: "Board", net: str = "GND") -> dict[str, str]:
+    """{outer layer: the adjacent inner layer} where that inner layer carries a zone of ``net`` (F.Cu -> In1.Cu)."""
+    out = {}
+    if len(bd.copper) < 4:
+        return out
+    full = next((n for n in bd.nets() if hispeed.bare(n) == net), net)
+    for side, inner in ((bd.copper[0], bd.copper[1]), (bd.copper[-1], bd.copper[-2])):
+        if any(z[0] == inner and z[1] == full for z in bd.zones):
+            out[side] = inner
+    return out
+
+
+def gnd_microvias(pcb: str | Path, net: str = "GND", reach: float = 0.6, dry_run: bool = False) -> dict:
+    """v185 (1+N+1 HDI): a laser microvia in every surface SMD pad of ``net`` that has no via of its net within
+    ``reach``: the pad meets the plane right under it (F.Cu -> In1.Cu, B.Cu -> In8.Cu). Nothing on any other layer is
+    touched, so it costs no routing room (a through-via plane tap blocks all ten layers)."""
+    pcb = Path(pcb)
+    bd = load(pcb)
+    below = gnd_plane_below(bd, net)
+    full = next((n for n in bd.nets() if hispeed.bare(n) == net), net)
+    have = [(v.x, v.y) for v in bd.vias if v.net == full]
+    items, placed = [], []
+    for p in bd.pads:
+        if p.net != full or p.kind != "smd":
+            continue
+        side = "F.Cu" if p.on("F.Cu") else ("B.Cu" if p.on("B.Cu") else None)
+        if side not in below or min(p.w, p.h) < MICRO_VIA[0] + 0.05:
+            continue
+        if any(math.dist((p.x, p.y), h) <= reach for h in have):
+            continue
+        hole_clr = float(bd.rules.get("min_hole_clearance", 0.2))
+        clr = float(bd.rules.get("min_clearance", 0.1))
+        from shapely.geometry import Point
+
+        c = Point(p.x, p.y)
+        if any(q.net != full and q.on(side) and q.geom().distance(c) < max(MICRO_VIA[1] / 2 + hole_clr,
+                                                                          MICRO_VIA[0] / 2 + clr) - 1e-6
+               for q in bd.pads if abs(q.x - p.x) < 2 and abs(q.y - p.y) < 2):
+            continue  # another net's pad too close to the laser hole (a QFN's pins round its GND pad)
+        lay = (side, below[side]) if side == bd.copper[0] else (below[side], side)
+        items.append(via_sexpr(full, p.x, p.y, MICRO_VIA[0], MICRO_VIA[1], lay, micro=True))
+        have.append((p.x, p.y))
+        placed.append(f"{p.ref}.{p.num}")
+    if items and not dry_run:
+        insert_items(pcb, items)
+    return {"placed": len(placed), "pads": placed[:20]}
+
+
 def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2, via: float | None = None,
                 drill: float | None = None, nets: list[str] | None = None, vip_fallback: bool = False,
                 via_nets: set[str] | None = None) -> dict:
@@ -726,6 +781,11 @@ def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2
 
     vias, stubs, skipped = [], [], []
     cx, cy = arr.centre
+    ball_xy = {(round(q.x, 2), round(q.y, 2)) for q in arr.pads}
+    plane_below = gnd_plane_below(bd)
+
+    def occupied(x, y) -> bool:
+        return any(abs(x - bx) < 0.05 and abs(y - by) < 0.05 for bx, by in ball_xy)
     want = set(hispeed.match(sorted(bd.nets()), nets)) if nets else None
     # v176: both halves of a differential pair leave the same way. A pair with one ball in the surface rings and one
     # deeper got a via on one half only (tau-zero HTX2_P/N), so the halves could never run together on one layer.
@@ -739,10 +799,33 @@ def fanout_plan(bd: Board, ref: str, style: str = "auto", surface_rings: int = 2
         if k == "signal" and arr.ring[id(p)] < surface_rings and partner.get(p.net) not in deep \
                 and p.net not in (via_nets or ()):
             continue
+        if HDI_GND and k == "gnd" and plane_below.get("F.Cu" if p.on("F.Cu") else "B.Cu") and not any(
+                q.ref != ref and q.net != p.net and q.on("F.Cu" if p.on("F.Cu") else "B.Cu")
+                and q.geom().distance(Point(p.x, p.y)) < max(MICRO_VIA[1] / 2 + hole_clr, MICRO_VIA[0] / 2 + clr)
+                for q in others if hasattr(q, "geom") and abs(q.x - p.x) < 1.5 and abs(q.y - p.y) < 1.5):
+            # v185 (1+N+1 HDI, owner approved 16 Dec): a GND ball drops to the GND plane right under it by a laser
+            # microvia in its pad; no through via, so the inner layers under the BGA stay free
+            side = "F.Cu" if p.on("F.Cu") else "B.Cu"
+            vias.append({"net": p.net, "x": round(p.x, 4), "y": round(p.y, 4), "size": MICRO_VIA[0],
+                         "drill": MICRO_VIA[1], "ball": p.num, "layers": (side, plane_below[side]) if side == "F.Cu"
+                         else (plane_below[side], side), "micro": True})
+            continue
         if style == "vip":
             cands = [(p.x, p.y)]
         else:
             sx_, sy_ = (1 if p.x >= cx else -1), (1 if p.y >= cy else -1)
+            if GAP_INWARD:
+                # v185: a ball beside an empty gap inside the package (an LPDDR4's centre column / middle rows) puts its
+                # via into the gap: it leaves the field interior free, and the gap is a channel. tau-zero: the DRAM's
+                # inner columns, vias pointing outward, sealed DQ17/18/21 in on every run
+                px_, py_ = axis_pitches(arr)
+                if not occupied(p.x - sx_ * px_, p.y) and not occupied(p.x - 2 * sx_ * px_, p.y) and \
+                        any(abs(q.x - (p.x - 3 * sx_ * px_)) < 1e-3 or abs(q.x - (p.x - 4 * sx_ * px_)) < 1e-3
+                            for q in arr.pads):
+                    sx_ = -sx_
+                if not occupied(p.x, p.y - sy_ * py_) and not occupied(p.x, p.y - 2 * sy_ * py_) and \
+                        any(abs(q.y - (p.y - 3 * sy_ * py_)) < 1e-3 for q in arr.pads):
+                    sy_ = -sy_
             h = arr.pitch / 2
             # outward first (vias form a regular grid with open channels), then the other three diagonals
             cands = [(p.x + a * h, p.y + b * h) for a, b in ((sx_, sy_), (sx_, -sy_), (-sx_, sy_), (-sx_, -sy_))]
@@ -864,7 +947,8 @@ def fanout(pcb: str | Path, ref: str, style: str = "auto", surface_rings: int = 
     bd = load(pcb)
     plan = fanout_plan(bd, ref, style, surface_rings, via, drill, nets, vip_fallback, via_nets)
     w = stub_width or float(bd.rules.get("min_track_width", 0.1))
-    items = [via_sexpr(v["net"], v["x"], v["y"], v["size"], v["drill"]) for v in plan["vias"]]
+    items = [via_sexpr(v["net"], v["x"], v["y"], v["size"], v["drill"], v.get("layers", ("F.Cu", "B.Cu")),
+                       v.get("micro", False)) for v in plan["vias"]]
     items += [segment_sexpr(s["net"], s["a"], s["b"], w, s["layer"]) for s in plan["stubs"]]
     insert_items(pcb, items)
     plan["added"] = {"vias": len(plan["vias"]), "stubs": len(plan["stubs"])}
@@ -1280,8 +1364,9 @@ def segment_sexpr(net: str, a, b, w: float, layer: str) -> str:
             f"(net {_q(net)}) (uuid \"{_new_uuid()}\"))")
 
 
-def via_sexpr(net: str, x: float, y: float, size: float, drill: float, layers=("F.Cu", "B.Cu")) -> str:
-    kind = "" if tuple(layers) == ("F.Cu", "B.Cu") else "blind "
+def via_sexpr(net: str, x: float, y: float, size: float, drill: float, layers=("F.Cu", "B.Cu"),
+              micro: bool = False) -> str:
+    kind = "micro " if micro else ("" if tuple(layers) == ("F.Cu", "B.Cu") else "blind ")
     return (f"(via {kind}(at {x:.4f} {y:.4f}) (size {size:g}) (drill {drill:g}) (layers \"{layers[0]}\" \"{layers[1]}\") "
             f"(net {_q(net)}) (uuid \"{_new_uuid()}\"))")
 

@@ -578,6 +578,7 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
             Path(os.environ["REA_FR_LOG"]).write_text(log)
         if not ses.exists():
             raise RuntimeError(f"FreeRouting produced no session file:\n{log[-1500:]}")
+        micro0 = _micro_vias(pcb.read_text())
         p = subprocess.run([py, str(script), "import", str(pcb), str(ses), "1" if refill else "0"],
                            capture_output=True, text=True, timeout=900)
         if p.returncode:
@@ -589,12 +590,48 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
                              + r"\)(\s*\(drill )[\d.]+\)",
                              lambda m: m.group(1) + f"{real:g})" + m.group(2) + f"{drill:g})", txt)
             pcb.write_text(txt)
+        if micro0:  # v185: the session import rebuilds every via; laser microvias come back as wrong-drill vias
+            _restore_micro(pcb, micro0)
     m = re.findall(r"completed in ([\d.]+) seconds.*?\((\d+) unrouted and (\d+) violations\)", log)
     out = {"unrouted": unrouted(log), "violations": int(m[-1][2]) if m else None,
            "seconds": float(m[-1][0]) if m else None, "log": log[-3000:], "blocked": preexisting_violations(log)}
     nets = re.findall(r"Net '([^']+)' \((\d+) unrouted", log)
     out["unrouted_nets"] = [n for n, _ in nets][:40]
     return out
+
+
+_VIA_BLOCK = re.compile(r"\(via\b.*?\(uuid \"[^\"]+\"\)\s*\)", re.S)
+_AT = re.compile(r"\(at ([-\d.]+) ([-\d.]+)\)")
+
+
+def _micro_vias(text: str) -> list[tuple[tuple[float, float], str]]:
+    """((x, y), s-expression) of every laser microvia on the board."""
+    out = []
+    for m in _VIA_BLOCK.finditer(text):
+        blk = m.group(0)
+        if blk.startswith("(via micro"):
+            a = _AT.search(blk)
+            if a:
+                out.append(((round(float(a.group(1)), 3), round(float(a.group(2)), 3)), blk))
+    return out
+
+
+def _restore_micro(pcb: Path, micro: list) -> None:
+    """Put the board's laser microvias back exactly (v185): drop whatever via the session import left at each one's
+    position, append the originals."""
+    text = pcb.read_text()
+    pos = {xy for xy, _ in micro}
+
+    def keep(m):
+        a = _AT.search(m.group(0))
+        if a and (round(float(a.group(1)), 3), round(float(a.group(2)), 3)) in pos:
+            return ""
+        return m.group(0)
+
+    text = _VIA_BLOCK.sub(keep, text)
+    i = text.rstrip().rfind(")")
+    text = text[:i] + "\n".join("\t" + blk for _, blk in micro) + "\n)\n"
+    pcb.write_text(text)
 
 
 _TURN = r"""
@@ -882,9 +919,15 @@ def autoroute_board(pro: str | Path, pcb: str | Path, groups: list, passes: int 
                     ddr_nets = sorted({hispeed.bare(n) for g in groups if re.search(r"DDR|DRAM", g.name, re.I)
                                        for n in hispeed.match(sorted(rt.load(cp_pcb).nets()), g.nets)})
                     if ddr_nets:
+                        snap = cp_pcb.read_text()
+                        d0 = drc_counts(cp_pro, cp_pcb, Path(td) / "drc-rv0.json")
                         rv = openfix.return_vias(cp_pcb, ddr_nets)
+                        d1 = drc_counts(cp_pro, cp_pcb, Path(td) / "drc-rv1.json") if rv["placed"] else d0
+                        kept_rv = d1["errors"] <= d0["errors"] and d1["unconnected"] <= d0["unconnected"]
+                        if not kept_rv:  # tau-zero 16 Dec: 10 hole-clearance errors lost a whole router step
+                            cp_pcb.write_text(snap)
                         out["return_vias"] = {"needed": rv["needed"], "placed": len(rv["placed"]),
-                                              "refused": len(rv["refused"])}
+                                              "refused": len(rv["refused"]), "kept": kept_rv}
                 except Exception as exc:  # noqa: BLE001
                     out["return_vias"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
                 tm["return_vias"] = round(time.time() - t1)

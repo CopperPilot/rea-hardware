@@ -631,7 +631,9 @@ def facts(workspace: Path) -> dict:
             b["thickness_mm"] = board.thickness or b["thickness_mm"]
             if board.track_widths:
                 b["min_track_mm"] = round(min(board.track_widths), 3)
-            b["hdi"] = any(drill and drill < 0.15 for _d, drill in board.via_sizes)
+            # laser-size drills, or any blind / buried / micro via (tau-zero's mechanical blind holes were quoted as
+            # plain FR-4: v185)
+            b["hdi"] = any(drill and drill < 0.15 for _d, drill in board.via_sizes) or board.partial_vias > 0
             placed = [fp for fp in board.footprints if not fp.dnp and fp.mount in ("smd", "tht") and not fp.ref.startswith(("H", "MH", "FID", "TP", "REF"))]
             smd, tht = [fp for fp in placed if fp.mount == "smd"], [fp for fp in placed if fp.mount == "tht"]
             b["assembly"] = {"sides": len({fp.side for fp in smd}) or 1, "smt_parts": len(smd), "smt_joints": sum(fp.pads for fp in smd),

@@ -431,7 +431,8 @@ def _obstacles_skip(bd: Board, layer: str, skip: set, extra: list):
     return (STRtree(geoms) if geoms else None), geoms
 
 
-def place_pair(bd: Board, p: str, n: str, need: float, placed: list[Edit]) -> tuple[list[Edit], float]:
+def place_pair(bd: Board, p: str, n: str, need: float, placed: list[Edit], skew: float = 0.0
+               ) -> tuple[list[Edit], float]:
     """v184: serpentines on both halves of a differential pair at once, the inner half's bumps nested inside the
     outer half's at the pair gap, so the pair stays coupled and each half gains the same length. tau-zero: every DQS
     pair was "blocked" for one-sided bumps, each half boxed in by its own partner. Works on parallel P/N segments at
@@ -487,12 +488,17 @@ def place_pair(bd: Board, p: str, n: str, need: float, placed: list[Edit]) -> tu
                 continue
             for side in (1, -1):
                 # side +1 bumps to a's left. The half on the bump side is the outer one: its bumps are wider by the
-                # pair pitch each side and as tall, so both halves gain exactly 2*amp per bump and stay at the gap
-                if side == nside:
-                    core_n = _outer(pb0, pb1, nb, a_exact, pitch, side, d)
+                # pair pitch each side and as tall, so both halves gain exactly 2*amp per bump and stay at the gap.
+                # v185: a skew goes on the outer half as taller bumps (the shorter half must be the outer one)
+                n_outer = side == nside
+                if skew and (skew > 0) == n_outer:
+                    continue
+                extra = abs(skew) / (2 * nb)
+                if n_outer:
+                    core_n = _outer(pb0, pb1, nb, a_exact + extra, pitch, side, d)
                     core_p = serpentine(pa0, pa1, nb, a_exact, pitch, side)
                 else:
-                    core_p = _outer(pa0, pa1, nb, a_exact, pitch, side, d)
+                    core_p = _outer(pa0, pa1, nb, a_exact + extra, pitch, side, d)
                     core_n = serpentine(pb0, pb1, nb, a_exact, pitch, side)
                 lp, ln = LineString(core_p), LineString(core_n)
                 if bd.outline is not None and not (bd.outline.contains(lp) and bd.outline.contains(ln)):
@@ -511,6 +517,7 @@ def place_pair(bd: Board, p: str, n: str, need: float, placed: list[Edit]) -> tu
         if best is None:
             continue
         core_p, core_n, added = best
+        skew = 0.0  # applied once
         for seg, core, net in ((a, core_p, p), (b, core_n, n)):
             if math.dist(seg["a"], core[0]) > math.dist(seg["a"], core[-1]):
                 core = list(reversed(core))
@@ -634,15 +641,16 @@ class Lane:
     kind: str = "dqs"  # dqs | ck
     chan: str = ""  # channel key shared by a channel's CK lane and its DQS lanes
     dqs_ck: float | None = None  # allowed DQS vs CK difference (same unit)
+    lane_spread: float | None = None  # asymmetric DQ-to-DQS profile, in the same unit
 
 
-def measure_all(pcb: Path, groups) -> dict:
+def measure_all(pcb: Path, groups, ddr_rules: str | None = None) -> dict:
     """Current values: {"ddr": {net: (value, unit_per_mm)}, "unit": ps|mm, "lanes": [...], "mm": {net: mm}}."""
     b = ddr.load(pcb)
     out = {"ddr": {}, "unit": None, "lanes": [], "mm": hispeed.lengths(b.segs), "dn": {}, "nets": b.nets}
     dn, R = (ddr.ddr_nets(b, groups)[0], None)
     if dn and b.st.gaps:
-        R = ddr.RULES[ddr.rules_key(b)[1]]
+        R = ddr.rules_for(b, ddr_rules)[1]
     out["dn"] = dn
     if not dn or R is None:
         return out
@@ -658,7 +666,7 @@ def measure_all(pcb: Path, groups) -> dict:
         if "P" in pn and "N" in pn:
             members = sorted(n for n, d in dn.items() if (d.chan, d.byte) == lane and d.role in ("dq", "dm"))
             out["lanes"].append(Lane(f"DQS {ddr._lane(*lane)}", R["unit"], R["dq_dqs"], R["dqs_pn"], pn["P"], pn["N"],
-                                     members, "dqs", "/".join(x for x in lane[0] if x), R["dqs_ck"]))
+                                     members, "dqs", "/".join(x for x in lane[0] if x), R["dqs_ck"], R.get("lane_spread")))
     for (chan, _b), pn in sorted(ddr._pairs_of(dn, None, "ck").items(), key=lambda kv: ddr._lane_key(kv[0])):
         if "P" in pn and "N" in pn:
             members = sorted(n for n, d in dn.items() if d.role in ("ca", "cs", "cke") and d.chan == chan)
@@ -729,7 +737,7 @@ def clearance_of(pro: Path, override: float | None = None) -> float:
 
 def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, nets: list[str] | None = None,
                report_dir: str | Path | None = None, verify: bool = True, lanes: list[str] | None = None,
-               straighten_first: bool = True, clearance: float | None = None) -> dict:
+               straighten_first: bool = True, clearance: float | None = None, ddr_rules: str | None = None) -> dict:
     """Tune ``pcb`` (in place unless ``dry_run``). Returns a JSON-able report."""
     pcb, pro = Path(pcb).resolve(), Path(pro).resolve()
     clr = clearance_of(pro, clearance)
@@ -744,7 +752,7 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
     with tempfile.TemporaryDirectory(prefix="rea-tune-") as td:
         work = Path(td) / pcb.name
         work.write_text(text0)
-        before = measure_all(work, groups)
+        before = measure_all(work, groups, ddr_rules)
         mm0 = dict(before["mm"])
         fails0 = _group_fails(groups, mm0, before["nets"])
         report["groups_failing_before"] = sorted(fails0)
@@ -791,7 +799,7 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
             report["straightened"] = sum(1 for e in edits if e.kind == "straighten")
             if edits:
                 work.write_text(apply(text0, edits))
-        cur = measure_all(work, groups) if edits else before
+        cur = measure_all(work, groups, ddr_rules) if edits else before
         bd = board_from_text(work.read_text(), clr)
 
         def val(n):
@@ -828,10 +836,12 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
             median = vals0[len(vals0) // 2] if vals0 else 0.0
             # an extreme detour (> 1.6x its straight line and well above the lane) must not drag the lane up
             core = {m: v for m, (v, _) in ms.items() if not ((detour(m) or 1.0) > 1.6 and v > median + 2 * ln.tol)}
-            target = max(vp, vn, (max(core.values()) - ln.tol / 2) if core else 0.0)
+            member_window = ln.lane_spread if ln.lane_spread is not None else ln.tol / 2
+            target = max(vp, vn, max(core.values(), default=0.0) - member_window)
             ck = ck_level.get(ln.chan) if ln.kind == "dqs" else None
             if ck is not None and ln.dqs_ck:
-                window = max(ln.dqs_ck - 4.0, ln.dqs_ck * 0.8) if ln.unit == "ps" else ln.dqs_ck * 0.8
+                window = 0.0 if ln.lane_spread is not None else (
+                    max(ln.dqs_ck - 4.0, ln.dqs_ck * 0.8) if ln.unit == "ps" else ln.dqs_ck * 0.8)
                 target = min(target, max(ck + window, max(vp, vn)))
             want_p, want_n = target - vp, target - vn
             # v184: the length both halves need goes in as one coupled pair serpentine first
@@ -850,6 +860,13 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
             got_p = add(ln.p, want_p / kp, f"{ln.label} P to {target:.1f} {ln.unit}") * kp if _wanted(ln.p, nets) and want_p / kp > MIN_ADD else 0.0
             got_n = add(ln.n, want_n / kn, f"{ln.label} N to {target:.1f} {ln.unit}") * kn if _wanted(ln.n, nets) and want_n / kn > MIN_ADD else 0.0
             lp, lnv = vp + got_p, vn + got_n
+            if abs(lp - lnv) > ln.pn_tol and _wanted(ln.p, nets) and _wanted(ln.n, nets):
+                # v185: the skew as one pair serpentine, the short half outside with taller bumps
+                sk = (lnv - lp) / kp  # mm the P half is short (+) or long (-)
+                got_s, done_s = place_pair(bd, ln.p, ln.n, max(2 * MIN_ADD, 0.2), edits + placed, skew=sk)
+                if got_s:
+                    placed.extend(got_s)
+                    lp, lnv = lp + (done_s + max(sk, 0)) * kp, lnv + (done_s + max(-sk, 0)) * kn
             if abs(lp - lnv) > ln.pn_tol and max(lp, lnv) > max(vp, vn):
                 # one leg could not keep up: hold the higher one back to its partner (exactly), never below where it
                 # started; the pair's skew must not grow and ends as small as the copper allows
@@ -871,9 +888,14 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                 ck_level[ln.chan] = mid
             outl, planned = [], {}
             short_ref = mid < target - ln.tol
+            if ln.lane_spread is not None:
+                upper = mid + ln.lane_spread
+                trigger = goal = max(mid - ln.tol, max(mid, max((v for v, _ in ms.values()), default=mid)) - ln.lane_spread)
+            else:
+                upper, trigger, goal = mid + ln.tol, mid - ln.tol * 0.5, mid
             for m, (v, k) in ms.items():
                 planned[m] = v
-                if v > mid + ln.tol:
+                if v > upper:
                     if nets and not _wanted(m, nets):
                         continue
                     outl.append(m)
@@ -888,8 +910,8 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                         rr.note = (f"{v - mid:.1f} {ln.unit} longer than its reference after tuning"
                                    + (f" and {ratio:.1f}x its straight line" if ratio else "")
                                    + ": shorten or re-route it; adding copper elsewhere cannot fix it")
-                elif v < mid - ln.tol * 0.5 and _wanted(m, nets):
-                    got_m = add(m, (mid - v) / k, f"{ln.label} member to {mid:.1f} {ln.unit}")
+                elif v < trigger and _wanted(m, nets):
+                    got_m = add(m, (goal - v) / k, f"{ln.label} member to {goal:.1f} {ln.unit}")
                     planned[m] = v + got_m * k
             report["outliers"] += [hispeed.bare(o) for o in outl]
             vals = [v for v, _ in ms.values()]
@@ -989,7 +1011,7 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(pcb, backup_dir / f"{pcb.stem}.pre-tune.kicad_pcb")
                 pcb.write_text(new_text)
-            after = measure_all(pcb, groups)
+            after = measure_all(pcb, groups, ddr_rules)
             report["groups_failing_after"] = sorted(_group_fails(groups, after["mm"], after["nets"]))
             for ln in after["lanes"]:
                 if ln.label in report["lanes"]:

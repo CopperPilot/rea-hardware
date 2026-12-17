@@ -262,6 +262,8 @@ class Board:
     zones: list[dict]
     via_sizes: list[tuple[float, float]]  # (diameter, drill)
     track_widths: list[float]
+    # v185: vias that do not go F.Cu to B.Cu (blind, buried, micro): the board needs an HDI / sequential build
+    partial_vias: int = 0
     sheet_mm: tuple[float, float] = (297.0, 210.0)  # the drawing sheet (paper) the board is drawn on, width x height
     aux_origin: tuple[float, float] = (0.0, 0.0)  # the auxiliary (drill/place) origin: 3D exports are made from it
 
@@ -400,7 +402,17 @@ def load_board(pcb: str | Path) -> Board:
         zones=zones,
         via_sizes=[(sx.num(sx.child(v, "size")), sx.num(sx.child(v, "drill"))) for v in vias],
         track_widths=[sx.num(sx.child(s, "width")) for s in segs],
+        partial_vias=sum(1 for v in vias if _partial_via(v)),
     )
+
+
+def _partial_via(v) -> bool:
+    """A blind, buried or micro via: marked so, or its layers are not the two outer copper layers."""
+    if any(str(x) in ("blind", "micro") for x in v[1:3]):
+        return True
+    lay = sx.child(v, "layers")
+    names = [str(x) for x in lay[1:]] if lay is not None else ["F.Cu", "B.Cu"]
+    return sorted(names[:1] + names[-1:]) != ["B.Cu", "F.Cu"]
 
 
 @dataclass

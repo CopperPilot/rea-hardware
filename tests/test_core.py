@@ -5473,3 +5473,100 @@ def test_v184_pair_serpentine_keeps_the_pair_coupled_and_equal():
     assert added == pytest.approx(1.0)
     assert lp.length == pytest.approx(11.0, abs=1e-3) and ln.length == pytest.approx(11.0, abs=1e-3)
     assert lp.distance(ln) == pytest.approx(0.21, abs=1e-3) and {e.kind for e in eds} == {"pair"}
+
+
+# ----------------------------------------------------------------------------------------- v185 (16 Dec): TI LPDDR4 rules
+def _ti_board(dq_len=10.0, dqs_len=10.0, gap=0.45, ck_len=None):
+    from rea_hardware import hispeed
+    from rea_hardware.gates import ddr
+
+    st = hispeed.Stack(copper=["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], gaps=[(0.1, 4.0), (0.2, 4.0), (0.1, 4.0)],
+                       cu_t={"F.Cu": 0.035, "In1.Cu": 0.0152, "In2.Cu": 0.0152, "B.Cu": 0.035})
+    S = hispeed.Seg
+    segs = [S("DDR_DQ0", "In2.Cu", 0.09, (0, 0), (dq_len, 0), dq_len),
+            S("DDR_DQS0_P", "In2.Cu", 0.09, (0, gap), (dqs_len, gap), dqs_len),
+            S("DDR_DQS0_N", "In2.Cu", 0.09, (0, gap + 0.21), (dqs_len, gap + 0.21), dqs_len)]
+    if ck_len is not None:
+        segs += [S("DDR_CK_P", "In2.Cu", 0.09, (0, 3), (ck_len, 3), ck_len),
+                 S("DDR_CK_N", "In2.Cu", 0.09, (0, 3.21), (ck_len, 3.21), ck_len)]
+    nets = [s.net for s in segs]
+    pads = []
+    vias = []
+    for s in segs:
+        pads += [ddr.Pad(s.net, s.a, {s.layer}, 0.15, "U1", False),
+                 ddr.Pad(s.net, s.b, {s.layer}, 0.15, "UD1", True)]
+    b = ddr.BoardDDR(segs, st, vias, pads, [], nets, dram=[("UD1", "MT53E256M32D2DS LPDDR4")], dram_nets=set(nets))
+    return b
+
+
+def test_v185_ti_rules_window_spread_and_spacing():
+    """TI SPRAD06C (selected by electrical.ddr_rules: ti-am62x): shortest DQ >= DQS - 49 ps, the byte within 150 ps,
+    3w centre to centre within the byte (2w allowed for 12.7 mm)."""
+    from rea_hardware.gates import ddr
+
+    r = _Res()
+    ddr.check(r, _ti_board(14.0, 14.0, gap=0.46, ck_len=15.0), [], "ti-am62x")
+    assert not [e for e in r.errors if "shortest DQ/DM" in e or "spreads" in e or "closer than 3w" in e], r.errors
+    assert not any("CK must lead DQS" in e for e in r.errors)
+    r = _Res()
+    ddr.check(r, _ti_board(14.0, 14.0, gap=0.46, ck_len=13.0), [], "ti-am62x")
+    assert any("CK must lead DQS" in e for e in r.errors)
+    r = _Res()
+    ddr.check(r, _ti_board(2.0, 10.0, gap=0.3), [], "ti-am62x")  # ~55 ps short of its DQS
+    assert any("shortest DQ/DM vs its DQS" in e for e in r.errors)
+    r = _Res()
+    ddr.check(r, _ti_board(14.0, 14.0, gap=0.18), [], "ti-am62x")  # 2w for 14 mm: over the 12.7 mm relaxation
+    assert any("closer than 3w" in e for e in r.errors)
+    r = _Res()
+    ddr.check(r, _ti_board(10.0, 10.0, gap=0.3), [], None)  # Rockchip default keeps its own (no spacing) checks
+    assert not any("closer than 3w" in e for e in r.errors)
+
+
+def test_v185_fanout_puts_vias_into_an_internal_gap():
+    """An LPDDR4 has an empty centre column: the balls beside it put their via into it (their channel), not into the
+    crowded field (tau-zero: the DRAM's inner columns sealed DQ17/18/21 in)."""
+    from rea_hardware import routing as rt
+
+    pads = []
+    cols = [0.0, 0.8, 1.6, 4.0, 4.8, 5.6]  # a gap of three pitches between x=1.6 and x=4.0
+    for i, x in enumerate(cols):
+        for j in range(6):
+            pads.append(rt.Pad("UD1", f"{i}_{j}", f"S{i}_{j}", 10 + x, 10 + 0.65 * j, 0.3, 0.3, 0, "circle", "smd",
+                               ["F.Cu"]))
+    bd = _rt_board(pads, rules={"min_via_diameter": 0.25, "min_through_hole_diameter": 0.15, "min_clearance": 0.09,
+                                "min_hole_clearance": 0.2, "min_via_annular_width": 0.05, "min_hole_to_hole": 0.25})
+    plan = rt.fanout_plan(bd, "UD1", "dogbone", surface_rings=0)
+    via = {v["ball"]: v for v in plan["vias"]}
+    assert via["2_3"]["x"] > 11.6 and via["3_3"]["x"] < 14.0  # beside the gap: into it
+    assert via["0_3"]["x"] < 10.0  # outer column: outward as before
+
+
+def test_v185_courtyard_must_enclose_pads():
+    """tau-zero: LCSC-converted footprints (AP6256, SOT-23-6, USB-C) drew the courtyard round the body only; their
+    pads sat up to 0.9 mm outside it, so courtyard DRC passed with a pad 0.2 mm from the next part's pad."""
+    from rea_hardware import sexpr as sx
+    from rea_hardware.gates.fabrication import pads_outside_courtyard
+
+    def fp(ref, rot, pad_x):
+        return (f'(footprint "x" (at 10 10 {rot}) (property "Reference" "{ref}")'
+                f' (fp_rect (start -1 -0.5) (end 1 0.5) (layer "F.CrtYd"))'
+                f' (pad "1" smd rect (at {pad_x} 0 {rot}) (size 0.6 0.4) (layers "F.Cu")))')
+
+    root = sx.parse("(kicad_pcb " + fp("OK", 0, 0.5) + fp("OUT", 0, 1.3) + fp("ROT", 90, 0.5) + ")")
+    bad = dict(pads_outside_courtyard(root))
+    assert "OK" not in bad and "ROT" not in bad  # pad angle includes the footprint's rotation
+    assert abs(bad["OUT"] - 0.6) < 1e-6
+
+
+def test_v185_blind_and_micro_vias_make_the_quote_hdi():
+    """tau-zero's mechanical blind/buried vias (0.15 mm drill) were quoted as a plain 10-layer FR-4 board: only laser
+    drills counted as HDI."""
+    from rea_hardware import kicad
+    from rea_hardware import sexpr as sx
+
+    through = sx.parse('(via (at 1 1) (size 0.25) (drill 0.15) (layers "F.Cu" "B.Cu") (net 1))')
+    blind = sx.parse('(via blind (at 1 1) (size 0.25) (drill 0.15) (layers "F.Cu" "In3.Cu") (net 1))')
+    buried = sx.parse('(via (at 1 1) (size 0.25) (drill 0.15) (layers "In3.Cu" "In6.Cu") (net 1))')
+    micro = sx.parse('(via micro (at 1 1) (size 0.25) (drill 0.1) (layers "F.Cu" "In1.Cu") (net 1))')
+    assert not kicad._partial_via(through)
+    assert kicad._partial_via(blind) and kicad._partial_via(buried) and kicad._partial_via(micro)

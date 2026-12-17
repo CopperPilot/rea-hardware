@@ -4947,3 +4947,57 @@ calls 15 nets "no room" instead of 25.
 **Still open (tau-zero):** DDR length matching to Rockchip's PTH table (+-16 ps): 87-90% of every DDR route runs
 inside a ball field (SoC and DRAM 2 mm apart); the natural in-lane spread is 25-37 ps; reference pairs have little
 room even for coupled bumps.
+
+## v185: Tau Zero LPDDR4 timing profile, 1+N+1 routing experiment, courtyards and HDI cost (16–17 Dec)
+
+The v184 review gates said what was wrong with the published tau-zero board; v185 is what it took to re-route it to
+them (user decisions, 16 Dec: re-placement allowed between SoC and DRAM; TI AM62x LPDDR4 as the rule set; 1st-order
+HDI, one laser microvia type F.Cu-In1 / In8-B.Cu for GND only).
+
+**Changes:**
+- `gates/ddr.py`: select `ti-am62x` with `electrical.ddr_rules`. Checks include CK and DQS pair skew, clock ordering,
+  the asymmetric DQ timing window, via-count consistency and a spacing screen. Coupled P/N spacing is checked by
+  differential impedance. The spacing screen measures the total length below nominal spacing. It does not locate
+  the endpoint exception or replace package-delay and signal-integrity analysis. TI SPRAD06C is a board-level
+  benchmark for this H616 experiment. The Rockchip default still applies when the field is omitted.
+- `routing.py`: fan-out vias of balls beside an internal gap go into the gap; with `REA_HDI_GND=1` GND balls and GND
+  pads take a laser microvia to the plane under them (`gnd_microvias`), so a GND tap blocks no inner layer.
+- `route.py`: microvias survive the FreeRouting session import; return vias are kept only if DRC is no worse.
+- `decap.py`: caps placed on same-net vias (via in pad, filled and capped); bulk caps searched wider.
+- `tune.py`: the pair serpentine can correct P/N skew. For an asymmetric timing profile, match the strobe halves
+  and add DQ copper only to reach the lower edge of the allowed window.
+- `gates/fabrication.py`: `board.courtyards` (new, warning): a footprint with pads outside its courtyard. Courtyard DRC
+  and every placement move trust the courtyard; on tau-zero 36 LCSC-converted footprints drew it round the body only
+  (AP6256 pads 0.64 mm out, SOT-23-6 0.88 mm), and moving U6 put its pads 0.03 mm from a USB-C pad with courtyards
+  clear. A warning for now: enclosing the pads would make about 42 courtyard overlaps on this board.
+- `quote.py` / `kicad.py`: any blind, buried or micro via makes the board HDI in the quote (`Board.partial_vias`). The
+  published tau-zero board (351 mechanical blind/buried vias, 0.15 mm drills) was quoted as plain 10-layer FR-4:
+  $154 for the boards instead of $229 (HDI, quoted by JLCPCB only after review).
+- `gates/electrical.py`: `kicad.rules` accepts laser drills when the spec declares HDI.
+
+**Measured on saved, refilled Tau Zero boards (same v185 checks and TI-based timing profile):**
+
+| | Published routing (Tau Zero PR #1) | HDI reroute before tuning | HDI reroute after v185 tuning |
+|---|---:|---:|---:|
+| DRC errors / unconnected as saved | 0 / 0 | 0 / 34 | 0 / 34 |
+| Drill spans | 8 | 3 | 3 |
+| `board.ddr` errors | 19 | 25 | 22 |
+| `board.high_speed` errors | 19 | 6 | 4 |
+| `board.decoupling` errors | 45 | 17 | 17 |
+| `board.route_quality` errors | 24 | 45 | 44 |
+| Failing gates | 9 | 6 | 6 |
+
+On the same HDI input, `tune --nets 'DDR_DQS*,DDR_CK_*' --no-straighten` improved DQS1 skew from 3.80 ps
+to 0.00 ps (rounded), versus 0.35 ps with v184. Its shorter leg gained 0.55 mm with v185 versus 0.60 mm with
+v184. The gate counts are identical on the two tuned copies. DQS0 still has 7.95 ps of skew. Its long run is
+bounded by DM0, the other half of the pair and ground copper.
+
+All 75 high-speed nets connect on the re-route, but 34 other connections around the SoC's left side do not (Wi-Fi
+SDIO, PMIC, Ethernet PHY to the FPC, SPI/UART to the header). Tried and measured worse, so not kept: corridors (48/75
+high-speed nets), MILP breakout (62/75), joint PathFinder (stagnates at 66-72 conflicts), a 90-minute FreeRouting pass
+(37 open), moving the VBUS limiter U6 and its divider beside the fuse they feed (42 open after the join loop) and a
+through-via-only build of the same placement (52 after routing, 45 after six join rounds). The re-route is not
+published (the v184 release guard holds it).
+
+**Still open:** 34 connections remain after tuning. The 12 mm Wi-Fi module and the FPC connector constrain SoC
+escape on its left. The geometry and DDR gates still report uneven via counts, layer changes and close runs.

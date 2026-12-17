@@ -991,7 +991,7 @@ def cmd_tune(a) -> int:
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()] or None  # noqa: E731
     rep = tune_board(pcb, pro, groups, dry_run=a.dry_run, nets=split(a.nets), lanes=split(a.lane),
                      report_dir=ws / "build" / "rea", verify=not a.no_verify, straighten_first=not a.no_straighten,
-                     clearance=a.clearance)
+                     clearance=a.clearance, ddr_rules=spec.electrical.ddr_rules)
     out = ws / "build" / "rea" / f"tune-{bid}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(rep, indent=1, default=str))

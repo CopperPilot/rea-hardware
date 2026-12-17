@@ -237,7 +237,10 @@ def _rules(ctx: Context, res, bid: str, proj, layers: int) -> None:
     if thin:
         res.error(f"{len(thin)} track segments narrower than {min_track} mm (min {min(thin)})")
     min_drill = fab.get("pcb", {}).get("min_via_drill_mm", 0)
-    small = [d for _, d in board.via_sizes if d + 1e-6 < min_drill]
+    # v185: laser microvias are checked by board.via_structure against the fab's laser limits (fab.hdi declared)
+    laser = (fab.get("hdi") or {}).get("laser_drill_mm") or [0, 0]
+    hdi = getattr(getattr(ctx.spec(), "fab", None), "hdi", "none") != "none"
+    small = [d for _, d in board.via_sizes if d + 1e-6 < min_drill and not (hdi and laser[0] - 1e-6 <= d <= laser[1] + 1e-6)]
     if small:
         res.error(f"{len(small)} vias with drill below {min_drill} mm")
     ring = _fab_min(fab, "min_annular_ring_mm", layers) or 0
