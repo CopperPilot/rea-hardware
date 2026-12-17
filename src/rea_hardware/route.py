@@ -323,10 +323,10 @@ def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only:
     others = sorted(n for n, c in cnt.items() if c >= 2 and n not in hs and (only is None or only.search(n))
                     and (nets_only is None or n in nets_only))
     if not others:
-        return {"routed": 0, "failed": 0}
+        return {"routed": 0, "partial": 0, "failed": 0}
     sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
     arr = {p.net for a in rt.arrays(bd) for p in a.pads if p.net}
-    routed = failed = 0
+    routed = partial = failed = 0
     for part in ([n for n in others if n in arr], [n for n in others if n not in arr]):  # BGA nets first
         if part:
             # filled copper, not outlines: a GND pour island that routing cut off holds a pad the outline would
@@ -335,8 +335,9 @@ def complete_rest(pcb: str | Path, groups: list, max_seconds: float = 900, only:
                                      max_seconds=max_seconds / 2, complete=True, log=_completion_log(),
                                      zones=rt.filled_zones(pcb))
             routed += len(r.get("routed", []))
+            partial += len(r.get("partial", []))
             failed += len(r.get("failed", []))
-    return {"routed": routed, "failed": failed}
+    return {"routed": routed, "partial": partial, "failed": failed}
 
 
 def loose_pairs(pcb: str | Path, groups: list, max_seconds: float = 600) -> dict:
@@ -360,7 +361,8 @@ def loose_pairs(pcb: str | Path, groups: list, max_seconds: float = 600) -> dict
     sig = [L for L in bd.copper if L not in rt.plane_layers(bd)]
     r = hsroute.route_groups(pcb, groups, None, nets=[hispeed.bare(n) for pr in prs for n in pr], layers=sig,
                              max_seconds=max_seconds, log=_completion_log())
-    return {"pairs": len(prs), "routed": len(r.get("routed", [])), "failed": len(r.get("failed", [])),
+    return {"pairs": len(prs), "routed": len(r.get("routed", [])), "partial": len(r.get("partial", [])),
+            "failed": len(r.get("failed", [])),
             "rolled_back": len(r.get("rolled_back", []))}
 
 
