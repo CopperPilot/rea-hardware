@@ -70,6 +70,14 @@ def bridge(pcb, source, target, size, drill, width, max_seconds, *, via_xy=None,
     end = next((q for q in ends if q != start and b.geom().covers(Point(q).buffer(width / 2))), None)
     if not end:
         return dict(status="rolled back", reason="No straight landing. Try a dogbone escape.")
+    items = add + [rt.via_sexpr(a.net, *start, size, drill), rt.segment_sexpr(a.net, start, end, width, layer)]
+    details = dict(layer=layer, length_mm=math.dist(start, end), planned_nets=sorted({leg["net"] for leg in plan}),
+                   planned_removed=len(remove), planned_added=len(add), width_mm=width, via_mm=[size, drill], via_xy=start)
+    return verify(pcb, deadline, a.net, remove, items, details)
+
+
+def verify(pcb, deadline, net, remove, items, details):
+    """Keep edits only after KiCad confirms a gain on the requested net on both reads."""
     with tempfile.TemporaryDirectory(dir=pcb.parent) as tmp:
         trial = Path(tmp) / pcb.name
         shutil.copy2(pcb, trial)
@@ -89,19 +97,55 @@ def bridge(pcb, source, target, size, drill, width, max_seconds, *, via_xy=None,
             before = check("--refill-zones")
             if remove and rt.remove_items(trial, remove) != len(remove):
                 raise ValueError("Could not remove every matched segment")
-            rt.insert_items(trial, add + [rt.via_sexpr(a.net, *start, size, drill),
-                                    rt.segment_sexpr(a.net, start, end, width, layer)])
-            result = assess(before, check("--refill-zones", "--save-board"), a.net)
+            rt.insert_items(trial, items)
+            result = assess(before, check("--refill-zones", "--save-board"), net)
             if result["status"] != "rolled back":
                 saved = check()
-                if opens(saved)[a.net] != result["trial"] or assess(before, saved, a.net)["status"] != result["status"]:
+                if opens(saved)[net] != result["trial"] or assess(before, saved, net)["status"] != result["status"]:
                     return dict(status="rolled back", reason="Saved board failed verification", errors=saved["violations"])
                 if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired("pad-bridge", max_seconds)
                 trial.replace(pcb)
-            return dict(**result, net=a.net, layer=layer, length_mm=math.dist(start, end),
-                        planned_nets=sorted({leg["net"] for leg in plan}),
-                        planned_removed=len(remove), planned_added=len(add),
-                        width_mm=width, via_mm=[size, drill], via_xy=start)
+            return dict(**result, net=net, **details)
         except subprocess.TimeoutExpired:
             return dict(status="rolled back", reason="KiCad verification timed out. Increase --max-seconds.")
+
+
+def slide_escape(board, slide):
+    """Shorten one existing straight escape by sliding its through via along the track."""
+    from shapely.geometry import LineString, Point
+
+    start, end = tuple(slide["from"]), tuple(slide["to"])
+    net = slide["net"]
+    vias = [v for v in board.vias if v.net == net and (v.x, v.y) == start]
+    tracks = [t for t in board.tracks if t.net == net and start in (t.a, t.b)]
+    if len(vias) != 1 or vias[0].layers != ("F.Cu", "B.Cu") or len(tracks) != 1:
+        raise ValueError("Expected one through via with a single attached segment")
+    v, t = vias[0], tracks[0]
+    fixed = t.a if t.b == start else t.b
+    if not v.uuid or not t.uuid or not LineString([start, fixed]).contains(Point(end)):
+        raise ValueError("Move the via strictly along its existing escape")
+    return {v.uuid, t.uuid}, [rt.via_sexpr(net, *end, v.size, v.drill),
+                              rt.segment_sexpr(net, end, fixed, t.w, t.layer)]
+
+
+def path_trial(pcb, plan, max_seconds):
+    deadline = time.monotonic() + max_seconds
+    pcb = Path(pcb).resolve()
+    net, layer, w = plan["net"], plan["layer"], plan["width"]
+    points = list(map(tuple, plan["path"]))
+    if not (math.isfinite(deadline) and max_seconds > 0 and math.isfinite(w) and w > 0 and len(points) >= 2):
+        raise ValueError("Expected positive dimensions and budget, and at least two points")
+    board = rt.load(pcb)
+    if net not in {p.net for p in board.pads if p.net} or layer not in board.stack.copper:
+        raise ValueError("Unknown net or copper layer")
+    remove, items = slide_escape(board, plan["slide"]) if "slide" in plan else (set(), [])
+    length = 0.
+    for a, b in zip(points, points[1:]):
+        dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
+        if not math.isfinite(dx + dy) or max(dx, dy) < .0001 or (dx and dy and abs(dx - dy) > 1e-7):
+            raise ValueError("Use nonzero 0/45/90 degree segments")
+        items.append(rt.segment_sexpr(net, a, b, w, layer))
+        length += math.dist(a, b)
+    return verify(pcb, deadline, net, remove, items, dict(layer=layer, width_mm=w, length_mm=length,
+                                                        slide=plan.get("slide"), added=len(items), removed=len(remove)))

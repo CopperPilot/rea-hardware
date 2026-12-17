@@ -5804,3 +5804,26 @@ def test_chain_reuses_existing_tee_without_duplicate_copper():
                after=[[0, 0], [0, 1], [1, 1], [2, 2]])
     remove, add = replacements(board, [leg])
     assert remove == {"old"} and len(add) == 2
+
+
+def test_path_trial_via_slide_only_shortens_the_selected_escape():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from rea_hardware.padbridge import slide_escape
+    from rea_hardware.routing import Track, Via
+
+    v = Via("VDD", 1, 2, .25, .15, uuid="via")
+    t = Track("VDD", "F.Cu", .2, (3, 2), (1, 2), "track")
+    board = SimpleNamespace(vias=[v], tracks=[t])
+    slide = {"net": "VDD", "from": [1, 2], "to": [1.2, 2]}
+    remove, add = slide_escape(board, slide)
+    assert remove == {"via", "track"}
+    assert len(add) == 2 and "(size 0.25)" in add[0] and "(width 0.2)" in add[1]
+    for end in ([1, 2], [3, 2], [1, 3], [4, 2]):
+        with pytest.raises(ValueError):
+            slide_escape(board, dict(slide, to=end))
+    board.tracks.append(Track("VDD", "In2.Cu", .2, (1, 2), (2, 2), "other"))
+    with pytest.raises(ValueError, match="single attached"):
+        slide_escape(board, slide)

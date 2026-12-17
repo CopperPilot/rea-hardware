@@ -5171,3 +5171,21 @@ J1.11 with a 0.690 mm front trace and one extra filled/capped through via (837 �
 unchanged three spans). U1.A20 still needs the trunk. TX+ grows 0.090 mm, AP_WAKE_BT
 0.290 mm and LINEOUTL 0.111 mm. No timing or pair coupling conclusion for an open pair.
 The antenna collision is independent and the fabrication hold remains in force.
+
+## v196 — Slide an escape via and verify one planned path (17 December 2026)
+
+From the Tau Zero v195 29-open replay (SHA256
+101eeeb0fbf037e829b63a012587c955ee41ec575a099bf1f54bd4311590a285) run
+`rea-hw path-trial board.kicad_pcb examples/tau-u2-power.json --max-seconds 45`.
+The plan selects one net and one layer and may slide one through via toward the
+fixed end of its only attached track. Keep the original diameter, drill and width.
+Use a temporary board and the pad-bridge checks for per-net connectivity and KiCad
+errors after refill and reload. A failed trial never replaces the input.
+
+U2.20 reaches the existing +5 V feed with 2.553 mm of 0.18 mm F.Cu. The +0V9_VDD_CPU
+via moves 0.207 mm toward U2.1. A 0.20 mm trial with the CPU via farther right hit
+CP6, moving LX3 left hit U60 and shifting LX3 down hit PWRON. Those edits were discarded.
+The accepted geometry takes +5 V from one open to complete, board 29 → 28 opens,
+385 → 383 warnings, zero errors and no parity differences saved or refilled.
+838 vias, same three spans. This verifies connectivity only. Check input current,
+voltage drop, heating and the PMIC switching loop before fabrication.

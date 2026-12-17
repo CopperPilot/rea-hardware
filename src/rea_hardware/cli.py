@@ -808,6 +808,14 @@ def cmd_pair_trial(a) -> int:
     return int(result["status"] == "rolled back")
 
 
+def cmd_path_trial(a) -> int:
+    from .padbridge import path_trial
+
+    result = path_trial(a.pcb, json.loads(Path(a.plan).read_text()), a.max_seconds)
+    print(json.dumps(result, indent=2))
+    return int(result["status"] == "rolled back")
+
+
 def cmd_pad_bridge(a) -> int:
     from .padbridge import bridge
 
@@ -1520,6 +1528,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("plan", help="JSON list, each entry has net, layer, width, before and after point lists in mm")
     s.add_argument("--max-seconds", type=float, required=True)
     s.set_defaults(fn=cmd_pair_trial)
+
+    s = sub.add_parser("path-trial", help="verify a planned path and optional escape via slide on a copy")
+    s.add_argument("pcb")
+    s.add_argument("plan", help="JSON with net, layer, width, path in mm and optional slide {net, from, to}")
+    s.add_argument("--max-seconds", type=float, required=True)
+    s.set_defaults(fn=cmd_path_trial)
 
     s = sub.add_parser("pad-bridge", help="join opposite SMD pads with a filled and capped through via")
     s.add_argument("pcb")
