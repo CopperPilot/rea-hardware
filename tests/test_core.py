@@ -5678,3 +5678,22 @@ def test_pad_bridge_verdict():
     assert assess(base, drc("TX", "GND"), "RX")["status"] == "rolled back"
     short = dict(drc("GND"), violations=[{"severity": "error"}])
     assert assess(base, short, "RX")["status"] == "rolled back"
+
+
+def test_pair_trial_locks_chain_and_layer():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from rea_hardware.pairtrial import replacements
+    from rea_hardware.routing import Track
+
+    board = SimpleNamespace(tracks=[Track("DQS_P", "In2.Cu", 0.1, (1, 0), (0, 0), "p")])
+    leg = dict(net="DQS_P", layer="In2.Cu", width=0.1, before=[[0, 0], [1, 0]],
+               after=[[0, 0], [0.5, 0.5], [1, 0]])
+    removed, added = replacements(board, [leg])
+    assert removed == {"p"} and len(added) == 2
+    for change in [dict(layer="F.Cu"), dict(width=0.2), dict(net="DQS_N"),
+                   dict(after=[[0, 0], [2, 0]]), dict(after=[[0, 0], [0.4, 0.3], [1, 0]])]:
+        with pytest.raises(ValueError):
+            replacements(board, [dict(leg, **change)])

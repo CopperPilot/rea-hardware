@@ -5076,3 +5076,19 @@ The same command on ED16.4 J1.11 after RX+ would short TX+, LINEOUTL and AP_WAKE
 and violate WL_REG_ON clearance. The trial is discarded. The tool edits a copy, checks the
 refill and saved connectivity, and only replaces the original after a verified improvement.
 This requires fabrication with via filling and capping. It does not plan a differential trunk.
+
+## v190 — Plan both DDR legs together (17 December 2026)
+
+The single-leg tuner found no room along Tau Zero DQS0+ between DM0 and DQS0−.
+Use `rea-hw pair-trial board.kicad_pcb plan.json --max-seconds 45` with a list of
+`{"net":"...","layer":"In6.Cu","width":0.09,"before":[[x,y],...],"after":[[x,y],...]}`
+entries in mm. The chain endpoints, layer and width are fixed. An unmatched chain fails closed.
+The new paths must be octilinear. Test on a copy, compare KiCad opens by net at refill and reload,
+require zero errors and a smaller board delay difference. Review geometry and references separately.
+
+On the 32-open Tau Zero v189 experiment we removed a 0.953 mm detour from N at the SoC
+and added 0.646 mm to P at the DRAM. P/N skew fell from 11.131 to 0.067 ps.
+Saved and refilled DRC stayed at zero errors, 32 opens. DDR errors 17 to 16, high-speed
+4 to 3, geometry unchanged at 40. Core and tuning tests 267 passed, one skipped.
+The correction is near a via, P proximity falls, and the pair still crosses a split reference.
+This is a board-model improvement only. The matched plan is recorded in the Tau Zero review.
