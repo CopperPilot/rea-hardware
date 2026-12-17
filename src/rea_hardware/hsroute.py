@@ -1610,17 +1610,48 @@ def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
     return _bad_uuids(_route_drc(pcb, pro))
 
 
-def _check_routed_connections(report: dict, data: dict, log) -> None:
+def _uncapped_connectivity(pcb: Path, nets: list[str]) -> dict:
+    import json
+    import subprocess
+
+    from .route import kicad_python
+
+    script = Path(__file__).with_name("_route_connectivity.py")
+    result = subprocess.run([kicad_python(), str(script), str(pcb)], input=json.dumps(nets),
+                            text=True, capture_output=True, timeout=60, check=True)
+    return json.loads(result.stdout)
+
+
+def _check_routed_connections(report: dict, data: dict, log, pcb: Path | None = None) -> None:
     """KiCad connectivity after refill decides which of the nets with new copper are complete."""
     open_by_net = Counter()
     for finding in data.get("unconnected_items", []):
         names = {name.replace("{slash}", "/") for item in finding.get("items", [])
                  for name in re.findall(r"\[([^\]]+)\]", item.get("description", ""))}
         open_by_net.update(names)
+    components = {}
     routed, partial = [], []
+    # KiCad 10.0.4 listed only 499 opens on an 806-open board. Missing rows cannot prove connectivity.
+    if len(data.get("unconnected_items", [])) >= 499 and report["routed"]:
+        import subprocess
+
+        try:
+            result = _uncapped_connectivity(pcb, [e["net"] for e in report["routed"]])
+            report["board_opens"] = result["board_opens"]
+            components = result["components"]
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+            log(f"  Incomplete DRC report, unable to verify connectivity ({exc})")
+        report["unverified"] = []
     for entry in report["routed"]:
         n = entry["net"]
-        if count := open_by_net[n.replace("{slash}", "/")]:
+        if "unverified" in report and not components.get(n):
+            report["unverified"].append(entry)
+            log(f"  {n}: unverified because KiCad may have truncated the report")
+            continue
+        if len(components.get(n, [])) > 1:
+            entry = {**entry, "components": components[n]}
+            log(f"  {n}: separated endpoints {components[n]}")
+        if count := max(open_by_net[n.replace("{slash}", "/")], len(components.get(n, [])) - 1):
             partial.append({**entry, "unconnected": count})
             log(f"  {entry['group']}: {hispeed.bare(n)} still has {count} open connection(s) after KiCad refill")
         else:
@@ -1849,7 +1880,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
             log(f"  DRC: rolled back {len(undo)} nets with new violations: {', '.join(sorted(map(hispeed.bare, undo)))}")
             if report["routed"]:
                 data = _route_drc(pcb, pro)
-        _check_routed_connections(report, data, log)
+        _check_routed_connections(report, data, log, pcb)
     report["backup"] = str(backup)
     return report
 

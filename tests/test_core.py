@@ -5867,3 +5867,27 @@ def test_jlc_lcsc_stock_boards(tmp_path, monkeypatch, assembly, retail, expected
     assert result.status == expected
     evidence = json.loads((tmp_path / "parts.json").read_text())["C123"]
     assert (evidence["required"], evidence["jlc_stock"], evidence["lcsc_stock"]) == (10, assembly, retail)
+
+
+def test_capped_drc_does_not_certify_missing_branches(monkeypatch):
+    from rea_hardware import hsroute
+
+    data = {"unconnected_items": [{"items": []}] * 499}
+    nets = [{"net": n, "group": "SDIO"} for n in ("D2", "CLK", "CMD")]
+    report = {"routed": nets}
+    groups = [["RW4.1"], ["U60.L7"], ["U1.C5"]]
+    monkeypatch.setattr(hsroute, "_uncapped_connectivity", lambda *_: {
+        "board_opens": 797, "components": {"D2": groups, "CLK": [["U60.M7", "R33.1"]]}})
+    hsroute._check_routed_connections(report, data, lambda _: None)
+    assert report["routed"] == [nets[1]]
+    assert report["partial"] == [{**nets[0], "unconnected": 2, "components": groups}]
+    assert report["board_opens"] == 797
+    assert report["unverified"] == [nets[2]]
+
+    def missing(*args):
+        raise RuntimeError("no pcbnew")
+
+    monkeypatch.setattr(hsroute, "_uncapped_connectivity", missing)
+    report = {"routed": nets}
+    hsroute._check_routed_connections(report, data, lambda _: None)
+    assert not report["routed"] and report["unverified"] == nets
