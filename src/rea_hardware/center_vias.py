@@ -26,18 +26,24 @@ def fit(tracks, vias):
     nodes, fixed, edges, redundant = {}, {}, [], set()
     if len(tracks) > 96:
         return {}
+    # A bend inside the via annulus may set the clearance of a much longer
+    # outgoing segment. Keep the bend when its neighbor already hits center.
+    neighbors = defaultdict(list)
     for t in tracks:
-        ends = []
-        for p in (t.a, t.b):
-            xy = _nm(p)
-            i = nodes.setdefault(xy, len(nodes))
-            ends.append(i)
-            near = {_nm((v.x, v.y)) for v in vias if math.dist(xy, _nm((v.x, v.y))) <= LIMIT}
-            if len(near) > 1:
-                return {}
-            if near:
-                fixed[i] = near.pop()
-        i, j = ends
+        a, b = _nm(t.a), _nm(t.b)
+        neighbors[a].append(b)
+        neighbors[b].append(a)
+    centers = {_nm((v.x, v.y)) for v in vias}
+    for xy, adjacent in neighbors.items():
+        i = nodes[xy] = len(nodes)
+        near = [p for p in centers if math.dist(xy, p) <= LIMIT]
+        if len(near) > 1:
+            return {}
+        if near:
+            center = near[0]
+            fixed[i] = xy if len(adjacent) > 1 and center in adjacent else center
+    for t in tracks:
+        i, j = nodes[_nm(t.a)], nodes[_nm(t.b)]
         if i in fixed and fixed[i] == fixed.get(j):
             redundant.add(t.uuid)
         else:

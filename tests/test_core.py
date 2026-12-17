@@ -6098,3 +6098,22 @@ def test_trial_via_centering_keeps_bends_and_respects_scope():
     assert cv.fit([stub], vias) == {"stub": None}
     blind = rt.Via("PAIR_P", 0, .01, .25, .1, ("B.Cu", "In8.Cu"))
     assert not cv.propose(SimpleNamespace(tracks=chain, vias=[blind]), ["PAIR_P"], ["F.Cu"], [])
+
+
+def test_via_centering_preserves_short_escape_inside_annulus():
+    from rea_hardware import center_vias as cv
+    from rea_hardware import routing as rt
+
+    via = rt.Via("VCC", 0, 0, .25, .15)
+    branch = [
+        rt.Track("VCC", "In2.Cu", .12, (0, 0), (0, .04), "escape"),
+        rt.Track("VCC", "In2.Cu", .12, (0, .04), (2.05, 2.09), "diagonal"),
+        rt.Track("VCC", "In2.Cu", .12, (2.05, 2.09), (2.05, 4.76), "tail"),
+    ]
+    # The 40 um leg sets the clearance of the diagonal to a neighboring drill.
+    for chain in (branch, branch[::-1]):
+        assert cv.fit(chain, [via]) == {}
+        assert cv.fit(chain, [via, rt.Via("VCC", 2.05, 4.77, .25, .15)]) == {
+            "tail": [[2050000, 2090000], [2050000, 4770000]]
+        }
+    assert cv.fit(branch[:1], [via]) == {"escape": None}

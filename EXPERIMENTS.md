@@ -5399,3 +5399,20 @@ and shortened total copper by 0.329 mm. DQS1 and DQS3 modeled skew fell from
 0.205 and 0.297 ps to 0.040 and 0.091 ps. The DDR benchmark still fails with
 47 errors and one warning. Tests cover joint bends, scopes, reserved regions,
 ambiguity, span limits, redundant stubs and impossible fits.
+
+## v209 · Keep short escape bends at centered vias
+
+On the 153-open Tau Zero trial before shortening the ALDO1 branch, v208
+discarded an all-signal-layer +1V8 centering pass. It treated a 40 µm In2
+leg at CP2 as a redundant stub. That displaced the following diagonal toward
+the UART0_TX_PH0 drill, leaving 0.0823 mm against a 0.09 mm requirement.
+
+A vertex with a continuation and a neighbor at the via center now retains
+its position. An isolated stub can still collapse. The same six-layer
+trial with the antenna reserve took 12.37 s of a 45 s budget. It edited
+56 segments, removed one and added 0.0038 mm without moving vias. Both
+saved and refilled reports showed 84 off-center warnings, down from 98,
+153 opens, unchanged +1V8 groups and zero other errors. The rail remains
+partial. Tests cover traversal order, independent tail correction and a
+removable stub. The board in Tau PR 28 also uses a shorter distribution
+path, so these timing and edit counts apply to the controlled trial only.
