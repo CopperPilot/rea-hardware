@@ -5988,3 +5988,26 @@ def test_hs_trial_enforces_process_timeout():
 
     with pytest.raises(subprocess.TimeoutExpired):
         _run([sys.executable, "-c", "import time; time.sleep(5)"], .05)
+
+
+def test_explicit_trace_layers_also_restrict_pad_escapes_and_retries(monkeypatch):
+    from rea_hardware import hsroute as hs
+
+    router = hs.Router.__new__(hs.Router)
+    router.st = hs.Settings(allowed_layers=("In7.Cu",))
+    pad = SimpleNamespace(net="clk", on=lambda layer: layer == "F.Cu")
+    router.bd = SimpleNamespace(copper=["F.Cu", "In2.Cu", "In7.Cu", "B.Cu"], pads=[pad], vias=[])
+    monkeypatch.setattr(hs.rt, "plane_layers", lambda _: [])
+    denied = router.route_net(hs.Job(["clk"], .1, .09, .09, layers=["In2.Cu"]))
+    assert not denied.ok and "--layers" in denied.why
+
+    def check_window(nets, layers):
+        assert layers == ["In7.Cu"]
+        raise RuntimeError("checked search layers")
+
+    router._window = check_window
+    with pytest.raises(RuntimeError, match="checked search layers"):
+        router.route_net(hs.Job(["clk"], .1, .09, .09, layers=["In7.Cu", "In2.Cu"]))
+    monkeypatch.setattr(hs.rt, "load", lambda _: router.bd)
+    with pytest.raises(ValueError, match="In70.Cu"):
+        hs.route_groups("probe.kicad_pcb", [], st=hs.Settings(allowed_layers=("In70.Cu",)))
