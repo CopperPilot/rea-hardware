@@ -6351,3 +6351,54 @@ def test_v219_decoupling_via_must_touch_refilled_rail_on_its_span():
     assert not decap.pad_vias(board, rep, fills=[])
     via.layers = ("In2.Cu", "B.Cu")
     assert decap.pad_vias(board, rep, fills=[]) == [("C1", "+1V1", None)]
+
+
+def test_prototype_is_independent_and_cannot_clear_production(tmp_path):
+    import hashlib
+    import json
+
+    from rea_hardware.gates import GateResult, critical
+
+    d = tmp_path / "rea" / "evidence"
+    d.mkdir(parents=True)
+    records = {}
+    for case in critical.PROTOTYPE_CASES:
+        data = case.encode()
+        (d / (case + ".md")).write_bytes(data)
+        records[case] = dict(accepted=True, reviewer="reviewer", sha256=hashlib.sha256(data).hexdigest())
+    (d.parent / "prototype.json").write_text(json.dumps(dict(inputs_sha256="abc", cases=records)))
+
+    def result():
+        return GateResult("test", "electrical", "test")
+
+    r = result()
+    critical._prototype(r, tmp_path, "abc")
+    assert r.status == "PASS"
+    critical._evidence(r, tmp_path, ["read"], "abc")
+    assert r.status == "FAIL"
+    critical._prototype(r, tmp_path, "abc")
+    assert r.status == "FAIL"
+    stale = result()
+    critical._prototype(stale, tmp_path, "def")
+    assert stale.status == "FAIL"
+    (d / "pinout.md").write_text("changed")
+    altered = result()
+    critical._prototype(altered, tmp_path, "abc")
+    assert altered.status == "FAIL" and altered.findings[0].where == "pinout"
+
+
+def test_h616_screen_uses_edge_spacing_and_excludes_mate():
+    from types import SimpleNamespace
+
+    from rea_hardware.gates import GateResult, critical
+
+    def trace(n, y):
+        return SimpleNamespace(net=n, layer="F.Cu", a=(0, y), b=(5, y), w=0.1)
+
+    b = SimpleNamespace(tracks=[trace("DDR_DQS0_P", 0), trace("DDR_DQS0_N", -0.2),
+                                trace("DDR_DQ0", 0.4), trace("DDR_DQ1", 0.7)],
+                        vias=[SimpleNamespace(net="USB0_DP")] * 3)
+    r = GateResult("test", "electrical", "test")
+    critical._h616(r, b, ["USB0_DP"])
+    assert r.metrics["h616"]["track_neighbors"] == {"DDR_DQS0_P": ["DDR_DQ0"]}
+    assert len(r.findings) == 2 and r.status == "FAIL"

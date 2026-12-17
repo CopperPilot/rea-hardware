@@ -5512,3 +5512,23 @@ This flags a remote connection for review. It does not measure a loop
 or imply an open circuit. Critical review took 9.48 s locally.
 Core and tuning tests passed 305 with one skip. Regression covers wrong
 net, wrong layer, missing fill, displaced pour and annular overlap.
+
+## v220 · Split prototype review from production channel evidence
+
+Production board.critical retains all previous screens and margin evidence.
+The opt-in H616 profile adds Allwinner guide v1.0 sections 2.4 and 2.6
+track-edge proximity and USB via inventory. Track screening uses 2W
+single-ended and 4W from pairs to nonmates, excluding ground. It omits
+pad and via clearances. A branch via triggers review even when the data
+trunk uses only two. Neither result demonstrates a failed eye.
+
+board.prototype separately requires ten reviewed, hash-bound records
+including sensitivity and a risk register. It treats identified TI SPRAD06C
+comparisons as information on H616. Other unresolved layout errors still
+block. The review checks provenance, not the truth of review statements,
+and cannot approve ordering. Run the gates independently.
+
+On Tau Zero 739935c, 46 DDR nets and eight USB legs warrant review.
+A two-leg tuning trial reduced USB screens from 18 to 14 with these counts
+unchanged. Both stages stay blocked. Test changed evidence, wrong input,
+separation from production, pair exclusions and edge spacing.
