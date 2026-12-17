@@ -710,6 +710,10 @@ def _set_avoid(a) -> None:
 
 
 def cmd_hs_route(a) -> int:
+    if getattr(a, "trial_dir", None):
+        from .route_trial import trial
+
+        return trial(a)
     from . import hsroute
     from . import routing as rt
 
@@ -732,6 +736,8 @@ def cmd_hs_route(a) -> int:
                                st=st, verify=not a.no_verify, dry_run=a.dry_run,
                                log=lambda *x: print(*x, flush=True), max_seconds=a.max_seconds)
     print(json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in rep.items()}))
+    if hasattr(a, "_trial_report"):
+        a._trial_report.update(rep)
     for f in rep["failed"]:
         print(f"FAILED {f['group']}: {', '.join(f['nets'])}: {f['why']}")
     if rep.get("partial"):
@@ -1497,6 +1503,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-seconds", type=float, default=600, help="stop starting new groups after this long "
                    "(default 600); each group is on the board as soon as it is routed, so run again to go on")
     s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
+    s.add_argument("--trial-dir", help="isolate the attempt in a new directory and enforce --max-seconds "
+                   "across preflight, routing and verification. Timeout discards the trial and returns 124.")
     s.set_defaults(fn=cmd_hs_route)
 
     s = sub.add_parser("why-open", help="each open net: what is in the way (movable nets by name, or fixed copper) "
