@@ -727,6 +727,10 @@ def cmd_hs_route(a) -> int:
         print("no routing plan: write one first (`rea-hw routing-plan <board> --write`, then review it)")
         return 2
     st = hsroute.Settings()
+    if getattr(a, 'via_link', False):
+        if not a.layers or not a.nets or a.res or a.no_verify:
+            raise SystemExit("--via-link requires --layers and --nets, fixed 5 um resolution and verification")
+        st.via_link = True
     if a.layers is not None:
         st.allowed_layers = tuple(_csv(a.layers) or ())
         if not st.allowed_layers:
@@ -1507,6 +1511,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-seconds", type=float, default=600, help="stop starting new groups after this long "
                    "(default 600); each group is on the board as soon as it is routed, so run again to go on")
     s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
+    s.add_argument("--via-link", action="store_true", help="join two existing pad vias on one layer at 5 um resolution")
     s.add_argument("--trial-dir", help="isolate the attempt in a new directory and enforce --max-seconds "
                    "across preflight, routing and verification. Timeout discards the trial and returns 124.")
     s.set_defaults(fn=cmd_hs_route)

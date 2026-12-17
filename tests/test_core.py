@@ -6011,3 +6011,28 @@ def test_explicit_trace_layers_also_restrict_pad_escapes_and_retries(monkeypatch
     monkeypatch.setattr(hs.rt, "load", lambda _: router.bd)
     with pytest.raises(ValueError, match="In70.Cu"):
         hs.route_groups("probe.kicad_pcb", [], st=hs.Settings(allowed_layers=("In70.Cu",)))
+
+
+def test_via_link_finds_ten_micron_channel_without_new_drills():
+    from rea_hardware import hsroute as hs, routing as rt
+    from shapely.geometry import box
+
+    pads = [rt.Pad("U", str(i), "D", x, 2., .25, .25, 0, "circle", "smd", ["F.Cu"])
+            for i, x in enumerate((1., 3.))]
+    vias = [rt.Via("D", p.x, p.y, .25, .15) for p in pads]
+    # Across each column of holes only the middle 10 um admit a 90 um trace.
+    vias.extend(rt.Via("G", 2., y, .25, .15) for y in (1.025, 1.675, 2.325, 2.975))
+    bd = rt.Board(Path("link.kicad_pcb"), ["F.Cu", "In1.Cu", "B.Cu"], pads, [], vias, [],
+                  box(0, 0, 4, 4), {"min_hole_clearance": .2, "min_clearance": .09}, SimpleNamespace(planes={}))
+    router = hs.Router(bd, hs.Settings(via_link=True, allowed_layers=("In1.Cu",)))
+    job = hs.Job(["D"], .09, .09, .09, layers=["In1.Cu", "B.Cu"])
+    result = router.route_net(job)
+    assert result.ok and not result.vias and result.length == 2.
+    assert all(s["layer"] == "In1.Cu" for s in result.segments)
+    router.reserved = [(1.9, 0, 2.1, 4)]
+    assert not router.route_net(job).ok
+    router.reserved = []
+    vias[0].layers = ("F.Cu", "F.Cu")
+    assert not router.route_net(job).ok
+    vias.pop(0)
+    assert not router.route_net(job).ok
