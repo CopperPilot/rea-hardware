@@ -6155,3 +6155,31 @@ def test_spacing_numeric_qfn_prefix():
     assert _package("lcsc:X2QFN-12_L1.6-W1.6-P0.40-TL") == ("QFN", 1.6, 1.6)
     assert _package("X2QFN-12") is None
     assert _package("X2QFNSTYLE-12_L1.6-W1.6") is None
+
+
+def test_mating_polygons_use_each_board_position_and_local_library_coordinates(tmp_path):
+    from rea_hardware import connectors as C
+    from rea_hardware import sexpr as sx
+
+    pcb = tmp_path / "pair.kicad_pcb"
+    first = _PH_MOD.format(at="(at 20 40 180)")
+    second = _PH_MOD.format(at="(at 55 60 90)").replace("J_BAT1", "J_BAT2")
+    pcb.write_text(f"(kicad_pcb {first} {second})")
+    lib = tmp_path / "lcsc.pretty"
+    lib.mkdir()
+    mod = lib / "CONN-SMD_P2.00_S2B-PH-SM4-TB-LF-SN.kicad_mod"
+    mod.write_text(_PH_MOD.format(at=""))
+
+    def points(fp):
+        zone, = sx.children(fp, "zone")
+        pts = sx.child(sx.child(zone, "polygon"), "pts")
+        return [(float(p[1]), float(p[2])) for p in sx.children(pts, "xy")]
+
+    for _ in range(2):
+        matings = [C.resolve(fp)[0] for fp in sx.children(sx.load(pcb), "footprint")]
+        assert C.write_zones(pcb, matings, [lib]) == 2
+        a, b = sx.children(sx.load(pcb), "footprint")
+        local = points(sx.load(mod))
+        assert local == matings[0].zone_local
+        assert points(a) == [(round(20-x, 6), round(40-y, 6)) for x, y in local]
+        assert points(b) == [(round(55+y, 6), round(60-x, 6)) for x, y in local]
