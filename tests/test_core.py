@@ -6221,3 +6221,20 @@ def test_cc_only_port_does_not_supply_or_require_pd_negotiation(monkeypatch):
     electrical.pd_autonomous_gate(None, result)
     assert result.status == "FAIL"
     assert result.metrics == {"host_driven": ["main:U8"], "autonomous": []}
+
+
+def test_v216_decoupling_counts_copper_terminals_with_separate_paste():
+    from rea_hardware import decap
+    from rea_hardware import routing as rt
+
+    pads = _bga(net=lambda i, j: "+1V8" if (i, j) == (5, 5) else "GND")
+    for ref, x in [("C1", 13.5), ("C2", 30), ("C3", 40)]:
+        for num, net, offset in [("1", "+1V8", 0), ("2", "GND", 1)]:
+            pads.append(rt.Pad(ref, num, net, x + offset, 14, .5, .6, 0, "rect", "smd", ["F.Cu", "F.Mask"]))
+            pads.append(rt.Pad(ref, "", "", x + offset, 14, .4, .5, 0, "rect", "smd", ["F.Paste"]))
+    pads.append(rt.Pad("C3", "3", "GND", 41, 15, .5, .6, 0, "rect", "smd", ["F.Cu"]))
+    board = _rt_board(pads)
+    report = decap.audit(board)
+    assert {c.ref for c in report.caps} == {"C1", "C2"}
+    assert [c.ref for c in report.far] == ["C2"]
+    assert len(decap.pad_vias(board, report)) == 4
