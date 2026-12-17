@@ -44,7 +44,7 @@ def _minimum(a, b):
     return 0.18 if max(a, b) >= "0603" else 0.15
 
 
-def screen(path):
+def screen(path, *, sizes=None):
     """Return review pairs and coverage. Never infer clearance for an unknown package."""
     pads = defaultdict(list)
     for p in routing.load(path).pads:
@@ -63,6 +63,8 @@ def screen(path):
             unknown.append(f.ref)
             continue
         kind, w, h = package
+        if sizes and f.ref in sizes:
+            w, h = sizes[f.ref]
         body = box(f.x-w/2, f.y-h/2, f.x+w/2, f.y+h/2)
         shape = unary_union([rotate(body, -f.rot), *lands])
         sides[f.side].append((f.ref, kind, shape))

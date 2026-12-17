@@ -244,12 +244,12 @@ def smd_spacing_gate(ctx: Context, res: GateResult) -> None:
     per_board(ctx, res, lambda r, bid, proj, bs, layers: _spacing(r, proj))
 
 
-def _spacing(res, proj):
+def _spacing(res, proj, *, sizes=None):
     from ..smd_spacing import screen
 
     if not proj.pcb.exists():
         raise Skip("no PCB")
-    report = screen(proj.pcb)
+    report = screen(proj.pcb, sizes=sizes)
     res.metrics["smd_spacing"] = report
     pairs = report["pairs"]
     if pairs:

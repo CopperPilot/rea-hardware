@@ -5544,3 +5544,13 @@ Correcting the aliases removes nine conflicts. The collision remains.
 This is a rectangular XY screen for declared components only. It cannot
 establish full assembly clearance or account for tolerance and stand-off.
 Core and tuning suites passed 308 tests with one skip.
+
+## v222 · Apply the declared body to the populated SMD screen
+
+The v221 collision check used the selected memory size but the general
+spacing table still used the donor name. Use profile dimensions in the
+same local axes for classified bodies in both critical and prototype
+review, preserving actual copper lands and leaving unknown kinds open.
+Tau Zero rises from 34 to 38 recommended-spacing pairs with no copper
+change. CD9, CD1, Q4 and CD11 need review. CD7 clearance falls from
+0.446 to 0.196 mm. Test the quarter-turn case against the prior proxy.
