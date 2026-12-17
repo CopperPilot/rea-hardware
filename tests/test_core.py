@@ -5645,3 +5645,19 @@ def test_v187_ground_stitch_keeps_only_a_real_ground_connection(tmp_path, monkey
     monkeypatch.setattr(routing, "insert_items", insert)
     assert openfix.stitch_ground(pcb)["placed"] == [{"x": 1.5, "y": 1.5, "layers": ("F.Cu", "In1.Cu")}]
     assert pcb.read_text() == "good"
+
+
+def test_v188_drc_distinguishes_new_copper_from_a_complete_net():
+    from rea_hardware.hsroute import _check_routed_connections
+
+    txp = {"group": "ETHERNET_PHY", "net": "/IO{slash}External/EPHY_TXP", "length": 25.0}
+    txn = {"group": "ETHERNET_PHY", "net": "/IO{slash}External/EPHY_TXN", "length": 28.3}
+    report = {"routed": [txp, txn]}
+    open_ends = {"items": [
+        {"description": "Track [/IO/External/EPHY_TXN] on F.Cu"},
+        {"description": "Pad 4 [/IO/External/EPHY_TXN] of ED16 on B.Cu"},
+    ]}
+    _check_routed_connections(report, {"unconnected_items": [open_ends]}, lambda _: None)
+
+    assert report["routed"] == [txp]
+    assert report["partial"] == [{**txn, "unconnected": 1}]

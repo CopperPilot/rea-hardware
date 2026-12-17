@@ -5047,3 +5047,19 @@ F.Cu–In1.Cu ground microvia at (159.75, 97.00) mm. Fresh and saved DRC agree a
 34. Drill spans stay at 3. DDR findings stay at 17, route geometry findings at 40 and high-speed findings at 4.
 The EPHY receivers remain blocked near their SoC escape. Moving the VBUS feedback divider closed the net in one
 trial but introduced three footprint courtyard errors. Neither experiment changes the release candidate.
+
+## v188: verify routed-net completion against KiCad (17 Dec)
+
+An early Tau Zero Ethernet trial kept the existing HDMI lane and routed TX before low-speed completion.
+KiCad unconnected items dropped from 349 to 346, with zero DRC errors throughout. TXP was fully connected,
+but TXN still needed its branch to ED16 pad 4. The previous route report called both nets routed because each
+had new copper. The new report counts one routed net and one partial net with one open connection.
+The partial copper stays available for the next agent turn, with a named net to pass to `why-open`.
+
+The result uses the same refilled KiCad DRC report as copper validation and reruns that check if copper was
+rolled back. Completion and loose-pair summaries expose the partial count. This changes reporting only:
+the before/after trial has the same traces and KiCad results.
+
+A second early trial moved HDMI lane 2 out of the way. The router produced copper for both Ethernet pairs and
+HDMI, but KiCad showed four Ethernet opens plus seven new HDMI opens. The total rose to 352. Both early
+trials are planning evidence; the 33-open v187 HDI candidate remains the best whole-board result.

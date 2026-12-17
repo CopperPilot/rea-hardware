@@ -728,6 +728,8 @@ def cmd_hs_route(a) -> int:
     print(json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in rep.items()}))
     for f in rep["failed"]:
         print(f"FAILED {f['group']}: {', '.join(f['nets'])}: {f['why']}")
+    if rep.get("partial"):
+        print("Inspect the remaining connections with `rea-hw why-open <pcb>` before marking the group complete.")
     if rep.get("rolled_back"):
         print(f"rolled back after DRC: {', '.join(rep['rolled_back'])}")
     if rep["failed"]:

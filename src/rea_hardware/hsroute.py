@@ -25,6 +25,7 @@ import re
 import shutil
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -1585,13 +1586,15 @@ def _write(pcb: Path, results: list[Result]) -> dict[str, set[str]]:
     return uids
 
 
-def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
-    """UUIDs of items in a DRC violation (clearance, shorts, widths, holes), unconnected items ignored."""
+def _route_drc(pcb: Path, pro: Path) -> dict:
     from . import kicad
 
     with tempfile.TemporaryDirectory(prefix="rea-hsroute-drc-") as td:
-        data = kicad.drc(kicad.Project(pcb.parent, pro, pcb.with_suffix(".kicad_sch"), pcb), Path(td) / "drc.json",
+        return kicad.drc(kicad.Project(pcb.parent, pro, pcb.with_suffix(".kicad_sch"), pcb), Path(td) / "drc.json",
                          parity=False, refill=True)
+
+
+def _bad_uuids(data: dict) -> set[str]:
     bad = set()
     for v in data.get("violations", []):
         if v.get("severity") != "error":
@@ -1600,6 +1603,29 @@ def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
             if it.get("uuid"):
                 bad.add(it["uuid"])
     return bad
+
+
+def _drc_bad_uuids(pcb: Path, pro: Path) -> set[str]:
+    """UUIDs of items in a DRC violation (clearance, shorts, widths, holes), unconnected items ignored."""
+    return _bad_uuids(_route_drc(pcb, pro))
+
+
+def _check_routed_connections(report: dict, data: dict, log) -> None:
+    """KiCad connectivity after refill decides which of the nets with new copper are complete."""
+    open_by_net = Counter()
+    for finding in data.get("unconnected_items", []):
+        names = {name.replace("{slash}", "/") for item in finding.get("items", [])
+                 for name in re.findall(r"\[([^\]]+)\]", item.get("description", ""))}
+        open_by_net.update(names)
+    routed, partial = [], []
+    for entry in report["routed"]:
+        n = entry["net"]
+        if count := open_by_net[n.replace("{slash}", "/")]:
+            partial.append({**entry, "unconnected": count})
+            log(f"  {entry['group']}: {hispeed.bare(n)} still has {count} open connection(s) after KiCad refill")
+        else:
+            routed.append(entry)
+    report["routed"], report["partial"] = routed, partial
 
 
 def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: list[str] | None = None,
@@ -1744,7 +1770,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 group_results.append(r)
                 report["routed"].append({"group": name, "net": r.net, "length": r.length, "vias": len(r.vias),
                                          "seconds": r.seconds})
-            log(f"  {name}: {', '.join(hispeed.bare(n) for n in ns)} routed "
+            log(f"  {name}: {', '.join(hispeed.bare(n) for n in ns)} copper found "
                 f"({', '.join(f'{r.length:.1f} mm' for r in done)})")
         for ns, _lay, why in bad:
             report["failed"].append({"group": name, "nets": ns, "why": why})
@@ -1809,7 +1835,8 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
     if dry_run or not results:
         return report
     if verify and uids:
-        bad = _drc_bad_uuids(pcb, pro)
+        data = _route_drc(pcb, pro)
+        bad = _bad_uuids(data)
         undo = {n for n, u in uids.items() if u & bad}
         # a pair goes or stays as one
         for _name, ns, _ in jobs:
@@ -1820,6 +1847,9 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
             report["rolled_back"] = sorted(undo)
             report["routed"] = [x for x in report["routed"] if x["net"] not in undo]
             log(f"  DRC: rolled back {len(undo)} nets with new violations: {', '.join(sorted(map(hispeed.bare, undo)))}")
+            if report["routed"]:
+                data = _route_drc(pcb, pro)
+        _check_routed_connections(report, data, log)
     report["backup"] = str(backup)
     return report
 
