@@ -5375,3 +5375,27 @@ dimensions come from library names. Placement tolerances, exact bodies, mask
 and paste still require review. No copper, BOM or process changes. Regression
 covers rotation, lands beyond the body, exact-limit contact, DNP, opposite
 sides, unclassified footprints and mixed package limits.
+
+## v208 · Center existing routes and move adjacent bends together
+
+Tau Zero after design PR 24. Snapping only the ends within 15 µm reduced
+reported off-center warnings from 199 to 50 but increased segments more than
+0.1° off a multiple of 45° from 43 to 115. Rejected. The initial joint pass
+also worsened DQS0 skew from 6.901 to 6.927 ps. Keep it fixed.
+
+Use hs-route --center-vias with explicit --nets, --layers, --trial-dir and
+--max-seconds. The solver holds the vias fixed, fits shared bends on one
+layer, and rejects moves over 42 µm. It skips ambiguous and overconstrained
+chains and chains over 96 segments. A KiCad worker rejects locked or grouped
+edits. The time budget covers connectivity, a fresh fill, saved DRC and
+reporting. Review pair and electrical measurements before adopting the copy.
+
+On the same probe, 109 selected nets across six signal layers took 12.45 s
+of 45 s. Of 72 modified nets, 71 remained complete and one remained partial.
+The board stayed at 200 opens with no other errors. Off-center warnings fell
+from 199 reported (possibly capped) to 89 and the 0.1° count fell to 26.
+The pass removed 11 redundant segments inside vias, retained all 822 vias,
+and shortened total copper by 0.329 mm. DQS1 and DQS3 modeled skew fell from
+0.205 and 0.297 ps to 0.040 and 0.091 ps. The DDR benchmark still fails with
+47 errors and one warning. Tests cover joint bends, scopes, reserved regions,
+ambiguity, span limits, redundant stubs and impossible fits.

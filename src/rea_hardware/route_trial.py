@@ -95,10 +95,14 @@ def worker(config):
     args.workspace = str(ws) if (ws / "rea" / "spec.yaml").exists() else None
     args.trial_dir = None
     args._trial_report = {}
-    if cli.cmd_hs_route(args):
-        return 2
-    after = hsroute._uncapped_connectivity(board, nets)
-    report = args._trial_report
+    if getattr(args, "center_vias", False):
+        from .center_vias import trial as center_trial
+        after, report = center_trial(board, bd, nets, args, before)
+    else:
+        if cli.cmd_hs_route(args):
+            return 2
+        after = hsroute._uncapped_connectivity(board, nets)
+        report = args._trial_report
     report.pop("backup", None)
     final = routing.load(board)
     delta = {"vias": len(final.vias) - len(bd.vias), "tracks": len(final.tracks) - len(bd.tracks),

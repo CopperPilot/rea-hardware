@@ -6075,3 +6075,26 @@ def test_jlc_smd_land_and_body_spacing(tmp_path):
     assert _minimum("BGA", "BGA") == 2.0
     assert _minimum("0603", "0201") == 0.18
     assert _minimum("1206", "1206") == 0.35
+
+
+def test_trial_via_centering_keeps_bends_and_respects_scope():
+    from rea_hardware import center_vias as cv
+    from rea_hardware import routing as rt
+
+    chain = [rt.Track("PAIR_P", "F.Cu", .09, (.01, 0), (1, 0), "a"),
+             rt.Track("PAIR_P", "F.Cu", .09, (1, 0), (2, 1), "b")]
+    vias = [rt.Via("PAIR_P", 0, .01, .25, .15), rt.Via("PAIR_P", 2, 1, .25, .15)]
+    bd = SimpleNamespace(tracks=chain, vias=vias)
+    assert cv.propose(bd, ["PAIR_N"], ["F.Cu"], []) == {}
+    assert cv.propose(bd, ["PAIR_P"], ["B.Cu"], []) == {}
+    assert cv.propose(bd, ["PAIR_P"], ["F.Cu"], [(0.5, -1, .7, 1)]) == {}
+    edits = cv.propose(bd, ["PAIR_P"], ["F.Cu"], [])
+    assert edits == {"a": [[0, 10000], [1010000, 10000]],
+                     "b": [[1010000, 10000], [2000000, 1000000]]}
+    assert chain[0].a == (.01, 0)
+    assert not cv.fit(chain, [*vias, rt.Via("PAIR_P", .01, 0, .25, .15)])
+    assert not cv.fit([chain[0]], [vias[0], rt.Via("PAIR_P", 1, 0, .25, .15)])
+    stub = rt.Track("PAIR_P", "F.Cu", .09, (0, .01), (.01, 0), "stub")
+    assert cv.fit([stub], vias) == {"stub": None}
+    blind = rt.Via("PAIR_P", 0, .01, .25, .1, ("B.Cu", "In8.Cu"))
+    assert not cv.propose(SimpleNamespace(tracks=chain, vias=[blind]), ["PAIR_P"], ["F.Cu"], [])
