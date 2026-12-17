@@ -35,7 +35,8 @@ class Port(BaseModel):
 
 class Design(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ddr_rules: Literal["ti-am62x"]
+    ddr_rules: Literal["ti-am62x"]  # Comparative screen only on other controllers
+    controller_family: Literal["h616"] | None = None
     groups: list[HighSpeedGroup] = Field(min_length=1)
     usb: list[Port] = Field(min_length=1)
     evidence: list[str] = Field(min_length=1)
@@ -139,6 +140,15 @@ def _evidence(res, root, expected, fingerprint):
 
 @gate("board.critical", "electrical", "Critical assembly, timing, USB and power checks have no unresolved findings")
 def critical_gate(ctx, res):
+    _measure(ctx, res, production=True)
+
+
+@gate("board.prototype", "electrical", "Prototype design review with bounded risks and local evidence")
+def prototype_gate(ctx, res):
+    _measure(ctx, res, production=False)
+
+
+def _measure(ctx, res, *, production):
     root = ctx.workspace
     profile = root / "rea" / "critical.json"
     if not profile.exists():
@@ -174,5 +184,77 @@ def critical_gate(ctx, res):
                     check_port(sub, board, copper, port)
         except NotApplicable as exc:
             sub.error(str(exc))
-        _strict(res, sub)
-    _evidence(res, root, cfg.evidence, fingerprint)
+        if (not production and cfg.controller_family == "h616" and section == "ddr"):
+            # Preserve every observation. The independent prototype risk register
+            # must cover these comparisons, even if the vendor screens pass.
+            for finding in sub.findings:
+                if "TI SPRAD06C" in finding.message and finding.severity in ("error", "warning"):
+                    res.info("[heuristic] " + finding.message, finding.where)
+                elif finding.severity == "info":
+                    res.info(finding.message, finding.where)
+                else:
+                    res.error("[ddr] " + finding.message, finding.where, finding.fix)
+            res.metrics[section] = sub.metrics
+        else:
+            _strict(res, sub)
+    if cfg.controller_family == "h616":
+        _h616(res, copper, requested)
+    if production:
+        _evidence(res, root, cfg.evidence, fingerprint)
+    else:
+        _prototype(res, root, fingerprint)
+
+
+def _h616(res, board, usb):
+    """Allwinner design guide v1.0 §§2.4, 2.6. Screen tracks, not pads or antipads."""
+    from shapely import LineString, STRtree
+
+    lines = [LineString((t.a, t.b)) for t in board.tracks]
+    index = STRtree(lines)
+    conflicts = {}
+    half_max = max((t.w for t in board.tracks), default=0) / 2
+    for i, t in enumerate(board.tracks):
+        if not re.fullmatch(r"DDR_(?:DQ[0-9]+|DM[0-9]+|CA[0-9]+|CKE?[0-9]+|CS[0-9]+|ODT[0-9]+|RST_N|(?:CK|DQS[0-9]+)_[PN])", t.net):
+            continue
+        pair = t.net.endswith(("_P", "_N")) and not t.net.endswith("RST_N")
+        mate = t.net[:-1] + ("N" if t.net.endswith("P") else "P") if pair else None
+        limit = (4 if pair else 2) * t.w
+        for j in index.query(lines[i], predicate="dwithin", distance=limit + t.w / 2 + half_max):
+            q = board.tracks[j]
+            if q.layer != t.layer or q.net in (t.net, mate, "GND"):
+                continue
+            gap = lines[i].distance(lines[j]) - (q.w + t.w) / 2
+            if gap < limit - 1e-5:
+                conflicts.setdefault(t.net, set()).add(q.net)
+    via_counts = {net: sum(v.net == net for v in board.vias) for net in usb}
+    res.metrics["h616"] = {"track_neighbors": {n: sorted(v) for n, v in sorted(conflicts.items())},
+                           "usb_net_vias": via_counts}
+    if not any(t.net.startswith("DDR_DQ") for t in board.tracks):
+        res.error("[evidence] H616 screen requires DDR_DQ net naming")
+    for net, adjacent in sorted(conflicts.items()):
+        res.error(f"[vendor] H616 DDR 2W single / 4W pair edge spacing screen flags {len(adjacent)} neighbors", net)
+    for net, count in via_counts.items():
+        if count > 2:
+            res.error(f"[vendor] H616 USB two-via guidance needs path review ({count} including branches)", net)
+
+
+PROTOTYPE_CASES = ("kicad", "fabrication", "assembly", "sourcing", "pinout", "power-sequence",
+                   "ddr-bringup", "usb-channel", "sensitivity", "risk-register")
+
+
+def _prototype(res, root, fingerprint):
+    # No production eye or package models required. Existing layout failures
+    # still block. This gate records review evidence, never order authorization.
+    path = root / "rea" / "prototype.json"
+    report = json.loads(path.read_text()) if path.is_file() else {}
+    res.metrics["prototype_cases"] = list(PROTOTYPE_CASES)
+    if report.get("inputs_sha256") != fingerprint:
+        res.error("[evidence] Missing or stale prototype review", "rea/prototype.json")
+        return
+    for case in PROTOTYPE_CASES:
+        record = report.get("cases", {}).get(case, {})
+        file = root / "rea" / "evidence" / (case + ".md")
+        if (record.get("accepted") is not True or not str(record.get("reviewer") or "").strip()
+                or not file.is_file() or not file.read_bytes().strip()
+                or record.get("sha256") != hashlib.sha256(file.read_bytes()).hexdigest()):
+            res.error("[evidence] Missing reviewed prototype record", case)
