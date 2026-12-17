@@ -5731,3 +5731,35 @@ def test_postroute_cap_offsets_are_bounded_and_keep_orientation():
     for bad in [{"U1": [0.1, 0]}, {"C4": [0.6, 0.6]}, {"C4": [float("nan"), 0]}]:
         with pytest.raises(ValueError):
             decap.offset_moves(rep, bad)
+
+
+def test_same_net_assembly_land_overlap():
+    from rea_hardware.gates.package import _land_overlaps
+    from rea_hardware.routing import Pad
+
+    def pad(ref, layer, x):
+        return Pad(ref, "1", "GND", x, 0, 1, 1, 0, "rect", "smd", [layer])
+
+    pads = [pad("J1", "F.Cu", 0), pad("ANT1", "F.Cu", 0.5), pad("R1", "B.Cu", 0)]
+    assert not list(_land_overlaps(pads, {"J1", "R1"}))
+    hits = list(_land_overlaps(pads, {"J1", "ANT1", "R1"}))
+    assert len(hits) == 1 and hits[0][3] == 0.5
+
+
+def test_placement_errors_check_position_rotation_and_lcsc(monkeypatch):
+    from types import SimpleNamespace
+
+    from rea_hardware import fab
+    from rea_hardware.gates.package import _placement_errors
+
+    part = SimpleNamespace(ref="C1", mount="smd", side="bottom", fields={}, x=2, y=3, rot=-90)
+    monkeypatch.setattr(fab, "_rows_for_bom", lambda b: [part])
+    monkeypatch.setattr(fab, "lcsc_of", lambda fields: "C1")
+    board = SimpleNamespace(outline_bbox=(1, 1, 5, 5))
+    bom = [{"Designator": "C1", "LCSC Part #": "C1"}]
+    row = {"Designator": "C1", "Mid X": "1.0000mm", "Mid Y": "-2.0000mm", "Layer": "Bottom", "Rotation": "270.0"}
+    assert not list(_placement_errors(board, bom, [row]))
+    assert list(_placement_errors(board, bom, [row, row]))
+    assert list(_placement_errors(board, bom, [dict(row, Rotation="90.0")]))
+    assert list(_placement_errors(board, bom, [{**row, "Mid X": "1.1000mm"}]))
+    assert list(_placement_errors(board, [{**bom[0], "LCSC Part #": "C2"}], [row]))

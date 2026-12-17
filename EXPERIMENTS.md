@@ -5122,3 +5122,18 @@ An initial ten-cap plan also had courtyard conflicts. The selected plan reproduc
 the independently edited PCB byte for byte. Still 31 opens, zero errors and 386
 warnings saved and refilled. This measures proximity, not power integrity.
 Core and tuning tests 269 passed, one skipped.
+
+## v193 — Same-net assembly conflicts and stale placements (17 December 2026)
+
+The held 31-open Tau Zero package matched all machine plots yet its actual assembly
+lands overlapped at R49/U4 on both pins and at ANT1/J1. All three were on common
+nets, so KiCad's zero electrical errors did not flag them. Check intersecting SMD
+pad polygons between distinct populated parts on the same side, including same-net
+pairs. Report approximate intersected area for review. This is a land check, not
+a substitute for body, mating or paste inspection. Compare generated placement
+coordinates, rotation, side, reference counts and BOM part numbers with the board.
+
+The 30-open checkpoint moves R49 and restores ED11 power. Overlapping pairs fall
+from three to one. ANT1.3 still overlaps J1.26 by 1.4175 mm². The new gate blocks
+both packages despite exact Gerber and drill matches. The 30-open CPL and BOM have
+zero placement discrepancies. Core and tuning tests 271 passed, one skipped.

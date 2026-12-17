@@ -27,6 +27,57 @@ def fab_gate(ctx: Context, res: GateResult) -> None:
                                                                     ctx.workspace / "fab" / ("" if bid == "main" else bid)))
 
 
+def _land_overlaps(pads, refs):
+    """Same-net pads may pass electrical DRC even when two parts share solder lands."""
+    from shapely.strtree import STRtree
+
+    for layer in ("F.Cu", "B.Cu"):
+        side = [p for p in pads if p.ref in refs and p.kind == "smd" and p.on(layer)]
+        shapes = [p.geom() for p in side]
+        tree = STRtree(shapes)
+        for i, shape in enumerate(shapes):
+            for j in tree.query(shape):
+                if j <= i or side[i].ref == side[j].ref:
+                    continue
+                area = shape.intersection(shapes[j]).area
+                if area > 1e-5:
+                    yield layer, side[i], side[j], area
+
+
+def _placement_errors(board, bom, cpl):
+    from collections import Counter
+
+    from ..fab import _rows_for_bom, lcsc_of, mpn_of
+
+    parts = {f.ref: f for f in _rows_for_bom(board)}
+    expected = {ref for ref, f in parts.items()
+                if f.mount != "other" or lcsc_of(f.fields) or mpn_of(f.fields)}
+    counts = Counter(row["Designator"].strip() for row in cpl)
+    wrong = {ref for ref in set(counts) | expected if counts[ref] != int(ref in expected)}
+    if wrong:
+        yield f"Missing, extra or repeated placements: {sorted(wrong)[:10]}"
+    seen = Counter()
+    for row in bom:
+        for name in row["Designator"].split(","):
+            ref = name.strip()
+            seen[ref] += 1
+            if ref in parts and "LCSC Part #" in row and row["LCSC Part #"].strip() != (lcsc_of(parts[ref].fields) or ""):
+                yield f"{ref}: BOM LCSC code differs from board"
+    if seen != Counter(parts.keys()):
+        yield "BOM must list each assembled board reference exactly once"
+    x0, y0 = (board.outline_bbox or (0, 0))[:2]
+    for row in cpl:
+        ref = row["Designator"].strip()
+        if ref not in parts:
+            continue
+        f = parts[ref]
+        values = {"Mid X": f"{f.x - x0:.4f}mm", "Mid Y": f"{y0 - f.y:.4f}mm",
+                  "Layer": "Top" if f.side == "top" else "Bottom", "Rotation": f"{f.rot % 360:.1f}"}
+        stale = [key for key, value in values.items() if key in row and row[key] != value]
+        if stale:
+            yield f"{ref}: placement differs from board in {', '.join(stale)}"
+
+
 def _fab_board(ctx: Context, res, proj, fab_dir: Path) -> None:
     if not fab_dir.exists():
         raise Skip(f"{fab_dir.relative_to(ctx.workspace)} not generated")
@@ -60,6 +111,16 @@ def _fab_board(ctx: Context, res, proj, fab_dir: Path) -> None:
     stray = bom_refs - board_refs
     if stray:
         res.error(f"BOM references not on the PCB: {sorted(stray)[:10]}")
+    from .. import routing
+
+    problems = list(_placement_errors(board, bom, cpl))
+    for message in problems[:10]:
+        res.error(message)
+    overlaps = list(_land_overlaps(routing.load(proj.pcb).pads, board_refs & bom_refs))
+    for layer, a, b, area in overlaps[:10]:
+        res.error(f"{layer}: assembled pads {a.ref}.{a.num} and {b.ref}.{b.num} overlap "
+                  f"by approximately {area:.4f} mm². Check placement and solder lands.")
+    res.metrics.update(placement_errors=len(problems), overlapping_pad_pairs=len(overlaps))
     fab = ctx.fab()
     w, h = board.size
     amin = fab.get("assembly", {}).get("min_board_mm")
