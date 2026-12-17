@@ -235,3 +235,27 @@ def _courtyards(res, proj) -> None:
                   + ", ".join(f"{r} by {d} mm" for r, d in bad[:12]), bad[0][0],
                   "redraw the courtyard round body and pads (+0.25 mm, IPC-7351) in the library footprint, update "
                   "it on the board, and re-check spacing to its neighbours")
+
+
+@gate("board.smd_spacing", "electrical", "Review populated SMD spacing against JLCPCB recommendations")
+def smd_spacing_gate(ctx: Context, res: GateResult) -> None:
+    if ctx.fab().get("id") != "jlcpcb":
+        raise Skip("spacing table is specific to JLCPCB")
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _spacing(r, proj))
+
+
+def _spacing(res, proj):
+    from ..smd_spacing import screen
+
+    if not proj.pcb.exists():
+        raise Skip("no PCB")
+    report = screen(proj.pcb)
+    res.metrics["smd_spacing"] = report
+    pairs = report["pairs"]
+    if pairs:
+        res.warn(f"{len(pairs)} pairs below JLCPCB recommended spacing among {report['checked']} packages",
+                 ", ".join("/".join(p["refs"]) for p in pairs[:10]),
+                 "Check body and land envelopes. Move components or obtain assembly review before release.")
+    if report["unclassified"]:
+        res.warn(f"Spacing unverified for {len(report['unclassified'])} unclassified SMD footprints",
+                 ", ".join(report["unclassified"][:10]))
