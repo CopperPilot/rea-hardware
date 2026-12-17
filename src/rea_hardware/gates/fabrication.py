@@ -150,3 +150,88 @@ def check_vias(res, st, vias: list[dict], hdi: str, core: bool, fab: dict) -> No
     if len(sizes) > 2:
         res.warn(f"{len(sizes)} through-via sizes ({', '.join(f'{d}/{p} x{n}' for (d, p), n in sizes.most_common())}):"
                  " use one signal via and at most one power via")
+
+
+COURTYARD_OVERHANG_MM = 0.05  # a pad may touch its courtyard line, not cross it
+
+
+def _local_courtyard_box(fp) -> tuple[float, float, float, float] | None:
+    """The footprint's courtyard bounding box in its own frame (None when it has no courtyard)."""
+    xs: list[float] = []
+    ys: list[float] = []
+    for kind in ("fp_line", "fp_rect", "fp_poly", "fp_circle", "fp_arc"):
+        for g in sx.children(fp, kind):
+            if str(sx.value(sx.child(g, "layer"), 1, "")) not in ("F.CrtYd", "B.CrtYd"):
+                continue
+            if kind == "fp_circle":
+                c, e = sx.child(g, "center"), sx.child(g, "end")
+                r = ((sx.num(c, 1) - sx.num(e, 1)) ** 2 + (sx.num(c, 2) - sx.num(e, 2)) ** 2) ** 0.5
+                xs += [sx.num(c, 1) - r, sx.num(c, 1) + r]
+                ys += [sx.num(c, 2) - r, sx.num(c, 2) + r]
+                continue
+            for key in ("start", "mid", "end"):
+                n = sx.child(g, key)
+                if n is not None:
+                    xs.append(sx.num(n, 1))
+                    ys.append(sx.num(n, 2))
+            pts = sx.child(g, "pts")
+            if pts is not None:
+                for p in sx.children(pts, "xy"):
+                    xs.append(sx.num(p, 1))
+                    ys.append(sx.num(p, 2))
+    if not xs:
+        return None
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def pads_outside_courtyard(root) -> list[tuple[str, float]]:
+    """(ref, worst overhang mm) for every footprint with a copper pad beyond its courtyard. Placement spacing,
+    keep-outs and the courtyard DRC all trust the courtyard, so a pad outside it can end up touching a neighbour."""
+    import math
+
+    out = []
+    for fp in sx.children(root, "footprint"):
+        box = _local_courtyard_box(fp)
+        if box is None:
+            continue
+        fat = sx.child(fp, "at")
+        fang = sx.num(fat, 3, 0.0) if fat is not None else 0.0
+        ref = next((str(sx.value(p, 2, "")) for p in sx.children(fp, "property")
+                    if str(sx.value(p, 1, "")) == "Reference"), "?")
+        worst = 0.0
+        for pd in sx.children(fp, "pad"):
+            at, size = sx.child(pd, "at"), sx.child(pd, "size")
+            if at is None or size is None or str(sx.value(pd, 2, "")) == "np_thru_hole":
+                continue
+            # pad angles in the file include the footprint's rotation
+            a = math.radians(sx.num(at, 3, 0.0) - fang)
+            hw, hh = sx.num(size, 1) / 2, sx.num(size, 2) / 2
+            cx, cy = sx.num(at, 1), sx.num(at, 2)
+            for dx, dy in ((hw, hh), (hw, -hh), (-hw, hh), (-hw, -hh)):
+                x = cx + dx * math.cos(a) + dy * math.sin(a)
+                y = cy - dx * math.sin(a) + dy * math.cos(a)
+                worst = max(worst, box[0] - x, x - box[2], box[1] - y, y - box[3])
+        if worst > COURTYARD_OVERHANG_MM:
+            out.append((ref, round(worst, 3)))
+    return sorted(out, key=lambda r: -r[1])
+
+
+@gate("board.courtyards", "electrical", "Every footprint's courtyard encloses all of its pads")
+def courtyards_gate(ctx: Context, res: GateResult) -> None:
+    """tau-zero (16 Dec 2026): the AP6256 module's castellated pads sat 0.6 mm outside its courtyard, the USB-C
+    receptacles' and a SOT-23-6's too. Courtyard DRC passed while a pad was 0.2 mm from the next part's pad, and
+    every placement move had to be checked pad by pad."""
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: _courtyards(r, proj))
+
+
+def _courtyards(res, proj) -> None:
+    if not proj.pcb.exists():
+        raise Skip("no PCB")
+    bad = pads_outside_courtyard(sx.parse(proj.pcb.read_text()))
+    res.metrics["pads_outside_courtyard"] = len(bad)
+    if bad:
+        # a warning for now: LCSC-converted footprints draw the courtyard round the body only (36 on tau-zero)
+        res.warn(f"{len(bad)} footprints have pads outside their courtyard: "
+                  + ", ".join(f"{r} by {d} mm" for r, d in bad[:12]), bad[0][0],
+                  "redraw the courtyard round body and pads (+0.25 mm, IPC-7351) in the library footprint, update "
+                  "it on the board, and re-check spacing to its neighbours")

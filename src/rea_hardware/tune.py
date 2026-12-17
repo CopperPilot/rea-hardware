@@ -641,15 +641,16 @@ class Lane:
     kind: str = "dqs"  # dqs | ck
     chan: str = ""  # channel key shared by a channel's CK lane and its DQS lanes
     dqs_ck: float | None = None  # allowed DQS vs CK difference (same unit)
+    lane_spread: float | None = None  # asymmetric DQ-to-DQS profile, in the same unit
 
 
-def measure_all(pcb: Path, groups) -> dict:
+def measure_all(pcb: Path, groups, ddr_rules: str | None = None) -> dict:
     """Current values: {"ddr": {net: (value, unit_per_mm)}, "unit": ps|mm, "lanes": [...], "mm": {net: mm}}."""
     b = ddr.load(pcb)
     out = {"ddr": {}, "unit": None, "lanes": [], "mm": hispeed.lengths(b.segs), "dn": {}, "nets": b.nets}
     dn, R = (ddr.ddr_nets(b, groups)[0], None)
     if dn and b.st.gaps:
-        R = ddr.rules_for(b)[1]  # v185: the spec's named rule set when the caller set ddr.ACTIVE_RULES
+        R = ddr.rules_for(b, ddr_rules)[1]
     out["dn"] = dn
     if not dn or R is None:
         return out
@@ -665,7 +666,7 @@ def measure_all(pcb: Path, groups) -> dict:
         if "P" in pn and "N" in pn:
             members = sorted(n for n, d in dn.items() if (d.chan, d.byte) == lane and d.role in ("dq", "dm"))
             out["lanes"].append(Lane(f"DQS {ddr._lane(*lane)}", R["unit"], R["dq_dqs"], R["dqs_pn"], pn["P"], pn["N"],
-                                     members, "dqs", "/".join(x for x in lane[0] if x), R["dqs_ck"]))
+                                     members, "dqs", "/".join(x for x in lane[0] if x), R["dqs_ck"], R.get("lane_spread")))
     for (chan, _b), pn in sorted(ddr._pairs_of(dn, None, "ck").items(), key=lambda kv: ddr._lane_key(kv[0])):
         if "P" in pn and "N" in pn:
             members = sorted(n for n, d in dn.items() if d.role in ("ca", "cs", "cke") and d.chan == chan)
@@ -736,7 +737,7 @@ def clearance_of(pro: Path, override: float | None = None) -> float:
 
 def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, nets: list[str] | None = None,
                report_dir: str | Path | None = None, verify: bool = True, lanes: list[str] | None = None,
-               straighten_first: bool = True, clearance: float | None = None) -> dict:
+               straighten_first: bool = True, clearance: float | None = None, ddr_rules: str | None = None) -> dict:
     """Tune ``pcb`` (in place unless ``dry_run``). Returns a JSON-able report."""
     pcb, pro = Path(pcb).resolve(), Path(pro).resolve()
     clr = clearance_of(pro, clearance)
@@ -751,7 +752,7 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
     with tempfile.TemporaryDirectory(prefix="rea-tune-") as td:
         work = Path(td) / pcb.name
         work.write_text(text0)
-        before = measure_all(work, groups)
+        before = measure_all(work, groups, ddr_rules)
         mm0 = dict(before["mm"])
         fails0 = _group_fails(groups, mm0, before["nets"])
         report["groups_failing_before"] = sorted(fails0)
@@ -798,7 +799,7 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
             report["straightened"] = sum(1 for e in edits if e.kind == "straighten")
             if edits:
                 work.write_text(apply(text0, edits))
-        cur = measure_all(work, groups) if edits else before
+        cur = measure_all(work, groups, ddr_rules) if edits else before
         bd = board_from_text(work.read_text(), clr)
 
         def val(n):
@@ -835,10 +836,12 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
             median = vals0[len(vals0) // 2] if vals0 else 0.0
             # an extreme detour (> 1.6x its straight line and well above the lane) must not drag the lane up
             core = {m: v for m, (v, _) in ms.items() if not ((detour(m) or 1.0) > 1.6 and v > median + 2 * ln.tol)}
-            target = max(vp, vn, (max(core.values()) - ln.tol / 2) if core else 0.0)
+            member_window = ln.lane_spread if ln.lane_spread is not None else ln.tol / 2
+            target = max(vp, vn, max(core.values(), default=0.0) - member_window)
             ck = ck_level.get(ln.chan) if ln.kind == "dqs" else None
             if ck is not None and ln.dqs_ck:
-                window = max(ln.dqs_ck - 4.0, ln.dqs_ck * 0.8) if ln.unit == "ps" else ln.dqs_ck * 0.8
+                window = 0.0 if ln.lane_spread is not None else (
+                    max(ln.dqs_ck - 4.0, ln.dqs_ck * 0.8) if ln.unit == "ps" else ln.dqs_ck * 0.8)
                 target = min(target, max(ck + window, max(vp, vn)))
             want_p, want_n = target - vp, target - vn
             # v184: the length both halves need goes in as one coupled pair serpentine first
@@ -885,9 +888,14 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                 ck_level[ln.chan] = mid
             outl, planned = [], {}
             short_ref = mid < target - ln.tol
+            if ln.lane_spread is not None:
+                upper = mid + ln.lane_spread
+                trigger = goal = max(mid - ln.tol, max(mid, max((v for v, _ in ms.values()), default=mid)) - ln.lane_spread)
+            else:
+                upper, trigger, goal = mid + ln.tol, mid - ln.tol * 0.5, mid
             for m, (v, k) in ms.items():
                 planned[m] = v
-                if v > mid + ln.tol:
+                if v > upper:
                     if nets and not _wanted(m, nets):
                         continue
                     outl.append(m)
@@ -902,8 +910,8 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                         rr.note = (f"{v - mid:.1f} {ln.unit} longer than its reference after tuning"
                                    + (f" and {ratio:.1f}x its straight line" if ratio else "")
                                    + ": shorten or re-route it; adding copper elsewhere cannot fix it")
-                elif v < mid - ln.tol * 0.5 and _wanted(m, nets):
-                    got_m = add(m, (mid - v) / k, f"{ln.label} member to {mid:.1f} {ln.unit}")
+                elif v < trigger and _wanted(m, nets):
+                    got_m = add(m, (goal - v) / k, f"{ln.label} member to {goal:.1f} {ln.unit}")
                     planned[m] = v + got_m * k
             report["outliers"] += [hispeed.bare(o) for o in outl]
             vals = [v for v, _ in ms.values()]
@@ -1003,7 +1011,7 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(pcb, backup_dir / f"{pcb.stem}.pre-tune.kicad_pcb")
                 pcb.write_text(new_text)
-            after = measure_all(pcb, groups)
+            after = measure_all(pcb, groups, ddr_rules)
             report["groups_failing_after"] = sorted(_group_fails(groups, after["mm"], after["nets"]))
             for ln in after["lanes"]:
                 if ln.label in report["lanes"]:

@@ -987,14 +987,11 @@ def cmd_tune(a) -> int:
     spec = load_spec(ws)
     bid = a.board or "main"
     groups = [g for g in spec.electrical.high_speed if g.board == bid]
-    from .gates import ddr as _ddr
-
-    _ddr.ACTIVE_RULES = getattr(spec.electrical, "ddr_rules", None)  # v185: tune to the rules the gate checks
     pro = pcb.with_suffix(".kicad_pro")
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()] or None  # noqa: E731
     rep = tune_board(pcb, pro, groups, dry_run=a.dry_run, nets=split(a.nets), lanes=split(a.lane),
                      report_dir=ws / "build" / "rea", verify=not a.no_verify, straighten_first=not a.no_straighten,
-                     clearance=a.clearance)
+                     clearance=a.clearance, ddr_rules=spec.electrical.ddr_rules)
     out = ws / "build" / "rea" / f"tune-{bid}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(rep, indent=1, default=str))

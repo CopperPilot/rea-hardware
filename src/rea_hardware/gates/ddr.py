@@ -67,20 +67,17 @@ RULES = {
 NAMED_RULES = {
     "ti-am62x": dict(name="LPDDR4, TI AM62x guide (per-bit trained controller, <= 3200 MT/s)",
                      src="TI SPRAD06C Tables 3-6/3-7", unit="ps", dq_dqs=49.0, dq_lo=49.0, lane_spread=150.0,
-                     ca_ck=312.5, dqs_pn=1.5, ck_pn=0.75, dqs_ck=3 * 625.0, data_via_diff=0, ca_via_diff=1,
+                     ca_ck=312.5, dqs_pn=1.5, ck_pn=0.75, dqs_ck=3 * 625.0, ck_leads_dqs=True,
+                     data_via_diff=0, ca_via_diff=1,
                      # LP4_ACRS10-14 / LP4_DRS10-13: centre-to-centre spacing in track widths; notes 7/10: down to
                      # 2w for up to 500 mil of a net's routed length, near its ends
                      space_same=3.0, space_other=5.0, space_min=2.0, space_relax_mm=12.7,
                      return_via_mm=250 * MIL,  # 3.13: GND vias within +-250 mil of every layer transition
                      z_dq=(40, 40), z_ca=(40, 40), z_cke=(40, 40), z_diff=(80, 80)),
 }
-ACTIVE_RULES: str | None = None  # set from the spec by the gate and by `rea-hw tune`
-
-
 def rules_for(b, name: str | None = None) -> tuple[str, dict]:
     """(key, rule dict) for this board: a named rule set from the spec, else Rockchip's by DRAM type and vias."""
-    name = name or ACTIVE_RULES
-    if name and name in NAMED_RULES:
+    if name is not None:
         return name, dict(NAMED_RULES[name])
     key = rules_key(b)[1]
     return key, dict(RULES[key])
@@ -456,7 +453,7 @@ def ddr_gate(ctx: Context, res: GateResult) -> None:
     groups = ctx.spec().electrical.high_speed
     applied: list[str] = []
 
-    rules_name = getattr(ctx.spec().electrical, "ddr_rules", None)
+    rules_name = ctx.spec().electrical.ddr_rules
 
     def one(r, bid, proj, bs, layers):
         if proj.pcb.exists() and check(r, load(proj.pcb), [g for g in groups if g.board == bid], rules_name):
@@ -750,6 +747,10 @@ def _matching(res, dn, meas, R) -> None:
         if c is None:
             continue
         d = v - c[1]
+        if R.get("ck_leads_dqs") and d > 1e-9:
+            res.error(f"{name} is {_fmt(R, d)} slower than {c[0]} (CK must lead DQS; {R['src']})", name,
+                      "shorten the DQS pair or lengthen CK as a coupled pair, then recheck all byte lanes")
+            continue
         if abs(d) > R["dqs_ck"] + 1e-9:
             res.error(f"{name} is {_fmt(R, abs(d))} {'longer' if d > 0 else 'shorter'} than {c[0]} (DQS vs CK; "
                       f"allowed {_fmt(R, R['dqs_ck'])}, {R['src']})", name,
@@ -883,13 +884,15 @@ def _vias(res, b: BoardDDR, dn, meas, groups, R: dict | None = None) -> None:
 
 
 def _group_of(d) -> tuple:
-    return ("byte", d.chan, d.byte) if d.role in ("dq", "dm", "dqs") else ("ca", d.chan)
+    if d.role in {"dq", "dm"}:
+        return ("byte", d.chan, d.byte)
+    return (d.role if d.role in {"ck", "dqs"} else "ca", d.chan, d.byte)
 
 
 def _spacing(res, b: BoardDDR, dn, R: dict) -> None:
     """v185 (TI SPRAD06C LP4_ACRS10-14, LP4_DRS10-13): centre-to-centre spacing from each DDR track to other tracks on
-    its layer: 3w within its own group (a byte with its DQS, or CA/CK), 5w to anything else; down to 2w for at most
-    ``space_relax_mm`` of a net's length (near its ends). tau-zero's lanes ran at 2w (0.09 mm gaps) end to end."""
+    its layer: 3w within a data byte or CA group, 5w between groups. The coupled clock/strobe partner is governed by
+    differential impedance. This screen counts the total length at reduced spacing; it does not locate the escapes."""
     from shapely.geometry import LineString, Point
     from shapely.strtree import STRtree
 
@@ -911,19 +914,22 @@ def _spacing(res, b: BoardDDR, dn, R: dict) -> None:
         for j in range(k):
             t = j / (k - 1)
             pt = Point(sg.a[0] + t * (sg.b[0] - sg.a[0]), sg.a[1] + t * (sg.b[1] - sg.a[1]))
-            need, cc_min = 0.0, None
+            cc_min = None
             for i in tree.query(pt.buffer(R["space_other"] * w + 0.2)):
                 o = ss[int(i)]
                 if o.net == sg.net:
                     continue
                 cc = LineString([o.a, o.b]).distance(pt)
                 od = dn.get(o.net)
+                if d.role in {"ck", "dqs"} and d.pol and od is not None and od.pol and od.pol != d.pol \
+                        and _group_of(od) == mine:
+                    continue
                 req = R["space_same"] if od is not None and _group_of(od) == mine else R["space_other"]
                 if cc < req * w - 1e-6:
-                    need = max(need, req)
                     cc_min = cc if cc_min is None else min(cc_min, cc)
-            if need:
-                tight[sg.net] = tight.get(sg.net, 0.0) + step
+            if cc_min is not None:
+                portion = step / 2 if j in (0, k - 1) else step
+                tight[sg.net] = tight.get(sg.net, 0.0) + portion
                 if cc_min < R["space_min"] * w - 1e-6 and (sg.net not in worst or cc_min < worst[sg.net][0]):
                     worst[sg.net] = (cc_min, sg.layer, (pt.x, pt.y))
     over = {n: L for n, L in tight.items() if L > R["space_relax_mm"] + 1e-6}

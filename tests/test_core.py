@@ -5476,7 +5476,7 @@ def test_v184_pair_serpentine_keeps_the_pair_coupled_and_equal():
 
 
 # ----------------------------------------------------------------------------------------- v185 (16 Dec): TI LPDDR4 rules
-def _ti_board(dq_len=10.0, dqs_len=10.0, gap=0.3, vias_dq=2):
+def _ti_board(dq_len=10.0, dqs_len=10.0, gap=0.45, ck_len=None):
     from rea_hardware import hispeed
     from rea_hardware.gates import ddr
 
@@ -5486,11 +5486,15 @@ def _ti_board(dq_len=10.0, dqs_len=10.0, gap=0.3, vias_dq=2):
     segs = [S("DDR_DQ0", "In2.Cu", 0.09, (0, 0), (dq_len, 0), dq_len),
             S("DDR_DQS0_P", "In2.Cu", 0.09, (0, gap), (dqs_len, gap), dqs_len),
             S("DDR_DQS0_N", "In2.Cu", 0.09, (0, gap + 0.21), (dqs_len, gap + 0.21), dqs_len)]
-    nets = ["DDR_DQ0", "DDR_DQS0_P", "DDR_DQS0_N"]
+    if ck_len is not None:
+        segs += [S("DDR_CK_P", "In2.Cu", 0.09, (0, 3), (ck_len, 3), ck_len),
+                 S("DDR_CK_N", "In2.Cu", 0.09, (0, 3.21), (ck_len, 3.21), ck_len)]
+    nets = [s.net for s in segs]
     pads = []
     vias = []
-    for n, y, L in (("DDR_DQ0", 0, dq_len), ("DDR_DQS0_P", gap, dqs_len), ("DDR_DQS0_N", gap + 0.21, dqs_len)):
-        pads += [ddr.Pad(n, (0, y), {"In2.Cu"}, 0.15, "U1", False), ddr.Pad(n, (L, y), {"In2.Cu"}, 0.15, "UD1", True)]
+    for s in segs:
+        pads += [ddr.Pad(s.net, s.a, {s.layer}, 0.15, "U1", False),
+                 ddr.Pad(s.net, s.b, {s.layer}, 0.15, "UD1", True)]
     b = ddr.BoardDDR(segs, st, vias, pads, [], nets, dram=[("UD1", "MT53E256M32D2DS LPDDR4")], dram_nets=set(nets))
     return b
 
@@ -5501,8 +5505,12 @@ def test_v185_ti_rules_window_spread_and_spacing():
     from rea_hardware.gates import ddr
 
     r = _Res()
-    ddr.check(r, _ti_board(10.0, 10.0, gap=0.3), [], "ti-am62x")
+    ddr.check(r, _ti_board(14.0, 14.0, gap=0.46, ck_len=15.0), [], "ti-am62x")
     assert not [e for e in r.errors if "shortest DQ/DM" in e or "spreads" in e or "closer than 3w" in e], r.errors
+    assert not any("CK must lead DQS" in e for e in r.errors)
+    r = _Res()
+    ddr.check(r, _ti_board(14.0, 14.0, gap=0.46, ck_len=13.0), [], "ti-am62x")
+    assert any("CK must lead DQS" in e for e in r.errors)
     r = _Res()
     ddr.check(r, _ti_board(2.0, 10.0, gap=0.3), [], "ti-am62x")  # ~55 ps short of its DQS
     assert any("shortest DQ/DM vs its DQS" in e for e in r.errors)
@@ -5531,3 +5539,34 @@ def test_v185_fanout_puts_vias_into_an_internal_gap():
     via = {v["ball"]: v for v in plan["vias"]}
     assert via["2_3"]["x"] > 11.6 and via["3_3"]["x"] < 14.0  # beside the gap: into it
     assert via["0_3"]["x"] < 10.0  # outer column: outward as before
+
+
+def test_v185_courtyard_must_enclose_pads():
+    """tau-zero: LCSC-converted footprints (AP6256, SOT-23-6, USB-C) drew the courtyard round the body only; their
+    pads sat up to 0.9 mm outside it, so courtyard DRC passed with a pad 0.2 mm from the next part's pad."""
+    from rea_hardware import sexpr as sx
+    from rea_hardware.gates.fabrication import pads_outside_courtyard
+
+    def fp(ref, rot, pad_x):
+        return (f'(footprint "x" (at 10 10 {rot}) (property "Reference" "{ref}")'
+                f' (fp_rect (start -1 -0.5) (end 1 0.5) (layer "F.CrtYd"))'
+                f' (pad "1" smd rect (at {pad_x} 0 {rot}) (size 0.6 0.4) (layers "F.Cu")))')
+
+    root = sx.parse("(kicad_pcb " + fp("OK", 0, 0.5) + fp("OUT", 0, 1.3) + fp("ROT", 90, 0.5) + ")")
+    bad = dict(pads_outside_courtyard(root))
+    assert "OK" not in bad and "ROT" not in bad  # pad angle includes the footprint's rotation
+    assert abs(bad["OUT"] - 0.6) < 1e-6
+
+
+def test_v185_blind_and_micro_vias_make_the_quote_hdi():
+    """tau-zero's mechanical blind/buried vias (0.15 mm drill) were quoted as a plain 10-layer FR-4 board: only laser
+    drills counted as HDI."""
+    from rea_hardware import kicad
+    from rea_hardware import sexpr as sx
+
+    through = sx.parse('(via (at 1 1) (size 0.25) (drill 0.15) (layers "F.Cu" "B.Cu") (net 1))')
+    blind = sx.parse('(via blind (at 1 1) (size 0.25) (drill 0.15) (layers "F.Cu" "In3.Cu") (net 1))')
+    buried = sx.parse('(via (at 1 1) (size 0.25) (drill 0.15) (layers "In3.Cu" "In6.Cu") (net 1))')
+    micro = sx.parse('(via micro (at 1 1) (size 0.25) (drill 0.1) (layers "F.Cu" "In1.Cu") (net 1))')
+    assert not kicad._partial_via(through)
+    assert kicad._partial_via(blind) and kicad._partial_via(buried) and kicad._partial_via(micro)
