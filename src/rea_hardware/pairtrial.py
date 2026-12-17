@@ -15,7 +15,7 @@ from .padbridge import opens
 
 def replacements(board, plan):
     """Match entire old chains, including width, in either segment direction."""
-    remove, add = set(), []
+    remove, paths = set(), []
     for leg in plan:
         net, layer, width = leg["net"], leg["layer"], leg["width"]
         old, new = [list(map(tuple, leg[k])) for k in ("before", "after")]
@@ -31,7 +31,16 @@ def replacements(board, plan):
             dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
             if not math.isfinite(dx + dy) or max(dx, dy) < 0.0001 or (dx and dy and abs(dx - dy) > 1e-7):
                 raise ValueError("Use nonzero 0/45/90 degree segments")
+            paths.append((net, a, b, width, layer))
+
+    # A detour can follow an existing tee for one segment. Keep that copper exactly once.
+    occupied = {(t.net, frozenset((t.a, t.b)), t.w, t.layer) for t in board.tracks if t.uuid not in remove}
+    add = []
+    for net, a, b, width, layer in paths:
+        key = net, frozenset((a, b)), width, layer
+        if key not in occupied:
             add.append(rt.segment_sexpr(net, a, b, width, layer))
+            occupied.add(key)
     return remove, add
 
 

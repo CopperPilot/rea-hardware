@@ -5154,3 +5154,20 @@ DRC rules, require saved and refilled counts to agree, and keep a strict improve
 without raising either count. Return remaining endpoints and DRC items for each
 attempt. Neither early run beats the independent 30-open whole board.
 Core and tuning tests 272 passed, one skipped.
+
+## v195 — Plan clearance for an offset via in a pad (17 December 2026)
+
+From the 30-open Tau Zero r6 HOLD-FINAL checkpoint, board SHA256
+8cf8ea29da4a0bcc13bc3b39308f9d276ee835eb7ebd2e39a3790c78b9d893e2, run
+`rea-hw pad-bridge board.kicad_pcb ED16.4 J1.11 --via-xy 119.43 104.20 --size .25 --drill .15 --width .09 --max-seconds 45 --plan examples/tau-ed16-bridge.json`
+on an experimental copy with its project files. The centre attempt in v189 conflicted
+with TX+, AP_WAKE_BT, LINEOUTL and WL_REG_ON. Reuse the TX+ tee once, shift AP_WAKE_BT
+on In2 and jog LINEOUTL on In3 past PH10_IR_RX. The named plan replaces four segments
+with eleven. All other existing copper stays fixed. An off-pad centre or stale plan fails closed.
+
+KiCad 10.0.4 reports 30 → 29 opens, 0 errors, 385 warnings, zero schematic parity
+differences both saved and refilled. EPHY_TXN drops from two opens to one. ED16.4 reaches
+J1.11 with a 0.690 mm front trace and one extra filled/capped through via (837 → 838 vias,
+unchanged three spans). U1.A20 still needs the trunk. TX+ grows 0.090 mm, AP_WAKE_BT
+0.290 mm and LINEOUTL 0.111 mm. No timing or pair coupling conclusion for an open pair.
+The antenna collision is independent and the fabrication hold remains in force.

@@ -33,7 +33,18 @@ def assess(before, after, net):
                            if any(f"[{net}]" in i["description"] for i in u["items"])])
 
 
-def bridge(pcb, source, target, size, drill, width, max_seconds):
+def landing(pad, via_xy):
+    from shapely.geometry import Point
+
+    if via_xy is None:
+        return pad.x, pad.y
+    x, y = via_xy
+    if not all(map(math.isfinite, (x, y))) or not pad.geom().contains(Point(x, y)):
+        raise ValueError("Via centre must be inside the source land")
+    return x, y
+
+
+def bridge(pcb, source, target, size, drill, width, max_seconds, *, via_xy=None, plan=()):
     deadline = time.monotonic() + max_seconds
     pcb = Path(pcb).resolve()
     board = rt.load(pcb)
@@ -46,13 +57,16 @@ def bridge(pcb, source, target, size, drill, width, max_seconds):
     layer = "F.Cu" if "B.Cu" in a.layers else "B.Cu"
     if layer not in b.layers or layer in a.layers:
         raise ValueError("Pads must be on opposite faces")
-    if not (0 < drill < size and width > 0 and all(map(math.isfinite, (width, drill, size, max_seconds)))):
+    if not (0 < drill < size and width > 0 and max_seconds > 0 and all(map(math.isfinite, (width, drill, size, max_seconds)))):
         raise ValueError("Invalid dimensions or budget")
     from shapely.geometry import Point
 
-    start = a.x, a.y
+    from .pairtrial import replacements
+
+    remove, add = replacements(board, plan)
+    start = landing(a, via_xy)
     # End inside the receiving land, without a short diagonal to its centre.
-    ends = [(a.x, b.y), (b.x, a.y)]
+    ends = [(start[0], b.y), (b.x, start[1])]
     end = next((q for q in ends if q != start and b.geom().covers(Point(q).buffer(width / 2))), None)
     if not end:
         return dict(status="rolled back", reason="No straight landing. Try a dogbone escape.")
@@ -73,15 +87,21 @@ def bridge(pcb, source, target, size, drill, width, max_seconds):
 
         try:
             before = check("--refill-zones")
-            rt.insert_items(trial, [rt.via_sexpr(a.net, *start, size, drill),
+            if remove and rt.remove_items(trial, remove) != len(remove):
+                raise ValueError("Could not remove every matched segment")
+            rt.insert_items(trial, add + [rt.via_sexpr(a.net, *start, size, drill),
                                     rt.segment_sexpr(a.net, start, end, width, layer)])
             result = assess(before, check("--refill-zones", "--save-board"), a.net)
             if result["status"] != "rolled back":
                 saved = check()
                 if opens(saved)[a.net] != result["trial"] or assess(before, saved, a.net)["status"] != result["status"]:
                     return dict(status="rolled back", reason="Saved board failed verification", errors=saved["violations"])
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired("pad-bridge", max_seconds)
                 trial.replace(pcb)
             return dict(**result, net=a.net, layer=layer, length_mm=math.dist(start, end),
+                        planned_nets=sorted({leg["net"] for leg in plan}),
+                        planned_removed=len(remove), planned_added=len(add),
                         width_mm=width, via_mm=[size, drill], via_xy=start)
         except subprocess.TimeoutExpired:
             return dict(status="rolled back", reason="KiCad verification timed out. Increase --max-seconds.")
