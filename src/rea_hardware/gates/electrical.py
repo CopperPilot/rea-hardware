@@ -1116,7 +1116,9 @@ def _cellular(res, proj) -> None:
 # USB-PD controllers that need a processor driving them over I2C to negotiate (a TCPC/PHY), and sink controllers
 # that negotiate on their own from strap resistors. Laptop i11 and i12 both ended on the same P0: the charging port's
 # only PD controller was an FUSB302, so a flat battery could never ask the charger for more than 5 V.
-_PD_HOST_DRIVEN = re.compile(r"FUSB30[27]|PTN5110|TCPP0[123]|\bTUSB320|TPS2574[0-9]", re.I)
+# TI TUSB320 variants implement Type-C CC logic only. They cannot negotiate a USB-PD contract.
+# https://www.ti.com/product/TUSB320LAI
+_PD_HOST_DRIVEN = re.compile(r"FUSB30[27]|PTN5110|TCPP0[123]|TPS2574[0-9]", re.I)
 _PD_AUTONOMOUS = re.compile(r"CH22[1-4]|IP2721|HUSB238|STUSB4500|AP33772|CYPD3177|IP6520|SW3516|TPS6598[0-9]", re.I)
 
 

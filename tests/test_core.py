@@ -6201,3 +6201,23 @@ def test_assembly_guide_distinguishes_allowed_and_populated_sides(tmp_path):
     assert "Review required" in _placement_summary(cpl, ["top"])
     cpl.write_text("Designator,Layer\nU1,Bottom\nR1,Top\n")
     assert "Assemble on top and bottom." in _placement_summary(cpl, allowed)
+
+
+def test_cc_only_port_does_not_supply_or_require_pd_negotiation(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from rea_hardware.gates import GateResult, NotApplicable, electrical
+
+    parts = [SimpleNamespace(ref="U7", value="TUSB320LAIRWBR", lib_id="X2QFN", fields={})]
+    monkeypatch.setattr(electrical.kicad, "load_board", lambda _: SimpleNamespace(footprints=parts))
+    monkeypatch.setattr(electrical, "per_board", lambda c, r, fn: fn(r, "main", SimpleNamespace(pcb=""), None, 10))
+    result = GateResult("board.pd_autonomous", "electrical", "PD")
+    with pytest.raises(NotApplicable, match="no USB-PD"):
+        electrical.pd_autonomous_gate(None, result)
+    assert result.metrics == {"host_driven": [], "autonomous": []}
+    parts.append(SimpleNamespace(ref="U8", value="FUSB302B", lib_id="QFN", fields={}))
+    electrical.pd_autonomous_gate(None, result)
+    assert result.status == "FAIL"
+    assert result.metrics == {"host_driven": ["main:U8"], "autonomous": []}
