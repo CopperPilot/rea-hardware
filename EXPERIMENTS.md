@@ -5437,3 +5437,11 @@ and route selection are unchanged. Display at most four pad labels per
 piece and three source pieces. Keep the island key for openfix and the
 complete KiCad groups in trial.json. Core and tuning tests cover
 multi-pad pieces and copper without pads.
+
+## v211 · Start two-pad searches at the single-layer end
+
+On the [Tau Zero power button probe](https://github.com/CopperPilot/tau-zero-rpi-clone/pull/39), first route PWM4_PI14 on F/In2/In7 at 0.01 mm resolution. From that same 59-open checkpoint, give PWM3_PI13 F/In2/In3/In6/In7/B, a 45 s trial cap and the antenna reserve (145.45,90) to (150.55,93.06). Keep all other copper fixed.
+
+The header-first search exhausted the 3 million expansion budget and left DP40.7 and U1.E5 separate. Starting at the single-layer end connected them in 2.6 s of routing, 59 to 58 opens with 32 added tracks, 33.028 mm and five existing-size vias. KiCad reported zero errors before and after a fresh refill. A separately optimized layout in Tau Zero #40 uses a different PWM4 checkpoint and reaches 32.21 mm on PWM3. Keep those comparisons separate.
+
+Restrict this preference to untouched single nets with two endpoints, one accessible point and a multi-layer terminal at one coordinate. Preserve waypoint order, filters, partial trees and follow routing. Direction can change the chosen path. The via count and uncovered return lengths still need review. Core and tune tests passed (295, one skipped).

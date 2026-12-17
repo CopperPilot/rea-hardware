@@ -6132,3 +6132,18 @@ def test_blocked_link_reports_pad_numbers_on_both_islands_without_guessing_a_cau
     assert "U4#1" not in message and "walled" not in message
     via = hs.Terminal("island2", [("F.Cu", 3., 4.)], (3., 4.))
     assert "island2 at (3.000, 4.000)" in hs._blocked_link([target], via, {"start": 1, "goal": 1})
+
+
+def test_route_single_access_first_without_reordering_trees_and_escapes():
+    from rea_hardware import hsroute as hs
+
+    ball = hs.Terminal("U1", [("F.Cu", 3., 4.)], (3., 4.))
+    header = hs.Terminal("J1", [(l, 8., 4.) for l in ("F.Cu", "B.Cu")], (8., 4.))
+    terms = [header, ball]
+    assert hs._ordered(terms, narrow_first=True) == [ball, header]
+    assert hs._ordered(terms) == terms == [header, ball]
+    assert hs._ordered(terms[::-1], narrow_first=True) == [ball, header]
+    extra = hs.Terminal("R1", [("B.Cu", 7., 4.)], (7., 4.))
+    assert hs._ordered(terms + [extra], narrow_first=True) == hs._ordered(terms + [extra])
+    header.points.append(("F.Cu", 9., 4.))
+    assert hs._ordered(terms, narrow_first=True) == terms
