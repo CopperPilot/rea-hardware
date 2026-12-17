@@ -44,6 +44,17 @@ def _land_overlaps(pads, refs):
                     yield layer, side[i], side[j], area
 
 
+def _assembly_sides(board, allowed):
+    """Measure populated parts on the PCB independently of the exported placement file."""
+    from collections import Counter
+
+    from ..fab import _rows_for_bom
+
+    parts = _rows_for_bom(board)
+    counts = Counter(f.side for f in parts)
+    return dict(counts), sorted(f.ref for f in parts if f.side not in allowed)
+
+
 def _placement_errors(board, bom, cpl):
     from collections import Counter
 
@@ -91,6 +102,12 @@ def _fab_board(ctx: Context, res, proj, fab_dir: Path) -> None:
         res.error("missing gerber zip")
     gerbers = list((fab_dir / "gerbers").glob("*")) if (fab_dir / "gerbers").exists() else []
     board = kicad.load_board(proj.pcb)
+    allowed = ctx.spec().fab.assembly_sides
+    counts, misplaced = _assembly_sides(board, allowed)
+    res.metrics.update(assembled_by_side=counts, disallowed_placements=misplaced)
+    if misplaced:
+        res.error(f"{len(misplaced)} assembled parts outside permitted sides {allowed}, "
+                  f"including {', '.join(misplaced[:10])}")
     need = len(board.copper_layers) + 5
     if len(gerbers) < need:
         res.error(f"only {len(gerbers)} gerber/drill files; expected at least {need}")
