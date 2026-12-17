@@ -86,7 +86,7 @@ def rules_for(b, name: str | None = None) -> tuple[str, dict]:
 _LP5 = re.compile(r"LPDDR5|MT62F|K3K|K3L|H58G", re.I)
 _NOT_LP = re.compile(r"(?<!LP)DDR[234]|MT4[01]|K4A|K4B", re.I)
 _GND = re.compile(r"^(?:[ADP]?GND\w*|VSS\w*)$", re.I)
-_DDR_SUPPLY = re.compile(r"^\+?(?:V|VCC|VDD)\w*(?:DDR|DRAM|VDDQ|VDD2|VDD1)\w*$|^VDDQ|^VDD2", re.I)
+_DDR_SUPPLY = re.compile(r"^\+\d+V\d*_V(?:CC|DD)_(?:DRAM|DDR)\d*$|^\+?(?:V|VCC|VDD)\w*(?:DDR|DRAM|VDDQ|VDD2|VDD1)\w*$|^VDDQ|^VDD2", re.I)
 
 _SEP = r"(?=[_/.\- ]|$)"
 _PRE = r"(?<![A-Z0-9])"
@@ -169,6 +169,7 @@ class Pad:
     r: float
     ref: str = ""
     dram: bool = False
+    number: str = ""
 
 
 @dataclass
@@ -225,7 +226,7 @@ def load(pcb) -> BoardDDR:
             size = sx.child(pad, "size")
             net = _net(pad, names)
             pads.append(Pad(net, xy, lys, max(sx.num(size, 1, 0.3), sx.num(size, 2, 0.3)) / 2,
-                            props.get("Reference", ""), is_dram))
+                            props.get("Reference", ""), is_dram, str(pad[1])))
             if is_dram and net:
                 dram_nets.add(net)
     nets = sorted({s.net for s in segs if s.net} | set(names.values()) | dram_nets)
@@ -382,7 +383,7 @@ def paths(b: BoardDDR, net: str) -> dict:
             if _point_seg_dist(q, sg.a, sg.b) <= sg.width / 2 + 0.005:
                 cuts.append(q)
         cuts.sort(key=lambda q: math.dist(q, sg.a))
-        for a, c in zip(cuts, cuts[1:]):
+        for a, c in zip(cuts, cuts[1:], strict=False):
             d = math.dist(a, c)
             edge(node(sg.layer, a), node(sg.layer, c), d, d * k)
     ends = list(range(len(nodes)))
@@ -688,7 +689,7 @@ def _matching(res, dn, meas, R) -> None:
                         res.error(f"{hispeed.bare(pn['P'])} is {_fmt(R, abs(d))} {'longer' if d > 0 else 'shorter'} "
                                   f"than {hispeed.bare(pn['N'])} on the branch to the DRAM ball at {_xy(xy)} "
                                   f"({label} P/N skew; allowed {_fmt(R, tol)}, {R['src']})", pn["P"],
-                                  f"match the two halves of that branch (serpentine on the shorter one)")
+                                  "match the two halves of that branch (serpentine on the shorter one)")
             else:
                 _cmp(res, R, kind + "_pn", pn["P"], mp, hispeed.bare(pn["N"]), _val(R, mn), tol, f"{label} P/N skew")
             mid = (_val(R, mp) + _val(R, mn)) / 2

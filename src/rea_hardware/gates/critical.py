@@ -1,0 +1,178 @@
+"""Opt-in, single-board release checks for a KiCad project with rea/critical.json.
+
+Geometry screens are independent of vendor timing and channel evidence. Never infer
+a positive eye margin from delay matching or accept evidence for different inputs.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
+
+from .. import routing as rt
+from ..spec import HighSpeedGroup
+from . import GateResult, NotApplicable, ddr, electrical, fabrication, gate, routing
+
+
+class Port(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    controller: str
+    connector: str
+    protector: str
+    nets: tuple[str, str]
+    contacts: list[tuple[str, str]] = Field(min_length=1)
+    skew_mm: PositiveFloat
+    skew_ps: PositiveFloat
+    branch_mm: PositiveFloat
+    min_coupling: float = Field(gt=0, le=1)
+
+
+class Design(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ddr_rules: Literal["ti-am62x"]
+    groups: list[HighSpeedGroup] = Field(min_length=1)
+    usb: list[Port] = Field(min_length=1)
+    evidence: list[str] = Field(min_length=1)
+
+
+def _key(p):
+    return tuple(round(x, 3) for x in p.xy)
+
+
+def _paths(board, net, source):
+    # Use the same layer and via delay model as the DDR gate, without changing the shared board.
+    pads = [replace(p, dram=p is not source) for p in board.pads if p.net == net]
+    return ddr.paths(replace(board, pads=pads), net)
+
+
+def _leg(board, port, i):
+    net = port.nets[i]
+    pads = [p for p in board.pads if p.net == net]
+    source, = [p for p in pads if p.ref == port.controller]
+    contacts = [p for p in pads if p.ref == port.connector]
+    esd = [p for p in pads if p.ref == port.protector]
+    expected = [pair[i] for pair in port.contacts]
+    if (not esd or len(pads) != 1 + len(contacts) + len(esd)
+            or sorted(expected) != sorted(p.number for p in contacts)
+            or len(set(expected)) != len(expected) or len(set(map(_key, pads))) != len(pads)):
+        raise ValueError(f"{net} contact map, protection pads or branch topology changed")
+    paths = _paths(board, net, source)
+    out = {}
+    for pin in contacts:
+        mm, ps = paths[_key(pin)]
+        other = _paths(board, net, pin)
+        # Tree distance from the source-to-contact path to each protection pad.
+        branches = {p.number: (paths[_key(p)][0] + other[_key(p)][0] - mm) / 2 for p in esd}
+        out[pin.number] = dict(mm=mm, ps=ps, branches_mm=branches)
+    return out
+
+
+def check_port(result, board, copper, port):
+    name = "/".join(port.nets)
+    if len(set(port.nets)) != 2 or len({port.controller, port.connector, port.protector}) != 3:
+        result.error("Require distinct legs, controller, connector and protector", name)
+        return
+    try:
+        legs = [_leg(board, port, i) for i in (0, 1)]
+    except (ValueError, KeyError) as exc:
+        result.error(f"Unresolved USB endpoint or path {exc}", name)
+        return
+    from .. import routing_metrics as rm
+
+    # Match board.route_quality: use the weaker leg, outside the BGA neck zone.
+    spacing = rm.spacing(copper, list(port.nets), rt.neck_zone(rt.arrays(copper)))
+    quality = {"coupled": min((spacing.get(net) or {}).get("share_mate_3w", 0.0)
+                              for net in port.nets), "spacing": spacing}
+    data = result.metrics[name] = dict(quality=quality, legs=legs, orientations=[])
+    if quality["coupled"] is None or quality["coupled"] < port.min_coupling:
+        result.error(f"Coupled share {quality['coupled']} below {port.min_coupling} or unknown", name)
+    for p, n in port.contacts:
+        a, b = legs[0][p], legs[1][n]
+        mm, ps = abs(a["mm"] - b["mm"]), abs(a["ps"] - b["ps"])
+        branch = max(*a["branches_mm"].values(), *b["branches_mm"].values())
+        data["orientations"].append(dict(p=p, n=n, skew_mm=mm, skew_ps=ps, longest_branch_mm=branch))
+        for value, limit, label in [(mm, port.skew_mm, "skew mm"), (ps, port.skew_ps, "skew ps"),
+                                    (branch, port.branch_mm, "protection branch mm")]:
+            if not math.isfinite(value) or value > limit:
+                result.error(f"{label} {value:.4f} exceeds {limit}", f"{port.connector}.{p}/{n}")
+
+
+def _strict(res, section):
+    res.metrics[section.id] = section.metrics
+    for finding in section.findings:
+        if finding.severity in ("error", "warning"):
+            res.error(f"[{section.id}] {finding.message}", finding.where, finding.fix)
+        else:
+            res.info(finding.message, finding.where)
+
+
+def _evidence(res, root, expected, fingerprint):
+    path = root / "rea" / "margins.json"
+    report = json.loads(path.read_text()) if path.is_file() else {}
+    if report.get("inputs_sha256") != fingerprint:
+        res.error("Missing or stale channel evidence for " + ", ".join(expected), "rea/margins.json")
+        return
+    for case in expected:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", case):
+            raise ValueError("Invalid channel case identifier")
+        item = report.get("cases", {}).get(case, {})
+        values = item.get("margins", [])
+        if not isinstance(values, list) or not values or any(
+            type(x) not in (int, float) or not math.isfinite(x) or x <= 0 for x in values
+        ):
+            res.error("Missing or nonpositive worst-case margin", case)
+            continue
+        artifact = root / "rea" / "evidence" / (case + ".pdf")
+        if (not artifact.is_file() or not artifact.read_bytes().startswith(b"%PDF-")
+                or hashlib.sha256(artifact.read_bytes()).hexdigest() != item.get("report_sha256")
+                or not item.get("model") or not item.get("units")):
+            res.error("Missing model, units or matching simulation report", case)
+            continue
+        res.metrics[case] = {"minimum_margin": min(values), "units": item["units"], "model": item["model"]}
+
+
+@gate("board.critical", "electrical", "Critical assembly, timing, USB and power checks have no unresolved findings")
+def critical_gate(ctx, res):
+    root = ctx.workspace
+    profile = root / "rea" / "critical.json"
+    if not profile.exists():
+        raise NotApplicable("no critical design profile")
+    cfg = Design.model_validate_json(profile.read_bytes())
+    requested = [n for port in cfg.usb for n in port.nets]
+    declared = {n for g in cfg.groups if g.kind == "diff_pairs" and g.diff_impedance_ohm for n in g.nets}
+    if len(requested) != len(set(requested)) or not set(requested) <= declared:
+        raise ValueError("USB ports require distinct nets in impedance-controlled pair groups")
+    if len(set(cfg.evidence)) != len(cfg.evidence) or any(not x for x in cfg.evidence):
+        raise ValueError("Expected unique evidence cases")
+    pcb, = (root / "hardware").glob("*.kicad_pcb")
+    proj = SimpleNamespace(pcb=pcb, pro=pcb.with_suffix(".kicad_pro"))
+    inputs = [pcb, proj.pro, profile, *sorted(pcb.parent.glob("*.kicad_sch"))]
+    fingerprint = hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in inputs)).hexdigest()
+    res.metrics["inputs_sha256"] = fingerprint
+    board = ddr.load(pcb)
+    copper = rt.load(pcb, proj.pro)
+    for section in ("spacing", "decoupling", "ddr", "high_speed", "usb"):
+        sub = GateResult(section, "electrical", section)
+        try:
+            if section == "spacing":
+                fabrication._spacing(sub, proj)
+            elif section == "decoupling":
+                routing.check_decoupling(sub, "main", proj)
+            elif section == "ddr":
+                if not ddr.check(sub, board, cfg.groups, cfg.ddr_rules):
+                    sub.error("Required DRAM interface missing")
+            elif section == "high_speed":
+                electrical._high_speed(sub, "main", proj, cfg.groups)
+            else:
+                for port in cfg.usb:
+                    check_port(sub, board, copper, port)
+        except NotApplicable as exc:
+            sub.error(str(exc))
+        _strict(res, sub)
+    _evidence(res, root, cfg.evidence, fingerprint)
