@@ -5451,3 +5451,9 @@ Restrict this preference to untouched single nets with two endpoints, one access
 The [Tau Zero SPI probe](https://github.com/CopperPilot/tau-zero-rpi-clone/pull/49) uses X2QFN-12_L1.6-W1.6-P0.40-TL for the USB host controller. The letter-only prefix pattern skipped U7. Accept digits in the prefix while retaining the package boundary and explicit body dimensions.
 
 On identical copper the classified count rose from 159 to 160 and flagged pairs from 33 to 36. U7 gaps to RP3, CU7 and RP4 are 0.1275, 0.150 and 0.159 mm against the [JLCPCB QFN recommendation](https://jlcpcb.com/help/article/minimum-spacing-for-smd-components) of 1 mm. This improves coverage without changing the spacing limits or certifying assembly. Footprints without encoded dimensions still require review. Core and tuning tests passed (296, one skipped).
+
+## v213 · Place connector mating areas in board coordinates
+
+Tau Zero’s five footprint rule areas were near the drawing origin because the writer copied local polygon vertices into the board. The two USB-C instances even shared coordinates despite different positions. Rotate each vertex using the footprint angle and translate to its inserted position. Keep the library polygon local.
+
+On the zero-open probe the regenerated vertices matched all five independently transformed KiCad polygons, including the rotated FPC and card socket. KiCad 10.0.4 exposed previously missed conflicts at RE1, RE2 and RP3. After moving passives in the design and correcting the local libraries, saved and refilled DRC both had zero violations. Existing boards need regeneration. This checks footprint exclusion at the plug opening, with no claim about insertion forces or 3D clearance. The paired JST-PH fixture exercises two rotations, one shared library and repeated writes. Core and tuning tests passed (297 passed, one skipped).

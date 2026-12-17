@@ -245,7 +245,12 @@ def write_zones(pcb: Path, matings: list[Mating], libs: list[Path] | None = None
         new = _strip_zones(block)
         if mg is not None:
             body = new[:-1].rstrip()
-            new = body + zone_sexpr(mg.layer, mg.zone_local) + "\t)"
+            # KiCad stores footprint rule areas in board coordinates on a PCB.
+            # Keep the library polygon local even when multiple instances share it.
+            x, y, rotation = mg.at
+            corners = [tuple(round(float(v), 6) for v in board_dir(pt, rotation) + (x, y))
+                       for pt in mg.zone_local]
+            new = body + zone_sexpr(mg.layer, corners) + "\t)"
             n += 1
         out.append(s[pos:st])
         out.append(new)
