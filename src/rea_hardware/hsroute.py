@@ -89,6 +89,7 @@ class Settings:
     field_ortho: bool = os.environ.get("REA_HSROUTE_FIELD_ORTHO", "0") != "0"
     field_cost: float = float(os.environ.get("REA_HSROUTE_FIELD_COST", "1"))  # v182: track inside a ball field, away
     # from the net's own balls, costs this many times its length: a route leaves the field by the shortest way
+    via_link: bool = False
     allowed_layers: tuple[str, ...] = ()  # explicit CLI trace layers, including pad escapes
     layer_cost: dict = field(default_factory=dict)  # layer -> cost factor (non-preferred layers > 1)
 
@@ -125,6 +126,7 @@ class Window:
             x0 = ox - math.ceil((ox - x0) / res) * res
             y0 = oy - math.ceil((oy - y0) / res) * res
         self.bd, self.res, self.layers = bd, res, layers
+        self.center_raster = False
         self.x0, self.y0 = x0, y0
         self.W = int(math.ceil((x1 - x0) / res)) + 1
         self.H = int(math.ceil((y1 - y0) / res)) + 1
@@ -149,7 +151,9 @@ class Window:
             for p in polys:
                 if p.geom_type != "Polygon":
                     continue
-                pts = [((x - self.x0) / r, (y - self.y0) / r) for x, y in p.exterior.coords]
+                # Pillow truncates coordinates. Round to nearest cell for narrow via channels.
+                bias = .5 if self.center_raster else 0.0
+                pts = [((x - self.x0) / r + bias, (y - self.y0) / r + bias) for x, y in p.exterior.coords]
                 if len(pts) >= 3:
                     dr.polygon(pts, fill=1, outline=1)
                 for hole in p.interiors:
@@ -1084,6 +1088,61 @@ class Router:
             out[i] = (np.frombuffer(free[i], dtype=np.uint8) & allow).tobytes()
         return out
 
+    def _via_link(self, job: Job, layers: list[str], vias: list[rt.Via]) -> Result:
+        """Search one tight window per common layer, without adding drills or moving copper."""
+        net = job.nets[0]
+        started = time.monotonic()
+        pads = [p for p in self.bd.pads if p.net == net and p.num]
+        if len(vias) != 2 or len(pads) != 2 or any(t.net == net for t in self.bd.tracks):
+            return Result(net, False, "via link needs two pads, two existing vias and no tracks")
+        a, b = sorted(vias, key=lambda v: (v.x, v.y))
+        from shapely.geometry import Point
+
+        def lands(v, p):
+            return any(p.on(l) for l in self.bd.span(v)) and p.geom().covers(Point(v.x, v.y))
+
+        if not any(lands(a, p) and lands(b, q) for p, q in (pads, pads[::-1])):
+            return Result(net, False, "each via must land on a different pad")
+        common = [l for l in layers if l in self.bd.span(a) and l in self.bd.span(b)]
+        if not common:
+            return Result(net, False, "no permitted layer spans both vias")
+        # A fine raster is affordable on one local layer at a time. Cap memory before allocating.
+        bounds = (a.x - 1, min(a.y, b.y) - 1, b.x + 1, max(a.y, b.y) + 1)
+        best = None
+        for layer in common:
+            win = Window(self.bd, bounds, [layer], .005, origin=(a.x, a.y))
+            win.center_raster = True
+            if win.W * win.H > 6_000_000:
+                return Result(net, False, "via link exceeds six million cells")
+            start, end = win.cell(a.x, a.y), win.cell(b.x, b.y)
+            radius = job.width / 2
+            mask = free_space(win, self.bd, layer, {net}, radius + job.clearance + .002,
+                              radius + self.hole_clr + .001, radius + self.edge + .003)
+            free = self._avoid(win, [mask.tobytes()], job)
+            goal = end[1] * win.W + end[0]
+            if not free[0][goal] or not free[0][start[1] * win.W + start[0]]:
+                continue
+            path, expansions = astar_cells(win, free, [(0, *start)], {goal}, [end], self.st, None, [1.])
+            if not path:
+                continue
+            corners = _simplify(_polyline(path)[0][1], free[0], win.W)
+            points = [win.xy(*p) for p in corners]
+            segs = [dict(a=p, b=q, layer=layer, w=job.width) for p, q in zip(points, points[1:])]
+            if not segs or not self._clears(segs, job.width, layer, {net}):
+                continue
+            if self.reserved and _enters_reservation(self.bd, job.nets, self.reserved, segs, []):
+                continue
+            length = sum(math.dist(s["a"], s["b"]) for s in segs)
+            if self.st.detour_cap and length > self.st.detour_cap * math.dist(points[0], points[-1]):
+                continue
+            cost = length + .15 * len(segs)
+            if best is None or cost < best[0]:
+                best = cost, Result(net, True, segments=segs, length=round(length, 3), expansions=expansions)
+        if best is None:
+            return Result(net, False, f"no clear local via link on {', '.join(common)}")
+        best[1].seconds = round(time.monotonic() - started, 2)
+        return best[1]
+
     def route_net(self, job: Job, others_done: list[Result] | None = None, follow: Result | None = None,
                   lane_follow: Result | None = None) -> Result:
         """Route one net (``job.nets[0]``) tree-wise over its terminals."""
@@ -1099,6 +1158,8 @@ class Router:
         # on its own layer, at the escape cost
         planes = set(rt.plane_layers(bd))
         own_vias = [v for v in bd.vias if v.net == net]
+        if self.st.via_link:
+            return self._via_link(job, layers, own_vias)
         for p in bd.pads:
             if not self.st.allowed_layers and p.net == net and not any(p.on(L) for L in layers):
                 # v185: a pad whose fan-out via already reaches an allowed layer needs no escape layer (tau-zero:
@@ -1859,7 +1920,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 shutil.copy2(pcb, backup)
             uids.update(_write(pcb, group_results))  # on the board now: a stopped run keeps it
             log(f"  {name}: written to the board ({len(group_results)} nets)")
-    if report["failed"] and not dry_run and results:
+    if report["failed"] and not dry_run and results and not st.via_link:
         _negotiate(pcb, bd, router, jobs, by, escape_of, results, report, uids, pre_items, t0, max_seconds, log)
     if first_escapes:
         # a net that failed gives its escapes back (they would only be in the way of the rescue)
@@ -3118,6 +3179,8 @@ def _route_job(router: Router, bd: rt.Board, ns: list[str], lay: list[str],
     layers. Both orders are tried when the first leaves the halves apart (their balls can swap sides between the two
     parts); the better-coupled result is kept."""
     lay = [L for L in (lay or []) if L in bd.copper] or [L for L in bd.copper if L not in rt.plane_layers(bd)]
+    if router.st.via_link and len(ns) != 1:
+        return None, "via link requires independent single-ended nets"
     job = router.job_for(ns, lay)
     job.escape = list(escape or [])
     job.via_budget = via_budget

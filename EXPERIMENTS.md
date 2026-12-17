@@ -5324,3 +5324,24 @@ the failed endpoint and adds no copper, preserving 379 opens. The allowed
 In2 trial closes U1.B1 to U61.6 in 14.063 mm on ten segments, leaving
 378 opens with no new vias. Both have zero other errors saved and after
 refill. Core and tuning tests passed 288 with one skip.
+
+## v205 · Local links between existing BGA vias
+
+Tau Zero's compact 2.4 GHz checkpoint had 236 opens. On the same four signal layers
+(In2, In3, In7, B.Cu), 50 second trial deadline and antenna reservation, the default
+25 µm search joined none of DQ3, DQ10, DQ11 and DM1. A 0.65 mm pitch with 0.15 mm
+drills, 0.20 mm hole clearance and 0.09 mm traces leaves only 10 µm for a trace center.
+
+Use hs-route with --via-link, explicit --nets and --layers and a fresh --trial-dir.
+This targets independent nets with two pads, a via on each and no tracks. Search
+each common layer separately at 5 µm, round obstacles to the nearest cell and cap
+the local window at six million cells. Compare length plus 0.15 mm per segment.
+Keep copper locked, enforce explicit reservations and run KiCad verification.
+The local search can miss wider detours. It does not tune delays or route pairs.
+
+Four connections verified, 236 to 232 opens, 30 segments, 48.014 mm and zero
+additional vias. Routing reported 4.5 seconds excluding KiCad. Saved and refilled
+boards had zero other errors. Eight dangling-via warnings cleared. DQ10 reached
+23.54 ps past its strobe on In7. Assigning it In2 first reduced that estimate to
+9.64 ps. These board-only figures leave package timing and coupling unverified.
+The regression exercises the narrow gap, a reserved wall and incompatible spans.
