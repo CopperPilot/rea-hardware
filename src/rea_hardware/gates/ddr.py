@@ -346,6 +346,20 @@ def paths(b: BoardDDR, net: str) -> dict:
     ps_pads = [p for p in b.pads if p.net == net]
     src = [p for p in ps_pads if not p.dram]
     dst = [p for p in ps_pads if p.dram]
+    if len(src) > 1 and dst and net in b.dram_nets:
+        # A shunt pull is a load, never a second controller. Only recognize
+        # a two-terminal resistor whose other terminal is a DDR supply or GND.
+        def pull(p):
+            if not re.fullmatch(r"R[A-Za-z]*[0-9]+", p.ref):
+                return False
+            pins = [q for q in b.pads if q.ref == p.ref and q.net]
+            if len(pins) != 2:
+                return False
+            other = next(q for q in pins if q is not p)
+            name = hispeed.bare(other.net)
+            return _GND.fullmatch(name) or _DDR_SUPPLY.match(name)
+
+        src = [p for p in src if not pull(p)]
     if len(src) != 1 or not dst:
         return {}
     zc = _z_centres(b.st)

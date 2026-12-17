@@ -850,11 +850,15 @@ def _high_speed(res, bid: str, proj, groups) -> None:
             for n in hispeed.match(nets, g.nets):
                 if ddr._branched(bd, n):
                     branched.add(n)
+                if n in bd.dram_nets:
+                    # Include via travel on single-load nets as well as trees.
                     ps = ddr.paths(bd, n)
-                    if ps:
+                    if len(ps) == sum(p.dram and p.net == n for p in bd.pads) and ps:
                         path_len[n] = max(v[0] for v in ps.values())
-    except Exception:  # noqa: BLE001 - totals are the fallback
-        pass
+                    elif ddr.classify(n):
+                        res.error(f"{n}: cannot trace every DRAM load to one controller", g.name)
+    except Exception as exc:
+        res.error(f"could not measure high-speed endpoint paths: {exc}", bid)
     for g in groups:
         probs, m = hispeed.check_group(g, segs, st, nets, path_len=path_len, branched=branched)
         res.metrics[g.name] = m
