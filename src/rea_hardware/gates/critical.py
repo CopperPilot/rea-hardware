@@ -33,9 +33,17 @@ class Port(BaseModel):
     min_coupling: float = Field(gt=0, le=1)
 
 
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    lcsc: str = Field(pattern=r"^C[0-9]+$")
+    size_mm: tuple[PositiveFloat, PositiveFloat]
+    source: str = Field(min_length=1)
+
+
 class Design(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ddr_rules: Literal["ti-am62x"]  # Comparative screen only on other controllers
+    bodies: dict[str, Body] = Field(default_factory=dict)
     controller_family: Literal["h616"] | None = None
     groups: list[HighSpeedGroup] = Field(min_length=1)
     usb: list[Port] = Field(min_length=1)
@@ -197,6 +205,9 @@ def _measure(ctx, res, *, production):
             res.metrics[section] = sub.metrics
         else:
             _strict(res, sub)
+    from .. import kicad
+
+    _packages(res, kicad.load_board(pcb).footprints, cfg.bodies)
     if cfg.controller_family == "h616":
         _h616(res, copper, requested)
     if production:
@@ -258,3 +269,40 @@ def _prototype(res, root, fingerprint):
                 or not file.is_file() or not file.read_bytes().strip()
                 or record.get("sha256") != hashlib.sha256(file.read_bytes()).hexdigest()):
             res.error("[evidence] Missing reviewed prototype record", case)
+
+
+def _packages(res, footprints, bodies):
+    """Use declared component bodies even if the linked library has a donor courtyard."""
+    from itertools import combinations
+
+    from shapely import box
+    from shapely.affinity import rotate, translate
+
+    seen = {}
+    conflicts = []
+    for f in footprints:
+        if f.dnp:
+            continue
+        codes = {f.fields.get(k, "").strip().upper() for k in ("LCSC", "LCSC Part", "LCSC Part #")} - {""}
+        if len(codes) > 1:
+            res.error("[defect] Conflicting supplier codes " + ", ".join(sorted(codes)), f.ref)
+        if f.ref not in bodies:
+            continue
+        body = bodies[f.ref]
+        if codes != {body.lcsc} or f.ref in seen:
+            res.error("[evidence] Package assignment is ambiguous or stale", f.ref)
+        w, h = body.size_mm
+        shape = rotate(box(-w/2, -h/2, w/2, h/2), -f.rot, origin=(0, 0))
+        seen[f.ref] = (f.side, translate(shape, f.x, f.y))
+    for ref in sorted(set(bodies) - seen.keys()):
+        res.error("[evidence] Declared package missing", ref)
+    for a, b in combinations(sorted(seen), 2):
+        side, x = seen[a]
+        other, y = seen[b]
+        if side != other:
+            continue
+        area = x.intersection(y).area
+        if area > 1e-9:
+            conflicts.append({"refs": [a, b], "area_mm2": round(area, 6)})
+            res.error(f"[defect] Nominal package envelopes overlap by {area:.6f} mm²", f"{a}/{b}")
+    res.metrics["packages"] = {"declared": sorted(seen), "overlaps": conflicts}
