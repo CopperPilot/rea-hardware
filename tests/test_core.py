@@ -6327,3 +6327,27 @@ def test_v218_ddr_path_ignores_only_confirmed_shunt_resistors():
     pads[-1].net = "GND"
     pads[2].ref = "U2"
     assert not ddr.paths(board, net)
+
+
+def test_v219_decoupling_via_must_touch_refilled_rail_on_its_span():
+    from shapely.geometry import box
+
+    from rea_hardware import decap
+    from rea_hardware import routing as rt
+
+    pad = rt.Pad("C1", "1", "+1V1", 10, 10, 0.5, 0.5, 0, "rect", "smd", ["F.Cu"])
+    via = rt.Via("+1V1", 10, 10, 0.25, 0.15, ("F.Cu", "In1.Cu"))
+    board = _rt_board([pad], [], [via])
+    board.zones = [("In1.Cu", "+1V1", box(5, 5, 15, 15), "")]
+    rep = decap.DecapReport(caps=[decap.Cap("C1", "+1V1", "F", 10, 10, 0, ("U1", "A1", 11, 10), 1)])
+    fills = [("In1.Cu", "+1V1", box(11, 11, 15, 15), ""),
+             ("In2.Cu", "+1V1", box(5, 5, 15, 15), ""),
+             ("In1.Cu", "GND", box(5, 5, 15, 15), "")]
+    for sample in [[], fills]:
+        assert decap.pad_vias(board, rep, fills=sample) == [("C1", "+1V1", None)]
+    fills.append(("In1.Cu", "+1V1", box(10.1, 9, 12, 11), ""))
+    assert not decap.pad_vias(board, rep, fills=fills)
+    board.zones = []  # Routed rail uses the same-net via proximity screen.
+    assert not decap.pad_vias(board, rep, fills=[])
+    via.layers = ("In2.Cu", "B.Cu")
+    assert decap.pad_vias(board, rep, fills=[]) == [("C1", "+1V1", None)]

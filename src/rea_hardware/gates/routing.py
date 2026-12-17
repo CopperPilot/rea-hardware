@@ -74,7 +74,10 @@ def check_decoupling(r, bid, proj):
         raise NotApplicable("no BGA or other area-array part")
     rep = decap.audit(bd)
     vals = decap.values(proj.pcb)
-    far_vias = decap.pad_vias(bd, rep)
+    fills = rt.filled_zones(proj.pcb) if bd.zones else []
+    if bd.zones and not fills:
+        r.error("No filled copper was recovered for the decoupling audit", bid)
+    far_vias = decap.pad_vias(bd, rep, fills=fills)
     thin = decap.coverage(bd, rep, vals)
     r.metrics[f"decoupling:{bid}"] = {"caps": len(rep.caps), "far": len(rep.far),
                                         "worst_mm": round(max((c.dist for c in rep.caps), default=0), 1),
@@ -93,10 +96,10 @@ def check_decoupling(r, bid, proj):
         (r.error if c.dist > limit else r.warn)(msg, c.ref, fix)
     # v184: each pad straight to its plane, and every rail covered
     for ref, net, d in far_vias:
-        r.error(f"{ref}: its {hispeed.bare(net)} pad has no via to a {hispeed.bare(net)} plane within "
-                f"{decap.PAD_VIA_MM} mm ({'none at all' if d is None else f'nearest {d:.2f} mm'}): the cap's "
-                "loop runs through a long trace or pour, which defeats it", ref,
-                "put a via of that net right at the pad (or in it, filled and capped) to the plane")
+        target = "via contacting refilled copper" if any(z[1] == net for z in bd.zones) else "same-net via"
+        near = "none found" if d is None else f"nearest {d:.2f} mm"
+        r.error(f"{ref} {hispeed.bare(net)} pad has no {target} within {decap.PAD_VIA_MM} mm ({near})",
+                ref, "inspect the local feed and return path and verify loop impedance")
     for arr, rail, n, near, need in thin:
         r.error(f"{arr} {hispeed.bare(rail)}: {n} balls but {near} decoupling caps within {decap.COVER_MM:g} mm "
                 f"of them (wants {need}: one per {decap.BALLS_PER_CAP} balls)", arr,
