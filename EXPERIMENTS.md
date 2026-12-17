@@ -5228,3 +5228,24 @@ separated components and the full board count. If the helper is unavailable,
 list unverified nets separately. Smaller reports retain the fast CLI path.
 This does not change the general DRC listing or route copper. The routed r7
 control with zones still measured 28 opens through the helper.
+
+## v200 · Attach branches to the copper after straightening
+
+The router used the original A* cells for a branch even after simplifying and
+snapping the earlier route. On Tau Zero, U60.H7 stopped 0.867 mm from the D1
+trunk centreline. Use the emitted segments for subsequent branch starts, and
+retain via endpoints. Test with the same input per orientation, SDIO and both
+sides of the series clock resistor, F.Cu/In2.Cu/In3.Cu, 0.025 mm grid, 45 s
+router budget and two fixed 0.25/0.15 mm via escapes at K6 and L6.
+
+| U60 | Complete nets before → after | Total track mm | Vias |
+|---|---|---|---|
+| 0° | 6 → 7 | 114.042 → 114.088 | 16 |
+| 90° | 6 → 7 | 127.359 → 128.154 | 13 |
+| 180° | 5 → 7 | 113.324 → 114.709 | 15 |
+| 270° | 5 → 7 | 102.472 → 104.628 | 15 |
+
+At 270° KiCad counted 793 → 791 opens and verified D1 and D3. Saved and
+refilled checks both gave zero other errors, 143 → 141 warnings. The test
+contains no zones. Reference continuity, timing, assembly and RF remain open.
+All four new router runs reported 2.2–2.6 seconds before verification.
