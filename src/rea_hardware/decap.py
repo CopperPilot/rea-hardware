@@ -74,6 +74,9 @@ def audit(bd: rt.Board, limit: float = LIMIT_MM) -> DecapReport:
                 balls.setdefault(p.net, []).append((a.ref, p.num, p.x, p.y))
     by: dict[str, list] = {}
     for p in bd.pads:
+        # Stencil-only apertures have no electrical terminal, even on split-paste footprints.
+        if not any(layer.endswith(".Cu") for layer in p.layers):
+            continue
         by.setdefault(p.ref, []).append(p)
     for ref, ps in sorted(by.items()):
         if not ref.startswith("C") or len(ps) != 2:

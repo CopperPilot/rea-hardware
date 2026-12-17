@@ -5469,3 +5469,9 @@ The mixed-side camera fixture retains two top and one bottom. Added top-only, bo
 Tau Zero uses TUSB320LAIRWBR on its 5 V downstream port. v214 reported it as the only host-driven PD controller and predicted a flat-battery failure. [TI identifies the device as a Type-C CC controller](https://www.ti.com/product/TUSB320LAI). Exclude TUSB320 from the PD PHY list. It cannot satisfy a PD sink requirement either.
 
 The retained 195-placement board now reports no PD controller and marks the check inapplicable. Adding an FUSB302B in the regression still fails the autonomous negotiation check. This does not verify the USB current, attach, discharge or fault behavior. Core, tuning and Lion order tests passed 304 with one skip.
+
+## v216 · Count electrical terminals in decoupling checks
+
+Tau Zero 33b02ab includes capacitors with two copper pads and two separate paste apertures. Counting every pad as an electrical terminal excluded them from placement, via and coverage checks. Counting copper terminals increases audited capacitors from 18 to 38. Three more serve nearby power parts. Pads missing a close via rise from two to ten and under-covered BGA rails fall from nine to six. No board change. The distance screen does not model the power distribution network.
+
+Regression covers near and distant two-terminal parts with separate stencil apertures and a genuine third copper terminal. Core and tuning tests passed 300 with one skip.
