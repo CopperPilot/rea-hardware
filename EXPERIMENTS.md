@@ -5285,3 +5285,24 @@ planar copper, 425 opens and zero other errors saved and after refill.
 KiCad verified RW6.1 to U60.L5 and U1.A8 to U60.J6. The independent
 DDR_CA1 spacing warning remains. Core and tuning tests passed 285 with
 one skip.
+
+## v203 · Isolate hs-route trials and bound a single pair
+
+With the Tau Zero USB fanout checkpoint (404 opens), USB0 on six signal
+layers took 77.3 s of routing despite a 75 s group-start cutoff. The old
+cutoff leaves the current group and final checks running.
+
+Use hs-route board.kicad_pcb --trial-dir try1 --nets 'USB0_D?' --max-seconds 6
+to bound a separate process including KiCad inspection, search and final
+connectivity. The directory must be new. Copy the project and rule files
+beside the board. Publish only after the worker returns, including trial.json
+with KiCad components before and after, rolls back, diagnoses and copper
+deltas. On Linux the watchdog kills the worker process group on timeout.
+The original incremental workflow remains available without --trial-dir.
+
+The 6 s attempt exited 124 in 6.04 s wall time, identified all ten isolated
+USB0 pins and left no trial directory. With 30 s on USB2 the same board
+returned in 11.57 s, joining U1.K19 and K20 to ED15 and J1. Opens dropped
+to 400, adding 18 segments, 57.4196 mm and zero vias. Both source hashes
+matched. These are connectivity tests. Pair geometry remains under review.
+Core and tuning tests passed 287 with one skip.

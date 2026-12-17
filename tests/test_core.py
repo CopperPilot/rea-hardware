@@ -5946,3 +5946,45 @@ def test_router_reuses_only_identical_same_net_drills():
         candidate = {**via, **change}
         assert _new_vias(existing, "wake", [candidate]) == [candidate]
     assert _new_vias([Via("wake", 131.709799, 106.6543, .38, .15)], "wake", [via]) == [via]
+
+
+def test_hs_trial_timeout_discards_partial_board_and_reports_endpoints(tmp_path, monkeypatch, capsys):
+    import argparse
+    import json
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+    from rea_hardware import route_trial
+
+    src = tmp_path / "start.kicad_pcb"
+    src.write_text("checkpoint")
+    dest = tmp_path / "candidate"
+    args = argparse.Namespace(pcb=str(src), trial_dir=str(dest), max_seconds=5, dry_run=False, no_verify=False)
+
+    def interrupted(command, seconds):
+        assert 0 < seconds <= 5
+        root = Path(command[-1]).parent
+        (root / "candidate").mkdir()
+        (root / "candidate" / src.name).write_text("unfinished")
+        (root / "before.json").write_text(json.dumps({"components": {"D": [["U.1"], ["J.2"]]}}))
+        raise subprocess.TimeoutExpired(command, seconds)
+
+    monkeypatch.setattr(route_trial, "_run", interrupted)
+    assert route_trial.trial(args) == 124
+    assert json.loads(capsys.readouterr().out)["before"]["components"]["D"] == [["U.1"], ["J.2"]]
+    assert list(tmp_path.iterdir()) == [src] and src.read_text() == "checkpoint"
+    dest.mkdir()
+    with pytest.raises(SystemExit, match="new trial directory"):
+        route_trial.trial(args)
+
+
+def test_hs_trial_enforces_process_timeout():
+    import subprocess
+    import sys
+
+    import pytest
+    from rea_hardware.route_trial import _run
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run([sys.executable, "-c", "import time; time.sleep(5)"], .05)
