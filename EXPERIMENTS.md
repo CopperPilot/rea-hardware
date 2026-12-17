@@ -5212,3 +5212,19 @@ once across symbol units. The setting replaces the default stock heuristic
 with the exact lot requirement before attrition. Both inventories must pass.
 Inventory can change between reads. This does not validate electrical
 substitution, reserve parts or confirm assembly acceptance.
+
+## v199 · Check KiCad connectivity when its DRC listing stops at 499
+
+On the Tau Zero compact radio trial KiCad 10.0.4 emitted 499 missing connections
+both before and after routing. The KiCad connectivity graph counted 806 before
+routing. At 0 degrees the old router reported six complete SDIO nets. The graph
+found 796 opens and five complete nets. U60.H7 remained apart from RW3.1 and
+U1.B5 on D1. The 270 degree control had 795 opens and all six complete. The
+earlier top-only placement without radio lands had 771 opens.
+
+For hs-route verification with at least 499 rows, refill in a separate KiCad
+Python process and group pads and tracks by physical connectivity. Report
+separated components and the full board count. If the helper is unavailable,
+list unverified nets separately. Smaller reports retain the fast CLI path.
+This does not change the general DRC listing or route copper. The routed r7
+control with zones still measured 28 opens through the helper.
