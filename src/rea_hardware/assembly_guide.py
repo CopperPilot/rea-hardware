@@ -24,14 +24,23 @@ def _direction(d: list[float]) -> str:
     return "along (" + ", ".join(f"{v:g}" for v in d) + ")"
 
 
-def _sides(cpl: Path) -> dict[str, int]:
-    out = {"Top": 0, "Bottom": 0}
-    if cpl.exists():
-        for row in csv.DictReader(cpl.open()):
-            side = (row.get("Layer") or "").strip().title()
-            if side in out:
-                out[side] += 1
-    return out
+def _placement_summary(cpl: Path, allowed: list[str]) -> str:
+    counts = {"top": 0, "bottom": 0}
+    if not cpl.is_file():
+        return "**Review required.** The placement file is missing."
+    with cpl.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            side = (row.get("Layer") or "").strip().lower()
+            if side not in counts:
+                return "**Review required.** A placement has a missing or unknown layer."
+            counts[side] += 1
+    populated = [side for side, count in counts.items() if count]
+    if not populated:
+        return "**Review required.** The placement file has no placements."
+    if any(side not in allowed for side in populated):
+        return "**Review required.** The placement file uses a side outside the fab profile."
+    return (f"Assemble on {' and '.join(populated)}. "
+            f"{counts['top']} placements on top, {counts['bottom']} on the bottom.")
 
 
 def write(workspace: Path, spec, fab_log: dict) -> Path:
@@ -40,17 +49,16 @@ def write(workspace: Path, spec, fab_log: dict) -> Path:
     name = ws.joinpath("hardware").glob("*.kicad_pcb")
     pcb = next(name, None)
     stem = pcb.stem if pcb else spec.product.slug
-    sides = _sides(fab_dir / f"{stem}-cpl.csv")
+    placement = _placement_summary(fab_dir / f"{stem}-cpl.csv", spec.fab.assembly_sides)
     purchased = {p.id: p for p in spec.purchased}
     enclosure = {e.id: e for e in spec.enclosure.parts} if spec.enclosure else {}
     lines = [f"# {spec.product.name}: manufacturing and assembly", "",
              "Generated from `rea/spec.yaml` and the board package; the collision, retention and cable gates check "
              "the same steps. Directions are in the product frame (+Z is up through the board's top side).", "",
              "## 1. Boards (fab house: PCB + assembly)", "",
-             f"- Fab profile `{spec.fab.profile}`: {spec.fab.layers} layers, {spec.fab.thickness_mm} mm, "
-             f"assembled on {' and '.join(spec.fab.assembly_sides)}.",
-             f"- Soldered parts: {sides['Top']} placements on top, {sides['Bottom']} on the bottom "
-             f"(`fab/{stem}-cpl.csv`).",
+             f"- Fab profile `{spec.fab.profile}` allows {' and '.join(spec.fab.assembly_sides)} "
+             f"({spec.fab.layers} layers, {spec.fab.thickness_mm} mm).",
+             f"- {placement} (`fab/{stem}-cpl.csv`)",
              "- Files:"]
     for f in fab_log.get("files", []):
         lines.append(f"  - `fab/{f}`")
