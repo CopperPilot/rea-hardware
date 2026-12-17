@@ -811,7 +811,8 @@ def cmd_pair_trial(a) -> int:
 def cmd_pad_bridge(a) -> int:
     from .padbridge import bridge
 
-    result = bridge(a.pcb, a.source, a.target, a.size, a.drill, a.width, a.max_seconds)
+    result = bridge(a.pcb, a.source, a.target, a.size, a.drill, a.width, a.max_seconds, via_xy=a.via_xy,
+                    plan=json.loads(Path(a.plan).read_text()) if a.plan else [])
     print(json.dumps(result, indent=2))
     return int(result["status"] == "rolled back")
 
@@ -1526,6 +1527,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("target", help="opposite REF.NUM")
     for arg in ("size", "drill", "width", "max-seconds"):
         s.add_argument("--" + arg, type=float, required=True)
+    s.add_argument("--via-xy", nargs=2, type=float, metavar=("X", "Y"), help="via centre inside source pad (mm)")
+    s.add_argument("--plan", help="JSON list of exact chain replacements, as for pair-trial. Other tracks stay fixed.")
     s.set_defaults(fn=cmd_pad_bridge)
 
     s = sub.add_parser("via-in-pad", help="through vias in the centres of named pads (REF.NUM), if clear on every "

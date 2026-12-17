@@ -5774,3 +5774,33 @@ def test_placement_errors_check_position_rotation_and_lcsc(monkeypatch):
     assert list(_placement_errors(board, bom, [dict(row, Rotation="90.0")]))
     assert list(_placement_errors(board, bom, [{**row, "Mid X": "1.1000mm"}]))
     assert list(_placement_errors(board, [{**bom[0], "LCSC Part #": "C2"}], [row]))
+
+
+def test_pad_bridge_offset_stays_inside_source():
+    from types import SimpleNamespace
+
+    import pytest
+    from shapely.geometry import box
+
+    from rea_hardware.padbridge import landing
+
+    pad = SimpleNamespace(x=119.23, y=104.2, geom=lambda: box(118.8975, 104.1, 119.5625, 104.3))
+    assert landing(pad, None) == (119.23, 104.2)
+    assert landing(pad, [119.43, 104.2]) == (119.43, 104.2)
+    for xy in [(119.6, 104.2), (119.23, 104.3), (float("nan"), 104.2)]:
+        with pytest.raises(ValueError, match="source land"):
+            landing(pad, xy)
+
+
+def test_chain_reuses_existing_tee_without_duplicate_copper():
+    from types import SimpleNamespace
+
+    from rea_hardware.pairtrial import replacements
+    from rea_hardware.routing import Track
+
+    board = SimpleNamespace(tracks=[Track("P", "F.Cu", .09, (0, 0), (2, 2), "old"),
+                                    Track("P", "F.Cu", .09, (1, 1), (0, 1), "tee")])
+    leg = dict(net="P", layer="F.Cu", width=.09, before=[[0, 0], [2, 2]],
+               after=[[0, 0], [0, 1], [1, 1], [2, 2]])
+    remove, add = replacements(board, [leg])
+    assert remove == {"old"} and len(add) == 2
