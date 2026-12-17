@@ -6402,3 +6402,26 @@ def test_h616_screen_uses_edge_spacing_and_excludes_mate():
     critical._h616(r, b, ["USB0_DP"])
     assert r.metrics["h616"]["track_neighbors"] == {"DDR_DQS0_P": ["DDR_DQ0"]}
     assert len(r.findings) == 2 and r.status == "FAIL"
+
+
+def test_v221_rotated_memory_and_through_hole_header():
+    from rea_hardware.gates import GateResult, critical
+    from rea_hardware.kicad import Footprint
+
+    ram = Footprint("UD1", "RAM", "donor", 158.98326, 106.535601, -90, "F.Cu", {"LCSC": "C1"})
+    header = Footprint("J", "header", "tht", 148.5, 116.49, 180, "F.Cu", {"LCSC": "C2"})
+    dims = {"UD1": critical.Body(lcsc="C1", size_mm=(15, 10), source="drawing"),
+            "J": critical.Body(lcsc="C2", size_mm=(50.81, 5), source="STEP")}
+
+    def check():
+        r = GateResult("test", "electrical", "test")
+        critical._packages(r, [ram, header], dims)
+        return r
+
+    assert check().metrics["packages"]["overlaps"][0]["area_mm2"] == 0.45601
+    ram.y -= .25
+    assert check().status == "PASS"
+    ram.fields["LCSC Part"] = "C3"
+    assert check().status == "FAIL"
+    ram.fields.clear()
+    assert check().status == "FAIL"

@@ -5532,3 +5532,15 @@ On Tau Zero 739935c, 46 DDR nets and eight USB legs warrant review.
 A two-leg tuning trial reduced USB screens from 18 to 14 with these counts
 unchanged. Both stages stay blocked. Test changed evidence, wrong input,
 separation from production, pair exclusions and edge spacing.
+
+## v221 · Compare nominal component envelopes across mounting types
+
+Tau Zero's donor memory footprint and the selected part differ by 0.5 mm.
+The SMD-only spacing screen skipped the through-hole header. Both review
+gates now check declared bodies in local footprint axes and compare supplier
+codes, including aliases. On the v220 routing trial this exposed nine
+conflicting aliases and 0.456010 mm² of nominal UD1 / DP40 intersection.
+Correcting the aliases removes nine conflicts. The collision remains.
+This is a rectangular XY screen for declared components only. It cannot
+establish full assembly clearance or account for tolerance and stand-off.
+Core and tuning suites passed 308 tests with one skip.
