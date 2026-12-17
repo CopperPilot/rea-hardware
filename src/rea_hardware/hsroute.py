@@ -1358,6 +1358,7 @@ class Router:
                 tree.extend(_branch_cells(win, s2, v2))
             segs += s2
             vias += v2
+        vias = _new_vias(self.bd.vias, net, vias)
         if self.reserved and _enters_reservation(self.bd, job.nets, self.reserved, segs, vias):
             return Result(net, False, "emitted copper intersects an explicit --avoid region")
         length = sum(math.dist(s["a"], s["b"]) for s in segs)
@@ -1981,6 +1982,22 @@ def _crossed(bd: rt.Board, r: Result, nets: set[str], clr: float, pre_items: set
 PF_ITERS = int(os.environ.get("REA_PF_ITERS", "6"))  # PathFinder rounds
 PF_PRES0 = float(os.environ.get("REA_PF_PRES0", "4"))  # present-congestion factor of round 1 (doubles each round)
 PF_HIST_K = float(os.environ.get("REA_PF_HIST", "0.5"))  # extra cost per past conflict in a cell
+
+
+def _new_vias(existing, net: str, proposed: list[dict]) -> list[dict]:
+    """Reuse an identical drill on the same net, including earlier branches of this route."""
+    if not proposed:
+        return []
+    seen = {(v.x, v.y, v.size, v.drill, tuple(v.layers)) for v in existing if v.net == net}
+    out = []
+    for v in proposed:
+        # Match the coordinates via_sexpr will write. Keep existing KiCad coordinates at full precision.
+        key = (round(v["x"], 4), round(v["y"], 4), v["size"], v["drill"],
+               tuple(v.get("layers") or ("F.Cu", "B.Cu")))
+        if key not in seen:
+            seen.add(key)
+            out.append(v)
+    return out
 
 
 def _enters_reservation(bd, nets, regions, segments, vias):

@@ -5932,3 +5932,17 @@ def test_hs_route_explicit_reservation_near_an_endpoint():
     assert _enters_reservation(bd, job.nets, regions, [], [via])
     bd.pads[0].x = 2.1
     assert not _enters_reservation(bd, job.nets, regions, [track], [via])
+
+
+def test_router_reuses_only_identical_same_net_drills():
+    from rea_hardware.hsroute import _new_vias
+    from rea_hardware.routing import Via
+
+    existing = [Via("wake", 131.7098, 106.6543, .38, .15)]
+    via = dict(x=131.70979999, y=106.6543, size=.38, drill=.15)
+    assert _new_vias(existing, "wake", [via]) == []
+    assert _new_vias(existing, "other", [via, via.copy()]) == [via]
+    for change in [dict(x=131.7099), dict(size=.4), dict(drill=.2), dict(layers=["F.Cu", "In1.Cu"])]:
+        candidate = {**via, **change}
+        assert _new_vias(existing, "wake", [candidate]) == [candidate]
+    assert _new_vias([Via("wake", 131.709799, 106.6543, .38, .15)], "wake", [via]) == [via]

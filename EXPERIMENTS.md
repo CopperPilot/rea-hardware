@@ -5266,3 +5266,22 @@ cleared by 0.10156 mm, length 35.9337 → 36.0801 mm, no vias, verified by
 KiCad. At 0.09 mm the intrusion changed from 0.07611 mm² to zero. This only
 constrains the requested new tracks. Check pads, existing copper and zones
 separately. No antenna tuning or impedance sign-off.
+
+## v202 · Reuse identical vias when a route crosses an existing drill
+
+The Tau Zero radio strap forced WL_WAKE_AP off its original In7 path. On the
+same pre-route board, routing WL_GPIO2 and WL_WAKE_AP with a 40 s budget
+and In7, In6, In3, In2 and F.Cu allowed produced a duplicate through drill
+at (131.7098, 106.6543) mm. KiCad classified this as a warning.
+
+Compare the proposed coordinate at writer precision with the existing
+coordinate at full precision. Reuse only the same net, diameter, drill and
+layer span. Keep distinct sites and conflicting geometry visible to DRC.
+This also filters identical vias between branches of a single result.
+
+Replay took 0.8 s. Via count fell from 554 to 553 and co-located hole
+warnings from one to zero. Both runs had 787 segments, 1508.099 mm of
+planar copper, 425 opens and zero other errors saved and after refill.
+KiCad verified RW6.1 to U60.L5 and U1.A8 to U60.J6. The independent
+DDR_CA1 spacing warning remains. Core and tuning tests passed 285 with
+one skip.
