@@ -5842,3 +5842,28 @@ def test_assembly_side_gate_uses_populated_board_parts():
     assert _assembly_sides(board, ["top"]) == ({"top": 1, "bottom": 1}, ["R2"])
     assert _assembly_sides(board, ["bottom"])[1] == ["R1"]
     assert _assembly_sides(board, ["top", "bottom"])[1] == []
+
+
+@pytest.mark.parametrize("assembly,retail,expected", [
+    (10, 10, "PASS"), (9, 100, "FAIL"), (100, 9, "FAIL"), (None, 100, "FAIL"), (100, None, "FAIL"),
+])
+def test_jlc_lcsc_stock_boards(tmp_path, monkeypatch, assembly, retail, expected):
+    from rea_hardware import lcsc
+    from rea_hardware.gates import GateResult, sourcing
+    from rea_hardware.spec import Fab
+
+    spec = SimpleNamespace(fab=Fab(jlc_lcsc_stock_boards=5), purchased=[])
+    ctx = SimpleNamespace(spec=lambda: spec, offline=False, build=tmp_path)
+    # One multi-unit package plus another identical component. Near matches never qualify.
+    symbols = [SimpleNamespace(ref=r, fields={"LCSC": "C123"}, value="", lib_id="") for r in ["U1", "U1", "U2"]]
+    hits = [lcsc.PartInfo("C1234", True, stock=500)]
+    if assembly is not None:
+        hits.append(lcsc.PartInfo("C123", True, stock=assembly))
+    monkeypatch.setattr(lcsc, "search", lambda code, limit: hits)
+    monkeypatch.setattr(lcsc, "_get", lambda url: {"result": {
+        "productCode": "C123" if retail is not None else "C1234", "stockNumber": retail or 500}})
+    result = GateResult("sourcing.bom", "sourcing", "stock")
+    sourcing._lcsc_bom(ctx, result, symbols)
+    assert result.status == expected
+    evidence = json.loads((tmp_path / "parts.json").read_text())["C123"]
+    assert (evidence["required"], evidence["jlc_stock"], evidence["lcsc_stock"]) == (10, assembly, retail)

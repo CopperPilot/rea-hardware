@@ -99,6 +99,7 @@ class Fab(_M):
     hdi: Literal["none", "1+N+1", "2+N+2", "3+N+3"] = "none"
     buried_core: bool = False
     assembly_sides: list[Literal["top", "bottom"]] = Field(default_factory=lambda: ["top"])
+    jlc_lcsc_stock_boards: int | None = Field(default=None, ge=1)  # Require both live inventories for this lot
 
 
 class Block(_M):

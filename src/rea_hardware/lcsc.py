@@ -147,3 +147,15 @@ def lookup(code: str, use_cache: bool = True) -> PartInfo:
         cache[code] = {**asdict(info), "_t": time.time()}
         _save_cache(cache)
     return info
+
+
+def live_assembly_stock(code: str) -> tuple[PartInfo, int | None]:
+    """Query both inventories independently. Never substitute retail stock for SMT stock."""
+    try:
+        jlc = next((p for p in search(code, limit=5) if p.lcsc.upper() == code),
+                   PartInfo(code, False, source="jlcpcb"))
+        detail = _get(LCSC_DETAIL.format(code=code)).get("result") or {}
+        stock = detail.get("stockNumber") if detail.get("productCode") == code else None
+        return jlc, int(stock) if stock is not None else None
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        return PartInfo(code, False, error=f"lookup failed: {exc}", source="network"), None

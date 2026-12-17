@@ -247,8 +247,10 @@ def _lcsc_bom(ctx: Context, res: GateResult, symbols: list) -> None:
         if "rea_refs" not in (s.lib_id or ""):  # reference-library modules (CM5) are bought, not their socket
             drawn_pn[s.ref] = (s.fields.get("MPN") or s.fields.get("Manufacturer_Part_Number")
                                or (s.value if s.ref.split(":")[-1].startswith("U") else ""))
+    boards = None
     try:
         spec = ctx.spec()
+        boards = spec.fab.jlc_lcsc_stock_boards
         for p in spec.purchased:
             if p.lcsc:
                 by_code.setdefault(p.lcsc.upper(), []).append(f"purchased:{p.id}")
@@ -262,10 +264,29 @@ def _lcsc_bom(ctx: Context, res: GateResult, symbols: list) -> None:
             res.status = "ERROR"
         return
     with ThreadPoolExecutor(max_workers=8) as pool:
-        infos = dict(zip(by_code, pool.map(lcsc.lookup, by_code), strict=True))
+        if boards:
+            live = dict(zip(by_code, pool.map(lcsc.live_assembly_stock, by_code), strict=True))
+            infos = {code: pair[0] for code, pair in live.items()}
+            res.metrics["stock_boards"] = boards
+        else:
+            infos = dict(zip(by_code, pool.map(lcsc.lookup, by_code), strict=True))
+    inventory = {}
     extended = 0
     for code, refs in by_code.items():
         info = infos[code]
+        if boards:
+            required = len(set(refs)) * boards
+            retail = live[code][1]
+            inventory[code] = {"required": required, "lcsc_stock": retail,
+                               "jlc_stock": info.stock if info.found else None}
+            if retail is None or retail < required:
+                count = "unverified" if retail is None else str(retail)
+                res.error(f"{code} LCSC stock {count}, need {required}", ",".join(refs[:6]))
+            if not info.found or info.stock < required:
+                count = str(info.stock) if info.found else "unverified"
+                res.error(f"{code} JLCPCB assembly stock {count}, need {required}", ",".join(refs[:6]))
+                if not info.found:
+                    continue
         if info.error.startswith("lookup failed"):
             res.error(f"{code} could not be checked: {info.error}", ",".join(refs[:6]))
             res.status = "ERROR"
@@ -294,7 +315,7 @@ def _lcsc_bom(ctx: Context, res: GateResult, symbols: list) -> None:
             res.error(f"{code} {info.mpn} is a {cls} but {', '.join(rs[:6])} use footprint {fp}, which cannot take "
                       f"it", ",".join(rs[:6]), f"use a {cls} footprint{hint}")
         qty_needed = len([r for r in refs if not r.startswith("purchased:")]) or 1
-        if info.stock < max(qty_needed * 5, 10):
+        if not boards and info.stock < max(qty_needed * 5, 10):
             res.error(f"{code} {info.mpn} stock {info.stock} is too low for {qty_needed} placements", ",".join(refs[:6]))
         if not info.basic:
             extended += 1
@@ -304,6 +325,6 @@ def _lcsc_bom(ctx: Context, res: GateResult, symbols: list) -> None:
         # Builder sent finished designs back for fix rounds to swap working parts (pendant, 24 Nov).
         res.info(f"{extended} extended parts (each adds a JLCPCB feeder fee); prefer basic parts where equivalent")
     (ctx.build / "parts.json").write_text(
-        json.dumps({c: {**asdict(infos[c]), "refs": r} for c, r in by_code.items()}, indent=2)
+        json.dumps({c: {**asdict(infos[c]), **inventory.get(c, {}), "refs": r} for c, r in by_code.items()}, indent=2)
     )
     res.evidence.append("build/rea/parts.json")
