@@ -6238,3 +6238,67 @@ def test_v216_decoupling_counts_copper_terminals_with_separate_paste():
     assert {c.ref for c in report.caps} == {"C1", "C2"}
     assert [c.ref for c in report.far] == ["C2"]
     assert len(decap.pad_vias(board, report)) == 4
+
+
+def test_v217_critical_warnings_and_stale_or_nonpositive_evidence_fail(tmp_path):
+    import json
+
+    from rea_hardware.gates import GateResult, critical, ddr
+
+    assert ddr._DDR_SUPPLY.match("+1V1_VCC_DRAM")
+    assert not ddr._DDR_SUPPLY.match("DDR_DQ1")
+    result = GateResult("critical", "electrical", "strict")
+    spacing = GateResult("spacing", "electrical", "spacing")
+    spacing.warn("Unclassified part", "Q1")
+    critical._strict(result, spacing)
+    assert not result.ok and result.findings[0].where == "Q1"
+    (tmp_path / "rea").mkdir()
+    for digest, values in (("old", [1]), ("current", []), ("current", [0]), ("current", [1, -1]),
+                           ("current", [float("nan")]), ("current", [1])):
+        result = GateResult("critical", "electrical", "strict")
+        data = {"inputs_sha256": digest, "cases": {"usb": {"margins": values}}}
+        (tmp_path / "rea/margins.json").write_text(json.dumps(data))
+        critical._evidence(result, tmp_path, ["usb"], "current")
+        assert not result.ok  # even positive numbers need a matching report
+
+
+def test_v217_usb_checks_each_orientation_and_far_protection_pad(monkeypatch):
+    from types import SimpleNamespace
+
+    from rea_hardware import routing_metrics
+    from rea_hardware.gates import GateResult, critical
+
+    port = critical.Port(controller="U", connector="J", protector="D", nets=["DP", "DM"],
+                         contacts=[["A6", "A7"], ["B6", "B7"]], skew_mm=.25, skew_ps=2,
+                         branch_mm=2, min_coupling=.5)
+    legs = [{"A6": dict(mm=4, ps=24, branches_mm={"1": .1, "6": 3}),
+             "B6": dict(mm=5, ps=30, branches_mm={"1": .1})},
+            {"A7": dict(mm=4, ps=24, branches_mm={"3": .1}),
+             "B7": dict(mm=4, ps=24, branches_mm={"3": .1})}]
+    monkeypatch.setattr(critical, "_leg", lambda b, p, i: legs[i])
+    monkeypatch.setattr(routing_metrics, "spacing", lambda *a: {"DP": {"share_mate_3w": .9},
+                                                              "DM": {"share_mate_3w": .4}})
+    result = GateResult("usb", "electrical", "USB")
+    critical.check_port(result, None, SimpleNamespace(pads=[]), port)
+    assert not result.ok
+    assert [f.where for f in result.findings] == ["DP/DM", "J.A6/A7", "J.B6/B7", "J.B6/B7"]
+
+
+def test_v217_usb_endpoint_identity_and_missing_protection_are_blocking(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from rea_hardware.gates import critical, ddr
+
+    port = critical.Port(controller="U", connector="J", protector="D", nets=["DP", "DM"],
+                         contacts=[["A6", "A7"]], skew_mm=.25, skew_ps=2,
+                         branch_mm=2, min_coupling=.5)
+    board = SimpleNamespace(pads=[ddr.Pad("DP", (x, 0), {"F.Cu"}, .1, ref, False, number)
+                                  for x, ref, number in [(0, "U", "1"), (4, "J", "A6"), (6, "D", "2")]])
+    monkeypatch.setattr(critical, "_paths", lambda b, n, p: {
+        q.xy: (abs(q.xy[0] - p.xy[0]), 0) for q in b.pads if q != p})
+    assert critical._leg(board, port, 0)["A6"]["branches_mm"] == {"2": 2}
+    board.pads.pop()
+    with pytest.raises(ValueError, match="protection"):
+        critical._leg(board, port, 0)

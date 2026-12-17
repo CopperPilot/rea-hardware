@@ -5475,3 +5475,11 @@ The retained 195-placement board now reports no PD controller and marks the chec
 Tau Zero 33b02ab includes capacitors with two copper pads and two separate paste apertures. Counting every pad as an electrical terminal excluded them from placement, via and coverage checks. Counting copper terminals increases audited capacitors from 18 to 38. Three more serve nearby power parts. Pads missing a close via rise from two to ten and under-covered BGA rails fall from nine to six. No board change. The distance screen does not model the power distribution network.
 
 Regression covers near and distant two-terminal parts with separate stencil apertures and a genuine third copper terminal. Core and tuning tests passed 300 with one skip.
+
+## v217 · Make critical design review a blocking gate
+
+Run `rea-hw gates . --only board.critical --offline --json` in a single-board workspace with `rea/critical.json` (Pydantic schema in gates/critical.py). The ordinary spacing gate allows warnings. The new opt-in gate fails on spacing warnings including unknown packages, any decoupling or DDR warning or error, high-speed errors and unmapped USB endpoints. It compares both orientations separately, traces every protection pad using the board delay graph and checks the weaker leg's coupled share. A voltage-qualified DRAM supply is recognized as a rail. Existing workspaces without the profile do not opt in.
+
+On Tau Zero 33b02ab the screen finds 41 spacing pairs, 35 unknowns, 46 decoupling findings, 33 DDR findings, two high-speed findings and 18 USB findings in about 7 s. The USB1 A and B skews are 16.35 and 6.83 ps. Its longest branch including the far ED12 pad is 14.16 mm. On the separate placement trial the pair count falls to 34 with unchanged DDR and USB metrics.
+
+The board graph uses shortest paths and a tree-distance estimate for branches. The TI template is a proxy. A separate evidence check binds the declared positive margins and report hashes to the current project, board, sheets and profile. It checks provenance and completeness of supplied results, without running a solver or validating report contents. No model-backed results were available for Tau Zero. No timing or compliance pass is claimed.

@@ -60,46 +60,48 @@ def decoupling_gate(ctx: Context, res: GateResult) -> None:
     """v183 (tau-zero, 8 Dec): 28 of the 29 SoC/DRAM caps were 4-32 mm from their rail's balls; nothing said so.
     A cap that far adds the trace's inductance to its own, and an inner-layer power island under the balls cannot
     reach it (25 of the board's 93 unconnected items). Warning above 3 mm, error above 10 mm."""
+    per_board(ctx, res, lambda r, bid, proj, bs, layers: check_decoupling(r, bid, proj))
+
+
+def check_decoupling(r, bid, proj):
     from .. import decap
     from .. import routing as rt
 
-    def one(r, bid, proj, bs, layers):
-        if not proj.pcb.exists():
-            raise NotApplicable("no board yet")
-        bd = rt.load(proj.pcb, proj.pro)
-        if not rt.arrays(bd):
-            raise NotApplicable("no BGA or other area-array part")
-        rep = decap.audit(bd)
-        vals = decap.values(proj.pcb)
-        far_vias = decap.pad_vias(bd, rep)
-        thin = decap.coverage(bd, rep, vals)
-        res.metrics[f"decoupling:{bid}"] = {"caps": len(rep.caps), "far": len(rep.far),
-                                            "worst_mm": round(max((c.dist for c in rep.caps), default=0), 1),
-                                            "pads_without_via": len(far_vias), "rails_short_of_caps": len(thin)}
-        fix = ("`rea-hw place-decaps` moves them to the nearest free spot round their balls (before routing), "
-               "or move them by hand: bottom side under or beside the ball field, rail pad next to a rail via")
-        for c in rep.caps:
-            uf = decap.microfarads(vals.get(c.ref, ""))
-            hf = uf is None or uf <= decap.HF_MAX_UF
-            limit = decap.HF_LIMIT_MM if hf else decap.BULK_LIMIT_MM
-            if c.dist <= decap.LIMIT_MM:
-                continue
-            msg = (f"{c.ref} ({vals.get(c.ref, '?')}, {hispeed.bare(c.rail)}) is {c.dist:.1f} mm from "
-                   f"{c.ball[0]}.{c.ball[1]}, the nearest ball of its rail"
-                   f"{'' if hf else ' (bulk cap)'}")
-            (r.error if c.dist > limit else r.warn)(msg, c.ref, fix)
-        # v184: each pad straight to its plane, and every rail covered
-        for ref, net, d in far_vias:
-            r.error(f"{ref}: its {hispeed.bare(net)} pad has no via to a {hispeed.bare(net)} plane within "
-                    f"{decap.PAD_VIA_MM} mm ({'none at all' if d is None else f'nearest {d:.2f} mm'}): the cap's "
-                    "loop runs through a long trace or pour, which defeats it", ref,
-                    "put a via of that net right at the pad (or in it, filled and capped) to the plane")
-        for arr, rail, n, near, need in thin:
-            r.error(f"{arr} {hispeed.bare(rail)}: {n} balls but {near} decoupling caps within {decap.COVER_MM:g} mm "
-                    f"of them (wants {need}: one per {decap.BALLS_PER_CAP} balls)", arr,
-                    "add caps on that rail under or beside its balls (bottom side), each with its own vias")
+    if not proj.pcb.exists():
+        raise NotApplicable("no board yet")
+    bd = rt.load(proj.pcb, proj.pro)
+    if not rt.arrays(bd):
+        raise NotApplicable("no BGA or other area-array part")
+    rep = decap.audit(bd)
+    vals = decap.values(proj.pcb)
+    far_vias = decap.pad_vias(bd, rep)
+    thin = decap.coverage(bd, rep, vals)
+    r.metrics[f"decoupling:{bid}"] = {"caps": len(rep.caps), "far": len(rep.far),
+                                        "worst_mm": round(max((c.dist for c in rep.caps), default=0), 1),
+                                        "pads_without_via": len(far_vias), "rails_short_of_caps": len(thin)}
+    fix = ("`rea-hw place-decaps` moves them to the nearest free spot round their balls (before routing), "
+           "or move them by hand: bottom side under or beside the ball field, rail pad next to a rail via")
+    for c in rep.caps:
+        uf = decap.microfarads(vals.get(c.ref, ""))
+        hf = uf is None or uf <= decap.HF_MAX_UF
+        limit = decap.HF_LIMIT_MM if hf else decap.BULK_LIMIT_MM
+        if c.dist <= decap.LIMIT_MM:
+            continue
+        msg = (f"{c.ref} ({vals.get(c.ref, '?')}, {hispeed.bare(c.rail)}) is {c.dist:.1f} mm from "
+               f"{c.ball[0]}.{c.ball[1]}, the nearest ball of its rail"
+               f"{'' if hf else ' (bulk cap)'}")
+        (r.error if c.dist > limit else r.warn)(msg, c.ref, fix)
+    # v184: each pad straight to its plane, and every rail covered
+    for ref, net, d in far_vias:
+        r.error(f"{ref}: its {hispeed.bare(net)} pad has no via to a {hispeed.bare(net)} plane within "
+                f"{decap.PAD_VIA_MM} mm ({'none at all' if d is None else f'nearest {d:.2f} mm'}): the cap's "
+                "loop runs through a long trace or pour, which defeats it", ref,
+                "put a via of that net right at the pad (or in it, filled and capped) to the plane")
+    for arr, rail, n, near, need in thin:
+        r.error(f"{arr} {hispeed.bare(rail)}: {n} balls but {near} decoupling caps within {decap.COVER_MM:g} mm "
+                f"of them (wants {need}: one per {decap.BALLS_PER_CAP} balls)", arr,
+                "add caps on that rail under or beside its balls (bottom side), each with its own vias")
 
-    per_board(ctx, res, one)
 
 
 @gate("board.routing_plan", "electrical",
