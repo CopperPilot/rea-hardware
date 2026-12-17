@@ -6036,3 +6036,13 @@ def test_via_link_finds_ten_micron_channel_without_new_drills():
     assert not router.route_net(job).ok
     vias.pop(0)
     assert not router.route_net(job).ok
+
+
+def test_hynix_lpddr4_identified_by_mpn_without_generic_value():
+    from rea_hardware.gates.electrical import is_dram_part
+
+    part = "H9HCNNN8KUMLHR-NME"
+    assert is_dram_part(part)
+    assert is_dram_part(f"FBGA-200 {part.lower()}")
+    assert not is_dram_part(f"SoM with {part}")
+    assert not is_dram_part(f"{part}X")
