@@ -5463,3 +5463,9 @@ On the zero-open probe the regenerated vertices matched all five independently t
 The Tau Zero rehearsal instructed two-sided assembly for a top-only CPL. Its ten-layer profile permits both sides. v214 labels the permitted sides separately and directs assembly from the CPL. Regeneration gives 195 top placements and zero bottom, with no change to copper or placement files. A missing, empty, unrecognized or disallowed side now requests review in the guide. This checks the layer field only. Matching references, rotations and supplier acceptance remain separate checks.
 
 The mixed-side camera fixture retains two top and one bottom. Added top-only, bottom-only, mixed and invalid CPL regression cases. Core, tuning and Lion order tests passed 303 with one skip.
+
+## v215 · Distinguish Type-C attachment from USB Power Delivery
+
+Tau Zero uses TUSB320LAIRWBR on its 5 V downstream port. v214 reported it as the only host-driven PD controller and predicted a flat-battery failure. [TI identifies the device as a Type-C CC controller](https://www.ti.com/product/TUSB320LAI). Exclude TUSB320 from the PD PHY list. It cannot satisfy a PD sink requirement either.
+
+The retained 195-placement board now reports no PD controller and marks the check inapplicable. Adding an FUSB302B in the regression still fails the autonomous negotiation check. This does not verify the USB current, attach, discharge or fault behavior. Core, tuning and Lion order tests passed 304 with one skip.
