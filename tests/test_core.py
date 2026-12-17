@@ -6046,3 +6046,32 @@ def test_hynix_lpddr4_identified_by_mpn_without_generic_value():
     assert is_dram_part(f"FBGA-200 {part.lower()}")
     assert not is_dram_part(f"SoM with {part}")
     assert not is_dram_part(f"{part}X")
+
+
+def test_jlc_smd_land_and_body_spacing(tmp_path):
+    from rea_hardware.smd_spacing import _minimum, screen
+
+    def part(ref, name, x, layer="F.Cu", attr="smd", rot=0, offset=0):
+        return f'''(footprint "{name}" (layer "{layer}") (at {x} 5 {rot})
+            (property "Reference" "{ref}") (attr {attr})
+            (pad "1" smd rect (at {offset} 0) (size 0.2 0.2) (layers "{layer}")))'''
+
+    path = tmp_path / "smd.kicad_pcb"
+    path.write_text("(kicad_pcb (version 20240108)" + "".join([
+        part("U6", "VQFN-10_L2.0-W2.0-P0.45-TL", 5, offset=1.4),
+        part("R1", "R_0201_0603Metric", 7.4, rot=90),
+        part("R2", "R_0201_0603Metric", 7.4, "B.Cu"),
+        part("R3", "R_0201_0603Metric", 7.4, attr="smd dnp"),
+        part("J1", "unknown", 7.4),
+        part("U1", "FBGA-200_L14.5-W10.0", 20, rot=90),
+        part("C1", "C_0402_1005Metric", 26.5),
+    ]) + ")")
+    # Body gap 1.25 mm passes but the QFN land extends another 0.5 mm.
+    assert screen(path) == {"checked": 5, "unclassified": ["J1"], "pairs": [
+        {"refs": ["R1", "U6"], "side": "top", "gap_mm": 0.75, "recommended_mm": 1.0}
+    ]}
+    assert _minimum("SOT", "0201") == 0.2
+    assert _minimum("QFN", "BGA") == 1.5
+    assert _minimum("BGA", "BGA") == 2.0
+    assert _minimum("0603", "0201") == 0.18
+    assert _minimum("1206", "1206") == 0.35

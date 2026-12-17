@@ -5359,3 +5359,19 @@ Same copper and TI AM62x benchmark before and after. The error count rose from 4
 to 49 with one additional warning. J8/J9 differ by 3.99 ps, P8/P9 by 42.02 ps.
 The former 22.35 ps difference between total copper delays missed the larger
 branch error. The H616 package and actual SI remain unverified.
+
+## v207 · Check JLCPCB placement gaps out to the solder lands
+
+On the Tau Zero 201-open top-assembly probe, nominal body rectangles found 25
+pairs below [JLCPCB's spacing recommendations](https://jlcpcb.com/help/article/minimum-spacing-for-smd-components).
+Including copper lands found 38 across the same 159 classified footprints.
+The minimum U3 to Q2 gap is 0.115 mm against 0.4 mm. U6 to R47 measures
+0.150 mm against 1 mm. The earlier 232-open probe went from 21 to 40 flags.
+
+The new board.smd_spacing gate reports each pair, side, gap and recommendation.
+It warns on 35 unclassified SMD footprints on the current board, including
+bare TP1. No result for these packages should be taken as clearance. Nominal
+dimensions come from library names. Placement tolerances, exact bodies, mask
+and paste still require review. No copper, BOM or process changes. Regression
+covers rotation, lands beyond the body, exact-limit contact, DNP, opposite
+sides, unclassified footprints and mixed package limits.
