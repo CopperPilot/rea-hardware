@@ -6425,3 +6425,19 @@ def test_v221_rotated_memory_and_through_hole_header():
     assert check().status == "FAIL"
     ram.fields.clear()
     assert check().status == "FAIL"
+
+
+def test_v222_selected_memory_footprint_overrides_donor_size(monkeypatch):
+    from types import SimpleNamespace
+
+    from rea_hardware import smd_spacing as spacing
+    from rea_hardware.kicad import Footprint
+    from rea_hardware.routing import Pad
+
+    parts = [Footprint("UD1", "RAM", "FBGA-200_L14.5-W10.0_", 0, 0, -90, "F.Cu"),
+             Footprint("C1", "C", "C_0201", 0, 8.5, 0, "F.Cu")]
+    pads = [Pad(f.ref, "1", "GND", f.x, f.y, .2, .2, 0, "rect", "smd", ["F.Cu"]) for f in parts]
+    monkeypatch.setattr(spacing.routing, "load", lambda _: SimpleNamespace(pads=pads))
+    monkeypatch.setattr(spacing.kicad, "load_board", lambda _: SimpleNamespace(footprints=parts))
+    assert not spacing.screen(None)["pairs"]
+    assert spacing.screen(None, sizes={"UD1": (15, 10)})["pairs"][0]["gap_mm"] == .85

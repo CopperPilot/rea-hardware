@@ -179,7 +179,7 @@ def _measure(ctx, res, *, production):
         sub = GateResult(section, "electrical", section)
         try:
             if section == "spacing":
-                fabrication._spacing(sub, proj)
+                fabrication._spacing(sub, proj, sizes={ref: b.size_mm for ref, b in cfg.bodies.items()})
             elif section == "decoupling":
                 routing.check_decoupling(sub, "main", proj)
             elif section == "ddr":
