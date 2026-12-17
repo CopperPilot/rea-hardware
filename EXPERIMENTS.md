@@ -5445,3 +5445,9 @@ On the [Tau Zero power button probe](https://github.com/CopperPilot/tau-zero-rpi
 The header-first search exhausted the 3 million expansion budget and left DP40.7 and U1.E5 separate. Starting at the single-layer end connected them in 2.6 s of routing, 59 to 58 opens with 32 added tracks, 33.028 mm and five existing-size vias. KiCad reported zero errors before and after a fresh refill. A separately optimized layout in Tau Zero #40 uses a different PWM4 checkpoint and reaches 32.21 mm on PWM3. Keep those comparisons separate.
 
 Restrict this preference to untouched single nets with two endpoints, one accessible point and a multi-layer terminal at one coordinate. Preserve waypoint order, filters, partial trees and follow routing. Direction can change the chosen path. The via count and uncovered return lengths still need review. Core and tune tests passed (295, one skipped).
+
+## v212 · Include X2QFN in the assembly spacing screen
+
+The [Tau Zero SPI probe](https://github.com/CopperPilot/tau-zero-rpi-clone/pull/49) uses X2QFN-12_L1.6-W1.6-P0.40-TL for the USB host controller. The letter-only prefix pattern skipped U7. Accept digits in the prefix while retaining the package boundary and explicit body dimensions.
+
+On identical copper the classified count rose from 159 to 160 and flagged pairs from 33 to 36. U7 gaps to RP3, CU7 and RP4 are 0.1275, 0.150 and 0.159 mm against the [JLCPCB QFN recommendation](https://jlcpcb.com/help/article/minimum-spacing-for-smd-components) of 1 mm. This improves coverage without changing the spacing limits or certifying assembly. Footprints without encoded dimensions still require review. Core and tuning tests passed (296, one skipped).

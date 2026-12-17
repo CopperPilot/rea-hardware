@@ -25,7 +25,7 @@ def _package(lib_id):
     if chip:
         code = chip[1]
         return code, *_CHIPS[code]
-    kind = re.match(r"(?:[A-Z]*BGA|[A-Z]*QFN|SOT)[-_]", name)
+    kind = re.match(r"(?:[A-Z]*BGA|[A-Z0-9]*QFN|SOT)[-_]", name)
     size = re.search(r"_L(\d+(?:\.\d+)?)-W(\d+(?:\.\d+)?)(?![\d.])", name)
     if kind and size:
         return kind[0][-4:-1], float(size[1]), float(size[2])

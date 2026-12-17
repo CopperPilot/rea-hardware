@@ -6147,3 +6147,11 @@ def test_route_single_access_first_without_reordering_trees_and_escapes():
     assert hs._ordered(terms + [extra], narrow_first=True) == hs._ordered(terms + [extra])
     header.points.append(("F.Cu", 9., 4.))
     assert hs._ordered(terms, narrow_first=True) == terms
+
+
+def test_spacing_numeric_qfn_prefix():
+    from rea_hardware.smd_spacing import _package
+
+    assert _package("lcsc:X2QFN-12_L1.6-W1.6-P0.40-TL") == ("QFN", 1.6, 1.6)
+    assert _package("X2QFN-12") is None
+    assert _package("X2QFNSTYLE-12_L1.6-W1.6") is None
