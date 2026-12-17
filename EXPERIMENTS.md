@@ -5063,3 +5063,16 @@ the before/after trial has the same traces and KiCad results.
 A second early trial moved HDMI lane 2 out of the way. The router produced copper for both Ethernet pairs and
 HDMI, but KiCad showed four Ethernet opens plus seven new HDMI opens. The total rose to 352. Both early
 trials are planning evidence; the 33-open v187 HDI candidate remains the best whole-board result.
+
+## v189 — Opposite-face pad branches (17 December 2026)
+
+Tau Zero, r5 v187 HDI whole board, KiCad 10.0.4. With all existing copper fixed, run
+`rea-hw pad-bridge board.kicad_pcb ED16.2 J1.9 --size .38 --drill .15 --width .1 --max-seconds 40`.
+A filled and capped through via under ED16 and a straight 0.89 mm F.Cu segment reach J1.9.
+RX+ drops from two opens to one (partial, U1 still open). The equivalent 0.32 mm pad-edge trial
+took the board from 33 to 32 opens, zero errors saved and refilled, 393 warnings, same three spans,
+17 DDR, four high-speed, 40 geometry and 17 decoupling errors. No pair timing claim.
+The same command on ED16.4 J1.11 after RX+ would short TX+, LINEOUTL and AP_WAKE_BT
+and violate WL_REG_ON clearance. The trial is discarded. The tool edits a copy, checks the
+refill and saved connectivity, and only replaces the original after a verified improvement.
+This requires fabrication with via filling and capping. It does not plan a differential trunk.
