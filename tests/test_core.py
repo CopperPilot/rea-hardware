@@ -5607,3 +5607,41 @@ def test_v186_tidy_keeps_open_net_escapes_and_rolls_back_new_errors(tmp_path, mo
                                    "items": [{"description": "Pad [DDR_CA1]", "uuid": "ddr-pad"}]}]
     assert openfix.tidy(pcb)["dangling_vias"] == 0  # same count, but an open was introduced on a different net
     assert pcb.read_text() == "original"
+
+
+def test_v187_ground_stitch_keeps_only_a_real_ground_connection(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from shapely.geometry import box
+
+    from rea_hardware import kicad, openfix, routing
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("original")
+    ground = {"items": [{"description": "Zone [GND]"}]}
+    signal = {"items": [{"description": "Pad [SIGNAL]"}]}
+    d0 = {"unconnected_items": [ground]}
+    d1 = {"unconnected_items": [signal]}
+    monkeypatch.setattr(kicad, "drc", lambda *_a, **_kw: {"original": d0, "bad": d1, "good": {}}[pcb.read_text()])
+    pad = SimpleNamespace(net="GND", kind="smd", x=1, y=1, on=lambda l: l == "F.Cu",
+                          geom=lambda: box(0.9, 0.9, 1.1, 1.1))
+    board = SimpleNamespace(copper=["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], vias=[], pads=[pad])
+    monkeypatch.setattr(routing, "load", lambda _: board)
+    monkeypatch.setattr(routing, "gnd_plane_below", lambda _: {"F.Cu": "In1.Cu"})
+    monkeypatch.setattr(routing, "filled_zones",
+                        lambda _: [("F.Cu", "GND", box(0, 0, 2, 2), ""), ("In1.Cu", "GND", box(0, 0, 2, 2), "")])
+    monkeypatch.setattr(openfix, "_ground_stitch_spots",
+                        lambda *_a: iter([{"x": 1, "y": 1}, {"x": 1.5, "y": 1.5}]))
+
+    def via(net, x, y, size, drill, span, micro=False):
+        assert (net, size, drill, span, micro) == ("GND", 0.25, 0.10, ("F.Cu", "In1.Cu"), True)
+        return "bad" if x == 1 else "good"
+
+    def insert(path, items):
+        assert path.read_text() == "original"
+        path.write_text(items[0])
+
+    monkeypatch.setattr(routing, "via_sexpr", via)
+    monkeypatch.setattr(routing, "insert_items", insert)
+    assert openfix.stitch_ground(pcb)["placed"] == [{"x": 1.5, "y": 1.5, "layers": ("F.Cu", "In1.Cu")}]
+    assert pcb.read_text() == "good"

@@ -5030,3 +5030,20 @@ DQ20 went from three vias to two while its same-layer copper stayed connected. T
 still fails. Focused join retries for U2 GPO and RTCLDO and U6 feedback were reverted after independent KiCad
 connectivity checks or the router's conflict check. The open Ethernet RX nets are blocked by HDMI lane 2 and
 were absent from the prototype's high-speed groups. The board remains behind the release checks.
+
+## v187: repair isolated surface ground on declared HDI stack-ups (17 Dec)
+
+Tau Zero had a top-layer GND pour island by HDMI1. The through-via stitcher found no clear site on the entire
+stack. The adjacent In1.Cu plane is available immediately below the island.
+
+`rea-hw stitch-ground` and the autorouter's finishing step can now use the existing 0.25 mm / 0.10 mm ground
+microvia on a declared HDI stack-up. Search the overlap of the refilled surface island and the refilled adjacent
+ground plane. Keep a stitch only if KiCad DRC reports fewer ground opens, no new design-rule errors and no
+increase in missing connections on any net. Check after each trial so one useful stitch does not justify extra
+vias. Refill and save before plotting fab data.
+
+**Measured:** on the same v186 prototype, the through-via stitcher placed zero vias. The new command placed one
+F.Cu–In1.Cu ground microvia at (159.75, 97.00) mm. Fresh and saved DRC agree at 0 errors and 33 opens, down from
+34. Drill spans stay at 3. DDR findings stay at 17, route geometry findings at 40 and high-speed findings at 4.
+The EPHY receivers remain blocked near their SoC escape. Moving the VBUS feedback divider closed the net in one
+trial but introduced three footprint courtyard errors. Neither experiment changes the release candidate.

@@ -779,6 +779,19 @@ def cmd_via_spots(a) -> int:
     return 0 if spots else 1
 
 
+def cmd_stitch_ground(a) -> int:
+    from . import openfix
+    from .spec import load_spec
+
+    pcb = Path(a.pcb)
+    spec = load_spec(_ws_of(pcb, a.workspace))
+    if spec.fab.hdi == "none":
+        print("stitch-ground needs laser microvias in the project's declared fab.hdi stack-up")
+        return 2
+    print(json.dumps(openfix.stitch_ground(pcb)))
+    return 0
+
+
 def cmd_via_in_pad(a) -> int:
     """Through vias in the centres of named pads (openfix.via_in_pad; the fab fills and caps them)."""
     from . import openfix
@@ -1469,6 +1482,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-gap", type=float, default=0.6)
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_bridge)
+
+    s = sub.add_parser("stitch-ground", help="reconnect isolated GND pours on an HDI board with laser microvias")
+    s.add_argument("pcb")
+    s.add_argument("--workspace")
+    s.set_defaults(fn=cmd_stitch_ground)
 
     s = sub.add_parser("via-in-pad", help="through vias in the centres of named pads (REF.NUM), if clear on every "
                        "layer; the fab fills and caps them (POFV)")

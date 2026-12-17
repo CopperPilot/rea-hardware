@@ -738,6 +738,81 @@ def stitch(pcb: str | Path, net: str = "GND", dry_run: bool = False, size: float
     return out
 
 
+def stitch_ground(pcb: str | Path) -> dict:
+    """Join isolated GND pours to an adjacent inner GND plane with laser microvias on an HDI board."""
+    import tempfile
+
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+
+    from . import kicad
+
+    pcb = Path(pcb)
+    project = kicad.Project(pcb.parent, pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_sch"), pcb)
+    placed = []
+    with tempfile.TemporaryDirectory(prefix="rea-stitch-ground-") as td:
+        report = Path(td) / "drc.json"
+        before = kicad.drc(project, report, parity=False, refill=True)
+        ground_open = ("unconnected_items", ("GND",))
+        if not _tidy_errors(before)[ground_open]:
+            return {"placed": placed}
+        bd = rt.load(pcb)
+        zones = rt.filled_zones(pcb)
+        size, drill = rt.MICRO_VIA
+        for side, inner in rt.gnd_plane_below(bd).items():
+            plane = unary_union([poly for layer, net, poly, rule in zones
+                                 if (layer, net) == (inner, "GND") and not rule])
+            span = tuple(sorted((side, inner), key=bd.copper.index))
+            for layer, net, island, rule in zones:
+                if (layer, net) != (side, "GND") or rule or island.area < 0.5:
+                    continue
+                if any(v.net == net and side in bd.span(v) and island.covers(Point(v.x, v.y)) for v in bd.vias):
+                    continue
+                pads = [p for p in bd.pads if p.net == net and p.on(side) and island.distance(p.geom()) < 0.02]
+                if not pads or any(p.kind == "thru_hole" for p in pads):
+                    continue
+                area = island.intersection(plane).buffer(-(size / 2 + 0.005))
+                for point in _ground_stitch_spots(pcb, area, pads[0], span, size, drill):
+                    original = pcb.read_text()
+                    try:
+                        rt.insert_items(pcb, [rt.via_sexpr(net, point["x"], point["y"], size, drill, span, micro=True)])
+                        after = kicad.drc(project, report, parity=False, refill=True)
+                    except Exception:
+                        pcb.write_text(original)
+                        raise
+                    found = _tidy_errors(after)
+                    previous = _tidy_errors(before)
+                    if found - previous or found[ground_open] >= previous[ground_open]:
+                        pcb.write_text(original)
+                        continue
+                    placed.append({"x": point["x"], "y": point["y"], "layers": span})
+                    before = after
+                    if not found[ground_open]:
+                        return {"placed": placed}
+                    break
+    return {"placed": placed}
+
+
+def _ground_stitch_spots(pcb, area, pad, span, size, drill):
+    from shapely.geometry import Point
+
+    if area.is_empty:
+        return
+    x0, y0, x1, y1 = area.bounds
+    seeds = [(i / 4, j / 4) for i in range(math.ceil(x0 * 4), math.floor(x1 * 4) + 1)
+             for j in range(math.ceil(y0 * 4), math.floor(y1 * 4) + 1) if area.covers(Point(i / 4, j / 4))]
+    seeds.append(tuple(area.representative_point().coords[0]))
+    seeds.sort(key=lambda pt: math.dist(pt, (pad.x, pad.y)))
+    tried = set()
+    for x, y in seeds[:12]:
+        for cand in via_spots(pcb, "GND", x, y, radius=0.25, count=15, size=size, drill=drill, layers=span):
+            xy = cand["x"], cand["y"]
+            if xy not in tried and area.contains(Point(*xy)):
+                tried.add(xy)
+                yield cand
+                break  # one DRC trial per neighbourhood
+
+
 def tidy(pcb: str | Path, dry_run: bool = False) -> dict:
     """v183 (15 Dec): after the agent's joins, remove exact duplicate vias (same net, place and span) and the track
     stubs KiCad's DRC calls dangling (a free end: it carries no connection), repeatedly. KiCad is the judge of what

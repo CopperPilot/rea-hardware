@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v186"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v187"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:
@@ -1086,7 +1086,8 @@ class Pipeline:
         done.append(n)
         self.rec.event(stage, "autoroute_start", board=bid, unconnected=n, groups=len(groups))
         try:
-            out = await asyncio.to_thread(route.autoroute_board, proj.pro, proj.pcb, groups)
+            out = await asyncio.to_thread(route.autoroute_board, proj.pro, proj.pcb, groups,
+                                          ground_microvias=spec.fab.hdi != "none")
         except Exception as exc:  # noqa: BLE001 - the router is a helper; the agent turn goes ahead without it
             self.rec.event(stage, "autoroute_error", board=bid, error=f"{type(exc).__name__}: {exc}"[:300])
             return ""
