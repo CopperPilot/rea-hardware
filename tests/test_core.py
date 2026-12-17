@@ -6183,3 +6183,21 @@ def test_mating_polygons_use_each_board_position_and_local_library_coordinates(t
         assert local == matings[0].zone_local
         assert points(a) == [(round(20-x, 6), round(40-y, 6)) for x, y in local]
         assert points(b) == [(round(55+y, 6), round(60-x, 6)) for x, y in local]
+
+
+def test_assembly_guide_distinguishes_allowed_and_populated_sides(tmp_path):
+    from rea_hardware.assembly_guide import _placement_summary
+
+    cpl = tmp_path / "review-cpl.csv"
+    allowed = ["top", "bottom"]
+    assert "missing" in _placement_summary(cpl, allowed)
+    for rows in ("", "U1,Top\nU2,\n", "U1,Top\nU2,Side\n"):
+        cpl.write_text("Designator,Layer\n" + rows)
+        assert "Review required" in _placement_summary(cpl, allowed)
+    cpl.write_text("Designator,Layer\n" + "".join(f"R{i},Top\n" for i in range(195)))
+    assert _placement_summary(cpl, allowed) == "Assemble on top. 195 placements on top, 0 on the bottom."
+    cpl.write_text("Designator,Layer\nU1, bottom \n")
+    assert "Assemble on bottom." in _placement_summary(cpl, allowed)
+    assert "Review required" in _placement_summary(cpl, ["top"])
+    cpl.write_text("Designator,Layer\nU1,Bottom\nR1,Top\n")
+    assert "Assemble on top and bottom." in _placement_summary(cpl, allowed)

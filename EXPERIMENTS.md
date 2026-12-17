@@ -5457,3 +5457,9 @@ On identical copper the classified count rose from 159 to 160 and flagged pairs 
 Tau Zero’s five footprint rule areas were near the drawing origin because the writer copied local polygon vertices into the board. The two USB-C instances even shared coordinates despite different positions. Rotate each vertex using the footprint angle and translate to its inserted position. Keep the library polygon local.
 
 On the zero-open probe the regenerated vertices matched all five independently transformed KiCad polygons, including the rotated FPC and card socket. KiCad 10.0.4 exposed previously missed conflicts at RE1, RE2 and RP3. After moving passives in the design and correcting the local libraries, saved and refilled DRC both had zero violations. Existing boards need regeneration. This checks footprint exclusion at the plug opening, with no claim about insertion forces or 3D clearance. The paired JST-PH fixture exercises two rotations, one shared library and repeated writes. Core and tuning tests passed (297 passed, one skipped).
+
+## v214 · Use populated sides in assembly instructions
+
+The Tau Zero rehearsal instructed two-sided assembly for a top-only CPL. Its ten-layer profile permits both sides. v214 labels the permitted sides separately and directs assembly from the CPL. Regeneration gives 195 top placements and zero bottom, with no change to copper or placement files. A missing, empty, unrecognized or disallowed side now requests review in the guide. This checks the layer field only. Matching references, rotations and supplier acceptance remain separate checks.
+
+The mixed-side camera fixture retains two top and one bottom. Added top-only, bottom-only, mixed and invalid CPL regression cases. Core, tuning and Lion order tests passed 303 with one skip.
