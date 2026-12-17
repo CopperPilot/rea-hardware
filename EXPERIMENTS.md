@@ -5199,3 +5199,16 @@ to the PCB did not catch the wrong assembly process. Count populated BOM footpri
 by side on the PCB and report each disallowed reference in metrics. DNP and excluded
 parts do not count. With [top] the gate now fails for 145 bottom parts out of 176.
 The [top, bottom] control still passes. No change to copper, process or plots.
+
+## v198 · Require live JLCPCB and LCSC inventory for a specified assembly lot
+
+On 17 December 2026 the default sourcing check passed the Tau Zero r7 X.FL
+schematic. With fab.jlc_lcsc_stock_boards set to 5, a fresh check of 59 codes
+and 880 placements rejected C1525 and C23733 (zero retail stock) and C98348
+and C98350 (unverified retail stock). A schematic trial with C71629, C335105,
+C435392 and C412888 respectively passed with 58 codes because L2 already used
+C412888. The counts in parts.json are independent and count each reference
+once across symbol units. The setting replaces the default stock heuristic
+with the exact lot requirement before attrition. Both inventories must pass.
+Inventory can change between reads. This does not validate electrical
+substitution, reserve parts or confirm assembly acceptance.
