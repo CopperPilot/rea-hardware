@@ -5345,3 +5345,17 @@ boards had zero other errors. Eight dangling-via warnings cleared. DQ10 reached
 23.54 ps past its strobe on In7. Assigning it In2 first reduced that estimate to
 9.64 ps. These board-only figures leave package timing and coupling unverified.
 The regression exercises the narrow gap, a reserved wall and incompatible spans.
+
+## v206 · Identify the populated SK hynix memory by its exact part number
+
+On the 232-open Tau Zero compact trial the synchronized value and MPN both read
+H9HCNNN8KUMLHR-NME. The [LCSC listing](https://www.lcsc.com/product-detail/C2912103.html)
+identifies this as an 8 Gb, two-channel LPDDR4. The old detector found zero DRAM
+packages and zero paths on either clock polarity, even though DDR net names
+triggered the gate. The exact MPN now identifies UD1 and two loads per polarity.
+Keep the module exclusion. Regression covers case, token boundaries and SoMs.
+
+Same copper and TI AM62x benchmark before and after. The error count rose from 48
+to 49 with one additional warning. J8/J9 differ by 3.99 ps, P8/P9 by 42.02 ps.
+The former 22.35 ps difference between total copper delays missed the larger
+branch error. The H616 package and actual SI remain unverified.
