@@ -710,6 +710,8 @@ def _set_avoid(a) -> None:
 
 
 def cmd_hs_route(a) -> int:
+    if getattr(a, "center_vias", False) and (not a.trial_dir or not a.nets or not a.layers or a.group or a.via_link or a.res):
+        raise SystemExit("--center-vias requires --trial-dir, --nets and --layers without --via-link, --group or --res")
     if getattr(a, "trial_dir", None):
         from .route_trial import trial
 
@@ -1511,6 +1513,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-seconds", type=float, default=600, help="stop starting new groups after this long "
                    "(default 600); each group is on the board as soon as it is routed, so run again to go on")
     s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
+    s.add_argument("--center-vias", action="store_true", help="trial only: center endpoints with adjacent bends on selected nets and layers")
     s.add_argument("--via-link", action="store_true", help="join two existing pad vias on one layer at 5 um resolution")
     s.add_argument("--trial-dir", help="isolate the attempt in a new directory and enforce --max-seconds "
                    "across preflight, routing and verification. Timeout discards the trial and returns 124.")
