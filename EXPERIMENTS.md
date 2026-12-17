@@ -5092,3 +5092,16 @@ Saved and refilled DRC stayed at zero errors, 32 opens. DDR errors 17 to 16, hig
 4 to 3, geometry unchanged at 40. Core and tuning tests 267 passed, one skipped.
 The correction is near a via, P proximity falls, and the pair still crosses a split reference.
 This is a board-model improvement only. The matched plan is recorded in the Tau Zero review.
+
+## v191 — Check drill contents and every fabrication layer (17 December 2026)
+
+The v190 package check compared ten copper plots and checked only that a drill file
+existed outside the ZIP. Regenerate the complete plot set from a freshly filled copy
+and compare the archive, preserving Excellon tool tables, spans, plating and positions,
+and Gerber file functions, polarity and drawing commands. Ignore timestamps, generator
+headers and job metadata. A failed refill or export blocks the check.
+
+The local Tau Zero hold package passed on all 17 Gerbers and four Excellon files in
+7.18 seconds. Changing only the front-to-In1 drill tool from 0.100 to 0.150 mm in a
+copy of the ZIP failed on exactly that file. The unchanged board still has 32 opens.
+Plot agreement is independent of design readiness. Core and tuning tests 268 passed, one skipped.
