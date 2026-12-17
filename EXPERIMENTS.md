@@ -5189,3 +5189,13 @@ The accepted geometry takes +5 V from one open to complete, board 29 → 28 open
 385 → 383 warnings, zero errors and no parity differences saved or refilled.
 838 vias, same three spans. This verifies connectivity only. Check input current,
 voltage drop, heating and the PMIC switching loop before fabrication.
+
+## v197 — Enforce populated assembly sides (17 December 2026)
+
+Tau Zero requires top-only assembly. Replay the held X.FL board 6446916f and its
+unchanged BOM and CPL with `rea-hw gates workspace --only fab.package --offline --json`.
+The previous gate passed even when fab.assembly_sides was [top]. Matching the CPL
+to the PCB did not catch the wrong assembly process. Count populated BOM footprints
+by side on the PCB and report each disallowed reference in metrics. DNP and excluded
+parts do not count. With [top] the gate now fails for 145 bottom parts out of 176.
+The [top, bottom] control still passes. No change to copper, process or plots.

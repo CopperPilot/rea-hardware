@@ -5827,3 +5827,18 @@ def test_path_trial_via_slide_only_shortens_the_selected_escape():
     board.tracks.append(Track("VDD", "In2.Cu", .2, (1, 2), (2, 2), "other"))
     with pytest.raises(ValueError, match="single attached"):
         slide_escape(board, slide)
+
+
+def test_assembly_side_gate_uses_populated_board_parts():
+    from types import SimpleNamespace
+
+    from rea_hardware.gates.package import _assembly_sides
+
+    def part(ref, side, dnp=False, attrs=()):
+        return SimpleNamespace(ref=ref, side=side, dnp=dnp, pads=2, attrs=attrs, lib_id="Device:R")
+
+    board = SimpleNamespace(footprints=[part("R1", "top"), part("R2", "bottom"), part("C1", "bottom", True),
+                                        part("R3", "bottom", attrs=["exclude_from_bom"])])
+    assert _assembly_sides(board, ["top"]) == ({"top": 1, "bottom": 1}, ["R2"])
+    assert _assembly_sides(board, ["bottom"])[1] == ["R1"]
+    assert _assembly_sides(board, ["top", "bottom"])[1] == []
