@@ -852,6 +852,7 @@ class Router:
         # cost; the caller rips up the nets the route crosses (``negotiate_open``)
         self.soft_ids: set[int] = set()
         self.soft_k: float = SOFT_K
+        self.reserved: list = []
         self.avoid: list | None = None  # regions through traffic stays out of (None: REA_AVOID)
         self.soft_table: list[float] | None = None  # PathFinder: cost factor per soft level (1 + history)
         self.soft_hist = None  # PathFinder: (origin x, origin y, res, {layer: uint8 grid of conflicts})
@@ -872,13 +873,21 @@ class Router:
         if poly is not None:  # v184: the net stays inside its lane's corridor (no loops round the ball fields)
             inside = win.raster([poly]).reshape(-1).astype(np.uint8)
             free = [(np.frombuffer(f, dtype=np.uint8) & inside).tobytes() for f in free]
-        regions = self.avoid if self.avoid is not None else _env_regions()
+        if self.reserved:
+            # An explicit agent request takes precedence over ambient completion preferences.
+            regions = self.reserved
+        else:
+            regions = self.avoid if self.avoid is not None else _env_regions()
         if not regions:
             return free
         from shapely.geometry import Point, box
 
         mine = [Point(p.x, p.y) for p in self.bd.pads if p.net in job.nets]
-        shut = [box(*r) for r in regions if not any(box(*r).buffer(0.3).contains(q) for q in mine)]
+        if self.reserved:
+            shut = [box(*r).buffer(job.width / 2 + win.res) for r in regions
+                    if not any(box(*r).covers(q) for q in mine)]
+        else:
+            shut = [box(*r) for r in regions if not any(box(*r).buffer(0.3).contains(q) for q in mine)]
         if not shut:
             return free
         m = win.raster(shut).reshape(-1).astype(bool)
@@ -1349,6 +1358,8 @@ class Router:
                 tree.extend(_branch_cells(win, s2, v2))
             segs += s2
             vias += v2
+        if self.reserved and _enters_reservation(self.bd, job.nets, self.reserved, segs, vias):
+            return Result(net, False, "emitted copper intersects an explicit --avoid region")
         length = sum(math.dist(s["a"], s["b"]) for s in segs)
         if partial and skipped and not segs:
             return Result(net, False, f"no piece could be joined ({'; '.join(skipped[:4])})", expansions=total_exp,
@@ -1685,7 +1696,8 @@ def _check_routed_connections(report: dict, data: dict, log, pcb: Path | None = 
 def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: list[str] | None = None,
                  nets: list[str] | None = None, layers: list[str] | None = None, st: Settings | None = None,
                  verify: bool = True, dry_run: bool = False, log=print, max_seconds: float | None = 600,
-                 complete: bool = False, zones: list | None = None, reroute_copper: bool = False) -> dict:
+                 complete: bool = False, zones: list | None = None, reroute_copper: bool = False,
+                 reserved: list | None = None) -> dict:
     """Route high-speed groups (in the plan's order) or some nets, on the board, in place.
 
     ``only``: group names (or parts of them); ``nets``: net names/globs (pairs found by name); ``layers``
@@ -1729,6 +1741,7 @@ def route_groups(pcb: str | Path, groups: list, plan: dict | None = None, only: 
                 # a bus is routed in ball order across the lane, so neighbours stay neighbours
                 jobs += [(name, [n], lay) for n in _bus_order(bd, members)]
     router = Router(bd, st)
+    router.reserved = reserved or []
     router.zones = zones if zones is not None else hispeed.load_zones(sx.load(pcb), bd.copper)
     if not complete and os.environ.get("REA_AVOID_HS", "0") != "1":
         router.avoid = []  # avoid regions keep low-speed through traffic out; high-speed groups route by their plan
@@ -1968,6 +1981,36 @@ def _crossed(bd: rt.Board, r: Result, nets: set[str], clr: float, pre_items: set
 PF_ITERS = int(os.environ.get("REA_PF_ITERS", "6"))  # PathFinder rounds
 PF_PRES0 = float(os.environ.get("REA_PF_PRES0", "4"))  # present-congestion factor of round 1 (doubles each round)
 PF_HIST_K = float(os.environ.get("REA_PF_HIST", "0.5"))  # extra cost per past conflict in a cell
+
+
+def _enters_reservation(bd, nets, regions, segments, vias):
+    from shapely.geometry import LineString, Point, box
+
+    pads = [Point(p.x, p.y) for p in bd.pads if p.net in nets]
+    for region in regions:
+        area = box(*region)
+        if any(area.covers(p) for p in pads):
+            continue
+        if any(area.distance(LineString([s["a"], s["b"]])) <= s["w"] / 2 for s in segments):
+            return True
+        if any(area.distance(Point(v["x"], v["y"])) <= v["size"] / 2 for v in vias):
+            return True
+    return False
+
+
+def parse_regions(value: str) -> list[tuple]:
+    out = []
+    for part in value.split(";"):
+        if not part.strip():
+            continue
+        coords = [float(t) for t in part.split(",")]
+        if len(coords) != 4 or not all(map(math.isfinite, coords)):
+            raise ValueError("expected four finite coordinates per --avoid region")
+        x, y, u, v = coords
+        if x == u or y == v:
+            raise ValueError("--avoid needs a nonempty rectangle")
+        out.append((min(x, u), min(y, v), max(x, u), max(y, v)))
+    return out
 
 
 def _env_regions() -> list[tuple]:
