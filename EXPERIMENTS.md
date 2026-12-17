@@ -5001,3 +5001,32 @@ published (the v184 release guard holds it).
 
 **Still open:** 34 connections remain after tuning. The 12 mm Wi-Fi module and the FPC connector constrain SoC
 escape on its left. The geometry and DDR gates still report uneven via counts, layer changes and close runs.
+
+## v186: remove unused vias on connected signal nets (17 Dec)
+
+The Tau Zero HDI candidate retained plated through vias at abandoned layer transitions. KiCad reported them as
+dangling. They occupied routing space and contributed to the measured via-count violations.
+
+`rea-hw tidy` now offers to remove dangling signal vias on already connected nets, using KiCad's refilled DRC
+report. It preserves open-net escapes and power, ground and zone taps. The via edit is rolled back if a DRC error
+appears or any net gains a missing connection. Compare missing connections by net counts because KiCad can choose
+a different endpoint within the same copper island after a nearby edit. The DRC gate points the agent to the dry
+run before the cleanup.
+
+**Measured:** identical v185 HDI candidate, same `tidy` command, then refill, save and run the v186 electrical and
+package checks on both copies.
+
+| Check | v185 tidy | v186 tidy |
+|---|---:|---:|
+| Unused signal vias removed | 0 | 13 |
+| Dangling track stubs removed | 4 | 10 |
+| KiCad DRC warnings | 409 | 393 |
+| KiCad DRC errors / unconnected items as saved | 0 / 34 | 0 / 34 |
+| `board.ddr` errors | 22 | 17 |
+| `board.route_quality` errors | 44 | 40 |
+| `board.high_speed` errors | 4 | 4 |
+
+DQ20 went from three vias to two while its same-layer copper stayed connected. The via-count spread in byte 2
+still fails. Focused join retries for U2 GPO and RTCLDO and U6 feedback were reverted after independent KiCad
+connectivity checks or the router's conflict check. The open Ethernet RX nets are blocked by HDMI lane 2 and
+were absent from the prototype's high-speed groups. The board remains behind the release checks.

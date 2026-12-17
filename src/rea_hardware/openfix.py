@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from collections import Counter
 from pathlib import Path
 
 from . import hispeed, hsroute
@@ -741,7 +742,8 @@ def tidy(pcb: str | Path, dry_run: bool = False) -> dict:
     """v183 (15 Dec): after the agent's joins, remove exact duplicate vias (same net, place and span) and the track
     stubs KiCad's DRC calls dangling (a free end: it carries no connection), repeatedly. KiCad is the judge of what
     is connected; a geometric re-implementation flagged 17 stubs where KiCad saw 11 and opened 2 nets. Tau-zero after
-    the last joins: 4 duplicate vias, 11 stubs."""
+    the last joins: 4 duplicate vias, 11 stubs. Remove dangling signal vias only on already connected nets, so
+    planned escapes on unfinished nets and power or return vias remain available."""
     import tempfile
 
     from . import kicad
@@ -754,10 +756,7 @@ def tidy(pcb: str | Path, dry_run: bool = False) -> dict:
         if k in seen and v.uuid:
             dup.add(v.uuid)
         seen.add(k)
-    out = {"duplicate_vias": len(dup), "stubs": 0}
-    if dry_run:
-        return out
-    import re as _re
+    out = {"duplicate_vias": len(dup), "stubs": 0, "dangling_vias": 0}
 
     def drc():
         with tempfile.TemporaryDirectory(prefix="rea-tidy-") as td:
@@ -766,29 +765,48 @@ def tidy(pcb: str | Path, dry_run: bool = False) -> dict:
 
     def open_nets(data) -> set[str]:
         return {m.group(1) for u in data.get("unconnected_items", []) for i in u.get("items", [])
-                for m in [_re.search(r"\[([^\]]+)\]", i.get("description", ""))] if m}
+                for m in [re.search(r"\[([^\]]+)\]", i.get("description", ""))] if m}
 
     data = drc()
-    base = open_nets(data)
+    if dry_run:
+        out["dangling_vias"] = len(_dangling_signal_vias(bd, data, open_nets(data)))
+        return out
     if dup:
         rt.remove_items(pcb, dup)
         data = drc()
+    base = open_nets(data)
+    vias = _dangling_signal_vias(bd, data, base)
+    if vias:
+        text = pcb.read_text()
+        try:
+            rt.remove_items(pcb, vias)
+            after = drc()
+            if _tidy_errors(after) - _tidy_errors(data):
+                pcb.write_text(text)
+            else:
+                out["dangling_vias"] = len(vias)
+                data = after
+        except Exception:
+            pcb.write_text(text)
+            raise
     for _ in range(6):
         stubs = {}
         for v in data.get("violations", []):
             if v.get("type") == "track_dangling":
                 for i in v.get("items", []):
-                    m = _re.search(r"\[([^\]]+)\]", i.get("description", ""))
+                    m = re.search(r"\[([^\]]+)\]", i.get("description", ""))
                     if i.get("uuid") and m:
                         stubs[i["uuid"]] = m.group(1)
         if not stubs:
             break
         text = pcb.read_text()
+        previous = data
         rt.remove_items(pcb, set(stubs))
         data = drc()
         broke = open_nets(data) - base
         if broke:  # a "dangling" track that still carried a connection along its length: keep that net's stubs
             pcb.write_text(text)
+            data = previous
             rest = {u for u, n in stubs.items() if n not in broke}
             if not rest:
                 break
@@ -796,12 +814,35 @@ def tidy(pcb: str | Path, dry_run: bool = False) -> dict:
             data = drc()
             if open_nets(data) - base:
                 pcb.write_text(text)
+                data = previous
                 break
             out["stubs"] += len(rest)
             out.setdefault("kept_stubs_of", []).extend(sorted(broke))
             break
         out["stubs"] += len(stubs)
     return out
+
+
+def _dangling_signal_vias(bd: rt.Board, data: dict, open_nets: set[str]) -> set[str]:
+    zone_nets = {net for _, net, _, rule in bd.zones if net and not rule}
+    candidates = {v.uuid for v in bd.vias if v.uuid and v.net and v.net not in zone_nets
+                  and v.net not in open_nets and hispeed.bare(v.net) not in open_nets
+                  and not POWER.search(v.net) and not GND.search(v.net)}
+    return {i.get("uuid") for finding in data.get("violations", []) if finding.get("type") == "via_dangling"
+            for i in finding.get("items", []) if i.get("uuid") in candidates}
+
+
+def _tidy_errors(data: dict) -> Counter:
+    counts = Counter()
+    for finding in data.get("violations", []):
+        if finding.get("severity") == "error":
+            items = tuple(sorted(i.get("uuid", "") for i in finding.get("items", [])))
+            counts[finding.get("type"), items] += 1
+    for finding in data.get("unconnected_items", []):
+        # KiCad can choose different ends of the same disconnected islands after an unrelated edit.
+        nets = {n for i in finding.get("items", []) for n in re.findall(r"\[([^\]]+)\]", i.get("description", ""))}
+        counts["unconnected_items", tuple(sorted(nets))] += 1
+    return counts
 
 
 RETURN_VIA_MM = 0.635  # Rockchip RK3588 HDG 3.4.3.2 item 2: a GND via within 25 mil of every DDR signal via

@@ -5570,3 +5570,40 @@ def test_v185_blind_and_micro_vias_make_the_quote_hdi():
     micro = sx.parse('(via micro (at 1 1) (size 0.25) (drill 0.1) (layers "F.Cu" "In1.Cu") (net 1))')
     assert not kicad._partial_via(through)
     assert kicad._partial_via(blind) and kicad._partial_via(buried) and kicad._partial_via(micro)
+
+
+def test_v186_tidy_keeps_open_net_escapes_and_rolls_back_new_errors(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from rea_hardware import kicad, openfix, routing
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("original")
+    on_board = [routing.Via(net, x, 0, 0.25, 0.15, uuid=net)
+                for x, net in enumerate(("DDR_CA1", "OPEN", "QUIET_PLANE", "GND", "+5V", "CONNECTED"))]
+    bd = SimpleNamespace(vias=on_board, zones=[("In1.Cu", "QUIET_PLANE", None, False)], span=lambda v: v.layers)
+    monkeypatch.setattr(routing, "load", lambda path: bd)
+    initial = {
+        "violations": [{"type": "via_dangling", "severity": "warning", "items": [{"uuid": v.uuid}]}
+                       for v in on_board if v.net != "CONNECTED"],
+        "unconnected_items": [{"type": "unconnected_items", "severity": "error",
+                               "items": [{"description": "Pad [OPEN]", "uuid": "open-pad"}]}],
+    }
+    after = dict(initial)
+    monkeypatch.setattr(kicad, "drc", lambda *_a, **_kw: initial if pcb.read_text() == "original" else after)
+
+    def remove(path, ids):
+        assert ids == {"DDR_CA1"}
+        path.write_text("edited")
+
+    monkeypatch.setattr(routing, "remove_items", remove)
+    assert openfix.tidy(pcb, dry_run=True)["dangling_vias"] == 1
+    assert pcb.read_text() == "original"
+    assert openfix.tidy(pcb)["dangling_vias"] == 1
+    assert pcb.read_text() == "edited"
+
+    pcb.write_text("original")
+    after["unconnected_items"] = [{"type": "unconnected_items", "severity": "error",
+                                   "items": [{"description": "Pad [DDR_CA1]", "uuid": "ddr-pad"}]}]
+    assert openfix.tidy(pcb)["dangling_vias"] == 0  # same count, but an open was introduced on a different net
+    assert pcb.read_text() == "original"

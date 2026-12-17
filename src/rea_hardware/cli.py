@@ -838,7 +838,7 @@ def cmd_tidy(a) -> int:
         shutil.copy2(pcb, backup)
         before = drc_counts(pro, pcb, Path(td) / "d0.json")
         r = openfix.tidy(pcb, dry_run=a.dry_run)
-        if not a.dry_run and (r["duplicate_vias"] or r["stubs"]):
+        if not a.dry_run and (r["duplicate_vias"] or r["stubs"] or r["dangling_vias"]):
             after = drc_counts(pro, pcb, Path(td) / "d1.json")
             r["drc"] = {"unconnected": [before["unconnected"], after["unconnected"]],
                         "errors": [before["errors"], after["errors"]]}
@@ -1505,7 +1505,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--hdi", action="store_true", help="new vias may be blind (outer layer down two) where no through via fits")
     s.add_argument("--keep-nets", help="nets that must not move even with --may-move auto (globs), e.g. DDR_*")
     s.set_defaults(fn=cmd_join)
-    s = sub.add_parser("tidy", help="remove duplicate vias and dangling track stubs (kept only if DRC is no worse)")
+    s = sub.add_parser("tidy", help="remove duplicate vias, unused signal vias and track stubs with KiCad DRC")
     s.add_argument("pcb")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_tidy)
