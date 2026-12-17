@@ -365,18 +365,35 @@ def _reaches(bd: rt.Board, v: rt.Via, net: str) -> bool:
     return any(z[1] == net and z[0] in span for z in bd.zones)
 
 
-def pad_vias(bd: rt.Board, rep: DecapReport) -> list[tuple[str, str, float | None]]:
+def pad_vias(bd: rt.Board, rep: DecapReport, *, fills=None) -> list[tuple[str, str, float | None]]:
     """(cap, pad net, distance to the nearest via of that net that reaches its plane, None if there is none) for
     every pad of every audited cap that is further than PAD_VIA_MM from such a via."""
+    # Placement can use layer spans before fill. The release gate requires
+    # the via annulus to overlap copper on that net in a fresh refill.
+    from shapely.geometry import Point
+
     by_net: dict[str, list[rt.Via]] = {}
+    zoned = {z[1] for z in bd.zones}
     for v in bd.vias:
+        if fills is not None and any(layer not in bd.copper for layer in v.layers):
+            continue
+        if v.net in zoned and fills is not None:
+            span = bd.span(v)
+            center = Point(v.x, v.y)
+            if not any(net == v.net and layer in span and geom.distance(center) < v.size / 2
+                       for layer, net, geom, _ in fills):
+                continue
+        elif not _reaches(bd, v, v.net):
+            continue
         by_net.setdefault(v.net, []).append(v)
     out = []
     caps = {c.ref for c in rep.caps}
     for p in bd.pads:
         if p.ref not in caps or not p.net:
             continue
-        vs = [v for v in by_net.get(p.net, []) if _reaches(bd, v, p.net)]
+        vs = by_net.get(p.net, [])
+        if fills is not None:
+            vs = [v for v in vs if any(p.on(layer) for layer in bd.span(v))]
         d = min((math.dist((v.x, v.y), (p.x, p.y)) for v in vs), default=None)
         if d is None or d > PAD_VIA_MM:
             out.append((p.ref, p.net, d))

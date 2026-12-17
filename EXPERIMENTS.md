@@ -5497,3 +5497,18 @@ the pull branch. Loading and reflections still need electrical review.
 Core and tuning suites passed 304 tests with one skip. A T network
 measures 10 mm to the load despite 16 mm of copper. A series connection
 or a second controller remains ambiguous.
+
+## v219 · Check the refill under decoupling vias
+
+On Tau Zero 65e69ef the 0.7 mm screen counted vias on the right span
+even outside the rail's filled area. Refill a copy with KiCad and test
+the same-net copper at each via on its actual span. Require access to
+the pad layer. Rails routed without pours retain a proximity screen.
+The placement estimate still works before fill.
+
+Nine missed pads became fourteen on unchanged copper. CP4, CP5, CP7,
+CP8 and CS6 have nearby vias 1.35 to 9.62 mm from the relevant fill.
+This flags a remote connection for review. It does not measure a loop
+or imply an open circuit. Critical review took 9.48 s locally.
+Core and tuning tests passed 305 with one skip. Regression covers wrong
+net, wrong layer, missing fill, displaced pour and annular overlap.
