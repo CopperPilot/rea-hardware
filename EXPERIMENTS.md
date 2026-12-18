@@ -5638,3 +5638,17 @@ Saved and refilled DRC, parity and ERC stayed clear. No change to signal or via
 geometry. Component tolerances, annular rings and supplier CAM remain separate.
 The regression covers both orientations, an inclusive boundary, minimum width,
 a round drill in an oval pad and an NPTH slot.
+
+## v231 · DC supply headroom in both board reviews
+
+The previous project sweep compared against nominal trip current alone. An optional
+supply profile now solves the high-voltage constant-power operating point, checks
+the smaller of source capability and tolerance-adjusted current limit, and checks
+a declared protected-bus floor independently. Sensitivity findings remain visible
+without blocking required cases. Invalid case sets fail closed. No startup or
+thermal qualification is implied.
+
+Tau Zero at 5 V, 550 mA external, 80% conversion, 150 mΩ total and 5 W useful
+load draws 1.874 A but misses a provisional 4.75 V floor by 31 mV. At 100 mΩ
+it has 65 mV headroom. The 7 W, 250 mΩ stress case reproduces 2.556 A.
+307 core tests pass including collapse, missing requirements and voltage-only failure.

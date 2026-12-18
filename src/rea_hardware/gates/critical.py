@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
 
-from . import checklist, hdi
+from . import checklist, hdi, loadline
 from .. import routing as rt
 from ..spec import HighSpeedGroup
 from . import GateResult, NotApplicable, ddr, electrical, fabrication, gate, routing
@@ -43,6 +43,7 @@ class Body(BaseModel):
 
 
 class Design(BaseModel):
+    supply: loadline.Supply | None = None
     checklist_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid")
     jlc_hdi: hdi.Profile | None = None
@@ -167,6 +168,8 @@ def _measure(ctx, res, *, production):
         raise NotApplicable("no critical design profile")
     cfg = Design.model_validate_json(profile.read_bytes())
     checklist.check(root, res, cfg.checklist_sha256, production)
+    if cfg.supply is not None:
+        loadline.check(cfg.supply, res)
     requested = [n for port in cfg.usb for n in port.nets]
     declared = {n for g in cfg.groups if g.kind == "diff_pairs" and g.diff_impedance_ohm for n in g.nets}
     if len(requested) != len(set(requested)) or not set(requested) <= declared:

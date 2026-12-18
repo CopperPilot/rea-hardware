@@ -6603,3 +6603,29 @@ def test_jlc_hdi_slots(tmp_path):
     hdi._plated_slots(routing.load(pcb), r)
     assert len(r.metrics["plated_slots"]) == 3
     assert [f.where for f in r.findings] == ["J1.1", "J1.5"]
+
+
+def test_dc_load_line_distinguishes_sensitivity_and_required():
+    from types import SimpleNamespace
+    import pytest
+    from rea_hardware.gates.loadline import Supply, check, solve
+
+    s = Supply(source_V=5, source_A=3, limit_A=2.5, limit_tolerance=.10,
+               resistor_tolerance=.01, external_A=.55, bus_floor_V=4.75,
+               cases=[dict(name="target", role="required", useful_W=3, efficiency=.8, path_ohm=.15),
+                      dict(name="stress", role="sensitivity", useful_W=7, efficiency=.8, path_ohm=.25)])
+    errors, notes = [], []
+    r = SimpleNamespace(metrics={}, error=lambda m,n: errors.append(n), info=lambda m,n: notes.append(n))
+    check(s, r)
+    assert errors == [] and notes == ["stress"]
+    row = r.metrics["load_line"][1]
+    assert row["input_A"] == pytest.approx(2.556, abs=.001)
+    assert row["conservative_limit_A"] == pytest.approx(2.25/1.01)
+    s.cases[0].path_ohm = .25
+    check(s, r)
+    assert errors == ["target"] and r.metrics["load_line"][0]["current_margin_A"] > 0
+    s.cases[0].path_ohm = 10
+    assert not solve(s, s.cases[0])["passed"]
+    s.cases[0].role = "sensitivity"
+    with pytest.raises(ValueError):
+        check(s, r)
