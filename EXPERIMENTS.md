@@ -5881,3 +5881,26 @@ then passed 340 tests with one skip. The four new tests cover analytical
 parallel sheets and a barrel, thermal scaling, mid-segment connections
 to a filled return, balancing, sensitivity reporting, disconnected paths,
 unknown terminals, equipotential contacts and missing fill.
+
+## v241 · Distinguish signal-layer pours from reference planes
+
+On Tau Zero E1 the D9 local reinforcement changed no signal paths. A
+small USB pour nonetheless selected In3 in place of In4 as the global
+reference for In2. HDMI, DDR and USB then acquired missing-plane
+reports and USB skew estimates changed. Use KiCad's declared power
+layers where available and preserve zone discovery on undeclared sides.
+Do not infer a sound reference from a layer name. Keep the coverage test.
+
+Add an opt-in guard for actual local fill on the same or immediately
+adjacent layer. At three trace widths coplanar and 0.10 mm projected
+clearance on adjacent layers, D9 has 15 conflicts. The clipped D16
+experiment has zero and retains all nine pair results, 78 ground
+projections and 40 In5 coverage comparisons. USB DC margin drops from
+25.0 to 7.8 mV as a consequence of the extra space, compared with
+−81.9 mV on E1. These are board-specific planning criteria. The thermal,
+RF, decoupling and vendor acceptance gates stay open.
+
+The initial reference-layer test failed on D9's topology. Regressions
+now cover prescribed power layers, missing copper, same-layer clearances,
+adjacent overlap and empty fill. Core and tuning pass 342 tests with
+one skip. See docs/checklist.md.

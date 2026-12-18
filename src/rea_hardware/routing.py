@@ -347,10 +347,7 @@ def load(pcb: str | Path, pro: str | Path | None = None) -> Board:
                         sx.num(sx.child(v, "drill"), 1), ls, _uuid(v)))
     pro = Path(pro) if pro else pcb.with_suffix(".kicad_pro")
     st.planes = hispeed.load_planes(root, copper)
-    power = set()
-    for lay in sx.children(sx.child(root, "layers") or [], None):
-        if isinstance(lay, list) and len(lay) >= 3 and str(lay[2]) == "power" and str(lay[1]) in copper:
-            power.add(str(lay[1]))
+    power = st.power_layers.intersection(copper)
     return Board(pcb, copper, pads, tracks, vias, hispeed.load_zones(root, copper), _outline(root),
                  project_rules(pro if pro.exists() else None), st, fps, power)
 

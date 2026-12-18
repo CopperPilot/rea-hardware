@@ -6,9 +6,16 @@ from collections import defaultdict
 from math import isfinite
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from shapely import LineString, Point, Polygon, clip_by_rect, get_parts, line_merge, union_all
+from shapely import LineString, Point, Polygon, STRtree, clip_by_rect, get_parts, line_merge, union_all
+from shapely.ops import nearest_points
 
 from .. import sexpr as sx
+
+
+class PourGuard(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    coplanar_widths: float = Field(gt=0)
+    adjacent_mm: float = Field(gt=0)
 
 
 class Profile(BaseModel):
@@ -18,6 +25,7 @@ class Profile(BaseModel):
     extra_nets: list[str] = Field(default_factory=list)
     via_exit_mm: float = Field(ge=0)
     max_gap_mm: float = Field(ge=0)
+    local_pours: PourGuard | None = None
 
     @model_validator(mode="after")
     def valid(self):
@@ -116,6 +124,67 @@ def _measure(board, net, tracks, planes, cfg):
     )
 
 
+def _local_pours(board, root, selected, guard, res):
+    """Check actual local fill against same-layer and adjacent-layer signal traces."""
+    by_layer = defaultdict(set)
+    routed = set(board.copper) - board.power_layers
+    for layer, net, _, rule in board.zones:
+        if not rule and layer in routed:
+            if not net:
+                res.error("[reference] Local pour has no net", layer)
+                continue
+            by_layer[net].add(layer)
+    obs = res.metrics["filled_reference"]["local_pours"] = []
+    tracks = [t for t in board.tracks if t.net in selected and t.length > 0]
+    if not tracks:
+        return
+    raw = [LineString((t.a, t.b)) for t in tracks]
+    idx = STRtree(raw)
+    halo = (
+        max(guard.adjacent_mm, max(t.w for t in tracks) * guard.coplanar_widths)
+        + max(t.w for t in tracks) / 2
+    )
+    for net, layers in sorted(by_layer.items()):
+        pours = filled_planes(root, net, layers)
+        for layer in sorted(layers):
+            if layer not in pours:
+                res.error("[reference] Missing local fill", f"{net} on {layer}")
+                continue
+            g = pours[layer]
+            layer_id = board.copper.index(layer)
+            fails = defaultdict(list)
+            row = dict(net=net, layer=layer, area_mm2=round(g.area, 6), violations=[])
+            obs.append(row)
+            for j in idx.query(g, predicate="dwithin", distance=halo):
+                trace = tracks[j]
+                offset = abs(board.copper.index(trace.layer) - layer_id)
+                if trace.net == net or offset > 1:
+                    continue
+                limit = guard.adjacent_mm if offset else guard.coplanar_widths * trace.w
+                gap = raw[j].distance(g) - trace.w / 2
+                if gap + 1e-7 < limit:
+                    pt, _ = nearest_points(raw[j], g)
+                    xy = tuple(round(x, 6) for x in pt.coords[0])
+                    fails[(trace.net, trace.layer)].append((gap - limit, gap, limit, xy))
+            for (signal, on), items in sorted(fails.items()):
+                _, gap, limit, where = min(items)
+                row["violations"].append(
+                    dict(
+                        signal=signal,
+                        layer=on,
+                        segments=len(items),
+                        min_margin_mm=round(gap - limit, 6),
+                        nearest_mm=where,
+                    )
+                )
+                res.error(
+                    f"[reference] Local {net} fill on {layer} leaves {gap:.4f} mm projected clearance "
+                    f"to {signal} on {on}, below {limit:.4f} mm",
+                    str(where),
+                    "Trim the local pour around controlled traces and check DC loss again",
+                )
+
+
 def check(board, cfg, nets, res):
     result = res.metrics["filled_reference"] = dict(profile=cfg.model_dump(), nets={}, filled_area_mm2={})
     missing = (set(cfg.layers) | set(cfg.layers.values())) - set(board.copper)
@@ -129,6 +198,8 @@ def check(board, cfg, nets, res):
     try:
         root = sx.load(board.path)
         planes = filled_planes(root, cfg.net, set(cfg.layers.values()))
+        if cfg.local_pours is not None:
+            _local_pours(board, root, selected, cfg.local_pours, res)
     except (TypeError, IndexError, ValueError) as e:
         res.error("[reference] Invalid saved fill", str(e))
         return

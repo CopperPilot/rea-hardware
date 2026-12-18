@@ -7303,3 +7303,67 @@ def test_dc_external_contacts_cannot_bridge_an_open_or_cancel_the_load(tmp_path)
     board.path.write_text(board.path.read_text().rstrip()[:-1] + '(zone (net "A")(layer "B.Cu")))')
     with pytest.raises(ValueError, match="unfilled"):
         dc.extract(board, "A")
+
+
+def test_local_pour_does_not_move_the_reference_plane():
+    from rea_hardware import hispeed as hs, sexpr as sx
+
+    cu = ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"]
+    layers = " ".join(f'({i} "{l}" {"power" if i in (1, 4) else "signal"})' for i, l in enumerate(cu))
+    stack = "(layer core (type core)(thickness 0.12)(epsilon_r 4.4))".join(
+        f'(layer "{l}" (type copper)(thickness 0.018))' for l in cu
+    )
+
+    def read(names):
+        zones = " ".join(
+            f'(zone (net "V")(layer "{l}")(polygon (pts (xy 0 0)(xy 1 0)(xy 1 1))))' for l in names
+        )
+        return hs.load_stack(sx.parse(f"(kicad_pcb (layers {layers})(setup (stackup {stack})){zones})"))
+
+    baseline = read(["In1.Cu", "In4.Cu"])
+    candidate = read(["In1.Cu", "In4.Cu", "In3.Cu", "B.Cu"])
+    assert "In3.Cu" in candidate.planes
+    assert hs.reference_layers(candidate, "In2.Cu") == ["In1.Cu", "In4.Cu"]
+    assert hs.z0(baseline, "In2.Cu", 0.10) == hs.z0(candidate, "In2.Cu", 0.10)
+    # A missing designated plane must remain visible to the coverage check.
+    missing = read(["In1.Cu", "In3.Cu"])
+    assert hs.reference_layers(missing, "In2.Cu") == ["In1.Cu", "In4.Cu"]
+    assert "In4.Cu" not in missing.planes
+
+
+def test_local_pours_use_fills_for_projected_and_same_layer_clearance(tmp_path):
+    from rea_hardware import routing as rt
+    from rea_hardware.gates import GateResult, reference
+
+    pcb = tmp_path / "board.kicad_pcb"
+    board = SimpleNamespace(
+        path=pcb,
+        power_layers={"In1.Cu"},
+        copper=["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "B.Cu"],
+        tracks=[rt.Track("D", "In2.Cu", 0.1, (1, 0), (2, 0)), rt.Track("C", "In3.Cu", 0.1, (1, 0), (2, 0))],
+        vias=[],
+        zones=[("In1.Cu", "GND", None, ""), ("In3.Cu", "BUS", None, "")],
+    )
+
+    def run(y):
+        plane = "(filled_polygon (pts (xy 0 -1)(xy 3 -1)(xy 3 1)(xy 0 1)))"
+        local = "" if y is None else f"(filled_polygon (pts (xy 0 {y})(xy 3 {y})(xy 3 1)(xy 0 1)))"
+        pcb.write_text(
+            f'(kicad_pcb (zone (net "GND")(layer "In1.Cu"){plane})(zone (net "BUS")(layer "In3.Cu"){local}))'
+        )
+        cfg = reference.Profile(
+            layers={"In2.Cu": "In1.Cu", "In3.Cu": "In1.Cu"},
+            via_exit_mm=0.3,
+            max_gap_mm=0.5,
+            local_pours=dict(coplanar_widths=3, adjacent_mm=0.1),
+        )
+        r = GateResult("test", "electrical", "local")
+        reference.check(board, cfg, {"C", "D"}, r)
+        return r
+
+    assert run(0.36).status == "PASS"
+    assert len(run(0.19).findings) == 1
+    r = run(0.1)
+    assert len(r.findings) == 2 and r.status == "FAIL"
+    assert len(r.metrics["filled_reference"]["local_pours"][0]["violations"]) == 2
+    assert run(None).status == "FAIL"
