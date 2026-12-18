@@ -5767,3 +5767,31 @@ contours and connected copper groups also passed. Prototype and production
 still fail. A final solver replay after the exact-boundary regression
 matched all 80 translations. python -m pytest -q tests/test_core.py
 tests/test_tune.py exited zero with 328 passes and one skip.
+
+## v237 · Tangent escape against a fixed via
+
+Using T0 from Tau Zero PR 88, the v236 parallel offset stalled at memory
+ball D1 with all pairs locked. Moving DQS2 in B9 let the DQ20 escape
+shift. Its new In6 strobe gap reached 0.098882 mm from 0.105003 mm.
+JLCDFM In6 trace-spacing dangers went from six to seven. B9 was rejected.
+
+A tangent to the required clearance allows DQ20 to turn in place. Lock
+both DQ20 vias plus all nine clock, strobe and HDMI pairs, 259 items.
+The first model used 30 µm horizontal elbow travel because shortening
+a tilted segment reduced the transverse cost. Accounting for that
+incentive cut travel to 9.692 µm in P7. P8 raised the 21 targets to
+0.102 mm and moved that elbow 12.502 µm horizontally. Its segment
+departs 45 degrees by 0.858 degrees against the original 0.600. The
+selected 21 ball gaps now reach 0.102002 mm minimum. No new gap below
+0.10 mm in the local copper comparison. Pair measurements including
+projected reference coverage match exactly. Board length grows by
+0.0139 mm and via count remains 1,066.
+
+With KiCad 10.0.4 and a 120 s budget both fit_trial commands exited 0
+in 48.13 s and 45.57 s and reproduced board SHA-256
+cc10de284900d34c7db309dd639e2fe0747322814cde5b9f880cf4269502a799.
+All 231 multi-pad nets complete. ERC, saved and refilled parity DRC and
+isolated package comparison passed. Both electrical gates still fail.
+python -m pytest -q tests/test_core.py tests/test_tune.py exited 0
+with 329 passing and one skipped. The locked-end regression checks both
+the angular constraint and the remeasured tangent clearance.
