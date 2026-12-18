@@ -6629,3 +6629,23 @@ def test_dc_load_line_distinguishes_sensitivity_and_required():
     s.cases[0].role = "sensitivity"
     with pytest.raises(ValueError):
         check(s, r)
+
+
+def test_hdi_drill_crosses_from_either_side(tmp_path):
+    from shapely import STRtree
+    from rea_hardware import routing
+    from rea_hardware.gates import GateResult, hdi
+    pcb = tmp_path / "edge.kicad_pcb"
+    pcb.write_text('''(kicad_pcb (footprint "C" (at 0 0) (layer "F.Cu") (property "Reference" "C5")
+        (pad "1" smd roundrect (at 0 0 90) (size 0.825 0.95) (layers "F.Cu") (roundrect_rratio 0.25))))''')
+    b = routing.load(pcb)
+    p, = b.pads
+    assert p.corner_ratio == .25
+    b.vias = [routing.Via("V", 0, y, .25, .15, ("F.Cu","B.Cu"), str(i))
+              for i, y in enumerate([.35, .31, .44, .4875, .3375])]
+    assert hdi._inside(p, routing.Via("V", .46, .4, .25, .15, ("F.Cu","B.Cu"), "v")) < 0
+    r = GateResult("hdi", "electrical", "test")
+    hdi.drill_edges(b, [p], STRtree([p.geom()]), r)
+    rows = r.metrics["drill_edge_crossings"]
+    assert [(v["center_inside"], v["crossing_mm"]) for v in rows] == [(True,.0125),(False,.0475)]
+    assert len(r.findings) == 1

@@ -77,6 +77,7 @@ class Pad:
     drill: float = 0.0
     prims: list = field(default_factory=list)  # custom pads: ("poly", [(x, y)...], width) etc., in the pad's frame
     slot_length: float = 0.0  # major drill dimension of an oval hole
+    corner_ratio: float | None = None
 
     def geom(self, grow: float = 0.0):
         from shapely.affinity import rotate as srot
@@ -323,7 +324,8 @@ def load(pcb: str | Path, pro: str | Path | None = None) -> Board:
                             sx.num(size, 1), sx.num(size, 2, sx.num(size, 1)),
                             sx.num(pat, 3) if len(pat) > 3 else fr, str(p[3]) if len(p) > 3 else "rect",
                             str(p[2]) if len(p) > 2 else "smd",
-                            [str(x) for x in lay[1:]] if lay is not None else [], drill, _primitives(p), slot_length))
+                            [str(x) for x in lay[1:]] if lay is not None else [], drill, _primitives(p), slot_length,
+                            sx.num(sx.child(p, "roundrect_rratio")) if sx.child(p, "roundrect_rratio") else None))
     tracks = []
     for t in sx.children(root, "segment"):
         a, b = sx.child(t, "start"), sx.child(t, "end")
