@@ -5604,3 +5604,12 @@ The 1 oz 1078D calculator option has a 0.10 mm core, versus 0.20 mm for
 69 to 57 with the same 51 vendor findings and zero below-2W count. KiCad
 ERC and both DRC passes clean. No stack substitution or release implied.
 304 core tests passed including boundary and single-count regressions.
+
+## v228 · Bind individual engineering reviews to candidate inputs
+
+Both critical paths consume a pinned checklist. Before this change the design
+had no per-item evidence gate. On Tau Zero d2293abbcde3 the prototype path
+now flags 60 missing design reviews and defers 7 approval or hardware items.
+The production path flags all 67. Both retain the prior 155 observations.
+Reviews check evidence identity, revision, reviewer and acceptance. They do
+not certify report contents. See docs/checklist.md. 305 core tests passed.

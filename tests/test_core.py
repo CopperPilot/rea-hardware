@@ -6547,3 +6547,38 @@ def test_blind_hole_limits():
     b.vias[2].x -= .01
     hdi._blind_clearance(b, r)
     assert len(r.findings) == 2
+
+
+def test_release_checklist_evidence_and_stages(tmp_path):
+    import json
+    from rea_hardware.gates import GateResult, checklist
+    folder = tmp_path / "rea/reviews"
+    folder.mkdir(parents=True)
+    path = folder.parent / "checklist.json"
+    items = [dict(id=f"01.0{i}", title="Audit", criteria="Inspect", evidence="Report", stage=stage)
+             for i, stage in enumerate(("design", "approval", "physical"), 1)]
+    path.write_text(json.dumps(items))
+    def run(prod=False, expected=None):
+        res = GateResult("test", "electrical", "test")
+        checklist.check(tmp_path, res, expected or checklist.digest(path), prod)
+        return res
+    assert len(run().findings) == 1
+    assert len(run(True).findings) == 3
+    proof = folder / "01.01.md"
+    proof.write_text("Revision inspection")
+    record = dict(id="01.01", reviewer="test", date="2026-12-18", accepted=True,
+                  inputs_sha256=checklist.fingerprint(tmp_path), sha256=checklist.digest(proof))
+    (folder / "01.01.json").write_text(json.dumps(record))
+    assert not run().findings
+    assert len(run(True).findings) == 2
+    proof.write_text("tampered")
+    assert run().findings
+    proof.write_text("Revision inspection")
+    (tmp_path / "hardware").mkdir()
+    (tmp_path / "hardware/a.kicad_sym").write_text("changed")
+    assert run().metrics["checklist"]["items"]["01.01"] == "stale"
+    old = checklist.digest(path)
+    path.write_text(json.dumps(items[:1]))
+    assert run(expected=old).findings
+    path.write_text(json.dumps(items + items))
+    assert run().findings
