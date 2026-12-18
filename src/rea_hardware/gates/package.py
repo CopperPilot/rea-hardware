@@ -55,7 +55,7 @@ def _assembly_sides(board, allowed):
     return dict(counts), sorted(f.ref for f in parts if f.side not in allowed)
 
 
-def _placement_errors(board, bom, cpl, *, profile="jlcpcb"):
+def _placement_errors(board, bom, cpl, *, profile="jlcpcb", angles=None):
     from collections import Counter
 
     from ..fab import _rows_for_bom, lcsc_of, mpn_of
@@ -83,8 +83,8 @@ def _placement_errors(board, bom, cpl, *, profile="jlcpcb"):
             continue
         f = parts[ref]
         values = {"Mid X": f"{f.x - x0:.4f}mm", "Mid Y": f"{y0 - f.y:.4f}mm",
-                  "Layer": "Top" if f.side == "top" else "Bottom", "Rotation": f"{f.rot % 360:.1f}"}
-        stale = [key for key, value in values.items() if key in row and row[key] != value]
+                  "Layer": "Top" if f.side == "top" else "Bottom", "Rotation": f"{(angles or {}).get(ref, f.rot) % 360:.1f}"}
+        stale = [key for key, value in values.items() if row.get(key) != value]
         if stale:
             yield f"{ref}: placement differs from board in {', '.join(stale)}"
 
@@ -130,7 +130,12 @@ def _fab_board(ctx: Context, res, proj, fab_dir: Path) -> None:
         res.error(f"BOM references not on the PCB: {sorted(stray)[:10]}")
     from .. import routing
 
-    problems = list(_placement_errors(board, bom, cpl, profile=ctx.spec().fab.profile))
+    from ..fab import _rows_for_bom, jlc_rotations
+
+    profile = ctx.spec().fab.profile
+    angles = jlc_rotations(ctx.workspace, name, _rows_for_bom(board)) if profile == "jlcpcb" else {}
+    res.metrics["supplier_angles"] = angles
+    problems = list(_placement_errors(board, bom, cpl, profile=profile, angles=angles))
     for message in problems[:10]:
         res.error(message)
     overlaps = list(_land_overlaps(routing.load(proj.pcb).pads, board_refs & bom_refs))

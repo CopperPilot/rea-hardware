@@ -119,6 +119,43 @@ def _rows_for_bom(board: kicad.Board) -> list[kicad.Footprint]:
             and _needs_part(f.ref, f.lib_id)]
 
 
+def jlc_rotations(workspace, name, parts):
+    """Match opt-in supplier pad centers to the actual top-side lands, in mm, Y down."""
+    import json
+    import math
+
+    path = workspace / "rea" / f"{name}.jlc-pads.json"
+    if not path.exists():
+        return {}
+    maps = json.loads(path.read_text())
+    if not isinstance(maps, dict) or not maps:
+        raise ValueError("Expected supplier pad maps")
+    result = {}
+    by_ref = {f.ref: f for f in parts}
+    for item in maps.values():
+        pads = item["pads"]
+        if len(pads) < 2 or not item["refs"] or not item["source"].strip():
+            raise ValueError("Incomplete supplier geometry")
+        for ref in item["refs"]:
+            f = by_ref.get(ref)
+            if (not f or ref in result or f.side != "top" or not item["lcsc"]
+                    or lcsc_of(f.fields) != item["lcsc"] or f.lib_id != item["footprint"]
+                    or f.pads != len(pads) or pads.keys() != f.pad_xy.keys()):
+                raise ValueError(f"{ref}: stale, duplicate or unsupported supplier pad map")
+            # Limit to orthogonal assembly orientations. Ambiguity must stop the export.
+            matches = []
+            for quarter in range(4):
+                if all(math.isfinite(x) and math.isfinite(y) and
+                       abs(complex(x, y) * (-1j)**quarter -
+                           (complex(*f.pad_xy[n]) - complex(f.x, f.y))) <= 0.025
+                       for n, (x, y) in pads.items()):
+                    matches.append(90 * quarter)
+            if len(matches) != 1:
+                raise ValueError(f"{ref}: no unique supplier rotation within 0.025 mm")
+            result[ref] = matches[0]
+    return result
+
+
 def build_package(workspace: Path, profile: str = "jlcpcb") -> dict:
     """Fab package for every board: fab/ for the main board, fab/<id>/ for each sub-board."""
     from .spec import load_spec
@@ -178,6 +215,7 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
     x0, y0 = (0, 0) if fab["id"] == "jlcpcb" else (board.outline_bbox or (0, 0, 0, 0))[:2]
     parts = _rows_for_bom(board)
 
+    angles = jlc_rotations(workspace, proj.name, parts) if fab["id"] == "jlcpcb" else {}
     # JLCDFM overlays CPL on absolute Gerber coordinates. Keep other profile origins unchanged.
     cpl_cols = fab["assembly"]["cpl_columns"]
     buf = io.StringIO()
@@ -187,7 +225,7 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
         if f.mount == "other" and not (lcsc_of(f.fields) or mpn_of(f.fields)):
             continue
         row = {"Designator": f.ref, "Mid X": f"{f.x - x0:.4f}mm", "Mid Y": f"{-(f.y - y0):.4f}mm",
-               "Layer": "Top" if f.side == "top" else "Bottom", "Rotation": f"{f.rot % 360:.1f}"}
+               "Layer": "Top" if f.side == "top" else "Bottom", "Rotation": f"{angles.get(f.ref, f.rot) % 360:.1f}"}
         w.writerow([row.get(c, "") for c in cpl_cols])
     cpl = out / f"{proj.name}-cpl.csv"
     cpl.write_text(buf.getvalue())

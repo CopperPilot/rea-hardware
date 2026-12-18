@@ -5562,3 +5562,7 @@ Moving Tau Zero UD1 0.105 mm cleared a 0.45601 mm² nominal overlap with the fix
 ## v224 · Align JLCPCB placement coordinates with the Gerber origin
 
 JLCDFM displayed all 201 Tau Zero components off the board despite a passing placement gate. The exporter and checker both subtracted the outline origin while KiCad plotted absolute Gerbers. Export absolute X and inverted Y for JLCPCB. A +116 mm X and −90 mm Y correction aligned the overlay in a freshly opened viewer without automatic alignment. Check both axes on an offset fixture and retain the previous Lion convention. This fixes translation only. Supplier rotation and assembly spacing still need review.
+
+## v225 · Match declared supplier pin numbers before generating JLCPCB rotations
+
+Tau Zero's 90° clamp trial passed the JLCDFM missing-pad screen but placed the library pin 1 at board pin 2. Compare top-side supplier centers to KiCad numbered lands at all four orthogonal angles. Require one match within 0.025 mm, a project tolerance chosen for 0.02 mm maximum library rounding on the 200-ball part. Fail on stale identifiers, unsupported pad counts or ambiguity. UD1 resolves to 0° and ED20–27 to 270°. The new board-specific rea/<project>.jlc-pads.json is optional. Other parts keep KiCad rotations. The supplier library can differ from the production feeder convention.
