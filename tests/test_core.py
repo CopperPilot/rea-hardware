@@ -6587,3 +6587,19 @@ def test_release_checklist_evidence_and_stages(tmp_path):
     assert run(expected=old).findings
     path.write_text(json.dumps(items + items))
     assert run().findings
+
+
+def test_jlc_hdi_slots(tmp_path):
+    from rea_hardware import routing
+    from rea_hardware.gates import GateResult, hdi
+    pcb = tmp_path / "slots.kicad_pcb"
+    pcb.write_text('''(kicad_pcb (footprint "J" (at 5 6) (layer "F.Cu") (property "Reference" "J1")
+        (pad "1" thru_hole oval (at 0 0) (size 1 2) (drill oval 0.8 1.5) (layers "*.Cu"))
+        (pad "2" thru_hole oval (at 2 0) (size 2 1) (drill oval 1.3 0.65) (layers "*.Cu"))
+        (pad "3" np_thru_hole oval (at 4 0) (size 1 1.2) (drill oval 1 1.2) (layers "*.Cu"))
+        (pad "4" thru_hole oval (at 6 0) (size 1 2) (drill 0.7) (layers "*.Cu"))
+        (pad "5" thru_hole oval (at 8 0) (size 1 2) (drill oval 0.3 1.5) (layers "*.Cu"))))''')
+    r = GateResult("hdi", "electrical", "test")
+    hdi._plated_slots(routing.load(pcb), r)
+    assert len(r.metrics["plated_slots"]) == 3
+    assert [f.where for f in r.findings] == ["J1.1", "J1.5"]
