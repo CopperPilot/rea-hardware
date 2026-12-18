@@ -365,38 +365,144 @@ def _reaches(bd: rt.Board, v: rt.Via, net: str) -> bool:
     return any(z[1] == net and z[0] in span for z in bd.zones)
 
 
-def pad_vias(bd: rt.Board, rep: DecapReport, *, fills=None) -> list[tuple[str, str, float | None]]:
-    """(cap, pad net, distance to the nearest via of that net that reaches its plane, None if there is none) for
-    every pad of every audited cap that is further than PAD_VIA_MM from such a via."""
-    # Placement can use layer spans before fill. The release gate requires
-    # the via annulus to overlap copper on that net in a fresh refill.
+def _entry(bd, pad, via, layer, fills):
+    """Require a continuous pad-to-via branch inside the local search disk."""
+    from shapely import LineString, Point, get_parts, union_all
+
+    from .gates.dc_drop import land_polygon
+
+    start = land_polygon(pad)
+    target = Point(via.x, via.y).buffer(via.size / 2, 16)
+    if start.intersection(target).area > 0:
+        return True
+    disk = Point(pad.x, pad.y).buffer(PAD_VIA_MM, 32)
+    copper = [
+        LineString([t.a, t.b]).buffer(t.w / 2, 8)
+        for t in bd.tracks
+        if t.net == pad.net and t.layer == layer and LineString([t.a, t.b]).distance(disk) < t.w / 2
+    ]
+    copper.extend(g for level, n, g, _ in fills if n == pad.net and level == layer and g.intersects(disk))
+    if not copper:
+        return False
+    for part in get_parts(union_all(copper).intersection(disk)):
+        if part.intersection(target).area > 0 and part.intersection(start).area > 0:
+            return True
+    return False
+
+
+def _routed_exit(bd, pad, via, side, fills):
+    """Find actual off-side copper reaching another contact, rejecting dangling stubs."""
+    from shapely import LineString, Point, get_parts, union_all
+
+    from .gates.dc_drop import land_polygon
+
+    center = Point(via.x, via.y)
+    for layer in bd.span(via):
+        if layer == side:
+            continue
+        paths = [
+            LineString([t.a, t.b]).buffer(t.w / 2, 8)
+            for t in bd.tracks
+            if t.net == pad.net and t.layer == layer
+        ]
+        paths.extend(g for level, n, g, _ in fills if n == pad.net and level == layer)
+        for other in bd.pads:
+            if other is not pad and other.net == pad.net and other.on(layer):
+                paths.append(land_polygon(other))
+        if not paths:
+            continue
+        for region in get_parts(union_all(paths)):
+            if region.distance(center) >= via.size / 2:
+                continue
+            for v in bd.vias:
+                if (
+                    v is not via
+                    and v.net == pad.net
+                    and layer in bd.span(v)
+                    and region.distance(Point(v.x, v.y)) < v.size / 2
+                ):
+                    return layer
+            for p in bd.pads:
+                if (
+                    p is not pad
+                    and p.net == pad.net
+                    and p.on(layer)
+                    and region.intersection(land_polygon(p)).area > 0
+                ):
+                    return layer
+    return None
+
+
+def pad_vias(
+    bd: rt.Board, rep: DecapReport, *, fills=None, evidence=None
+) -> list[tuple[str, str, float | None]]:
+    """Caps without a nearby useful via. Placement checks can omit actual fills.
+
+    On a board with explicit plane roles, a local reinforcement on a routed
+    layer does not turn the whole net into a plane. Verify both sides of
+    each such connection, including rails made entirely from tracks.
+    """
     from shapely.geometry import Point
 
-    by_net: dict[str, list[rt.Via]] = {}
-    zoned = {z[1] for z in bd.zones}
+    zoned = {net for _, net, _, rule in bd.zones if not rule}
+    plane = {net for layer, net, _, rule in bd.zones if not rule and layer in bd.power_layers}
+    by_net = {}
     for v in bd.vias:
-        if fills is not None and any(layer not in bd.copper for layer in v.layers):
+        if any(lay not in bd.copper for lay in v.layers):
             continue
-        if v.net in zoned and fills is not None:
-            span = bd.span(v)
-            center = Point(v.x, v.y)
-            if not any(net == v.net and layer in span and geom.distance(center) < v.size / 2
-                       for layer, net, geom, _ in fills):
+        if fills is None:
+            if not _reaches(bd, v, v.net):
                 continue
-        elif not _reaches(bd, v, v.net):
-            continue
+        elif v.net in plane or (not bd.power_layers and v.net in zoned):
+            center = Point(v.x, v.y)
+            if not any(
+                net == v.net
+                and layer in bd.span(v)
+                and (not bd.power_layers or layer in bd.power_layers)
+                and geom.distance(center) < v.size / 2
+                for layer, net, geom, _ in fills
+            ):
+                continue
         by_net.setdefault(v.net, []).append(v)
     out = []
     caps = {c.ref for c in rep.caps}
     for p in bd.pads:
         if p.ref not in caps or not p.net:
             continue
-        vs = by_net.get(p.net, [])
-        if fills is not None:
-            vs = [v for v in vs if any(p.on(layer) for layer in bd.span(v))]
-        d = min((math.dist((v.x, v.y), (p.x, p.y)) for v in vs), default=None)
-        if d is None or d > PAD_VIA_MM:
-            out.append((p.ref, p.net, d))
+        routed = bool(bd.power_layers) and p.net not in plane
+        choices = sorted(
+            (
+                (math.dist((v.x, v.y), (p.x, p.y)), v)
+                for v in by_net.get(p.net, [])
+                if fills is None or any(p.on(layer) for layer in bd.span(v))
+            ),
+            key=lambda a: a[0],
+        )
+        accepted = False
+        for distance, v in choices:
+            if distance > PAD_VIA_MM:
+                break
+            exit_layer = None
+            if fills is not None and bd.power_layers:
+                sides = [layer for layer in bd.span(v) if p.on(layer) and _entry(bd, p, v, layer, fills)]
+                if not sides:
+                    continue
+                if routed:
+                    for side in sides:
+                        exit_layer = _routed_exit(bd, p, v, side, fills)
+                        if exit_layer:
+                            break
+                    if not exit_layer:
+                        continue
+            if evidence is not None:
+                evidence[f"{p.ref}.{p.num}"] = dict(
+                    net=p.net, via_mm=[v.x, v.y], distance_mm=round(distance, 6), exit_layer=exit_layer
+                )
+            accepted = True
+            break
+        if not accepted:
+            beyond = next((d for d, _ in choices if d > PAD_VIA_MM), None)
+            out.append((p.ref, p.net, beyond if not choices or choices[0][0] > PAD_VIA_MM else None))
     return out
 
 
