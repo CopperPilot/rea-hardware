@@ -4,6 +4,7 @@ Source: https://jlcpcb.com/pcb-impedance-calculator (10L HDI, 1.6 mm)
 and help/article/{hdi-pcb-capabilities-faq,via-in-pad-pofv-guide}.
 A stack match checks dimensions only. CAM and assembly need separate evidence.
 """
+from math import hypot
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,14 +13,18 @@ from shapely import LineString, Point, STRtree
 
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    stack: Literal["JLCH10161HN1-1078", "JLCH101611N1-1078"]
+    stack: Literal["JLCH10161HN1-1078", "JLCH101611N1-1078", "JLCH101611N1-1078D"]
     front_bgas: dict[str, int] = Field(min_length=1)
 
 
 def screen(board, profile, res):
-    half = profile.stack == "JLCH10161HN1-1078"
-    outer, core, pp, center, inner = (
-        (.0784, .25, .0708, .0708, .0152) if half else (.071, .2, .074, .178, .030))
+    outer, core, pp, center, inner = {
+        "JLCH10161HN1-1078": (.0784, .25, .0708, .0708, .0152),
+        "JLCH101611N1-1078": (.071, .2, .074, .178, .030),
+        # Three plies per prepreg separation, 71 + 104 + 71 µm.
+        "JLCH101611N1-1078D": (.071, .10, .246, .246, .030),
+    }[profile.stack]
+    _blind_clearance(board, res)
     expected = [outer, core, pp, core, center, core, pp, core, outer]
     gaps = [g for g, _ in board.stack.gaps]
     copper = [board.stack.cu_t.get(layer) for layer in board.copper]
@@ -78,3 +83,27 @@ def screen(board, profile, res):
     res.metrics["bga_trace_gap_mm"] = risk
     if risk:
         res.error(f"[heuristic] {len(risk)} BGA lands below project trace gap 0.10 mm")
+
+
+def _blind_clearance(board, res):
+    """Screen laser holes against the outline and all vias on this front-only profile."""
+    minima = {}
+    blind = ("F.Cu", "In1.Cu")
+    for i, v in enumerate(board.vias):
+        if v.layers != blind:
+            continue
+        pt = Point(v.x, v.y)
+        edge = pt.distance(board.outline.boundary) - v.drill / 2
+        minima["edge"] = min(edge, minima.get("edge", edge))
+        if not board.outline.covers(pt) or edge < .35 - 1e-8:
+            res.error("Blind hole violates 0.35 mm routed edge allowance", v.uuid)
+        for j, u in enumerate(board.vias):
+            if u.layers == blind and j <= i:
+                continue
+            same = bool(v.net) and v.net == u.net
+            label, limit = ("same_net", .13) if same else ("different_net", .24)
+            gap = hypot(v.x - u.x, v.y - u.y) - (v.drill + u.drill) / 2
+            minima[label] = min(gap, minima.get(label, gap))
+            if gap < limit - 1e-8:
+                res.error(f"Blind via hole spacing {gap:.4f} below {limit} mm", f"{v.uuid}/{u.uuid}")
+    res.metrics["blind_clearance_mm"] = {k: round(x, 6) for k, x in minima.items()}
