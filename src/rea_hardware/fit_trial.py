@@ -86,6 +86,7 @@ def _worker(root, opts):
         stage("measure", "Check the DDR loads, routing and board stack")
         report["before"] = fit._measure(source_board, cfg)
         report["before"]["land_margin_mm"] = fit._margins(source_board, cfg, [])
+        report["before"]["ball_gaps"] = fit._ball_clearance(source_board, cfg)
         stage("solve", "Reduce the move, free a bend or shrink the motion region")
         result = fit._plan(source_board, cfg, opts["max_seconds"])
         motion = result.pop("motion_nm", [])
@@ -110,6 +111,11 @@ def _worker(root, opts):
         final = rt.load(pcb)
         fit._verify_motion(source_board, final, motion)
         report["after"] = fit._measure(final, cfg)
+        gaps = fit._ball_clearance(final, cfg)
+        report["after"]["ball_gaps"] = gaps
+        for pin, target in cfg.ball_track_mm.items():
+            if gaps[pin] is not None and gaps[pin]["gap_mm"] < target - 1e-9:
+                raise ValueError(f"{pin} ball clearance below requested limit")
         # Check both moved original contacts and newly covered terminations.
         original = fit._margins(source_board, cfg, motion)
         arrived = fit._margins(final, cfg, [])
