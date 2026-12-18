@@ -7627,3 +7627,55 @@ def test_smd_drawing_apertures_and_inputs():
     for size, shape in [([1, 0.3], "circle"), ([-0.1, 1], "rect"), ([1, 1], "roundrect")]:
         with pytest.raises(ValueError):
             lands.Land(at=[0, 0], size=size, shape=shape)
+
+
+def test_custom_land_names_keep_assembly_spacing_coverage(tmp_path):
+    from rea_hardware import smd_spacing as spacing
+    from rea_hardware.gates import critical
+
+    def fp(ref, name, x, sku):
+        return f"""(footprint "{name}" (layer "F.Cu") (at {x} 5)
+        (property "Reference" "{ref}") (property "LCSC" "{sku}")
+        (pad "1" smd rect (at 0 0) (size 0.2 0.2) (layers "F.Cu")))"""
+
+    a = fp("C1", "C_0201", 1, "C1")
+    b = fp("R2", "R_Yageo_RC0201", 1.7, "C2")
+    pcb = tmp_path / "a.kicad_pcb"
+    pcb.write_text("(kicad_pcb " + a + b + ")")
+    size = {"R2": (0.6, 0.3)}
+    classes = {"R2": "0201"}
+    assert spacing.screen(pcb, sizes=size)["unclassified"] == ["R2"]
+    m = spacing.screen(pcb, sizes=size, classes=classes)
+    assert m["checked"] == 2 and m["unclassified"] == []
+    assert m["declared_classes"] == classes and m["evaluated_refs"] == ["C1", "R2"]
+    assert m["pairs"] == [dict(refs=["C1", "R2"], side="top", gap_mm=0.1, recommended_mm=0.15)]
+    pcb.write_text("(kicad_pcb " + a + b.replace("R_Yageo_RC0201", "R_0201") + ")")
+    assert spacing.screen(pcb, sizes=size, classes=classes) == m
+    for sizes, cs in [(None, classes), (size, {"R2": "SOT"}), (size, {"R2": "DFN"}), (size, {"X": "SOT"})]:
+        with pytest.raises(ValueError):
+            spacing.screen(pcb, sizes=sizes, classes=cs)
+    with pytest.raises(ValueError):
+        critical.Body(size_mm=(1, 2), lcsc="C4", spacing_class="assume", source="drawing")
+
+
+def test_jlc_spacing_matrix():
+    from rea_hardware.smd_spacing import _minimum
+
+    # JLCPCB, Minimum Spacing Requirements for SMD Components, 2026-09-09.
+    kinds = ["0201", "0402", "0603", "0805", "1206", "QFN", "QFP", "SOP", "SOT", "BGA"]
+    upper = [
+        [0.15, 0.15, 0.18, 0.18, 0.25, 1, 0.5, 0.4, 0.2, 1],
+        [0.15, 0.18, 0.18, 0.25, 1, 0.5, 0.4, 0.2, 1],
+        [0.18, 0.18, 0.25, 1, 0.5, 0.4, 0.2, 1],
+        [0.18, 0.25, 1, 0.5, 0.4, 0.2, 1],
+        [0.35, 1, 0.5, 0.4, 0.2, 1],
+        [1, 1, 1, 1, 1.5],
+        [1.25, 1.25, 1, 1.5],
+        [0.5, 0.4, 1],
+        [0.4, 1],
+        [2],
+    ]
+    for i, row in enumerate(upper):
+        for b, value in zip(kinds[i:], row, strict=True):
+            a = kinds[i]
+            assert _minimum(a, b) == _minimum(b, a) == value, (a, b)
