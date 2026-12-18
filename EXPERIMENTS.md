@@ -5623,3 +5623,18 @@ subtraction. A 1e-12 mm floating point allowance is well below KiCad's
 and UD1 still maps to 0 degrees. A one-nanometre excess remains rejected.
 305 core tests passed. This fixes the comparison only, without changing
 the saved PCB or approving solderability.
+
+## v230 · JLCPCB HDI plated slot geometry
+
+The old pad parser kept only the smallest drill dimension. It could not detect
+short slots. Keep the major dimension for KiCad oval drills and screen plated
+slots in both JLC HDI reviews using the [multilayer guidance](https://jlcpcb.com/capabilities/Capabilities?type=1)
+of 0.35 mm minimum width and length at least twice width. Report the dimensions
+and pad identity. Keep NPTH and round drills separate.
+
+Tau Zero 04f24fc had ten short slots among twelve. A drill-only trial with
+0.60 × 1.40/1.70 mm USB and 0.65 × 1.30/1.40 mm HDMI passed all twelve.
+Saved and refilled DRC, parity and ERC stayed clear. No change to signal or via
+geometry. Component tolerances, annular rings and supplier CAM remain separate.
+The regression covers both orientations, an inclusive boundary, minimum width,
+a round drill in an oval pad and an NPTH slot.

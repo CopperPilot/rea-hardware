@@ -25,6 +25,7 @@ def screen(board, profile, res):
         "JLCH101611N1-1078D": (.071, .10, .246, .246, .030),
     }[profile.stack]
     _blind_clearance(board, res)
+    _plated_slots(board, res)
     expected = [outer, core, pp, core, center, core, pp, core, outer]
     gaps = [g for g, _ in board.stack.gaps]
     copper = [board.stack.cu_t.get(layer) for layer in board.copper]
@@ -107,3 +108,16 @@ def _blind_clearance(board, res):
             if gap < limit - 1e-8:
                 res.error(f"Blind via hole spacing {gap:.4f} below {limit} mm", f"{v.uuid}/{u.uuid}")
     res.metrics["blind_clearance_mm"] = {k: round(x, 6) for k, x in minima.items()}
+
+
+def _plated_slots(board, res):
+    """JLC multilayer plated slots, https://jlcpcb.com/capabilities/Capabilities?type=1."""
+    slots = []
+    for p in board.pads:
+        if p.kind != "thru_hole" or not p.slot_length:
+            continue
+        slots.append({"pad": f"{p.ref}.{p.num}", "width_mm": p.drill, "length_mm": p.slot_length})
+        if p.drill < .35 or p.slot_length + 1e-9 < 2*p.drill:
+            res.error(f"Plated slot {p.drill:g} x {p.slot_length:g} mm outside JLC guidance",
+                      f"{p.ref}.{p.num}", "Check tab fit, minimum 0.35 mm width and length at least twice width")
+    res.metrics["plated_slots"] = slots
