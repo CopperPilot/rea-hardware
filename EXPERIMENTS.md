@@ -5665,3 +5665,24 @@ Tau Zero D has 49 crossings (35 centers inside and 14 outside), G has 48
 (34 inside and 14 outside). The previous comparison found no outside centers.
 No existing fill rule changed. Core and tuning regression run passed 317 tests
 with one skip, including rotated C5, inside/outside and tangent cases.
+
+## v233 · Maximum package dimensions at the placed rotation
+
+A nominal rectangular body can pass while its drawing permits less space.
+An optional max_size_mm on each critical body checks the two local axes at
+the placed rotation. Reject a maximum smaller than nominal. Keep nominal
+overlap as a separate defect. Report which members use maximum dimensions
+when only one drawing is available. The centered screen excludes placement
+error, irregular case shape and lead projections.
+
+On Tau Zero D, the 0.20 mm project screen for 21 declared bodies detected
+10 close pairs with maximum dimensions and none with nominal dimensions.
+Trial N cleared seven HDMI clamp pairs. Trial V moved the existing crystal
+and flash, increasing U1–XS1 from 0.11443 to 0.20443 mm on this screen.
+DP40–UD1 and CD7–UD1 remain at 0.104399 and 0.190601 mm. JLCDFM still
+flags the same 20 collision pairs. Its pad spacing danger count increased
+from 43 to 57, so V is a comparison only. No supplier rule was relaxed.
+
+Run python -m pytest -q tests/test_core.py tests/test_tune.py. Exit 0,
+318 passed and one skipped, including partial drawing coverage, invalid
+dimensions, rotated footprints and a possible overlap at zero gap limit.

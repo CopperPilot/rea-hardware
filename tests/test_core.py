@@ -6649,3 +6649,39 @@ def test_hdi_drill_crosses_from_either_side(tmp_path):
     rows = r.metrics["drill_edge_crossings"]
     assert [(v["center_inside"], v["crossing_mm"]) for v in rows] == [(True,.0125),(False,.0475)]
     assert len(r.findings) == 1
+
+
+def test_centered_package_tolerances_preserve_nominal_and_screen_each_local_axis():
+    from rea_hardware.gates import GateResult, critical
+    from rea_hardware.kicad import Footprint
+
+    soc = critical.Body(lcsc="C1", size_mm=(14, 12), max_size_mm=(14.1, 12.1), source="SoC")
+    crystal = critical.Body(lcsc="C2", size_mm=(2, 1.6), max_size_mm=(2.1, 1.7),
+                            source="Crystal", minimum_gap_mm=.2)
+    for bad in [(13.9, 12), (14.1, 11.9), (14.1, math.inf), (14.1, math.nan)]:
+        with pytest.raises(ValueError):
+            critical.Body(lcsc="C1", size_mm=soc.size_mm, max_size_mm=bad, source="SoC")
+
+    def check(dx, part=crystal, side="F.Cu"):
+        r = GateResult("test", "electrical", "test")
+        critical._packages(r, [
+            Footprint("U1", "chip", "BGA", 0, 0, -90, "F.Cu", {"LCSC": "C1"}),
+            Footprint("X", "crystal", "SMD", dx, 0, 90, side, {"LCSC": "C2"}),
+        ], {"U1": soc, "X": part})
+        return r
+
+    r = check(7.01443)
+    assert r.status == "FAIL" and r.findings[0].message.startswith("[heuristic]")
+    row, = r.metrics["packages"]["gaps"]
+    assert row["gap_mm"] == .21443 and row["screened_gap_mm"] == .11443
+    assert row["max_size_refs"] == ["U1", "X"]
+    assert check(7.1).status == "PASS"
+    assert check(6.8, side="B.Cu").status == "PASS"
+    one = check(7.01443, crystal.model_copy(update={"max_size_mm": None}))
+    row, = one.metrics["packages"]["gaps"]
+    assert row["screened_gap_mm"] == .16443 and row["max_size_refs"] == ["U1"]
+    overlap = check(6.85, crystal.model_copy(update={"minimum_gap_mm": 0}))
+    assert overlap.status == "FAIL" and not overlap.metrics["packages"]["overlaps"]
+    assert overlap.metrics["packages"]["gaps"][0]["screened_overlap_mm2"] == .105
+    r = check(6.79)
+    assert len(r.findings) == 1 and r.findings[0].message.startswith("[defect]")
