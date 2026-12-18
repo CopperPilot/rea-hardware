@@ -7541,3 +7541,89 @@ def test_clock_physical_parts_and_missing_jitter():
         assert validate(copper=changed).status == "FAIL"
     board.pads.append(n(ref="R3", num="1", net="clk"))
     assert validate().status == "FAIL"
+
+
+def _smd_land_case():
+    from rea_hardware.gates import lands
+
+    fp = """(footprint "lib:example" (layer "F.Cu") (at 11 32 90)
+       (property "Reference" "R1") (property "LCSC" "C42")
+       (pad "1" smd rect (at -0.325 0 90) (size 0.35 0.4) (layers "F.Cu" "F.Paste" "F.Mask"))
+       (pad "2" smd rect (at 0.325 0 90) (size 0.35 0.4) (layers "F.Cu" "F.Paste" "F.Mask")))"""
+    spec = lands.Drawing(
+        source="Yageo p4",
+        sha256="1" * 64,
+        basis="recommendation",
+        parts={"R1": "C42"},
+        lands={str(i): dict(at=[x, 0], size=[0.35, 0.40]) for i, x in enumerate((-0.325, 0.325), 1)},
+    )
+    return fp, spec
+
+
+def _check_smd(fp, spec, setup="", **extra):
+    from rea_hardware import sexpr
+    from rea_hardware.gates import GateResult, lands
+
+    r = GateResult("lands", "electrical", "Lands")
+    lands.check(sexpr.parse(f"(kicad_pcb (setup {setup}) {fp})"), {"R": spec, **extra}, r)
+    return r
+
+
+def test_smd_drawing_top_view_axes_and_identity():
+    fp, c = _smd_land_case()
+    assert _check_smd(fp, c).status == "PASS"
+    swap = fp.replace("0 90) (size 0.35 0.4)", "0) (size 0.4 0.35)")
+    assert _check_smd(swap, c).status == "PASS"
+    for x, y in [
+        ('(layer "F.Cu")', '(layer "B.Cu")'),
+        ('"C42"', '"C24"'),
+        ('"R1"', '"R4"'),
+        ('"C42")', '"C42") (attr smd dnp)'),
+        ('"C42")', '"C42") (property "LCSC Part" "C7")'),
+        ('"2" smd', '"1" smd'),
+        ('"1" smd', '"1" thru_hole'),
+        ("-0.325", "-0.328"),
+        ("0 90) (size", "0 135) (size"),
+        ("0.35 0.4", "0.4 0.35"),
+        ("smd rect", "smd oval"),
+        ("smd rect", "smd custom"),
+        ('"1" smd', '"" smd'),
+        ("(at -0.325", "(at NaN"),
+    ]:
+        assert _check_smd(fp.replace(x, y, 1), c).status == "FAIL", (x, y)
+    r = _check_smd(fp.replace("0.35 0.4", "0.46 0.4"), c)
+    assert r.metrics["land_patterns"]["R"]["parts"]["R1"]["deltas"]["1"]["size_error_mm"] == [0.11, 0]
+    assert _check_smd(fp + fp, c).status == "FAIL"
+    assert _check_smd(fp, c, other=c).status == "FAIL"
+    assert _check_smd(fp + fp.replace('"R1"', '"R2"'), c).status == "FAIL"
+    assert _check_smd(fp + fp.replace('"R1"', '"R2"').replace("C42", "C66"), c).status == "PASS"
+
+
+def test_smd_drawing_apertures_and_inputs():
+    from rea_hardware.gates import lands
+
+    fp, c = _smd_land_case()
+    for layer in ('"F.Mask"', '"F.Paste"', '"F.Cu"'):
+        assert _check_smd(fp.replace(layer, ""), c).status == "FAIL"
+    for attr in [
+        "(solder_paste_margin_ratio -0.1)",
+        "(solder_mask_margin 0.02)",
+        '(pad "" smd rect (at -0.325 0) (size 0.3 0.3) (layers "F.Paste"))',
+        '(fp_rect (layer "F.Mask"))',
+    ]:
+        assert _check_smd(fp[:-1] + attr + ")", c).status == "FAIL"
+    assert _check_smd(fp.replace("(size", "(solder_paste_margin -0.01)(size", 1), c).status == "FAIL"
+    assert _check_smd(fp, c, "(pad_to_mask_clearance 0.04)").status == "FAIL"
+    assert _check_smd(fp, c, "(pad_to_mask_clearance 0)").status == "PASS"
+    for change in (
+        {"lands": {}},
+        {"parts": {}},
+        {"sha256": "missing"},
+        {"tolerance_mm": 0.11},
+        {"lands": {"1": c.lands["1"], "2": c.lands["1"]}},
+    ):
+        with pytest.raises(ValueError):
+            lands.Drawing(**(c.model_dump() | change))
+    for size, shape in [([1, 0.3], "circle"), ([-0.1, 1], "rect"), ([1, 1], "roundrect")]:
+        with pytest.raises(ValueError):
+            lands.Land(at=[0, 0], size=size, shape=shape)

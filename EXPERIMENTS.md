@@ -5948,3 +5948,29 @@ period jitter still require validation. The clock remains on hold.
 Core and tuning pass 346 tests with one skip. Cases cover a bad divisor,
 overload, missing jitter, swapped and depopulated parts, unintended taps,
 wrong supplies, missing contacts and interval errors.
+
+## v244 · Compare numbered lands with the manufacturer drawing
+
+On the same 71 fitted placements in Tau Zero, checking pad counts and
+supplier identifiers had missed differences in 68 recommended patterns.
+The A11 inductor, for example, exactly matched the cached library. The
+Chilisin drawing gives a 1.2 mm gap, 2.8 mm span and 2.3 mm transverse
+dimension. The two installed 1.635 by 2.16 mm pads gave a 0.705 mm gap
+and a 3.975 mm span.
+
+Both critical gates now accept land_patterns with part codes, source
+references, source digests, basis, coordinates and dimensions in mm.
+Compare top-view local coordinates, relative pad rotation and shape.
+Fail for missing contacts, a changed code, repeated refs, DNP or another
+occurrence of a covered code. This first scope checks top SMD pads with
+coincident copper, mask and paste. Independent stencil windows, custom
+shapes and nonzero expansions require separate review. Report an
+out-of-profile recommendation as a review item. A drawing difference
+alone cannot prove a solder defect.
+
+M7 matches all 71 placements and takes the existing drill-edge count
+from 41 to 35. One hole has only 5 µm nominal containment. This screen
+does not include placement error, fabrication compensation or CAM signoff.
+Core and tuning pass 348 tests, one skip. Regressions exercise swaps,
+wrong frames, swapped axes, incorrect paste, mask and shape, DNP,
+ambiguous identities, omitted occurrences and invalid dimensions.
