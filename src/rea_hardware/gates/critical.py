@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
-from . import checklist, hdi, loadline, reference, sequence
+from . import checklist, dc_drop as dc, hdi, loadline, reference, sequence
 from .. import routing as rt
 from ..spec import HighSpeedGroup
 from . import GateResult, NotApplicable, ddr, electrical, fabrication, gate, routing
@@ -53,6 +53,7 @@ class Design(BaseModel):
     supply: loadline.Supply | None = None
     startup: sequence.Profile | None = None
     filled_reference: reference.Profile | None = None
+    dc_drop: dc.Profile | None = None
     checklist_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid")
     jlc_hdi: hdi.Profile | None = None
@@ -192,6 +193,8 @@ def _measure(ctx, res, *, production):
     res.metrics["inputs_sha256"] = fingerprint
     board = ddr.load(pcb)
     copper = rt.load(pcb, proj.pro)
+    if cfg.dc_drop is not None:
+        dc.check(copper, cfg.dc_drop, res)
     if cfg.filled_reference is not None:
         reference.check(copper, cfg.filled_reference, {n for g in cfg.groups for n in g.nets}, res)
     if cfg.startup is not None:

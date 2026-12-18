@@ -7185,3 +7185,121 @@ def test_reference_rejects_unmeasurable_contours_and_skips_islands():
     ):
         with pytest.raises(ValueError):
             fills(bad)
+
+
+def test_dc_mesh_matches_sheet_and_barrel():
+    from shapely import box
+
+    from rea_hardware.gates import dc_drop as dc
+
+    # Two equal paths with a common feed, full-width equipotential bars.
+    mesh = dc.Mesh()
+    for lay in ("F.Cu", "B.Cu"):
+        mesh.sheet(
+            lay,
+            box(0, 0, 10, 0.2),
+            0.035,
+            {"src": box(-0.01, -0.01, 0, 0.21), "out": box(10, -0.01, 10.01, 0.21)},
+            0.17,
+        )
+    mesh.barrel("out", "dst", 1.5, 0.15, "test")
+    result = mesh.solve({"src": -1.0, "dst": 1.0}, "src", 20, 20)
+    expected = 1.7241e-5 * (10 / (0.2 * 0.035 * 2) + 1.5 / (math.pi * 0.15 * 0.020))
+    assert result["drop_mV"]["dst"] == pytest.approx(expected * 1000, rel=1e-6)
+    assert result["loss_mW"] == pytest.approx(expected * 1000, rel=1e-6)
+    assert result["peak_barrel"]["current_A"] == pytest.approx(1)
+    hot = mesh.solve({"src": -1.0, "dst": 1.0}, "src", 85, 20)
+    assert hot["loss_mW"] == pytest.approx(expected * 1000 * (1 + 0.00393 * 65), rel=1e-6)
+    with pytest.raises(ValueError, match="balanced"):
+        mesh.solve({"src": -0.5, "dst": 1.0}, "src", 20, 20)
+    with pytest.raises(ValueError, match="unknown"):
+        mesh.solve({"src": -1.0, "bad": 1.0}, "src", 20, 20)
+
+
+def _dc_fixture(tmp_path):
+    from rea_hardware import routing as rt
+
+    path = tmp_path / "voltage.kicad_pcb"
+    path.write_text("""(kicad_pcb
+        (setup (stackup (layer "F.Cu" (type "copper")(thickness 0.035))
+         (layer "core" (type "core")(thickness 0.9))
+         (layer "B.Cu" (type "copper")(thickness 0.018))))
+        (footprint "src" (at 0 0)(property "Reference" "L1")
+          (pad "1" smd rect (at 0 0)(size 1 1)(layers "F.Cu")(net "A")))
+        (footprint "dst" (at 12 0)(property "Reference" "U1")
+          (pad "2" smd circle (at 0 0)(size 0.4 0.4)(layers "B.Cu")(net "A")))
+        (segment (start 0 0)(end 8 0)(width 0.25)(layer "F.Cu")(net "A"))
+        (via (at 6 0)(size 0.4)(drill 0.2)(layers "F.Cu" "B.Cu")(net "A"))
+        (zone (net "A")(layer "B.Cu")(filled_polygon (layer "B.Cu")
+            (pts (xy 5 -0.2)(xy 12 -0.2)(xy 12 0.2)(xy 5 0.2)))))""")
+    return rt.load(path)
+
+
+def test_dc_saved_fill_mid_segment_and_isolation(tmp_path):
+    from rea_hardware.gates import dc_drop as dc
+
+    b = _dc_fixture(tmp_path)
+    mesh = dc.extract(b, "A")
+    currents = {"L1.1": -1, "U1.2": 1}
+    r = mesh.solve(currents, "L1.1", 20, 20)
+    assert 9 < r["layers_mW"]["F.Cu"] < 14 and 12 < r["layers_mW"]["B.Cu"] < 17
+    assert r["barrels_mW"] == pytest.approx(1.7241e-5 * 1000 * (0.9 + 0.053 / 2) / (math.pi * 0.2 * 0.020))
+    assert r["drop_mV"]["U1.2"] == pytest.approx(r["loss_mW"])
+    assert mesh.solve(currents, "U1.2", 20, 20)["drop_mV"]["L1.1"] == pytest.approx(-r["loss_mW"])
+    b.tracks[0].b = (5.5, 0)
+    with pytest.raises(ValueError, match="disconnected"):
+        dc.extract(b, "A").solve(currents, "L1.1", 20, 20)
+    b.vias[0].layers = ("F.Cu", "nonexistent")
+    with pytest.raises(ValueError, match="span"):
+        dc.extract(b, "A")
+
+
+def test_dc_profiles_fail_closed(tmp_path):
+    from rea_hardware.gates import GateResult, dc_drop as dc
+
+    board = _dc_fixture(tmp_path)
+    load = dict(
+        name="test",
+        role="required",
+        copper_C=85,
+        wall_um=20,
+        currents_A={"A": {"L1.1": -1, "U1.2": 1}},
+        budgets=[dict(name="drop", path={"A": ["L1.1", "U1.2"]}, available_mV=50, fixed_mV=0)],
+    )
+
+    def run(*cases):
+        cfg = dc.Profile(rails={"A": {"pitch_mm": 0.1}}, cases=cases)
+        res = GateResult("dc", "electrical", "volts")
+        dc.check(board, cfg, res)
+        return res
+
+    assert run(load).status == "PASS"
+    lower = dict(load, budgets=[dict(load["budgets"][0], fixed_mV=30)])
+    assert run(lower).status == "FAIL"
+    both = run(load, dict(lower, name="stress", role="sensitivity"))
+    assert both.status == "PASS" and len(both.findings) == 1
+    assert both.metrics["dc_drop"]["stress"]["budgets"]["drop"]["margin_mV"] < 0
+    assert run(dict(load, budgets=[dict(load["budgets"][0], path={"A": ["L1.1", "U2.1"]})])).status == "FAIL"
+    assert run(dict(load, currents_A={"A": {}})).status == "FAIL"
+    with pytest.raises(ValueError):
+        run(dict(load, role="sensitivity"))
+    with pytest.raises(ValueError):
+        run(dict(load, copper_C=float("nan")))
+    with pytest.raises(ValueError):
+        run(dict(load, currents_A={"B": {"X": -1, "Y": 1}}))
+
+
+def test_dc_external_contacts_cannot_bridge_an_open_or_cancel_the_load(tmp_path):
+    from rea_hardware.gates import dc_drop as dc
+
+    board = _dc_fixture(tmp_path)
+    mesh = dc.extract(board, "A")
+    mesh.tie_contacts([["L1.1", "U1.2"]])
+    with pytest.raises(ValueError, match="collapsed"):
+        mesh.solve({"L1.1": -1, "U1.2": 1}, "L1.1", 25, 20)
+    board.tracks[0].b = (3, 0)
+    with pytest.raises(ValueError, match="disconnected"):
+        dc.extract(board, "A").tie_contacts([["L1.1", "U1.2"]])
+    board.path.write_text(board.path.read_text().rstrip()[:-1] + '(zone (net "A")(layer "B.Cu")))')
+    with pytest.raises(ValueError, match="unfilled"):
+        dc.extract(board, "A")
