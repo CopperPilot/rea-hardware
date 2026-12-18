@@ -13,7 +13,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
 from . import checklist, hdi, loadline
 from .. import routing as rt
@@ -38,8 +38,15 @@ class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     lcsc: str = Field(pattern=r"^C[0-9]+$")
     size_mm: tuple[PositiveFloat, PositiveFloat]
+    max_size_mm: tuple[PositiveFloat, PositiveFloat] | None = None
     minimum_gap_mm: float = Field(default=0, ge=0)
     source: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_extents(self):
+        if self.max_size_mm and any(mx < n for n, mx in zip(self.size_mm, self.max_size_mm)):
+            raise ValueError("Maximum package dimensions must cover both nominal axes")
+        return self
 
 
 class Design(BaseModel):
@@ -290,11 +297,16 @@ def _review(res, root, fingerprint, name, cases):
 
 
 def _packages(res, footprints, bodies):
-    """Use declared component bodies even if the linked library has a donor courtyard."""
+    """Check centered drawing envelopes. Placement error and lead shape are independent."""
     from itertools import combinations
 
     from shapely import box
     from shapely.affinity import rotate, translate
+
+    def envelope(fp, size):
+        w, h = size
+        shape = rotate(box(-w/2, -h/2, w/2, h/2), -fp.rot, origin=(0, 0))
+        return translate(shape, fp.x, fp.y)
 
     seen = {}
     conflicts = []
@@ -310,24 +322,36 @@ def _packages(res, footprints, bodies):
         body = bodies[f.ref]
         if codes != {body.lcsc} or f.ref in seen:
             res.error("[evidence] Package assignment is ambiguous or stale", f.ref)
-        w, h = body.size_mm
-        shape = rotate(box(-w/2, -h/2, w/2, h/2), -f.rot, origin=(0, 0))
-        seen[f.ref] = (f.side, translate(shape, f.x, f.y))
+        nominal = envelope(f, body.size_mm)
+        outer = envelope(f, body.max_size_mm) if body.max_size_mm else nominal
+        seen[f.ref] = (f.side, nominal, outer)
     for ref in sorted(set(bodies) - seen.keys()):
         res.error("[evidence] Declared package missing", ref)
     for a, b in combinations(sorted(seen), 2):
-        side, x = seen[a]
-        other, y = seen[b]
+        side, x, outer_x = seen[a]
+        other, y, outer_y = seen[b]
         if side != other:
             continue
         limit = max(bodies[a].minimum_gap_mm, bodies[b].minimum_gap_mm)
         gap = x.distance(y)
-        if limit:
-            gaps.append({"refs": [a, b], "gap_mm": round(gap, 6), "minimum_mm": limit})
+        at_max = [ref for ref in (a, b) if bodies[ref].max_size_mm]
+        screened = outer_x.distance(outer_y) if at_max else gap
+        possible_overlap = outer_x.intersection(outer_y).area if at_max and not screened else 0
+        if limit or possible_overlap:
+            row = {"refs": [a, b], "gap_mm": round(gap, 6), "minimum_mm": limit}
+            if at_max:
+                row.update(max_size_refs=at_max, screened_gap_mm=round(screened, 6),
+                           screened_overlap_mm2=round(possible_overlap, 6))
+            gaps.append(row)
         area = x.intersection(y).area
         if area > 1e-9:
             conflicts.append({"refs": [a, b], "area_mm2": round(area, 6)})
             res.error(f"[defect] Nominal package envelopes overlap by {area:.6f} mm²", f"{a}/{b}")
         elif gap + 1e-9 < limit:
             res.error(f"[heuristic] Body gap {gap:.6f} mm below design allowance {limit:g} mm", f"{a}/{b}")
+        elif possible_overlap > 1e-9 or screened + 1e-9 < limit:
+            why = (f"overlap {possible_overlap:.6f} mm²" if possible_overlap > 1e-9 else
+                   f"gap {screened:.6f} mm below design allowance {limit:g} mm")
+            res.error(f"[heuristic] Centered bodies with {', '.join(at_max)} at maximum size give {why}",
+                      f"{a}/{b}")
     res.metrics["packages"] = {"declared": sorted(seen), "overlaps": conflicts, "gaps": gaps}
