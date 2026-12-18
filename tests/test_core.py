@@ -7086,3 +7086,102 @@ def test_startup_shared_supply_proves_order_only_and_events_remain_distinct():
     )
     board.pads.append(N(ref="IC", num="F6", net="WRONG"))
     assert assess(order).metrics["startup"]["pin_mismatches"] == {"IC.F6": ["MAIN", "WRONG"]}
+
+
+def test_filled_reference_exposes_splits_hidden_by_zone_outline(tmp_path):
+    from rea_hardware import routing as rt
+    from rea_hardware.gates import GateResult, reference
+    from types import SimpleNamespace as N
+
+    pcb = tmp_path / "return.kicad_pcb"
+    # A KiCad fractured outline traverses the same segment in both directions.
+    pcb.write_text("""(kicad_pcb
+      (zone (net "GND") (layer "In1.Cu")
+       (polygon (pts (xy 0 0)(xy 10 0)(xy 10 4)(xy 0 4)))
+       (filled_polygon (layer "In1.Cu")(pts (xy 0 0)(xy 10 0)(xy 10 4)(xy 0 4)
+         (xy 0 2)(xy 4 2)(xy 4 3)(xy 6 3)(xy 6 1)(xy 4 1)(xy 4 2)(xy 0 2))))
+      (zone (net "+3V3")(layer "In1.Cu")(filled_polygon (layer "In1.Cu")
+        (pts (xy 0 0)(xy 10 0)(xy 10 4)(xy 0 4)))))""")
+    board = N(
+        path=pcb,
+        copper=["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"],
+        vias=[],
+        tracks=[
+            rt.Track("D+", "F.Cu", 0.1, (1, 2), (5, 2)),
+            rt.Track("D+", "F.Cu", 0.1, (9, 2), (5, 2)),
+            rt.Track("D-", "F.Cu", 0.1, (1, 3.5), (9, 3.5)),
+        ],
+    )
+    cfg = reference.Profile(layers={"F.Cu": "In1.Cu"}, max_gap_mm=1.0, via_exit_mm=0.25)
+    r = GateResult("test", "electrical", "Ground")
+    reference.check(board, cfg, {"D+", "D-"}, r)
+    assert r.status == "FAIL"
+    m = r.metrics["filled_reference"]["nets"]
+    assert m["D+"]["uncovered_mm"] == pytest.approx(2)
+    assert m["D+"]["longest_gap_mm"] == pytest.approx(2)
+    assert m["D-"]["uncovered_mm"] == 0
+    assert len(r.findings) == 1
+    assert m["D+"]["worst"]["layer"] == "F.Cu"
+
+
+def test_filled_reference_separates_transition_gaps_and_rejects_missing_data(tmp_path):
+    from rea_hardware import routing as rt
+    from rea_hardware.gates import GateResult, reference
+    from types import SimpleNamespace as N
+
+    pcb = tmp_path / "return.kicad_pcb"
+    pcb.write_text("""(kicad_pcb (zone (net 1)(net_name "GND")(layer "B.Cu")
+      (filled_polygon (layer "B.Cu") (pts (xy 0.2 -1)(xy 3 -1)(xy 3 1)(xy 0.2 1)))))""")
+    via = rt.Via("A", 0, 0, 0.25, 0.15)
+    board = N(
+        path=pcb,
+        copper=["F.Cu", "B.Cu"],
+        vias=[via],
+        span=lambda _: ["F.Cu", "B.Cu"],
+        tracks=[rt.Track("A", "F.Cu", 0.1, (0, 0), (2, 0))],
+    )
+
+    def check(nets=("A",)):
+        result = GateResult("test", "electrical", "Ground")
+        cfg = reference.Profile(layers={"F.Cu": "B.Cu"}, max_gap_mm=0.15, via_exit_mm=0.25)
+        reference.check(board, cfg, set(nets), result)
+        return result
+
+    r = check()
+    assert r.status == "PASS"
+    row = r.metrics["filled_reference"]["nets"]["A"]
+    assert row["uncovered_mm"] == pytest.approx(0.2) and row["longest_gap_mm"] == 0
+    assert check(("absent",)).status == "FAIL"
+    via.net = "wrong"
+    assert check().status == "FAIL"
+    board.tracks[0].layer = "B.Cu"
+    assert check().status == "FAIL"
+    board.tracks[0].layer = "F.Cu"
+    pcb.write_text('(kicad_pcb (zone (net "GND")(layer "B.Cu")(polygon (pts (xy 0 0)(xy 3 0)(xy 0 3)))))')
+    assert check().status == "FAIL"
+    with pytest.raises(ValueError):
+        reference.Profile(layers={"F.Cu": "F.Cu"}, max_gap_mm=0.15, via_exit_mm=0.1)
+
+
+def test_reference_rejects_unmeasurable_contours_and_skips_islands():
+    from rea_hardware import sexpr as sx
+    from rea_hardware.gates import reference
+
+    def fills(vertices, flag=""):
+        root = sx.parse(
+            f'(kicad_pcb (zone (net "GND") (layer "B.Cu") (filled_polygon {flag} (pts {vertices}))))'
+        )
+        return reference.filled_planes(root, "GND", {"B.Cu"})
+
+    ok = "(xy 0 0)(xy 1 0)(xy 1 1)(xy 0 1)"
+    assert fills(ok, "(island yes)") == {}
+    assert fills(ok, "island") == {}
+    assert fills(ok, "(island no)")["B.Cu"].area == 1
+    for bad in (
+        "(xy nan 0)(xy 1 0)(xy 1 1)",
+        "(xy 0 0)",
+        "(arc (start 0 0))",
+        "(xy 0 0)(xy 1 1)(xy 0 1)(xy 1 0)",
+    ):
+        with pytest.raises(ValueError):
+            fills(bad)

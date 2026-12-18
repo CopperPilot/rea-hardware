@@ -5822,3 +5822,37 @@ python -m pytest -q tests/test_core.py tests/test_tune.py exited 0,
 joint impossibility, malformed profiles, strict cycles, shared supplies,
 ambiguous pins and the distinction between order and ramp evidence.
 See docs/checklist.md for the input and interpretation.
+
+## v239 · Locate individual gaps in saved reference copper
+
+The high-speed release checks examined zone outlines. The placement
+experiment already reported aggregate filled coverage for its selected
+pairs. Neither stopped release on the location or length of a continuous
+gap away from transitions. Add an optional filled_reference profile to
+both board reviews. Reuse the same fill reader for placement trials.
+
+On the Tau P8 board at 2b54b78, all 78 selected traces had a named
+ground reference. Excluding 0.30 mm around the corresponding vias,
+one continuous projected gap exceeded the 0.50 mm engineering screen.
+LINEOUTL on In8 displaced ground under 0.692633 mm of HTXC_N on In6.
+Moving the audio jumper to a different plane would have put the void
+under a different fast signal. Instead remove two bends on each clock
+leg on E1. Each leg shortens by 0.132548 mm, with unchanged skew to
+six decimals in ps. The longest clock gap is now zero. Outside the
+escape the negative leg's mate share within 3W improves 0.948 to 0.953.
+The longest remaining gap across the 78 nets is 0.082276 mm on USB0_DM.
+KiCad saved and refilled checks found no opens, errors or warnings.
+
+Both reviews detected exactly one fewer reference error on E1.
+The scratch comparison invalidated the prior human-readable review
+binding equally on both inputs. Both overall gates still fail. The
+closer In5 memory supply covered the clock bend before and after.
+The ground projection says nothing quantitative about current division
+or eye margin. Before/after direct intersections against the full
+polygons reproduced each clipped length within one nanometre.
+
+Two initial red tests, then python -m pytest -q tests/test_core.py
+tests/test_tune.py exited 0 with 336 passed and one skipped. Three
+regressions cover a fractured void across a bend, non-ground overlap,
+transition allowances, unassigned nets and layers, missing or malformed
+fills and islands. See docs/checklist.md for scope and interpretation.
