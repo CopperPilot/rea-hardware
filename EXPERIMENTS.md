@@ -5714,3 +5714,27 @@ remain. No electrical, assembly or fabrication clearance is implied.
 Run python -m pytest -q tests/test_core.py tests/test_tune.py. Exit 0,
 324 passed and one skipped, including the near clock receiver, T and mitre,
 locked and scoped copper, bounded failure, fill projection and rollback checks.
+
+## v235 · Minimum termination and drill support on rectangular lands
+
+A shared travel allowance let the HDMI escape reach its timing targets but
+left five terminations 0.0025 mm inside their lands. Seven ground drill edges
+had 0.018 mm support. A blanket lock on all contacts moved a capacitor into
+another courtyard. The new optional land_margin_mm constrains the requested
+pins and checks the saved result. See [trial documentation](docs/escape-fit.md).
+
+Tau Zero R3 and T0 start on the same ZA board and use the same placements.
+T0 requests 0.070 mm on both lands of ED20–27. All 16 measured distances
+meet that target. Minimum outside-field pair proximity among HDMI legs holds
+at 0.880. The HTX2 sampled impedance estimate moves from 105.32 to 104.91 Ω.
+Track length across the board falls from 5,972.259 to 5,971.680 mm. Via and
+segment counts are unchanged. All six modeled CK/DQS load differences stay
+below 0.00001 ps. The top four clamp risks still require manufacturing
+review of the trace width, annulus, paste and registration. No CAM approval.
+
+python -m rea_hardware.fit_trial exited 0 twice. The 120 s replay with
+KiCad 10.0.4 took 48.38 s and reproduced board SHA-256
+31d8c521a89932acd8ee9408cd7cce2f188a64614a103508d2d086635670e306.
+python -m pytest -q tests/test_core.py tests/test_tune.py exited 0 with
+326 passed and one skip, including rotated contacts, intermediate vertices,
+an impossible drill margin, unsupported shapes and missing pins.

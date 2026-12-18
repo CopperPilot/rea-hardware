@@ -85,6 +85,7 @@ def _worker(root, opts):
         source_board = rt.load(pcb)
         stage("measure", "Check the DDR loads, routing and board stack")
         report["before"] = fit._measure(source_board, cfg)
+        report["before"]["land_margin_mm"] = fit._margins(source_board, cfg, [])
         stage("solve", "Reduce the move, free a bend or shrink the motion region")
         result = fit._plan(source_board, cfg, opts["max_seconds"])
         motion = result.pop("motion_nm", [])
@@ -109,6 +110,14 @@ def _worker(root, opts):
         final = rt.load(pcb)
         fit._verify_motion(source_board, final, motion)
         report["after"] = fit._measure(final, cfg)
+        # Check both moved original contacts and newly covered terminations.
+        original = fit._margins(source_board, cfg, motion)
+        arrived = fit._margins(final, cfg, [])
+        margins = {key: min(original[key], arrived[key]) for key in cfg.land_margin_mm}
+        report["after"]["land_margin_mm"] = margins
+        for pin, target in cfg.land_margin_mm.items():
+            if margins[pin] < target - 1e-7:
+                raise ValueError(f"{pin} land margin below requested limit")
         report["skew_regressions"] = list(fit._regressions(report["before"], report["after"], cfg))
         if report["skew_regressions"]:
             raise ValueError("Remeasured skew outside the plan")

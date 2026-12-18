@@ -6818,3 +6818,45 @@ def test_escape_fit_rejects_incomplete_kicad_reports(tmp_path, monkeypatch):
     path.write_text(json.dumps(data))
     result = fit_trial._drc("b.kicad_pcb", tmp_path, "saved")
     assert not result["clean"] and result["remaining"]["unconnected_items"][0]["items"] == ["A","B"]
+
+
+def test_rect_contacts_hold_drill_edge_and_trace_end_on_rotated_pad(tmp_path):
+    from rea_hardware import escape_fit as ef
+    from rea_hardware import routing as rt
+
+    path = tmp_path / "test.kicad_pcb"
+    path.write_text("""(kicad_pcb
+      (footprint "clamp" (at 1 2 90) (property "Reference" "ED1")
+        (pad "1" smd rect (at 0 0 90) (size .30 .25) (layers "F.Cu") (net "D"))
+        (pad "2" smd rect (at 2 0 90) (size .30 .25) (layers "F.Cu") (net "GND")))
+      (segment (start 2 2) (end 1.12 2) (width .1) (layer "F.Cu") (net "D") (uuid "a"))
+      (segment (start 1.12 2) (end 1.1 2) (width .1) (layer "F.Cu") (net "D") (uuid "b"))
+      (via (at 1.057 0) (size .25) (drill .1) (layers "F.Cu" "B.Cu") (net "GND") (uuid "v")))""")
+    board = rt.load(path)
+    cfg = ef.Plan(region_mm=(-1,-1,4,4), moves_mm={"ED1": (0,0)}, copper_gap_mm=.1, hole_gap_mm=.25,
+                  via_shift_mm=.09, endpoint_shift_mm=.09, land_margin_mm={"ED1.1":.07, "ED1.2":.07})
+    # Ignore the intermediate bend 5 um inside the edge. Protect the termination.
+    assert ef._margins(board, cfg, []) == {"ED1.1":.025, "ED1.2":.018}
+    plan = ef._plan(board, cfg, 5)
+    assert plan["status"] == "proposed"
+    assert ef._margins(board, cfg, plan["motion_nm"]) == {"ED1.1":.07, "ED1.2":.07}
+    cfg.land_margin_mm["ED1.2"] = .076
+    assert ef._plan(board, cfg, 5)["status"] == "blocked"
+    cfg.land_margin_mm = {"ED1.7": .01}
+    with pytest.raises(ValueError, match="Unknown land"):
+        ef._plan(board, cfg, 5)
+
+
+def test_rect_contacts_reject_empty_or_nonrectangular_requests(tmp_path):
+    from rea_hardware import escape_fit as ef
+    from rea_hardware import routing as rt
+
+    file = tmp_path / "test.kicad_pcb"
+    cfg = ef.Plan(region_mm=(-1,-1,4,4), moves_mm={"U1": (0,0)}, copper_gap_mm=.1, hole_gap_mm=.25,
+                  land_margin_mm={"U1.1": .02})
+    for shape, msg in [("rect", "terminating"), ("roundrect","rectangular")]:
+        file.write_text(f"""(kicad_pcb
+          (footprint "cap" (at 1 2) (property "Reference" "U1")
+            (pad "1" smd {shape} (at 0 0) (size .3 .25) (layers "F.Cu") (net "A"))))""")
+        with pytest.raises(ValueError, match=msg):
+            ef._plan(rt.load(file), cfg, 5)
