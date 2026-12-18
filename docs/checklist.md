@@ -25,3 +25,42 @@ candidate exports by hash and require a separate fab.package comparison.
 
 A review cannot override existing automatic checks. Prototype readiness does
 not grant permission to place an order.
+
+## Cold startup
+
+An optional startup object in rea/critical.json runs in both board gates.
+Use an explicit map of physical pins to PCB net names and a list of time
+relations. This example keeps an enable dependency separate from the order
+the radio requires.
+
+```json
+{
+  "pins": {"R1.1":"IO", "U1.5":"BAT", "U2.1":"BAT", "U2.2":"IO"},
+  "relations": [
+    {"id":"enable","role":"dependency","before":"R1.1@rise","after":"U1.5@rise",
+     "min_ns":0,"strict_min":true,"source":"Cold, discharged buck enabled from IO"},
+    {"id":"radio","role":"requirement","before":"U2.1@rise","after":"U2.2@rise",
+     "min_ns":0,"source":"Example radio power-up order"}
+  ]
+}
+```
+
+Check metrics.startup for pin mismatches, a conflicting cycle if found, and
+individual bounds with their contributing relation IDs. Use exact PCB net
+names, including hierarchical prefixes. At most 128 named events per
+profile bound the cubic graph calculation. Events on one net with the same
+suffix share a time under the lumped assumption. Different suffixes remain
+independent. Define thresholds, compound events, applicability and unit
+conversions in the accompanying review.
+
+Each bound applies to after minus before. Use nonnegative integer ns.
+Specify min_ns, max_ns or both. A strict minimum of zero requires positive
+elapsed time without choosing an arbitrary delay. Dependencies describe
+the stated circuit or observed behavior. Only these can imply a requirement.
+Unproven and contradicted requirements fail. Recommendations are reported
+as information. A set of individually possible requirements can jointly be
+impossible. Inspect the cycle and test alternatives on the real pins.
+
+Source strings document assumptions. Verify component values, discharge,
+prebias, threshold crossings, clock counts, local rail drops, actual waveforms
+and firmware separately. A shared node does not prove any ramp rate.

@@ -6954,3 +6954,135 @@ def test_ball_clearance_pivots_at_remote_end_without_moving_locked_copper(tmp_pa
         ef.Plan.model_validate({**cfg.model_dump(),"ball_pivots":{"U1.A9":"t"}})
     with pytest.raises(ValueError,match="Neither endpoint"):
         ef._pivot_normal(SimpleNamespace(uuid="short",a=(.1,0),b=(-.1,0)), (0,0), .2, 0, 1)
+
+
+def test_startup_detects_joint_conflict_on_aliased_rails_without_assumed_delay():
+    from types import SimpleNamespace as N
+    from rea_hardware.gates import GateResult, sequence as seq
+
+    pins = {"P.1": "IO", "P.2": "PLL", "S.1": "IO", "S.2": "PLL", "W.1": "PLL", "W.2": "BAT"}
+    board = N(pads=[N(ref=p[0], num=p[2], net=net) for p, net in pins.items()])
+
+    def rule(name, before, after, role="requirement", **limits):
+        return dict(
+            id=name,
+            role=role,
+            before=before + "@rise",
+            after=after + "@rise",
+            min_ns=0,
+            source="fixture",
+            **limits,
+        )
+
+    profile = seq.Profile(
+        pins=pins,
+        relations=[
+            rule("switch", "P.1", "W.2", "dependency", strict_min=True),
+            rule("processor", "S.1", "S.2", max_ns=0),
+            rule("radio", "W.2", "W.1"),
+        ],
+    )
+    res = GateResult("sequence", "electrical", "Cold start")
+    seq.check(board, profile, res)
+    assert res.status == "FAIL"
+    assert set(res.metrics["startup"]["conflicts"][0]) == {"processor", "radio", "switch"}
+    assert res.metrics["startup"]["relations"]["radio"]["status"] == "unproven"
+    # An unverified sequencing promise cannot create evidence for itself.
+    profile.relations.pop(0)
+    res = GateResult("sequence", "electrical", "Cold start")
+    seq.check(board, profile, res)
+    assert res.status == "FAIL" and not res.metrics["startup"]["conflicts"]
+    board.pads[0].net = "WRONG"
+    res = GateResult("sequence", "electrical", "Cold start")
+    seq.check(board, profile, res)
+    assert res.status == "FAIL" and res.metrics["startup"]["pin_mismatches"] == {"P.1": ["WRONG"]}
+
+
+def test_startup_propagates_bounds_and_rejects_only_provable_contradictions():
+    from types import SimpleNamespace as N
+    from rea_hardware.gates import GateResult, sequence as seq
+
+    pins = {"P.1": "A", "P.2": "B", "P.3": "C"}
+    board = N(pads=[N(ref="P", num=p[2], net=n) for p, n in pins.items()])
+
+    def check(low, high):
+        events = [
+            dict(id=i, role="dependency", before=x, after=y, min_ns=10, max_ns=20, source="fixture")
+            for i, x, y in [("AB", "P.1@rise", "P.2@valid"), ("BC", "P.2@valid", "P.3@settle")]
+        ]
+        events.append(
+            dict(
+                id="AC",
+                role="requirement",
+                before="P.1@rise",
+                after="P.3@settle",
+                min_ns=low,
+                max_ns=high,
+                source="fixture",
+            )
+        )
+        res = GateResult("sequence", "electrical", "Cold start")
+        seq.check(board, seq.Profile(pins=pins, relations=events), res)
+        return res.status, res.metrics["startup"]["relations"]["AC"]["status"]
+
+    assert check(20, 40) == ("PASS", "implied")
+    assert check(20, 39) == ("FAIL", "unproven")
+    assert check(21, 40) == ("FAIL", "unproven")
+    assert check(41, 42) == ("FAIL", "contradicted")
+    assert check(10, 19) == ("FAIL", "contradicted")
+
+
+def test_startup_rejects_bad_contracts_and_open_zero_cycles():
+    from types import SimpleNamespace as N
+    from rea_hardware.gates import GateResult, sequence as seq
+
+    pins = {"P.1": "IO", "P.2": "IO"}
+    r = dict(id="test", role="requirement", before="P.1@rise", after="P.2@rise", min_ns=0, source="fixture")
+    for change in [
+        dict(min_ns=-1),
+        dict(min_ns=True),
+        dict(before="missing"),
+        dict(min_ns=None),
+        dict(after="P.3@rise"),
+        dict(source=""),
+        dict(strict_min=True, max_ns=0),
+    ]:
+        with pytest.raises(ValueError):
+            seq.Profile(pins=pins, relations=[{**r, **change}])
+    with pytest.raises(ValueError):
+        seq.Profile(pins=pins, relations=[r, r])
+    board = N(pads=[N(ref="P", num=p[2], net=n) for p, n in pins.items()])
+    res = GateResult("sequence", "electrical", "Cold start")
+    seq.check(board, seq.Profile(pins=pins, relations=[{**r, "strict_min": True}]), res)
+    assert res.status == "FAIL" and res.metrics["startup"]["conflicts"] == [["test"]]
+
+
+def test_startup_shared_supply_proves_order_only_and_events_remain_distinct():
+    from types import SimpleNamespace as N
+    from rea_hardware.gates import GateResult, sequence as seq
+
+    pins = {"IC.F7": "MAIN", "IC.F6": "MAIN"}
+    board = N(pads=[N(ref="IC", num=p.split(".")[1], net=n) for p, n in pins.items()])
+    order = dict(
+        id="order", role="requirement", before="IC.F7@rise", after="IC.F6@rise", min_ns=0, source="radio"
+    )
+    slope = dict(
+        id="slope", role="requirement", before="IC.F6@rise", after="IC.F7@full", min_ns=40000, source="radio"
+    )
+
+    def assess(*rules):
+        result = GateResult("sequence", "electrical", "Cold start")
+        seq.check(board, seq.Profile(pins=pins, relations=list(rules)), result)
+        return result
+
+    result = assess(order, slope)
+    assert result.metrics["startup"]["relations"]["order"]["status"] == "implied"
+    assert result.metrics["startup"]["relations"]["slope"]["status"] == "unproven"
+    assert result.status == "FAIL"
+    assert assess(order, {**slope, "role": "recommendation"}).status == "PASS"
+    assert (
+        assess(order, slope, {**slope, "id": "known", "role": "dependency", "source": "controller"}).status
+        == "PASS"
+    )
+    board.pads.append(N(ref="IC", num="F6", net="WRONG"))
+    assert assess(order).metrics["startup"]["pin_mismatches"] == {"IC.F6": ["MAIN", "WRONG"]}
