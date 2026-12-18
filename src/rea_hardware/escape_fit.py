@@ -620,20 +620,9 @@ def _plan(board, cfg, seconds):
 
 def _fills(path, ground):
     """Saved KiCad zone fills, including antipads. Only the named return net."""
-    from shapely import Polygon, union_all
+    from .gates.reference import filled_planes
 
-    shapes = {}
-    for zone in sx.children(sx.load(path), "zone"):
-        net = sx.value(sx.child(zone, "net_name"), 1) or sx.value(sx.child(zone, "net"), 1)
-        if net != ground:
-            continue
-        for island in sx.children(zone, "filled_polygon"):
-            layer = sx.value(sx.child(island, "layer"), 1)
-            points = [(sx.num(pt, 1), sx.num(pt, 2))
-                      for pt in sx.children(sx.child(island, "pts"), "xy")]
-            if layer and len(points) >= 3:
-                shapes.setdefault(layer, []).append(Polygon(points).buffer(0))
-    return {name: union_all(zones) for name, zones in shapes.items()}
+    return filled_planes(sx.load(path), ground)
 
 
 def _projection(segs, net, layer, plane):

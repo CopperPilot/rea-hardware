@@ -64,3 +64,38 @@ impossible. Inspect the cycle and test alternatives on the real pins.
 Source strings document assumptions. Verify component values, discharge,
 prebias, threshold crossings, clock counts, local rail drops, actual waveforms
 and firmware separately. A shared node does not prove any ramp rate.
+
+## Saved reference copper
+
+A board may specify filled_reference in rea/critical.json. For example,
+this four-layer design screens all declared group nets plus its RF feed.
+
+```json
+{
+  "layers": {"F.Cu":"In1.Cu", "B.Cu":"In2.Cu"},
+  "net":"GND",
+  "extra_nets":["RF_LINE"],
+  "via_exit_mm":0.3,
+  "max_gap_mm":0.5
+}
+```
+
+Select the reference net and a layer for every signal layer that the board
+uses for these nets. Both gates stop on a missing fill, missing critical net
+route or unmapped layer. Save and verify a fresh refill independently.
+The profile uses project limits in mm. The example values are engineering
+screens, without vendor authority. Derive them from the local escape,
+plane clearances and permitted discontinuities. Never use an oversized
+via exit to waive a real split.
+
+Inspect metrics.filled_reference. The total projected centerline length
+outside the named fill includes antipads. The second measure removes only
+the stated radius around same-net vias that span both layers. Contiguous
+gaps are joined through track vertices, then the longest run is compared
+with max_gap_mm. Locations identify where to inspect. The check treats
+routed arcs as the board reader's chords, uses unique linework, and skips
+explicit islands. It cannot prove that copper is grounded or decide where
+return current flows. Check connectivity, nearby reference conductors,
+intervening layers, plane changes, stitching, coupling and field behavior
+independently. A project using a power plane must validate its return path
+and bypass network even if a more distant ground layer covers the trace.
