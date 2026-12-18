@@ -5566,3 +5566,24 @@ JLCDFM displayed all 201 Tau Zero components off the board despite a passing pla
 ## v225 · Match declared supplier pin numbers before generating JLCPCB rotations
 
 Tau Zero's 90° clamp trial passed the JLCDFM missing-pad screen but placed the library pin 1 at board pin 2. Compare top-side supplier centers to KiCad numbered lands at all four orthogonal angles. Require one match within 0.025 mm, a project tolerance chosen for 0.02 mm maximum library rounding on the 200-ball part. Fail on stale identifiers, unsupported pad counts or ambiguity. UD1 resolves to 0° and ED20–27 to 270°. The new board-specific rea/<project>.jlc-pads.json is optional. Other parts keep KiCad rotations. The supplier library can differ from the production feeder convention.
+
+## v226 · Screen first-order JLCPCB HDI before accepting a design
+
+Opt in via critical.json jlc_hdi with stack JLCH10161HN1-1078 or
+JLCH101611N1-1078 and a front_bgas map from reference to expected ball count.
+Run board.prototype or board.critical after placement and again after routing.
+Both check copper and dielectric dimensions from the JLCPCB calculator, drill
+spans, nominal in-pad land support and a conservative 0.10 mm front escape
+target. Neither infers solderability from KiCad DRC. For both gates supply
+rea/manufacturing.json in the prototype review format with panel-fiducials,
+mask-paste-overlap, cam-drill-stack, bom-cpl and factory-dfm records.
+These are reviewer attestations bound to the design, not automated CAM approval.
+
+Tau Zero fbc15b6621b6 passed KiCad with a different dielectric sequence.
+The new screen identified 22 BGA lands near foreign traces and 336 narrow
+through-via diameters in front lands. 35 have sufficient nominal support from
+a single circular or rectangular host. The other 301 require review, including
+custom/rounded geometry. The check uses via centers and cannot certify partial
+overlap, internal or back annuli, mask registration or paste transfer.
+In a trial with eight HDMI clamps shifted, widening all 336 to 0.30 mm produced
+203 KiCad findings. Reject the blanket change. Core suite 303 passed.

@@ -15,6 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
 
+from . import hdi
 from .. import routing as rt
 from ..spec import HighSpeedGroup
 from . import GateResult, NotApplicable, ddr, electrical, fabrication, gate, routing
@@ -43,6 +44,7 @@ class Body(BaseModel):
 
 class Design(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    jlc_hdi: hdi.Profile | None = None
     ddr_rules: Literal["ti-am62x"]  # Comparative screen only on other controllers
     bodies: dict[str, Body] = Field(default_factory=dict)
     controller_family: Literal["h616"] | None = None
@@ -176,6 +178,12 @@ def _measure(ctx, res, *, production):
     res.metrics["inputs_sha256"] = fingerprint
     board = ddr.load(pcb)
     copper = rt.load(pcb, proj.pro)
+    if cfg.jlc_hdi:
+        sub = GateResult("hdi", "electrical", "HDI geometry")
+        hdi.screen(copper, cfg.jlc_hdi, sub)
+        _strict(res, sub)
+        _review(res, root, fingerprint, "manufacturing",
+                ("panel-fiducials", "mask-paste-overlap", "cam-drill-stack", "bom-cpl", "factory-dfm"))
     for section in ("spacing", "decoupling", "ddr", "high_speed", "usb"):
         sub = GateResult(section, "electrical", section)
         try:
@@ -257,19 +265,23 @@ PROTOTYPE_CASES = ("kicad", "fabrication", "assembly", "sourcing", "pinout", "po
 def _prototype(res, root, fingerprint):
     # No production eye or package models required. Existing layout failures
     # still block. This gate records review evidence, never order authorization.
-    path = root / "rea" / "prototype.json"
+    _review(res, root, fingerprint, "prototype", PROTOTYPE_CASES)
+
+
+def _review(res, root, fingerprint, name, cases):
+    path = root / "rea" / f"{name}.json"
     report = json.loads(path.read_text()) if path.is_file() else {}
-    res.metrics["prototype_cases"] = list(PROTOTYPE_CASES)
+    res.metrics[name + "_cases"] = list(cases)
     if report.get("inputs_sha256") != fingerprint:
-        res.error("[evidence] Missing or stale prototype review", "rea/prototype.json")
+        res.error(f"[evidence] Missing or stale {name} review", f"rea/{name}.json")
         return
-    for case in PROTOTYPE_CASES:
+    for case in cases:
         record = report.get("cases", {}).get(case, {})
         file = root / "rea" / "evidence" / (case + ".md")
         if (record.get("accepted") is not True or not str(record.get("reviewer") or "").strip()
                 or not file.is_file() or not file.read_bytes().strip()
                 or record.get("sha256") != hashlib.sha256(file.read_bytes()).hexdigest()):
-            res.error("[evidence] Missing reviewed prototype record", case)
+            res.error(f"[evidence] Missing reviewed {name} record", case)
 
 
 def _packages(res, footprints, bodies):
