@@ -101,3 +101,31 @@ A request sets an engineering target. It does not bound the entire via
 annulus or the trace width, verify a mask dam, guarantee finished drill
 registration or simulate solderability. Check manufacturing tolerances
 separately before release.
+
+## Recover a short clearance on a BGA
+
+The optional `ball_track_mm` maps specific pin names to minimum edge gaps.
+For instance, use `"ball_track_mm": {"UD1.D1": 0.1002}` along with
+`"moves_mm": {"UD1": [0,0]}` for a stationary part. Use `lock_uuids`,
+`nets` and `layers` to allow only the desired copper to move. Specify the
+other timing pairs even when locked so the saved board gets measured.
+
+Each target must be one circular front SMD land. A separating line keeps
+both ends of each nearby foreign straight segment far enough from the ball,
+accounting for trace width and land diameter. A 2 nm numerical allowance
+applies to recovered gaps. Locked tracks at the specified gap can stay
+where they are. Existing excess clearance may decrease to the specified
+limit. A nearby arc or degenerate track requires another plan. The solver
+can be conservative where an alternative escape changes the direction of
+the closest point. A failed plan identifies the conflicting pin, net and
+track UUID where available. The target applies to tracks only. Via holes,
+pads, mask, manufacturing tolerances and electrical clearances require their
+own checks.
+
+Review `before.ball_gaps` and `after.ball_gaps`. Each entry records the
+closest measured gap, net and track ID. A null value means no foreign front
+trace is close enough to constrain the target within the search radius.
+The original and reloaded board are queried independently. Changing the
+nearest trace cannot evade the post-save check. The trial is discarded if a
+measured gap is too small. The general `pad_to_track_mm` setting continues
+to protect existing separations without forcing recovery.

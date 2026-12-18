@@ -5738,3 +5738,32 @@ KiCad 10.0.4 took 48.38 s and reproduced board SHA-256
 python -m pytest -q tests/test_core.py tests/test_tune.py exited 0 with
 326 passed and one skip, including rotated contacts, intermediate vertices,
 an impossible drill margin, unsupported shapes and missing pins.
+
+## v236 · Recover clearance at selected BGA balls
+
+An attempt to raise the general guard alone left original short gaps in
+place. The new ball_track_mm target constrains each end of nearby foreign
+tracks and checks the saved geometry by pin. Fully locked pairs retain
+quantization residuals in the solve and still undergo the skew check.
+The input T0 board is in Tau Zero PR 88. All trials kept placements,
+stack, diameters, trace widths and original segment headings fixed.
+
+The initial B1 trial cleared 21 short gaps while moving 94 copper points
+including HDMI and several strobe pairs. B3 locked all measured pairs.
+The 6.1 s solve located the conflict between UD1.D1, DDR_DQ20 and
+DDR_DQS2_N. B9 unlocked only DQS2 among those pairs. With 236 items
+locked, moving 80 points including 13 vias recovered 12 H616 and nine
+LPDDR4 gaps. The minimum among those 21 grew from 0.091707 to 0.100202 mm.
+The 0.10 mm screen is a project choice. DQS2 estimated differential impedance
+moved from 99.056 to 99.026 Ω and absolute skew from 0.0000073 to
+0.0000058 ps. The whole board gained 0.0203 mm of segment length. The
+comparison does not qualify package timing, reference integrity or CAM.
+
+The KiCad 10.0.4 fit_trial runs exited zero in 46.79 and 49.29 s under
+120 s each. Both reproduced SHA-256
+25b289b9e017d6ce113ba50ac6eb34359b8a3c0761fe62ffc49f0b861d2a5b11.
+Saved and refill checks were clean. The independent ERC, parity, fill
+contours and connected copper groups also passed. Prototype and production
+still fail. A final solver replay after the exact-boundary regression
+matched all 80 translations. python -m pytest -q tests/test_core.py
+tests/test_tune.py exited zero with 328 passes and one skip.

@@ -6860,3 +6860,62 @@ def test_rect_contacts_reject_empty_or_nonrectangular_requests(tmp_path):
             (pad "1" smd {shape} (at 0 0) (size .3 .25) (layers "F.Cu") (net "A"))))""")
         with pytest.raises(ValueError, match=msg):
             ef._plan(rt.load(file), cfg, 5)
+
+
+def test_escape_fit_recovers_existing_short_ball_gap_and_explains_locks(tmp_path):
+    from rea_hardware import escape_fit as ef, routing as rt
+
+    pcb = tmp_path / "ball.kicad_pcb"
+    pcb.write_text("""(kicad_pcb
+      (footprint "BGA" (at 0 0) (property "Reference" "U1")
+        (pad "A1" smd circle (at 0 0) (size .29 .29) (layers "F.Cu") (net "VCC")))
+      (segment (start -1 .282) (end 1 .282) (width .09) (layer "F.Cu") (net "DQ") (uuid "t"))
+      (segment (start -1 0) (end 1 0) (width .09) (layer "B.Cu") (net "DQ") (uuid "b"))
+      (segment (start -1 0) (end 1 0) (width .09) (layer "F.Cu") (net "VCC") (uuid "v")))""")
+    board = rt.load(pcb)
+    cfg = ef.Plan(region_mm=(-2,-2,2,2), moves_mm={"U1": (0,0)}, copper_gap_mm=.1, hole_gap_mm=.25,
+                  pad_to_track_mm={"U1":.1}, ball_track_mm={"U1.A1":.1})
+    initial = ef._ball_clearance(board, cfg)["U1.A1"]
+    assert abs(initial["gap_mm"] - .092) < 1e-9 and initial["uuid"] == "t"
+    # The old policy alone preserves this sub-target starting gap.
+    assert ef._plan(board, cfg.model_copy(update={"ball_track_mm":{}}), 5.)["motion_nm"] == []
+    solution = ef._plan(board, cfg, 5.)
+    assert solution["status"] == "proposed"
+    assert dict(solution["motion_nm"]) == {(-1.,.282): [0,8002], (1.,.282): [0,8002]}
+    board.tracks[0].a, board.tracks[0].b = (-1.,.290002), (1.,.290002)
+    assert ef._ball_clearance(board, cfg)["U1.A1"]["gap_mm"] > .1
+    board.tracks[0].a, board.tracks[0].b = (-1.,.29), (1.,.29)
+    locked = cfg.model_copy(update={"lock_uuids":{"t"}})
+    assert ef._plan(board, locked, 5.)["motion_nm"] == []
+    board.tracks[0].a = (-1.,.269)
+    assert ef._ball_clearance(board, cfg)["U1.A1"]["gap_mm"] < .1
+    blocked = ef._plan(rt.load(pcb), cfg.model_copy(update={"lock_uuids":{"t"}}), 5.)
+    assert blocked["status"] == "blocked" and "motion_nm" not in blocked
+    assert any("U1.A1 / DQ t" in x["constraint"] for x in blocked["conflicts"])
+    with pytest.raises(ValueError, match="Missing ball target"):
+        ef._ball_clearance(board, cfg.model_copy(update={"ball_track_mm":{"U1.A2":.12}}))
+    board.pads[0].shape = "rect"
+    with pytest.raises(ValueError, match="round front"):
+        ef._ball_clearance(board, cfg)
+
+
+def test_escape_fit_locked_pair_retains_residual_but_rechecks_afterward(monkeypatch):
+    from types import SimpleNamespace
+    from rea_hardware import escape_fit as ef
+    from rea_hardware.gates import ddr
+
+    cfg = ef.Plan(region_mm=(-2,-2,2,2), moves_mm={"U1":(0,0)}, copper_gap_mm=.1,
+                  hole_gap_mm=.25, copper_pairs=[("P","N")])
+    a, b, c, d = (0.,0.), (1.,0.), (0.,1.), (1.000001,1.)
+    tree = SimpleNamespace(st=None,segs=[SimpleNamespace(net=net, a=u,b=v,layer="F.Cu",width=.1)
+                                        for net,u,v in [("P",a,b),("N",c,d)]])
+    monkeypatch.setattr(ddr, "load", lambda _:tree)
+    monkeypatch.setattr(ddr, "ps_per_mm",lambda *args:6.)
+    monkeypatch.setattr(ddr, "measure", lambda t,n:SimpleNamespace(ps=6 if n=="P" else 6.000006))
+    lp = ef._Model()
+    nodes = {pt:lp.point(pt,0.,1.) for pt in (a,b,c,d)}
+    ef._pair_rows(lp, SimpleNamespace(path="unused"),nodes,cfg)
+    assert lp.solve(5.)["motion_nm"] == []
+    def metrics(skew):
+        return {"pins_ps":{}, "pairs":{"P":{"route_skew_ps":skew}}}
+    assert list(ef._regressions(metrics(.000006),metrics(.03),cfg))

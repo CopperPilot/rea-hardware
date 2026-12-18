@@ -38,6 +38,7 @@ class Plan(BaseModel):
     # Overrides on particular contacts, e.g. {"U3":{"DQ0":0.012}}.
     via_offsets_mm: dict[str, dict[str, float]] = Field(default_factory=dict)
     endpoint_shift_mm: float = Field(ge=0, default=0)
+    ball_track_mm: dict[str, PositiveFloat] = Field(default_factory=dict)
     land_margin_mm: dict[str, PositiveFloat] = Field(default_factory=dict)
     protect_drills: set[str] = Field(default_factory=set)
     ball_drill_margin_mm: dict[str, PositiveFloat] = Field(default_factory=dict)
@@ -185,6 +186,63 @@ def _separate(lp, a, b, distance, gap, label):
     row = [(j+axis, w*norm[axis]*sign) for obj, p, sign in [(a, x, 1), (b, y, -1)]
            for j, w in obj.weights(p) for axis in (0, 1)]
     lp.limit(row, max(0, distance-gap), label)
+
+
+def _ball_clearance(board, cfg, lp=None, nodes=None):
+    """Exact circular F.Cu pad-to-foreign-track goals, including existing shortfalls.
+
+    Both endpoints stay on the outside of the separating line normal to the
+    original closest point. The condition is sufficient for the whole segment,
+    including when the closest point slides. Re-measure on the saved board.
+    """
+    from shapely import LineString, Point, STRtree
+
+    if not cfg.ball_track_mm:
+        return {}
+    tracks = [t for t in board.tracks if t.layer == "F.Cu"]
+    lines = [LineString((t.a, t.b)) for t in tracks]
+    tree = STRtree(lines)
+    width = max((t.w for t in tracks), default=0.)
+    measured = {}
+    for pad in board.pads:
+        key = f"{pad.ref}.{pad.num}"
+        if key not in cfg.ball_track_mm:
+            continue
+        if (key in measured or not pad.on("F.Cu") or pad.shape != "circle"
+                or pad.w != pad.h or pad.kind != "smd" or not pad.num):
+            raise ValueError(f"Expected one round front SMD land for {key}")
+        goal = cfg.ball_track_mm[key]
+        centre = Point(pad.x, pad.y)
+        reach = pad.w/2 + width/2 + goal + 2*math.sqrt(2)*cfg.travel_mm
+        best = None
+        for i in tree.query(centre, predicate="dwithin", distance=reach):
+            line, t = lines[i], tracks[i]
+            if pad.net and t.net == pad.net:
+                continue
+            if t.uuid.endswith(":arc") or t.length <= 0:
+                raise ValueError(f"Expected straight copper near {key}")
+            distance = centre.distance(line)
+            if distance == 0.:
+                raise ValueError(f"Foreign trace crosses {key}")
+            clearance = distance - (pad.w+t.w)/2
+            if best is None or clearance < best["gap_mm"]:
+                best = dict(gap_mm=clearance, net=t.net, uuid=t.uuid)
+            if lp is None or clearance > goal + 2*math.sqrt(2)*cfg.travel_mm:
+                continue
+            point = line.interpolate(line.project(centre))
+            nx, ny = (point.x-pad.x)/distance, (point.y-pad.y)/distance
+            # Reserve two nm for rounding a recovered gap. A locked,
+            # already conforming track may lie exactly on the limit.
+            target = (min(goal+.000002, clearance) if clearance >= goal-1e-9 else goal+.000002)
+            for xy in (t.a, t.b):
+                a, b = lp.ids[pad.ref], nodes[xy]
+                row = [(a, nx), (a+1, ny), (b, -nx), (b+1, -ny)]
+                projection = nx*(xy[0]-pad.x) + ny*(xy[1]-pad.y)
+                lp.limit(row, projection-(pad.w+t.w)/2-target, f"{key} / {t.net} {t.uuid}")
+        measured[key] = best
+    if missing := cfg.ball_track_mm.keys() - measured.keys():
+        raise ValueError(f"Missing ball target {sorted(missing)}")
+    return measured
 
 
 def _rect_contacts(board, cfg):
@@ -365,9 +423,17 @@ def _pair_rows(lp, board, nodes, cfg):
 
     if not cfg.pairs and not cfg.copper_pairs:
         return
+    # Locked legs can retain tiny residuals from coordinate quantization.
+    # Re-measure them after the solve without forcing motion on fixed copper.
+    def fixed(segments):
+        return all(lp.bounds[nodes[p]+axis] == (0., 0.)
+                   for a, b, _ in segments for p in (a, b) for axis in (0, 1))
+
     tree = ddr.load(board.path)
     for label, (plen, positive, first), (nlen, negative, second) in _pair_map(tree, cfg):
         derivative = _derivative(nodes, first, second, label)
+        if fixed(first) and fixed(second):
+            continue
         for sign in (1, -1):
             lp.limit([(j, sign*v) for j, v in derivative], sign*(negative-positive), label)
 
@@ -393,6 +459,8 @@ def _pair_rows(lp, board, nodes, cfg):
                           for s in tree.segs if s.net == leg] for leg in (p, n))
         label = f"{p}/{n} total copper"
         derivative = _derivative(nodes, first, second, label)
+        if fixed(first) and fixed(second):
+            continue
         for sign in (1, -1):
             lp.limit([(j, sign*v) for j, v in derivative], goal+sign*(b.ps-a.ps), label)
 
@@ -507,6 +575,7 @@ def _plan(board, cfg, seconds):
         g = LineString((t.a, t.b))
         if t.length and region.distance(g) <= t.w/2:
             obs.append(_Item("track", t.net, g, (i, j), t.net, {t.layer}, t.w/2))
+    _ball_clearance(board, cfg, lp, nodes)
     _rect_rows(board, lp, cfg, nodes)
     _pair_rows(lp, board, nodes, cfg)
     index = STRtree([o.shape for o in obs])
