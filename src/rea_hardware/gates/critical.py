@@ -37,6 +37,7 @@ class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     lcsc: str = Field(pattern=r"^C[0-9]+$")
     size_mm: tuple[PositiveFloat, PositiveFloat]
+    minimum_gap_mm: float = Field(default=0, ge=0)
     source: str = Field(min_length=1)
 
 
@@ -280,6 +281,7 @@ def _packages(res, footprints, bodies):
 
     seen = {}
     conflicts = []
+    gaps = []
     for f in footprints:
         if f.dnp:
             continue
@@ -301,8 +303,14 @@ def _packages(res, footprints, bodies):
         other, y = seen[b]
         if side != other:
             continue
+        limit = max(bodies[a].minimum_gap_mm, bodies[b].minimum_gap_mm)
+        gap = x.distance(y)
+        if limit:
+            gaps.append({"refs": [a, b], "gap_mm": round(gap, 6), "minimum_mm": limit})
         area = x.intersection(y).area
         if area > 1e-9:
             conflicts.append({"refs": [a, b], "area_mm2": round(area, 6)})
             res.error(f"[defect] Nominal package envelopes overlap by {area:.6f} mm²", f"{a}/{b}")
-    res.metrics["packages"] = {"declared": sorted(seen), "overlaps": conflicts}
+        elif gap + 1e-9 < limit:
+            res.error(f"[heuristic] Body gap {gap:.6f} mm below design allowance {limit:g} mm", f"{a}/{b}")
+    res.metrics["packages"] = {"declared": sorted(seen), "overlaps": conflicts, "gaps": gaps}

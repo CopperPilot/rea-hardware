@@ -5554,3 +5554,7 @@ review, preserving actual copper lands and leaving unknown kinds open.
 Tau Zero rises from 34 to 38 recommended-spacing pairs with no copper
 change. CD9, CD1, Q4 and CD11 need review. CD7 clearance falls from
 0.446 to 0.196 mm. Test the quarter-turn case against the prior proxy.
+
+## v223 · Check placement allowance after nominal bodies clear
+
+Moving Tau Zero UD1 0.105 mm cleared a 0.45601 mm² nominal overlap with the fixed header. The old overlap check passed even with only 0.059399 mm remaining. Allow each declared body to request a same-side gap to other declared bodies. Take the larger request. A 0.2 mm engineering allowance catches that residual risk and passes at the boundary. Report actual intersections once as defects. Default zero preserves existing profiles. This screen cannot certify assembly tolerances or undeclared packages.

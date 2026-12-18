@@ -6441,3 +6441,27 @@ def test_v222_selected_memory_footprint_overrides_donor_size(monkeypatch):
     monkeypatch.setattr(spacing.kicad, "load_board", lambda _: SimpleNamespace(footprints=parts))
     assert not spacing.screen(None)["pairs"]
     assert spacing.screen(None, sizes={"UD1": (15, 10)})["pairs"][0]["gap_mm"] == .85
+
+
+def test_v223_body_gap_after_nominal_overlap_clears():
+    from rea_hardware.gates import GateResult, critical
+    from rea_hardware.kicad import Footprint
+
+    dims = {"UD1": critical.Body(lcsc="C1", size_mm=(15, 10), source="drawing", minimum_gap_mm=.2),
+            "J": critical.Body(lcsc="C2", size_mm=(50.81, 5), source="STEP")}
+
+    def check(y, side="F.Cu"):
+        r = GateResult("test", "electrical", "test")
+        critical._packages(r, [
+            Footprint("UD1", "RAM", "BGA", 158.98326, y, -90, "F.Cu", {"LCSC": "C1"}),
+            Footprint("J", "header", "tht", 148.5, 116.49, 180, side, {"LCSC": "C2"}),
+        ], dims)
+        return r
+
+    result = check(106.430601)
+    assert result.status == "FAIL" and not result.metrics["packages"]["overlaps"]
+    assert result.metrics["packages"]["gaps"][0]["gap_mm"] == .059399
+    assert check(106.29).status == "PASS"
+    assert check(106.49).status == "FAIL"
+    assert check(106.49, "B.Cu").status == "PASS"
+    assert len(check(106.535601).findings) == 1
