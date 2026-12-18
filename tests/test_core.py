@@ -5770,6 +5770,9 @@ def test_placement_errors_check_position_rotation_and_lcsc(monkeypatch):
     bom = [{"Designator": "C1", "LCSC Part #": "C1"}]
     row = {"Designator": "C1", "Mid X": "2.0000mm", "Mid Y": "-3.0000mm", "Layer": "Bottom", "Rotation": "270.0"}
     assert not list(_placement_errors(board, bom, [row]))
+    assert list(_placement_errors(board, bom, [row], angles={"C1": 90}))
+    assert not list(_placement_errors(board, bom, [dict(row, Rotation="90.0")], angles={"C1": 90}))
+    assert list(_placement_errors(board, bom, [{k: v for k, v in row.items() if k != "Rotation"}]))
     relative = {**row, "Mid X": "1.0000mm", "Mid Y": "-2.0000mm"}
     assert list(_placement_errors(board, bom, [relative]))
     assert not list(_placement_errors(board, bom, [relative], profile="lioncircuits"))
@@ -6468,3 +6471,28 @@ def test_v223_body_gap_after_nominal_overlap_clears():
     assert check(106.49).status == "FAIL"
     assert check(106.49, "B.Cu").status == "PASS"
     assert len(check(106.535601).findings) == 1
+
+
+def test_jlc_supplier_pad_angles_reject_wrong_pins_and_stale_parts(tmp_path):
+    import json
+    from types import SimpleNamespace
+    import pytest
+    from rea_hardware.fab import jlc_rotations
+
+    f = SimpleNamespace(ref="ED20", side="top", fields={"LCSC": "C970028"}, lib_id="local:dfn",
+                        x=20, y=10, pads=2, pad_xy={"1": (20, 9.8), "2": (20, 10.2)})
+    (tmp_path / "rea").mkdir()
+    path = tmp_path / "rea" / "test.jlc-pads.json"
+    assert jlc_rotations(tmp_path, "test", [f]) == {}
+    item = dict(source="supplier", refs=["ED20"], lcsc="C970028", footprint=f.lib_id,
+                pads={"1": [-.2, 0], "2": [.2, 0]})
+    path.write_text(json.dumps({"diode": item}))
+    assert jlc_rotations(tmp_path, "test", [f]) == {"ED20": 270}
+    f.pad_xy = {"1": (20, 10.2), "2": (20, 9.8)}
+    assert jlc_rotations(tmp_path, "test", [f]) == {"ED20": 90}
+    f.pad_xy["1"] = (20, 10.3)
+    with pytest.raises(ValueError, match="no unique"):
+        jlc_rotations(tmp_path, "test", [f])
+    f.fields["LCSC"] = "C1"
+    with pytest.raises(ValueError, match="stale"):
+        jlc_rotations(tmp_path, "test", [f])
