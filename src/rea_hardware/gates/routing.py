@@ -77,11 +77,12 @@ def check_decoupling(r, bid, proj):
     fills = rt.filled_zones(proj.pcb) if bd.zones else []
     if bd.zones and not fills:
         r.error("No filled copper was recovered for the decoupling audit", bid)
-    far_vias = decap.pad_vias(bd, rep, fills=fills)
+    feeds = {}
+    far_vias = decap.pad_vias(bd, rep, fills=fills, evidence=feeds)
     thin = decap.coverage(bd, rep, vals)
     r.metrics[f"decoupling:{bid}"] = {"caps": len(rep.caps), "far": len(rep.far),
                                         "worst_mm": round(max((c.dist for c in rep.caps), default=0), 1),
-                                        "pads_without_via": len(far_vias), "rails_short_of_caps": len(thin)}
+                                        "verified_feeds": feeds, "pads_without_via": len(far_vias), "rails_short_of_caps": len(thin)}
     fix = ("`rea-hw place-decaps` moves them to the nearest free spot round their balls (before routing), "
            "or move them by hand: bottom side under or beside the ball field, rail pad next to a rail via")
     for c in rep.caps:
@@ -96,7 +97,12 @@ def check_decoupling(r, bid, proj):
         (r.error if c.dist > limit else r.warn)(msg, c.ref, fix)
     # v184: each pad straight to its plane, and every rail covered
     for ref, net, d in far_vias:
-        target = "via contacting refilled copper" if any(z[1] == net for z in bd.zones) else "same-net via"
+        target = "same-net via"
+        if any(n == net and not rule and (not bd.power_layers or layer in bd.power_layers)
+               for layer, n, _, rule in bd.zones):
+            target = "via contacting refilled copper"
+        elif bd.power_layers:
+            target = "connected via feeding another contact"
         near = "none found" if d is None else f"nearest {d:.2f} mm"
         r.error(f"{ref} {hispeed.bare(net)} pad has no {target} within {decap.PAD_VIA_MM} mm ({near})",
                 ref, "inspect the local feed and return path and verify loop impedance")

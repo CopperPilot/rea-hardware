@@ -7367,3 +7367,61 @@ def test_local_pours_use_fills_for_projected_and_same_layer_clearance(tmp_path):
     assert len(r.findings) == 2 and r.status == "FAIL"
     assert len(r.metrics["filled_reference"]["local_pours"][0]["violations"]) == 2
     assert run(None).status == "FAIL"
+
+
+def test_decap_local_reinforcement_requires_real_entry_and_exit():
+    from shapely.geometry import box
+    from rea_hardware import decap, routing as rt
+
+    cap = rt.Pad("C1", "1", "V", 0, 0, 0.25, 0.25, 0, "rect", "smd", ["F.Cu"])
+    ball = rt.Pad("U1", "D1", "V", 2, 0, 0.3, 0.3, 0, "circle", "smd", ["B.Cu"])
+    via = rt.Via("V", 0.5, 0, 0.25, 0.15, ("F.Cu", "B.Cu"))
+    src = rt.Track("V", "F.Cu", 0.1, (0, 0), (0.5, 0))
+    out = rt.Track("V", "B.Cu", 0.1, (0.5, 0), (2, 0))
+    bd = _rt_board([cap, ball], [src, out], [via])
+    rep = decap.DecapReport(caps=[decap.Cap("C1", "V", "F", 0, 0, 0, ("U1", "D1", 2, 0), 2)])
+    bd.power_layers = {"In1.Cu"}
+    bd.zones = [("In2.Cu", "V", box(8, 8, 10, 10), "")]
+
+    def bad():
+        return decap.pad_vias(bd, rep, fills=bd.zones)
+
+    assert not bad()  # unrelated local fill
+    src.b = (0.2, 0)
+    assert bad()  # close via with no connection at the capacitor
+    src.b = (0.5, 0)
+    out.b = (1.4, 0)
+    assert bad()  # nearby stub reaches no other contact
+    out.b = (2, 0)
+    out.net = "other"
+    assert bad()
+    out.net = "V"
+    via.layers = ("In2.Cu", "B.Cu")
+    assert bad()
+    via.layers = ("F.Cu", "B.Cu")
+    bd.zones.append(("In1.Cu", "V", box(8, 8, 10, 10), ""))
+    assert bad()  # an actual plane requires fill contact
+    bd.zones.append(("In2.Cu", "V", box(0.4, -0.1, 0.6, 0.2), ""))
+    assert bad()  # signal-layer copper cannot substitute for a plane
+    bd.zones.append(("In1.Cu", "V", box(0.4, -0.1, 0.6, 0.2), ""))
+    assert not bad()
+
+
+def test_decap_routed_via_in_pad_traces_both_sides_of_unzoned_rail():
+    from rea_hardware import decap, routing as rt
+
+    cap = rt.Pad("C1", "1", "V", 0, 0, 0.25, 0.25, 0, "rect", "smd", ["F.Cu"])
+    load = rt.Pad("U1", "D1", "V", 1, 0, 0.3, 0.3, 0, "circle", "smd", ["F.Cu"])
+    via = rt.Via("V", 0, 0, 0.25, 0.15, ("F.Cu", "B.Cu"))
+    tap = rt.Via("V", 1, 0, 0.25, 0.15, ("F.Cu", "B.Cu"))
+    bd = _rt_board([cap, load], [rt.Track("V", "In2.Cu", 0.12, (0, 0), (1, 0))], [via, tap])
+    bd.power_layers = {"In1.Cu"}
+    rep = decap.DecapReport(caps=[decap.Cap("C1", "V", "F", 0, 0, 0, ("U1", "D1", 1, 0), 1)])
+    evidence = {}
+    assert not decap.pad_vias(bd, rep, fills=[], evidence=evidence)
+    assert evidence["C1.1"] == dict(net="V", via_mm=[0, 0], distance_mm=0.0, exit_layer="In2.Cu")
+    tap.layers = ("F.Cu", "In1.Cu")
+    assert decap.pad_vias(bd, rep, fills=[]) == [("C1", "V", None)]
+    # A connection on the entry layer alone does not make this via useful.
+    bd.tracks[0].layer = "F.Cu"
+    assert decap.pad_vias(bd, rep, fills=[])

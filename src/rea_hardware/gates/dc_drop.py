@@ -230,7 +230,7 @@ class Mesh:
         }
 
 
-def _land(p):
+def land_polygon(p):
     if p.shape == "roundrect":
         if p.corner_ratio is None or not 0 <= p.corner_ratio <= 0.5:
             raise ValueError("missing or invalid pad corner ratio")
@@ -317,7 +317,7 @@ def extract(board, net, pitch_mm=0.15, *, root=None):
         if name in pads:
             raise ValueError(f"ambiguous repeated land {name}")
         pads.add(name)
-        land = _land(p)
+        land = land_polygon(p)
         layers = [layer for layer in st.copper if p.on(layer)]
         if p.kind == "thru_hole":
             if p.slot_length:

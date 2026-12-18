@@ -5904,3 +5904,24 @@ The initial reference-layer test failed on D9's topology. Regressions
 now cover prescribed power layers, missing copper, same-layer clearances,
 adjacent overlap and empty fill. Core and tuning pass 342 tests with
 one skip. See docs/checklist.md.
+
+## v242 · Check the copper on both sides of capacitor vias
+
+D16 adds a local 3.3 V reinforcement on a signal layer. The previous
+release rule then required ten other capacitor vias on that routed
+supply to touch the patch directly, even at the opposite end of the PCB.
+Nearby vias on unzoned rails could also pass without an outgoing trace.
+
+When the board declares power layers, verify a continuous local entry.
+Retain direct contact with the freshly refilled dedicated plane within
+the via span for plane rails. For routed rails, check that another
+layer takes the connection to a second contact. Record the feed geometry.
+The D16 replay verifies 63 of 76 pads with this rule. All ten disputed
+connections have a physical routed exit, leaving 13 actual via-screen
+findings as on E1. Distance and capacitor coverage checks still apply.
+This resolves an attribution error and does not prove PDN performance.
+
+The first regression failed before the change. Core and tuning now pass
+344 tests with one skip. New cases include an unrelated local pour, a
+missing entry, a stub, a wrong net, an incorrect drill span, substitution
+of a local pour for a plane and a routed via in pad.
