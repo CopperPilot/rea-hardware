@@ -5558,3 +5558,7 @@ change. CD9, CD1, Q4 and CD11 need review. CD7 clearance falls from
 ## v223 · Check placement allowance after nominal bodies clear
 
 Moving Tau Zero UD1 0.105 mm cleared a 0.45601 mm² nominal overlap with the fixed header. The old overlap check passed even with only 0.059399 mm remaining. Allow each declared body to request a same-side gap to other declared bodies. Take the larger request. A 0.2 mm engineering allowance catches that residual risk and passes at the boundary. Report actual intersections once as defects. Default zero preserves existing profiles. This screen cannot certify assembly tolerances or undeclared packages.
+
+## v224 · Align JLCPCB placement coordinates with the Gerber origin
+
+JLCDFM displayed all 201 Tau Zero components off the board despite a passing placement gate. The exporter and checker both subtracted the outline origin while KiCad plotted absolute Gerbers. Export absolute X and inverted Y for JLCPCB. A +116 mm X and −90 mm Y correction aligned the overlay in a freshly opened viewer without automatic alignment. Check both axes on an offset fixture and retain the previous Lion convention. This fixes translation only. Supplier rotation and assembly spacing still need review.

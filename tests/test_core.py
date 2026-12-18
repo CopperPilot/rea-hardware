@@ -5768,8 +5768,11 @@ def test_placement_errors_check_position_rotation_and_lcsc(monkeypatch):
     monkeypatch.setattr(fab, "lcsc_of", lambda fields: "C1")
     board = SimpleNamespace(outline_bbox=(1, 1, 5, 5))
     bom = [{"Designator": "C1", "LCSC Part #": "C1"}]
-    row = {"Designator": "C1", "Mid X": "1.0000mm", "Mid Y": "-2.0000mm", "Layer": "Bottom", "Rotation": "270.0"}
+    row = {"Designator": "C1", "Mid X": "2.0000mm", "Mid Y": "-3.0000mm", "Layer": "Bottom", "Rotation": "270.0"}
     assert not list(_placement_errors(board, bom, [row]))
+    relative = {**row, "Mid X": "1.0000mm", "Mid Y": "-2.0000mm"}
+    assert list(_placement_errors(board, bom, [relative]))
+    assert not list(_placement_errors(board, bom, [relative], profile="lioncircuits"))
     assert list(_placement_errors(board, bom, [row, row]))
     assert list(_placement_errors(board, bom, [dict(row, Rotation="90.0")]))
     assert list(_placement_errors(board, bom, [{**row, "Mid X": "1.1000mm"}]))
