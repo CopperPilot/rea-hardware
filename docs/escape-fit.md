@@ -83,3 +83,21 @@ impedance at the sampled gap, exact projected trace length over saved
 samples stay absent. Plane overlap includes antipad gaps and omits tracks
 and pad copper. It cannot demonstrate a continuous low-inductance return.
 These are engineering comparisons. A green trial does not authorize release.
+
+## Rectangular land margins
+
+For an SMD clamp with a signal ending on pin 1 and a ground drill in pin 2,
+set `"land_margin_mm": {"ED21.1": 0.07, "ED21.2": 0.07}` in the plan.
+Distances are to the trace centerline termination or the **edge** of each
+drill. The tool checks both pad axes in the local coordinate frame, including
+the rotation. Allow enough relative travel for contacts to move inward.
+Interior bends do not count as terminations. The verifier measures original
+contacts at their saved locations and includes newly covered contacts on the
+final board. An unknown pin, an empty contact set, a repeated pad, a routed
+arc termination or a nonrectangular land fails closed. Use the separate
+ball guard for circular BGA lands.
+
+A request sets an engineering target. It does not bound the entire via
+annulus or the trace width, verify a mask dam, guarantee finished drill
+registration or simulate solderability. Check manufacturing tolerances
+separately before release.

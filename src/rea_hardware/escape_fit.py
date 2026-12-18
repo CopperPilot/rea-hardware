@@ -38,6 +38,7 @@ class Plan(BaseModel):
     # Overrides on particular contacts, e.g. {"U3":{"DQ0":0.012}}.
     via_offsets_mm: dict[str, dict[str, float]] = Field(default_factory=dict)
     endpoint_shift_mm: float = Field(ge=0, default=0)
+    land_margin_mm: dict[str, PositiveFloat] = Field(default_factory=dict)
     protect_drills: set[str] = Field(default_factory=set)
     ball_drill_margin_mm: dict[str, PositiveFloat] = Field(default_factory=dict)
     max_bend_deg: float = Field(default=0., ge=0, le=2.)
@@ -184,6 +185,75 @@ def _separate(lp, a, b, distance, gap, label):
     row = [(j+axis, w*norm[axis]*sign) for obj, p, sign in [(a, x, 1), (b, y, -1)]
            for j, w in obj.weights(p) for axis in (0, 1)]
     lp.limit(row, max(0, distance-gap), label)
+
+
+def _rect_contacts(board, cfg):
+    """Terminating centreline points and drills covered by named rectangular lands."""
+    from collections import Counter
+
+    from shapely import Point
+
+    if not cfg.land_margin_mm:
+        return
+    # Include a bend inside a pad only when a via terminates there. An
+    # intermediate vertex is not the end of a trace entering the pad.
+    degree = Counter((t.net, t.layer, xy) for t in board.tracks for xy in (t.a, t.b))
+    found = set()
+    for p in board.pads:
+        key = f"{p.ref}.{p.num}"
+        if key not in cfg.land_margin_mm:
+            continue
+        if p.shape != "rect" or p.kind != "smd" or key in found or not p.net:
+            raise ValueError(f"Expected one rectangular SMD land with net at {key}")
+        found.add(key)
+        g = p.geom()
+        hits = {}
+        for t in board.tracks:
+            if t.net == p.net and p.on(t.layer):
+                for point in [t.a, t.b]:
+                    if degree[t.net, t.layer, point] == 1 and g.covers(Point(point)):
+                        if t.uuid.endswith(":arc"):
+                            raise ValueError(f"Arc on requested land {key}")
+                        hits[point] = 0.
+        for v in board.vias:
+            if (v.net == p.net and any(p.on(layer) for layer in board.span(v))
+                    and g.covers(Point(v.x, v.y))):
+                hits[(v.x, v.y)] = max(hits.get((v.x, v.y), 0.), v.drill/2)
+        if not hits:
+            raise ValueError(f"Missing drill or terminating track endpoint on {key}")
+        for point, radius in hits.items():
+            yield key, p, point, radius
+    if missing := cfg.land_margin_mm.keys() - found:
+        raise ValueError(f"Unknown land {sorted(missing)}")
+
+
+def _rect_rows(board, lp, cfg, nodes):
+    for key, p, point, radius in _rect_contacts(board, cfg):
+        i, j = lp.ids[p.ref], nodes[point]
+        theta = math.radians(p.rot)
+        c, s = math.cos(theta), math.sin(theta)
+        for a, b, width in [(c, -s, p.w), (s, c, p.h)]:
+            delta = (point[0]-p.x)*a + (point[1]-p.y)*b
+            available = width/2 - radius - cfg.land_margin_mm[key]
+            for sign in (-1., 1.):
+                lp.limit([(i,-sign*a), (i+1,-sign*b), (j,sign*a), (j+1,sign*b)],
+                         available-sign*delta, f"{key} / {p.net} land margin")
+
+
+def _margins(board, cfg, motion):
+    """Audit the original contact identities at the exact post-save displacements."""
+    from shapely import Point
+
+    delta = {tuple(key) if isinstance(key, list) else key: v for key, v in motion}
+    out = {}
+    for key, p, point, radius in _rect_contacts(board, cfg):
+        px, py = delta.get(p.ref, (0, 0))
+        x, y = delta.get(point, (0, 0))
+        g = p.geom()
+        q = Point(point[0] + (x-px)*1e-6, point[1] + (y-py)*1e-6)
+        gap = g.boundary.distance(q) - radius if g.covers(q) else -g.distance(q)-radius
+        out[key] = min(out.get(key, math.inf), round(gap, 7))
+    return out
 
 
 def _constrain(lp, cfg, a, b):
@@ -437,6 +507,7 @@ def _plan(board, cfg, seconds):
         g = LineString((t.a, t.b))
         if t.length and region.distance(g) <= t.w/2:
             obs.append(_Item("track", t.net, g, (i, j), t.net, {t.layer}, t.w/2))
+    _rect_rows(board, lp, cfg, nodes)
     _pair_rows(lp, board, nodes, cfg)
     index = STRtree([o.shape for o in obs])
     for i, obj in enumerate(obs):
