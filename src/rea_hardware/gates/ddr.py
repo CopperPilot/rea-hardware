@@ -339,9 +339,14 @@ def _branched(b: BoardDDR, net: str) -> bool:
     return sum(1 for p in b.pads if p.net == net) > 2
 
 
-def paths(b: BoardDDR, net: str) -> dict:
-    """Length and delay along the copper from the net's non-DRAM pad (the SoC ball) to each of its DRAM pads."""
+def paths(b: BoardDDR, net: str, *, traces: dict | None = None) -> dict:
+    """Length and delay from the SoC ball to each load.
+
+    Optional per-pin paths expose (mm, ps, planar edges with ps/mm) for a constrained
+    translation. Barrel delays are included in the totals and fixed in XY.
+    """
     import heapq
+    from collections import Counter
 
     ps_pads = [p for p in b.pads if p.net == net]
     src = [p for p in ps_pads if not p.dram]
@@ -366,7 +371,7 @@ def paths(b: BoardDDR, net: str) -> dict:
     segs = [s for s in b.segs if s.net == net]
     vias = [v for v in b.vias if v.net == net]
     nodes: list[tuple[str, tuple[float, float]]] = []
-    adj: dict[int, list[tuple[int, float, float]]] = {}
+    adj = {}
 
     def node(layer, xy) -> int:
         for i, (ly, q) in enumerate(nodes):
@@ -376,16 +381,18 @@ def paths(b: BoardDDR, net: str) -> dict:
         adj[len(nodes) - 1] = []
         return len(nodes) - 1
 
-    def edge(a, c, mm, ps):
-        adj[a].append((c, mm, ps))
-        adj[c].append((a, mm, ps))
+    def edge(a, c, mm, ps, segment=None):
+        adj[a].append((c, mm, ps, segment))
+        adj[c].append((a, mm, ps, segment))
 
     # a branch may end on the middle of another track (a T): split tracks at every same-layer end lying on them
     pts_by_layer: dict[str, list] = {}
     for sg in segs:
         pts_by_layer.setdefault(sg.layer, []).extend([sg.a, sg.b])
+    degree = {layer: Counter(points) for layer, points in pts_by_layer.items()}
     for v in vias:
-        for ly in b.st.copper:
+        lo, hi = sorted(b.st.copper.index(ly) for ly in v.layers)
+        for ly in b.st.copper[lo:hi + 1]:
             pts_by_layer.setdefault(ly, []).append(v.xy)
     for sg in segs:
         k = ps_per_mm(b.st, sg.layer, sg.width) or 0.0
@@ -394,12 +401,18 @@ def paths(b: BoardDDR, net: str) -> dict:
         for q in pts_by_layer.get(sg.layer, []):
             if L2 <= 0 or math.dist(q, sg.a) < 0.005 or math.dist(q, sg.b) < 0.005:
                 continue
-            if _point_seg_dist(q, sg.a, sg.b) <= sg.width / 2 + 0.005:
+            # A centreline timing estimate must follow the actual bend even when
+            # the far end of a short mitre is inside its neighbour's round cap.
+            # An isolated T may end off centre inside the trunk. An existing
+            # bend must actually meet the centreline to form another branch.
+            tolerance = sg.width / 2 if degree[sg.layer][q] == 1 else .005
+            if (_point_seg_dist(q, sg.a, sg.b) <= tolerance
+                    and 0 < sum((z-x)*(y-x) for x, y, z in zip(sg.a, sg.b, q, strict=True)) < L2**2):
                 cuts.append(q)
         cuts.sort(key=lambda q: math.dist(q, sg.a))
         for a, c in zip(cuts, cuts[1:], strict=False):
             d = math.dist(a, c)
-            edge(node(sg.layer, a), node(sg.layer, c), d, d * k)
+            edge(node(sg.layer, a), node(sg.layer, c), d, d * k, (a, c, k))
     ends = list(range(len(nodes)))
     for v in vias:
         rr = v.size / 2 + 0.02
@@ -433,6 +446,7 @@ def paths(b: BoardDDR, net: str) -> dict:
     if not starts:
         return {}
     dist = {}
+    previous = {}
     q = []
     for i, e_mm, e_ps in starts:
         if i not in dist or e_mm < dist[i][0]:
@@ -442,15 +456,25 @@ def paths(b: BoardDDR, net: str) -> dict:
         d, t, i = heapq.heappop(q)
         if d > dist[i][0] + 1e-12:
             continue
-        for j, mm, ps in adj[i]:
+        for j, mm, ps, segment in adj[i]:
             if j not in dist or d + mm < dist[j][0] - 1e-12:
                 dist[j] = (d + mm, t + ps)
+                if traces is not None:
+                    previous[j] = (i, segment)
                 heapq.heappush(q, (d + mm, t + ps, j))
     out = {}
     for p in dst:
-        hit = [(dist[i][0] + e_mm, dist[i][1] + e_ps) for i, e_mm, e_ps in at_pad(p) if i in dist]
+        hit = [(dist[i][0] + e_mm, dist[i][1] + e_ps, i) for i, e_mm, e_ps in at_pad(p) if i in dist]
         if hit:
-            out[(round(p.xy[0], 3), round(p.xy[1], 3))] = min(hit)
+            mm, ps, i = min(hit)
+            out[(round(p.xy[0], 3), round(p.xy[1], 3))] = (mm, ps)
+            if traces is not None:
+                legs = []
+                while i in previous:
+                    i, leg = previous[i]
+                    if leg:
+                        legs.append(leg)
+                traces[f"{p.ref}.{p.number}"] = (mm, ps, legs[::-1])
     return out
 
 

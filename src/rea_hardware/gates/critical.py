@@ -237,6 +237,17 @@ def _measure(ctx, res, *, production):
         _prototype(res, root, fingerprint)
 
 
+def h616_track_gap(net, other, width):
+    """Required edge gap as screened from this leg. Its mate and ground are exempt."""
+    if other in (net, "GND") or not re.fullmatch(
+            r"DDR_(?:DQ[0-9]+|DM[0-9]+|CA[0-9]+|CKE?[0-9]+|CS[0-9]+|ODT[0-9]+|RST_N|(?:CK|DQS[0-9]+)_[PN])", net):
+        return 0.
+    pair = net.endswith(("_P", "_N")) and not net.endswith("RST_N")
+    if pair and other == net[:-1] + ("N" if net.endswith("P") else "P"):
+        return 0.
+    return (4 if pair else 2) * width
+
+
 def _h616(res, board, usb):
     """Allwinner design guide v1.0 §§2.4, 2.6. Screen tracks, not pads or antipads."""
     from shapely import LineString, STRtree
@@ -246,14 +257,12 @@ def _h616(res, board, usb):
     conflicts = {}
     half_max = max((t.w for t in board.tracks), default=0) / 2
     for i, t in enumerate(board.tracks):
-        if not re.fullmatch(r"DDR_(?:DQ[0-9]+|DM[0-9]+|CA[0-9]+|CKE?[0-9]+|CS[0-9]+|ODT[0-9]+|RST_N|(?:CK|DQS[0-9]+)_[PN])", t.net):
+        limit = h616_track_gap(t.net, "", t.w)
+        if not limit:
             continue
-        pair = t.net.endswith(("_P", "_N")) and not t.net.endswith("RST_N")
-        mate = t.net[:-1] + ("N" if t.net.endswith("P") else "P") if pair else None
-        limit = (4 if pair else 2) * t.w
         for j in index.query(lines[i], predicate="dwithin", distance=limit + t.w / 2 + half_max):
             q = board.tracks[j]
-            if q.layer != t.layer or q.net in (t.net, mate, "GND"):
+            if q.layer != t.layer or not h616_track_gap(t.net, q.net, t.w):
                 continue
             gap = lines[i].distance(lines[j]) - (q.w + t.w) / 2
             if gap < limit - 1e-5:
