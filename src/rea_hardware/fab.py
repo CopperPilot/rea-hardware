@@ -175,10 +175,10 @@ def _board_package(workspace: Path, proj: kicad.Project, profile: str, out: Path
                 z.write(f, f.name)
     log["files"].append(zpath.name)
 
-    x0, y0 = (board.outline_bbox or (0, 0, 0, 0))[:2]
+    x0, y0 = (0, 0) if fab["id"] == "jlcpcb" else (board.outline_bbox or (0, 0, 0, 0))[:2]
     parts = _rows_for_bom(board)
 
-    # CPL (pick and place) in fab columns. Board coords -> fab coords: x right, y up from outline origin.
+    # JLCDFM overlays CPL on absolute Gerber coordinates. Keep other profile origins unchanged.
     cpl_cols = fab["assembly"]["cpl_columns"]
     buf = io.StringIO()
     w = csv.writer(buf)

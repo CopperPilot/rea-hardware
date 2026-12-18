@@ -55,7 +55,7 @@ def _assembly_sides(board, allowed):
     return dict(counts), sorted(f.ref for f in parts if f.side not in allowed)
 
 
-def _placement_errors(board, bom, cpl):
+def _placement_errors(board, bom, cpl, *, profile="jlcpcb"):
     from collections import Counter
 
     from ..fab import _rows_for_bom, lcsc_of, mpn_of
@@ -76,7 +76,7 @@ def _placement_errors(board, bom, cpl):
                 yield f"{ref}: BOM LCSC code differs from board"
     if seen != Counter(parts.keys()):
         yield "BOM must list each assembled board reference exactly once"
-    x0, y0 = (board.outline_bbox or (0, 0))[:2]
+    x0, y0 = (0, 0) if profile == "jlcpcb" else (board.outline_bbox or (0, 0))[:2]
     for row in cpl:
         ref = row["Designator"].strip()
         if ref not in parts:
@@ -130,7 +130,7 @@ def _fab_board(ctx: Context, res, proj, fab_dir: Path) -> None:
         res.error(f"BOM references not on the PCB: {sorted(stray)[:10]}")
     from .. import routing
 
-    problems = list(_placement_errors(board, bom, cpl))
+    problems = list(_placement_errors(board, bom, cpl, profile=ctx.spec().fab.profile))
     for message in problems[:10]:
         res.error(message)
     overlaps = list(_land_overlaps(routing.load(proj.pcb).pads, board_refs & bom_refs))
