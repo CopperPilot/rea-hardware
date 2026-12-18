@@ -6525,3 +6525,25 @@ def test_hdi_profile_geometry():
     stack.gaps[1] = (.075, 4)
     via.layers = ("F.Cu", "In2.Cu")
     assert len(check().findings) == 2
+    profile.stack = "JLCH101611N1-1078D"
+    stack.gaps = [(g, 4) for g in [.071, .1, .246, .1, .246, .1, .246, .1, .071]]
+    stack.cu_t = dict(enumerate([.035] + [.03]*8 + [.035]))
+    via.layers = ("F.Cu", "B.Cu")
+    assert not check().findings
+
+
+def test_blind_hole_limits():
+    from types import SimpleNamespace as NS
+    from shapely import box
+    from rea_hardware.gates import GateResult, hdi
+    def hole(x, net):
+        return NS(net=net, layers=("F.Cu", "In1.Cu"), x=x, y=1, uuid=str(x), drill=.1)
+    b = NS(outline=box(0, 0, 5, 5), vias=[hole(.4, "P"), hole(.63, "P"), hole(.97, "Q")])
+    r = GateResult("hdi", "electrical", "test")
+    hdi._blind_clearance(b, r)
+    assert not r.findings
+    assert r.metrics["blind_clearance_mm"] == {"edge": .35, "same_net": .13, "different_net": .24}
+    b.vias[0].x -= .01
+    b.vias[2].x -= .01
+    hdi._blind_clearance(b, r)
+    assert len(r.findings) == 2

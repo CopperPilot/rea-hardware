@@ -5587,3 +5587,20 @@ custom/rounded geometry. The check uses via centers and cannot certify partial
 overlap, internal or back annuli, mask registration or paste transfer.
 In a trial with eight HDMI clamps shifted, widening all 336 to 0.30 mm produced
 203 KiCad findings. Reject the blanket change. Core suite 303 passed.
+
+## v227 · Measure front laser clearances and recognize JLCH101611N1-1078D
+
+The generic Tau hole limit of 0.20 mm cannot detect a different-net blind
+hole pair at 0.23 mm. Measure drill-edge gaps on front-only HDI and require
+0.24 mm to another net and 0.13 mm on the same net, with 0.35 mm to the edge.
+The selected board measured 0.275, 0.300 and 0.497498 mm respectively.
+This screen covers via pairs, not component holes. Source and limits:
+https://jlcpcb.com/help/article/hdi-pcb-capabilities-faq
+
+The 1 oz 1078D calculator option has a 0.10 mm core, versus 0.20 mm for
+1078. At the existing nominal permittivities REA estimates 55.17 versus
+65.45 ohm for a 0.09 mm In7 trace. On the separate D geometry trial,
+169 selectively widened DDR segments reduced the DDR finding count from
+69 to 57 with the same 51 vendor findings and zero below-2W count. KiCad
+ERC and both DRC passes clean. No stack substitution or release implied.
+304 core tests passed including boundary and single-count regressions.
