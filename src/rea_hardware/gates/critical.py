@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
-from . import checklist, hdi, loadline
+from . import checklist, hdi, loadline, sequence
 from .. import routing as rt
 from ..spec import HighSpeedGroup
 from . import GateResult, NotApplicable, ddr, electrical, fabrication, gate, routing
@@ -51,6 +51,7 @@ class Body(BaseModel):
 
 class Design(BaseModel):
     supply: loadline.Supply | None = None
+    startup: sequence.Profile | None = None
     checklist_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid")
     jlc_hdi: hdi.Profile | None = None
@@ -190,6 +191,8 @@ def _measure(ctx, res, *, production):
     res.metrics["inputs_sha256"] = fingerprint
     board = ddr.load(pcb)
     copper = rt.load(pcb, proj.pro)
+    if cfg.startup is not None:
+        sequence.check(copper, cfg.startup, res)
     if cfg.jlc_hdi:
         sub = GateResult("hdi", "electrical", "HDI geometry")
         hdi.screen(copper, cfg.jlc_hdi, sub)

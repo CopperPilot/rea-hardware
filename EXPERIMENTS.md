@@ -5795,3 +5795,30 @@ isolated package comparison passed. Both electrical gates still fail.
 python -m pytest -q tests/test_core.py tests/test_tune.py exited 0
 with 329 passing and one skipped. The locked-end regression checks both
 the angular constraint and the remeasured tangent clearance.
+
+## v238 · Check rail order on actual board pins
+
+The P8 hardware at CopperPilot/tau-zero-rpi-clone efb1646 passed KiCad.
+The previous independent ramp screen allowed delaying the PLL rail to
+start the radio, without checking the processor constraint at the same time.
+
+Both board gates now verify the selected pin nets and close time intervals
+over aliased nodes. A strict edge avoids inventing the regulator delay.
+Keep circuit dependencies, required limits and recommendations separate.
+A mandatory interval needs independent support. Joint contradictions
+include a witness even when individual bounds are unknown.
+
+On P8, 71 bindings matched. Of 26 relations, two were declared, one shared
+rail order was implied and 22 requirements plus one recommendation remained
+unproven. The four-edge conflict was buck, radio-start, io-pll, divider.
+With the H616 IO and PLL starting together, making IO enable the battery
+buck puts the radio IO rise first in the discharged lumped-net model. The
+stricter startup screen raised prototype errors from 182 to 205 and
+production from 221 to 244. Both checks exited 1 as intended. The other
+findings and KiCad result were unchanged. No observed transient is claimed.
+
+python -m pytest -q tests/test_core.py tests/test_tune.py exited 0,
+333 passed and one skipped. Four tests cover transitive rise windows,
+joint impossibility, malformed profiles, strict cycles, shared supplies,
+ambiguous pins and the distinction between order and ramp evidence.
+See docs/checklist.md for the input and interpretation.
