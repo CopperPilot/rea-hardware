@@ -147,7 +147,7 @@ def jlc_rotations(workspace, name, parts):
             for quarter in range(4):
                 if all(math.isfinite(x) and math.isfinite(y) and
                        abs(complex(x, y) * (-1j)**quarter -
-                           (complex(*f.pad_xy[n]) - complex(f.x, f.y))) <= 0.025
+                           (complex(*f.pad_xy[n]) - complex(f.x, f.y))) <= 0.025 + 1e-12  # mm, coordinate subtraction noise
                        for n, (x, y) in pads.items()):
                     matches.append(90 * quarter)
             if len(matches) != 1:

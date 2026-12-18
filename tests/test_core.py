@@ -6490,6 +6490,11 @@ def test_jlc_supplier_pad_angles_reject_wrong_pins_and_stale_parts(tmp_path):
     assert jlc_rotations(tmp_path, "test", [f]) == {"ED20": 270}
     f.pad_xy = {"1": (20, 10.2), "2": (20, 9.8)}
     assert jlc_rotations(tmp_path, "test", [f]) == {"ED20": 90}
+    f.pad_xy["1"] = (20.025, 10.2)
+    assert jlc_rotations(tmp_path, "test", [f]) == {"ED20": 90}
+    f.pad_xy["1"] = (20.025001, 10.2)
+    with pytest.raises(ValueError, match="no unique"):
+        jlc_rotations(tmp_path, "test", [f])
     f.pad_xy["1"] = (20, 10.3)
     with pytest.raises(ValueError, match="no unique"):
         jlc_rotations(tmp_path, "test", [f])

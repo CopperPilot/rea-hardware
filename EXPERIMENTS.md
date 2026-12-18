@@ -5613,3 +5613,13 @@ now flags 60 missing design reviews and defers 7 approval or hardware items.
 The production path flags all 67. Both retain the prior 155 observations.
 Reviews check evidence identity, revision, reviewer and acceptance. They do
 not certify report contents. See docs/checklist.md. 305 core tests passed.
+
+## v229 · Keep the inclusive 25 µm supplier pad limit at translated origins
+
+A separate nominal-grid Hynix experiment failed the rotation gate because
+nine coordinates at the bound evaluated to 0.02500000000000302 mm after
+subtraction. A 1e-12 mm floating point allowance is well below KiCad's
+1 nm grid. The same package passed regenerated plot and placement checks
+and UD1 still maps to 0 degrees. A one-nanometre excess remains rejected.
+305 core tests passed. This fixes the comparison only, without changing
+the saved PCB or approving solderability.
