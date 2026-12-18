@@ -37,6 +37,7 @@ class Stack:
     copper: list[str] = field(default_factory=list)  # top to bottom
     planes: dict = field(default_factory=dict)  # copper layer -> shapely geometry of its zone outlines
     cu_t: dict[str, float] = field(default_factory=dict)
+    power_layers: set[str] = field(default_factory=set, kw_only=True)  # KiCad power layer roles
     gaps: list[tuple[float, float]] = field(default_factory=list)  # (thickness, epsilon_r) between copper i and i+1
 
 
@@ -131,7 +132,12 @@ def reference_layers(st: Stack, layer: str) -> list[str]:
     stripline: its return currents run in the nearest plane on each side, past the other signal layer. Asking for a
     zone on the neighbouring signal layer itself could never pass (tau-zero, 24 Nov: `board.high_speed` failed every
     In2/In3 track and the agents concluded the stackup was impossible). When the board has zones, a neighbour without
-    one is skipped for the next layer out in that direction."""
+    one is skipped for the next layer out in that direction.
+
+    For boards with designated power layers, prefer the nearest declared plane on each side.
+    A local pour on a signal layer must not change every route's delay. A missing declared plane
+    must still fail the coverage check. Preserve zone discovery on sides without a designated plane.
+    """
     if layer not in st.copper or len(st.copper) < 2:
         return []
     i = st.copper.index(layer)
@@ -139,15 +145,18 @@ def reference_layers(st: Stack, layer: str) -> list[str]:
         return [st.copper[1]]
     if i == len(st.copper) - 1:
         return [st.copper[-2]]
-    if not st.planes:
-        return [st.copper[i - 1], st.copper[i + 1]]
     out = []
     for step in (-1, 1):
-        j = i + step
-        while 0 <= j < len(st.copper) and st.copper[j] not in st.planes:
-            j += step
-        if 0 <= j < len(st.copper):
-            out.append(st.copper[j])
+        layers = st.copper[i + 1:] if step == 1 else st.copper[:i][::-1]
+        designated = next((name for name in layers if name in st.power_layers), None)
+        if designated is not None:
+            out.append(designated)
+        elif not st.planes:
+            out.append(layers[0])
+        else:
+            zoned = next((name for name in layers if name in st.planes), None)
+            if zoned is not None:
+                out.append(zoned)
     return out or [st.copper[i - 1], st.copper[i + 1]]
 
 
@@ -190,6 +199,10 @@ def _arc_length(a, m, b) -> float:
 
 def load_stack(root) -> Stack:
     st = Stack()
+    st.power_layers = {
+        str(layer[1]) for layer in sx.children(sx.child(root, "layers") or [])
+        if len(layer) >= 3 and layer[2] == "power" and str(layer[1]).endswith(".Cu")
+    }
     setup = sx.child(root, "setup")
     stack = sx.child(setup, "stackup") if setup is not None else None
     if stack is None:
