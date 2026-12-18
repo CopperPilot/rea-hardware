@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validato
 
 from . import checklist, clock, dc_drop as dc, hdi, lands, loadline, reference, sequence
 from .. import routing as rt
+from ..smd_spacing import SpacingClass
 from ..spec import HighSpeedGroup
 from . import GateResult, NotApplicable, ddr, electrical, fabrication, gate, routing
 
@@ -38,6 +39,7 @@ class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     lcsc: str = Field(pattern=r"^C[0-9]+$")
     size_mm: tuple[PositiveFloat, PositiveFloat]
+    spacing_class: SpacingClass | None = None
     max_size_mm: tuple[PositiveFloat, PositiveFloat] | None = None
     minimum_gap_mm: float = Field(default=0, ge=0)
     source: str = Field(min_length=1)
@@ -211,7 +213,10 @@ def _measure(ctx, res, *, production):
         sub = GateResult(section, "electrical", section)
         try:
             if section == "spacing":
-                fabrication._spacing(sub, proj, sizes={ref: b.size_mm for ref, b in cfg.bodies.items()})
+                fabrication._spacing(
+                    sub, proj, sizes={ref: b.size_mm for ref, b in cfg.bodies.items()},
+                    classes={ref: b.spacing_class for ref, b in cfg.bodies.items() if b.spacing_class},
+                )
             elif section == "decoupling":
                 routing.check_decoupling(sub, "main", proj)
             elif section == "ddr":

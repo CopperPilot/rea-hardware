@@ -5974,3 +5974,23 @@ does not include placement error, fabrication compensation or CAM signoff.
 Core and tuning pass 348 tests, one skip. Regressions exercise swaps,
 wrong frames, swapped axes, incorrect paste, mask and shape, DNP,
 ambiguous identities, omitted occurrences and invalid dimensions.
+
+## v245 · Preserve assembly spacing coverage on custom footprints
+
+Changing a library name from a generic chip size to a manufacturer's
+land pattern dropped Tau Zero's classified placements from 160 to 93.
+Its apparent improvement from 38 to 28 flagged pairs hid lost coverage.
+Allow explicit package classes on code-bound body declarations. Reject
+conflicting, absent or invalid declarations. Expose the evaluated reference
+list and keep all unknowns visible. Include the QFP and SOP entries in
+[JLCPCB's matrix](https://jlcpcb.com/help/article/minimum-spacing-for-smd-components).
+
+Including RW9 and RW10, the same 162 of 204 references now give 39
+recommended-gap findings on A11, 44 on M7 and 39 on M11. The five
+regressions around the input monitor, R33 and RH6 were visible and could
+be repaired. M11 has no saved KiCad violations, opens or parity findings.
+42 unclassified placements and process tolerances still require review.
+This screen uses nominal outlines and pads and cannot clear factory DFM.
+
+Core and tuning pass 350 tests with one skip. Tests cover rename parity,
+missing and conflicting declarations, and all 55 matrix entries both ways.
