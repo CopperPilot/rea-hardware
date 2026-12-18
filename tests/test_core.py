@@ -7425,3 +7425,119 @@ def test_decap_routed_via_in_pad_traces_both_sides_of_unzoned_rail():
     # A connection on the entry layer alone does not make this via useful.
     bd.tracks[0].layer = "F.Cu"
     assert decap.pad_vias(bd, rep, fills=[])
+
+
+def _divider_case():
+    from rea_hardware.gates.clock import Clock
+
+    data = dict(
+        source="Example source and receiver tables",
+        assumptions="Monotone RC response",
+        output="Y1.3",
+        receiver="U1.1",
+        supplies={"U1.2": "V", "Y1.4": "V", "Y1.1": "V", "Y1.2": "GND"},
+        ground="GND",
+        parts={"Y1": "C1", "U1": "C2", "R1": "C3", "R2": "C4"},
+        divider=dict(series="R1", shunt="R2", series_ohm=10000, shunt_ohm=27000, tolerance=0.01),
+        oscillator_Hz=32768,
+        target_Hz=32768,
+        error_ppm={"initial": 10, "thermal": 30, "age": 3},
+        max_error_ppm=200,
+        supply_V=[3, 3.63],
+        source_supply_V=[1.62, 3.63],
+        high_fraction=0.9,
+        low_fraction=0.1,
+        source_duty=[0.45, 0.55],
+        source_edge_ns=25,
+        source_load_pF=15,
+        receiver_min_ohm=100000,
+        receiver_max_pF=5,
+        parasitic_pF_per_mm=0.18,
+        parasitic_pF_per_via=0.45,
+        other_pF=1,
+        receiver_Vpp=[0.2, 3.3],
+        receiver_duty=[0.30, 0.70],
+        max_jitter_ppm=10000,
+        bounded_jitter_ppm=230,
+    )
+    return Clock.model_validate(data)
+
+
+def test_clock_corners_and_division():
+    from rea_hardware.gates import clock
+
+    c = _divider_case()
+    b = clock.bounds(c, 10, 2)
+    assert b["error_ppm"] == pytest.approx(43)
+    assert b["load_pF"] == pytest.approx(8.7)
+    assert 1.60 < b["swing_Vpp"][0] < 1.64 and 2.66 < b["swing_Vpp"][1] < 2.67
+    assert 0.40 < b["duty"][0] < 0.45 and 0.55 < b["duty"][1] < 0.60
+    data = c.model_dump()
+    data.update(divider=None, parts={"Y1": "C1", "U1": "C2"}, oscillator_Hz=24e6, divide_by=750)
+    direct = clock.bounds(clock.Clock(**data), 12, 2)
+    assert direct["error_ppm"] > 23437 and direct["max_swing_margin_V"] < 0
+    for update in (
+        {"supply_V": (3.3, 3)},
+        {"source_duty": (0.8, 0.7)},
+        {"max_jitter_ppm": float("nan")},
+        {"divide_by": 0},
+        {"error_ppm": {"trim": -1}},
+        {"parts": {"Y1": "X", "U1": "X"}},
+    ):
+        with pytest.raises(ValueError):
+            clock.Clock(**(c.model_dump() | update))
+    overloaded = clock.bounds(c, 30000, 2)
+    assert overloaded["min_swing_margin_V"] < 0 and overloaded["load_margin_pF"] < 0
+
+
+def test_clock_physical_parts_and_missing_jitter():
+    from rea_hardware.gates import GateResult, clock
+
+    n = SimpleNamespace
+    c = _divider_case()
+    pins = {
+        **c.supplies,
+        "Y1.3": "raw",
+        "R1.1": "raw",
+        "R1.2": "clk",
+        "R2.1": "clk",
+        "U1.1": "clk",
+        "R2.2": "GND",
+    }
+    board = n(
+        pads=[n(ref=k.split(".")[0], num=k.split(".")[1], net=v) for k, v in pins.items()],
+        tracks=[n(net=net, a=(0, 0), b=(4, 0)) for net in ("raw", "clk")],
+        vias=[n(net="clk")],
+    )
+    parts = [
+        n(ref=k, fields={"LCSC": v}, value={"R1": "10k", "R2": "27k"}.get(k, k), dnp=False)
+        for k, v in c.parts.items()
+    ]
+
+    def validate(model=c, copper=board, placed=parts):
+        res = GateResult("clk", "electrical", "clock")
+        clock.check(copper, placed, {"radio": model}, res)
+        return res
+
+    r = validate()
+    assert r.status == "PASS" and r.metrics["clock_paths"]["radio"]["nets_mm"] == {"raw": 4, "clk": 4}
+    assert "[evidence]" in validate(c.model_copy(update={"bounded_jitter_ppm": None})).findings[0].message
+    for k, v in [
+        ("bounded_jitter_ppm", 10000),
+        ("source_load_pF", 5),
+        ("oscillator_Hz", 32000),
+        ("receiver_Vpp", (0.2, 2.6)),
+        ("source_duty", (0.31, 0.699)),
+        ("supply_V", (1.4, 3.1)),
+    ]:
+        assert validate(c.model_copy(update={k: v})).status == "FAIL"
+    for field, value in [("dnp", True), ("fields", {"LCSC": "C44"}), ("value", "22k")]:
+        changed = copy.deepcopy(parts)
+        setattr(changed[-1], field, value)
+        assert validate(placed=changed).status == "FAIL"
+    for pin in ("Y1.1", "R2.2", "U1.1", "R1.1"):
+        changed = copy.deepcopy(board)
+        next(p for p in changed.pads if p.ref + "." + p.num == pin).net = "OPEN"
+        assert validate(copper=changed).status == "FAIL"
+    board.pads.append(n(ref="R3", num="1", net="clk"))
+    assert validate().status == "FAIL"

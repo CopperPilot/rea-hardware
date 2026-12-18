@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
-from . import checklist, dc_drop as dc, hdi, loadline, reference, sequence
+from . import checklist, clock, dc_drop as dc, hdi, loadline, reference, sequence
 from .. import routing as rt
 from ..spec import HighSpeedGroup
 from . import GateResult, NotApplicable, ddr, electrical, fabrication, gate, routing
@@ -52,6 +52,7 @@ class Body(BaseModel):
 class Design(BaseModel):
     supply: loadline.Supply | None = None
     startup: sequence.Profile | None = None
+    clock_paths: dict[str, clock.Clock] = Field(default_factory=dict)
     filled_reference: reference.Profile | None = None
     dc_drop: dc.Profile | None = None
     checklist_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
@@ -237,7 +238,10 @@ def _measure(ctx, res, *, production):
             _strict(res, sub)
     from .. import kicad
 
-    _packages(res, kicad.load_board(pcb).footprints, cfg.bodies)
+    footprints = kicad.load_board(pcb).footprints
+    _packages(res, footprints, cfg.bodies)
+    if cfg.clock_paths:
+        clock.check(copper, footprints, cfg.clock_paths, res)
     if cfg.controller_family == "h616":
         _h616(res, copper, requested)
     if production:
