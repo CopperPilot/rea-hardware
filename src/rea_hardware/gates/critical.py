@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat
 
-from . import hdi
+from . import checklist, hdi
 from .. import routing as rt
 from ..spec import HighSpeedGroup
 from . import GateResult, NotApplicable, ddr, electrical, fabrication, gate, routing
@@ -43,6 +43,7 @@ class Body(BaseModel):
 
 
 class Design(BaseModel):
+    checklist_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid")
     jlc_hdi: hdi.Profile | None = None
     ddr_rules: Literal["ti-am62x"]  # Comparative screen only on other controllers
@@ -165,6 +166,7 @@ def _measure(ctx, res, *, production):
     if not profile.exists():
         raise NotApplicable("no critical design profile")
     cfg = Design.model_validate_json(profile.read_bytes())
+    checklist.check(root, res, cfg.checklist_sha256, production)
     requested = [n for port in cfg.usb for n in port.nets]
     declared = {n for g in cfg.groups if g.kind == "diff_pairs" and g.diff_impedance_ohm for n in g.nets}
     if len(requested) != len(set(requested)) or not set(requested) <= declared:
