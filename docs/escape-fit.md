@@ -1,0 +1,85 @@
+# Local placement and escape trials
+
+Use a saved, fully routed KiCad 10 project with a matching schematic. Keep
+its board, project, design rules, libraries and sheets in the same dedicated
+directory. Use a new destination outside the project.
+
+```sh
+python -m rea_hardware.fit_trial hardware/design.kicad_pcb move.json \
+  --trial-dir /tmp/fit-01 --max-seconds 90 --pcbnew-python /usr/bin/python3
+```
+
+Here is an example input for a 0.1 mm translation. All coordinates are in
+the KiCad board frame in mm. The distance limits must meet the project floors.
+
+```json
+{
+  "region_mm": [142, 96, 170, 115],
+  "moves_mm": {"UD1": [0, -0.1]},
+  "movable": ["CD7"],
+  "travel_mm": 0.25,
+  "copper_gap_mm": 0.105,
+  "hole_gap_mm": 0.205,
+  "pairs": [["DDR_CK_P", "DDR_CK_N"]],
+  "loads": {"DDR_CK_P": [["UD1.J8", "UD1.J9"], ["UD1.P8", "UD1.P9"]]},
+  "max_skew_mm": 0.19,
+  "ball_drill_margin_mm": {"UD1": 0.04},
+  "protect_drills": ["UD1"]
+}
+```
+
+## Planning
+
+* The solver translates the specified footprints. Only named movable parts may
+  follow. A copper node is a via or track endpoint keyed by its original XY.
+  Coincident nodes move together. Outside the open rectangle they stay fixed.
+  A segment joining an inside node to a fixed node can change over its length.
+  Protect through tracks explicitly if their interior must remain clear.
+* Restrict copper by exact `nets`, `layers` (a via must fit on the entire
+  allowed span), and `lock_uuids`. The default allows all unlocked copper.
+  Arcs and KiCad locks freeze their nodes. Rip-up and new vias are forbidden.
+  By default pad contacts follow their footprint. `via_shift_mm` and
+  `endpoint_shift_mm` are per-axis travel relative to the pad. For individual
+  overrides use `via_offsets_mm` keyed by reference and then net.
+* Headings stay fixed by default. `max_bend_deg` allows up to 2 degrees of
+  change, penalized by transverse travel. Limit it to `bend_nets` if useful.
+  `pad_to_track_mm`, `net_clearance_mm` and `h616` protect extra gaps.
+  The linear model preserves the initial separation where it falls short.
+  It uses original nearest points and cannot prove the final clearance.
+  `ball_drill_margin_mm` protects the edge distance of same-net drill circles
+  centered inside circular pads using a 16-sided inner polygon. Already
+  smaller margins may persist. Review mask, plating and all moved features.
+* Declare each DRAM pair and map each receiver once by reference and pad
+  number. Single-load pairs can be inferred. The solver targets zero modeled
+  delay difference at every receiver. An optional `max_skew_mm` also limits
+  each path's physical mismatch. `copper_pairs` targets equal total copper
+  delay, suitable for a separate comparison on simple HDMI routes. Multi-tap
+  routes require separate endpoint analysis. All distances include modeled
+  barrel travel. Package timing, pins, loading and discontinuities are excluded.
+
+## What the result means
+
+The time limit covers the subprocess and its KiCad children, including the
+snapshot, baseline check, search, save, refill and measurement. Exit 124
+discards a timeout and reports the last stage. Exit 2 discards a failed
+trial. A solver conflict lists a possible relaxation for diagnosis only.
+A KiCad rejection includes example endpoints or violations and full counts.
+Check the suggested next experiment against the plan.
+
+Exit 0 publishes an isolated copy, the plan, motion, KiCad reports and
+`trial.json`. Verification requires clean saved input, clean candidate
+during refill/save, as saved, and on a fresh refill, each with parity and
+all severities. Every post-save copper position, span, width, drill and
+placement is compared to the plan. Complete nets are multi-pad nets from
+that checked board. One-pad nets are counted separately. Each measured skew
+must be no worse than the larger of its initial magnitude or the plan's
+`skew_floor_ps` (default 0.01 ps), with a 0.000001 ps numerical allowance.
+Review the per-pin and total-copper estimates separately. Short segments
+inside via disks can appear only in the latter.
+
+Before promoting a trial compare coupling outside ball fields, estimated
+impedance at the sampled gap, exact projected trace length over saved
+`return_net` zone fills (default GND), and the other design gates. Missing
+samples stay absent. Plane overlap includes antipad gaps and omits tracks
+and pad copper. It cannot demonstrate a continuous low-inductance return.
+These are engineering comparisons. A green trial does not authorize release.

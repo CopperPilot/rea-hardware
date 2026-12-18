@@ -6685,3 +6685,136 @@ def test_centered_package_tolerances_preserve_nominal_and_screen_each_local_axis
     assert overlap.metrics["packages"]["gaps"][0]["screened_overlap_mm2"] == .105
     r = check(6.79)
     assert len(r.findings) == 1 and r.findings[0].message.startswith("[defect]")
+
+
+def test_escape_fit_follows_mitre_and_keeps_off_centre_usb_t():
+    """The far side of a 20 um diagonal lies within its neighbour's round end cap."""
+    from rea_hardware import hispeed
+    from rea_hardware.gates import ddr
+
+    b = _ti_board()
+    net, layer = "D", "In2.Cu"
+    points = [(0, 0), (1, 0), (1.014, .014), (1.014, 1.)]
+    b.segs = [hispeed.Seg(net, layer, .09, a, z, math.dist(a, z))
+              for a, z in zip(points, points[1:], strict=False)]
+    b.pads = [ddr.Pad(net, xy, {layer}, .1, ref, dram, pin)
+              for ref, pin, xy, dram in [("U1", "1", points[0], False), ("J1", "A", points[-1], True)]]
+    routes = {}
+    distances = ddr.paths(b, net, traces=routes)
+    assert distances[points[-1]][0] == pytest.approx(1.986+.014*math.sqrt(2))
+    assert len(routes["J1.A"][2]) == 3
+    b.segs.append(hispeed.Seg(net, layer, .09, (.5, .009), (.5, 1), .991))
+    b.pads.append(ddr.Pad(net, (.5, 1), {layer}, .1, "J1", True, "B"))
+    assert (.5, 1) in ddr.paths(b, net)
+
+
+def test_escape_fit_requires_each_clock_receiver_and_checks_each_path():
+    from rea_hardware import escape_fit as ef
+    from rea_hardware.gates import ddr
+
+    b = _ti_board(ck_len=12)
+    for net, y, i in [("DDR_CK_P", 3, 8), ("DDR_CK_N", 3.21, 9)]:
+        far, = (p for p in b.pads if p.dram and p.net == net)
+        far.number = f"P{i}"
+        b.pads.append(ddr.Pad(net, (4., y), {"In2.Cu"}, .1, "UD1", True, f"J{i}"))
+        # Add a centreline node at each near load.
+        seg, = (s for s in b.segs if s.net == net)
+        b.segs.remove(seg)
+        b.segs.extend([type(seg)(net, seg.layer, .09, seg.a, (4., y), 4.),
+                       type(seg)(net, seg.layer, .09, (4., y), seg.b, 8.)])
+    cfg = ef.Plan(region_mm=(-1,-1,13,4), moves_mm={"UD1": (0, .1)}, copper_gap_mm=.1, hole_gap_mm=.25,
+                  pairs=[("DDR_CK_P","DDR_CK_N")], max_skew_mm=.2)
+    for invalid in [[], [("UD1.P8","UD1.P9")], [("UD1.P8","UD1.P9"), ("UD1.J8","UD1.P9")]]:
+        cfg.loads = {"DDR_CK_P": invalid}
+        with pytest.raises(ValueError, match="Match every receiver"):
+            list(ef._pair_map(b, cfg))
+    cfg.loads = {"DDR_CK_P": [("UD1.J8","UD1.J9"), ("UD1.P8","UD1.P9")]}
+    assert [row[1][0] for row in ef._pair_map(b, cfg)] == [4,12]
+    old = {"pins_ps": {"near": {"skew": .003, "skew_mm": .001}, "far": {"skew": .001, "skew_mm": .002}},
+           "pairs": {}}
+    new = copy.deepcopy(old)
+    new["pins_ps"]["near"].update(skew=.02676, skew_mm=.201)
+    assert set(ef._regressions(old, new, cfg)) == {"near", "near path length"}
+
+
+def test_escape_fit_translates_only_free_nodes_and_explains_conflicts(tmp_path):
+    from rea_hardware import escape_fit as ef
+    from rea_hardware import routing as rt
+
+    pcb = tmp_path / "b.kicad_pcb"
+    raw = """(kicad_pcb
+        (footprint "C" (at 0 0) (property "Reference" "C1")
+          (pad "1" smd circle (at 0 0) (size 0.45 0.45) (layers "F.Cu") (net "A")))
+        (segment (start 0 0) (end 3 0) (width 0.1) (layer "F.Cu") (net "A") (uuid "t")))"""
+    pcb.write_text(raw)
+    cfg = ef.Plan(region_mm=(-1,-1,1,1), moves_mm={"C1": (.1,0)}, copper_gap_mm=.1, hole_gap_mm=.25)
+    board = rt.load(pcb)
+    result = ef._plan(board, cfg, 5.)
+    assert result["status"] == "proposed"
+    assert result["motion_nm"] == [["C1", [100000,0]], [(0.,0.), [100000,0]]]
+    assert pcb.read_text() == raw
+    with pytest.raises(ValueError, match="clearance"):
+        ef._plan(board, cfg.model_copy(update={"copper_gap_mm": .09}), 5.)
+    for lock in [{"lock_uuids": {"t"}}, {"layers": {"B.Cu"}}]:
+        failure = ef._plan(board, cfg.model_copy(update=lock), 5.)
+        assert failure["status"] == "blocked" and "motion_nm" not in failure
+        assert failure["conflicts"][0]["constraint"] == "C1 / A"
+    pcb.write_text(raw.replace('(at 0 0) (property', '(locked yes) (at 0 0) (property'))
+    with pytest.raises(ValueError, match="locked"):
+        ef._plan(rt.load(pcb), cfg, 5.)
+
+
+def test_escape_fit_time_limit_is_global_and_preserves_source(tmp_path, capsys):
+    from rea_hardware import fit_trial
+
+    source = tmp_path / "board"
+    source.mkdir()
+    pcb = source / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    args = SimpleNamespace(pcb=str(pcb), trial_dir=str(tmp_path / "out"), max_seconds=1e-7)
+    assert fit_trial.trial(args) == 124
+    assert json.loads(capsys.readouterr().out)["discarded"]
+    assert not Path(args.trial_dir).exists() and pcb.read_text() == "(kicad_pcb)"
+    args.trial_dir = str(source / "out")
+    with pytest.raises(SystemExit, match="outside"):
+        fit_trial.trial(args)
+
+
+def test_escape_fit_inspects_saved_returns_and_post_save_motion(tmp_path):
+    from rea_hardware import escape_fit as ef
+    from rea_hardware import routing as rt
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("""(kicad_pcb
+      (zone (net "GND")
+         (filled_polygon (layer "In1.Cu") (pts (xy 0 -1) (xy .15 -1) (xy .15 1) (xy 0 1))))
+      (zone (net "+1V1")
+         (filled_polygon (layer "In1.Cu") (pts (xy 0 -1) (xy .20 -1) (xy .20 1) (xy 0 1))))
+      (segment (start 0 0) (end .2 0) (width .1) (layer "F.Cu") (net "A") (uuid "t")))""")
+    board = rt.load(pcb)
+    plane = ef._fills(pcb, "GND")["In1.Cu"]
+    assert ef._projection(board.tracks, "A", "F.Cu", plane) == {"share": .75, "uncovered_mm": .05}
+    assert ef._projection(board.tracks, "A", "F.Cu", None) is None
+    other = copy.deepcopy(board)
+    other.tracks[0].a = (.1,0)
+    motion = [[[0,0],[100000,0]]]
+    ef._verify_motion(board, other, motion)
+    other.tracks[0].w = .09
+    with pytest.raises(ValueError, match="planned translation"):
+        ef._verify_motion(board, other, motion)
+
+
+def test_escape_fit_rejects_incomplete_kicad_reports(tmp_path, monkeypatch):
+    from rea_hardware import fit_trial
+
+    monkeypatch.setattr(fit_trial, "_run", lambda args: None)
+    path = tmp_path / "saved.json"
+    data = dict(violations=[], schematic_parity=[], unconnected_items=[], ignored_checks=[],
+                included_severities=["error"])
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Incomplete"):
+        fit_trial._drc("b.kicad_pcb", tmp_path, "saved")
+    data.update(included_severities=["error","warning"], unconnected_items=[{"items": ["A","B"]}])
+    path.write_text(json.dumps(data))
+    result = fit_trial._drc("b.kicad_pcb", tmp_path, "saved")
+    assert not result["clean"] and result["remaining"]["unconnected_items"][0]["items"] == ["A","B"]

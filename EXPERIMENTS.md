@@ -5686,3 +5686,31 @@ from 43 to 57, so V is a comparison only. No supplier rule was relaxed.
 Run python -m pytest -q tests/test_core.py tests/test_tune.py. Exit 0,
 318 passed and one skipped, including partial drawing coverage, invalid
 dimensions, rotated footprints and a possible overlap at zero gap limit.
+
+## v234 · Local placement with matched receiver paths
+
+[fit_trial](docs/escape-fit.md) constrains a small placement with a bounded
+linear program. Shared copper nodes move with their contacts. The original
+is immutable. Only publish an isolated trial after KiCad parity, zero opens,
+warnings and errors, a full motion audit, then independent delay and length
+comparisons. A diagnostic slack solve never supplies copper. Clock branches
+require explicit load pairs. Path measurement follows a short mitre rather
+than connecting its far end to its neighbour's round cap. A single off-centre
+T terminating inside the trunk can still connect.
+
+Tau Zero ZA to R3 used 120 s. The KiCad 10.0.4 replay finished in 48.90 s
+with the same board SHA-256 as the first run, 7602d363988c5e95d527bac27c8f2d3b3292d8cb6acb0dd148e634423ff50f6c.
+The largest absolute modeled receiver skew among two CK loads and four DQS
+pairs fell from 0.07969 ps to below 0.00002 ps. The earlier M4 timing-only
+trial exceeded the 0.20 mm project mismatch at DQS3 (0.211 mm). R3 reached
+0.18998 mm, against 0.19344 mm on ZA. It keeps 1,066 vias and 3,853 tracks.
+The 21-body maximum-size comparison fell from two short gaps to none.
+Uncovered DQS3_N top copper above In1 ground stays at 0.551 mm to three
+decimals. The supported fraction fell from 46.3% to 41.5% as the crossover
+shortened. A TI comparison added CS0 at 12.8 mm of close routing. That
+comparison is advisory for H616. All 78 directed H616 spacing relationships
+remain. No electrical, assembly or fabrication clearance is implied.
+
+Run python -m pytest -q tests/test_core.py tests/test_tune.py. Exit 0,
+324 passed and one skipped, including the near clock receiver, T and mitre,
+locked and scoped copper, bounded failure, fill projection and rollback checks.
