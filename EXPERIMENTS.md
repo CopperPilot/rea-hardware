@@ -5856,3 +5856,28 @@ tests/test_tune.py exited 0 with 336 passed and one skipped. Three
 regressions cover a fractured void across a bend, non-ground overlap,
 transition allowances, unassigned nets and layers, missing or malformed
 fills and islands. See docs/checklist.md for scope and interpretation.
+
+## v240 · Include saved copper in board power budgets
+
+The source load line could pass while the host, HDMI and radio loads
+saw inadequate voltage. Add optional per-pin DC budgets to both
+critical gates, using the selected stack, filled contours and barrel spans.
+Require Shapely 2.1 for constrained triangulation. The lock already
+selected supported versions. See docs/checklist.md for model limits.
+
+On Tau Zero E1 (69ec818), 12 nets and 87 paths give four negative
+margins for the prescribed concurrent 1.86 A input case with 85 °C
+copper and 20 µm equivalent barrels. The PCB dissipates 291 mW in
+these nets. At 5.00 V on the input contacts, with 45 mΩ eFuse and
+80 mΩ host switch assumptions, the 500 mA host path misses a 4.75 V
+screen by 81.9 mV. HDMI misses 4.8 V by 24.2 mV. The two radio pins
+miss the low-corner 3.2 V RF target by 27.7 and 31.9 mV. Pitches
+at 60% of nominal give 83.5, 25.1, 28.0 and 32.2 mV shortfalls.
+These conditional results guide copper redesign. They do not validate
+the assumed pin currents or regulator performance.
+
+An initial red import test preceded the implementation. Core and tune
+then passed 340 tests with one skip. The four new tests cover analytical
+parallel sheets and a barrel, thermal scaling, mid-segment connections
+to a filled return, balancing, sensitivity reporting, disconnected paths,
+unknown terminals, equipotential contacts and missing fill.

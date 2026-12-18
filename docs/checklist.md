@@ -99,3 +99,38 @@ return current flows. Check connectivity, nearby reference conductors,
 intervening layers, plane changes, stitching, coupling and field behavior
 independently. A project using a power plane must validate its return path
 and bypass network even if a more distant ground layer covers the trace.
+
+## Saved copper DC voltage drop
+
+Both board gates run `dc_drop` when the design declares it in `rea/critical.json`. Use a named case with balanced **amperes per physical pin** on each rail. A positive value draws current and a negative value injects it. Include the return current and any conversion between voltage domains. An explicit group of equipotential lands can model contacts joined by an ideal plug. The copper paths between them must already exist on the board.
+
+```json
+{
+  "rails": {
+    "+3V3": {"pitch_mm": 0.15},
+    "GND": {"pitch_mm": 0.4}
+  },
+  "cases": [{
+    "name": "Radio TX",
+    "role": "required",
+    "copper_C": 85,
+    "wall_um": 20,
+    "currents_A": {
+      "+3V3": {"L1.2": -0.32, "U1.1": 0.32},
+      "GND": {"U1.2": -0.32, "U2.3": 0.32}
+    },
+    "budgets": [{
+      "name": "Supply and return",
+      "available_mV": 60,
+      "fixed_mV": 5,
+      "path": {"+3V3": ["R1.1", "U1.1"], "GND": ["U1.2", "R2.2"]}
+    }]
+  }]
+}
+```
+
+Every pair of pins measures the signed drop from the first pin to the second. The example includes remote feedback at R1 and R2. The solver subtracts the path sum and any separately calculated fixed losses from the available budget. Zero or negative margin fails a required case. A sensitivity case records that result for investigation. A bad model input fails either case. Use finer pitches until the variation in results is small compared with the margin. The pitch controls boundary segmentation and subdivision of wide sheets, with finer features preserved.
+
+The mesh combines traces, pad shapes, annuli and the selected net's **saved** fill polygons per layer. Linear triangles solve in-plane conduction. Each barrel connects successive copper midplanes using nominal drill perimeter times assumed wall thickness. Circular SMD contacts have half the radius of the largest centered disk fitting the land. Overlapping contact regions are ideal conductors. Through-hole contacts start at the upper copper layer. Slots assume the long axis of the pad. Repeated pin numbers and unsupported geometry require review. Keep the separate saved/refill and open-circuit checks.
+
+The calculation assumes isothermal bulk copper, 1.7241 × 10⁻⁵ Ω mm at 20 °C and a 0.00393/°C temperature coefficient, per [NBS copper wire tables](https://nvlpubs.nist.gov/nistpubs/Legacy/circ/nbscircular31e4.pdf#page=17). It reports pad potentials relative to the reference, layer and barrel losses and peak modeled barrel current. It checks current residual and power balance. Include real plating and finished copper thickness, load sharing, fabricator tolerances, regulator corners, connector, solder and device losses in design review. This steady-state screen cannot establish junction temperature, inrush, switching stability, transient PDN response or supply sequencing.
