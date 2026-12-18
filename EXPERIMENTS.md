@@ -5925,3 +5925,26 @@ The first regression failed before the change. Core and tuning now pass
 344 tests with one skip. New cases include an unrelated local pour, a
 missing entry, a stub, a wrong net, an incorrect drill span, substitution
 of a local pour for a plane and a routed via in pad.
+
+## v243 · Check the low-frequency clock at its receiver
+
+Tau Zero's old radio clock connection could pass net connectivity while a
+24 MHz source divided by 750 would produce 32 kHz, 23,437.5 ppm below
+32.768 kHz. That is a counterexample to relying on connectivity, not a
+measurement of the SoC or a claim about every firmware setting.
+
+Both critical gates now accept clock_paths. Check fitted part codes,
+supply, enable and ground pins, exact signal contacts, divider values and
+actual routed length and vias. Bound the frequency, swing, lumped load,
+settling and duty. Treat missing receiver jitter as missing evidence.
+Unconfigured designs retain their previous checks.
+
+On Tau A11, 10.821 mm and two vias screen at 8.848 pF, 1.623–2.663 Vpp
+and 44.45–55.55% duty, assuming monotonic edges and adequate output
+drive. The 43 ppm first-year estimate leaves 157 ppm of the radio budget.
+The driver under the 117 µA resistive load, parasitics, overshoot and
+period jitter still require validation. The clock remains on hold.
+
+Core and tuning pass 346 tests with one skip. Cases cover a bad divisor,
+overload, missing jitter, swapped and depopulated parts, unintended taps,
+wrong supplies, missing contacts and interval errors.
