@@ -129,3 +129,23 @@ The original and reloaded board are queried independently. Changing the
 nearest trace cannot evade the post-save check. The trial is discarded if a
 measured gap is too small. The general `pad_to_track_mm` setting continues
 to protect existing separations without forcing recovery.
+
+## Clear a ball with one local bend
+
+A segment near a ball may be blocked at the opposite end by a via and
+an already tuned pair on an inner layer. A parallel move would also move
+the via. To try a small turn, put the UUID of the affected straight
+segment into `ball_pivots`, keyed by the same pin as `ball_track_mm`.
+Set the permitted `max_bend_deg` and restrict `bend_nets`. Lock the
+via and the other pair by UUID. The pivot option changes how the
+separating line is computed. It does not add locks.
+
+The solver draws the nearer of two tangents to the ball plus clearance
+and half the track width from the farther original endpoint. Both ends
+must stay on the safe side. The extra travel cost discourages shortening
+the segment simply to reduce the transverse bend penalty. Use only on
+a named segment with an existing shortfall and at least one endpoint
+outside the required radius. Missing, irrelevant and degenerate pivot
+requests fail the trial. Check the resulting absolute heading as well as
+the change in angle. Retain the independent saved clearance measurement,
+both DRC checks and the impedance, return and timing comparison.

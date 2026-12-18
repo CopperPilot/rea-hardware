@@ -6919,3 +6919,38 @@ def test_escape_fit_locked_pair_retains_residual_but_rechecks_afterward(monkeypa
     def metrics(skew):
         return {"pins_ps":{}, "pairs":{"P":{"route_skew_ps":skew}}}
     assert list(ef._regressions(metrics(.000006),metrics(.03),cfg))
+
+
+def test_ball_clearance_pivots_at_remote_end_without_moving_locked_copper(tmp_path):
+    import math
+    from types import SimpleNamespace
+    from rea_hardware import escape_fit as ef, routing as rt
+
+    pcb = tmp_path / "pivot.kicad_pcb"
+    pcb.write_text("""(kicad_pcb
+      (footprint "BGA" (at 0 0) (property "Reference" "U1")
+        (pad "A1" smd circle (at 0 0) (size .29 .29) (layers "F.Cu") (net "VCC")))
+      (segment (start -2 .282) (end .1 .282) (width .09) (layer "F.Cu") (net "DQ") (uuid "t")))""")
+    board = rt.load(pcb)
+    cfg = ef.Plan(region_mm=(-1,-1,1,1), moves_mm={"U1":(0,0)}, copper_gap_mm=.1, hole_gap_mm=.25,
+                  max_bend_deg=.3, bend_nets={"DQ"}, ball_track_mm={"U1.A1":.1})
+    # The remote endpoint is beyond the work area. A parallel offset would move it.
+    assert ef._plan(board, cfg, 5.)["status"] == "blocked"
+    cfg.ball_pivots = {"U1.A1":"t"}
+    solved = ef._plan(board, cfg, 5.)
+    assert solved["status"] == "proposed"
+    (xy, delta), = solved["motion_nm"]
+    assert xy == (.1,.282)
+    board.tracks[0].b = tuple(a+d/1e6 for a,d in zip(xy, delta, strict=True))
+    dx, dy = [b-a for a,b in zip(board.tracks[0].a,board.tracks[0].b,strict=True)]
+    assert 0 < math.degrees(math.atan2(dy, dx)) < .3
+    assert .100 <= ef._ball_clearance(board,cfg)["U1.A1"]["gap_mm"] < .10001
+    with pytest.raises(ValueError,match="deficient pivot"):
+        ef._plan(board,cfg,5.)
+    cfg.ball_pivots = {"U1.A1":"unknown"}
+    with pytest.raises(ValueError,match="Missing nearby pivot"):
+        ef._plan(rt.load(pcb),cfg,5.)
+    with pytest.raises(ValueError,match="targeted ball"):
+        ef.Plan.model_validate({**cfg.model_dump(),"ball_pivots":{"U1.A9":"t"}})
+    with pytest.raises(ValueError,match="Neither endpoint"):
+        ef._pivot_normal(SimpleNamespace(uuid="short",a=(.1,0),b=(-.1,0)), (0,0), .2, 0, 1)

@@ -17,6 +17,7 @@ from . import routing as rt
 from . import sexpr as sx
 
 XY = tuple[float, float]
+_BEND_WEIGHT = 1000.
 
 
 class Plan(BaseModel):
@@ -38,6 +39,7 @@ class Plan(BaseModel):
     # Overrides on particular contacts, e.g. {"U3":{"DQ0":0.012}}.
     via_offsets_mm: dict[str, dict[str, float]] = Field(default_factory=dict)
     endpoint_shift_mm: float = Field(ge=0, default=0)
+    ball_pivots: dict[str, str] = Field(default_factory=dict)
     ball_track_mm: dict[str, PositiveFloat] = Field(default_factory=dict)
     land_margin_mm: dict[str, PositiveFloat] = Field(default_factory=dict)
     protect_drills: set[str] = Field(default_factory=set)
@@ -61,6 +63,8 @@ class Plan(BaseModel):
             raise ValueError("Requested move exceeds travel")
         if any(v < 0 for ns in self.via_offsets_mm.values() for v in ns.values()):
             raise ValueError("Via offsets must be nonnegative")
+        if self.ball_pivots.keys() - self.ball_track_mm.keys() or any(not v.strip() for v in self.ball_pivots.values()):
+            raise ValueError("Each pivot needs a targeted ball and track UUID")
         legs = [n for pair in self.pairs + self.copper_pairs for n in pair]
         if len(legs) != len(set(legs)):
             raise ValueError("Pair legs must be distinct")
@@ -188,6 +192,19 @@ def _separate(lp, a, b, distance, gap, label):
     lp.limit(row, max(0, distance-gap), label)
 
 
+def _pivot_normal(t, centre, radius, nx, ny):
+    """Support the required circle with the nearer tangent from the more distant endpoint."""
+    far = max((t.a, t.b), key=lambda p: math.dist(p, centre))
+    dx, dy = far[0]-centre[0], far[1]-centre[1]
+    distance = math.hypot(dx, dy)
+    if distance <= radius:
+        raise ValueError(f"Neither endpoint of {t.uuid} can anchor the requested tangent")
+    angle = math.atan2(dy, dx)
+    offset = math.acos(radius/distance)
+    candidates = [(math.cos(angle+s*offset), math.sin(angle+s*offset)) for s in (-1, 1)]
+    return max(candidates, key=lambda n: nx*n[0]+ny*n[1])
+
+
 def _ball_clearance(board, cfg, lp=None, nodes=None):
     """Exact circular F.Cu pad-to-foreign-track goals, including existing shortfalls.
 
@@ -204,6 +221,7 @@ def _ball_clearance(board, cfg, lp=None, nodes=None):
     tree = STRtree(lines)
     width = max((t.w for t in tracks), default=0.)
     measured = {}
+    pivots = set()
     for pad in board.pads:
         key = f"{pad.ref}.{pad.num}"
         if key not in cfg.ball_track_mm:
@@ -234,6 +252,18 @@ def _ball_clearance(board, cfg, lp=None, nodes=None):
             # Reserve two nm for rounding a recovered gap. A locked,
             # already conforming track may lie exactly on the limit.
             target = (min(goal+.000002, clearance) if clearance >= goal-1e-9 else goal+.000002)
+            if cfg.ball_pivots.get(key) == t.uuid:
+                if clearance >= goal - 1e-9 or key in pivots:
+                    raise ValueError(f"Expected one deficient pivot track for {key}")
+                pivots.add(key)
+                # Shortening a tilted segment reduces the transverse cost
+                # by up to tan(max_bend) per unit of longitudinal travel.
+                # Keep the solver from consuming the whole travel allowance.
+                penalty = _BEND_WEIGHT * math.tan(math.radians(cfg.max_bend_deg))
+                for endpoint in (t.a, t.b):
+                    for axis in (2, 3):
+                        lp.cost[nodes[endpoint]+axis] += penalty
+                nx, ny = _pivot_normal(t, (pad.x, pad.y), target+(pad.w+t.w)/2, nx, ny)
             for xy in (t.a, t.b):
                 a, b = lp.ids[pad.ref], nodes[xy]
                 row = [(a, nx), (a+1, ny), (b, -nx), (b+1, -ny)]
@@ -242,6 +272,8 @@ def _ball_clearance(board, cfg, lp=None, nodes=None):
         measured[key] = best
     if missing := cfg.ball_track_mm.keys() - measured.keys():
         raise ValueError(f"Missing ball target {sorted(missing)}")
+    if lp is not None and (missing := cfg.ball_pivots.keys() - pivots):
+        raise ValueError(f"Missing nearby pivot track for {sorted(missing)}")
     return measured
 
 
@@ -474,7 +506,7 @@ def _slope(lp, t, i, j, max_bend_deg):
         # Discourage transverse motion so only geometrically necessary bends tilt.
         k = len(lp.bounds)
         lp.bounds.append((0., None))
-        lp.cost.append(1000.)
+        lp.cost.append(_BEND_WEIGHT)
         for s in (-1, 1):
             lp.limit([(i, s*y), (i+1, -s*x), (j, -s*y), (j+1, s*x), (k, -1)], 0., t.net)
     for sign in (1, -1):
