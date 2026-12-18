@@ -4,7 +4,7 @@ Source: https://jlcpcb.com/pcb-impedance-calculator (10L HDI, 1.6 mm)
 and help/article/{hdi-pcb-capabilities-faq,via-in-pad-pofv-guide}.
 A stack match checks dimensions only. CAM and assembly need separate evidence.
 """
-from math import hypot
+from math import cos, hypot, radians, sin
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -34,6 +34,7 @@ def screen(board, profile, res):
         res.error("Stack dimensions differ from calculator", profile.stack)
     pads = [p for p in board.pads if p.kind == "smd" and p.on("F.Cu")]
     tree = STRtree([p.geom() for p in pads])
+    drill_edges(board, pads, tree, res)
     undersized = []
     covered = []
     for v in board.vias:
@@ -121,3 +122,42 @@ def _plated_slots(board, res):
             res.error(f"Plated slot {p.drill:g} x {p.slot_length:g} mm outside JLC guidance",
                       f"{p.ref}.{p.num}", "Check tab fit, minimum 0.35 mm width and length at least twice width")
     res.metrics["plated_slots"] = slots
+
+
+def _inside(p, v):
+    """Signed distance to nominal copper boundary, positive inside the land."""
+    dx, dy = v.x - p.x, v.y - p.y
+    if p.shape == "circle":
+        return p.w/2 - hypot(dx, dy)
+    if p.shape in ("rect", "roundrect", "oval"):
+        ratio = .5 if p.shape == "oval" else 0 if p.shape == "rect" else p.corner_ratio
+        if ratio is None or not 0 <= ratio <= .5:
+            raise ValueError(f"Missing or invalid corner ratio for {p.ref}.{p.num}")
+        radius = min(p.w, p.h)*ratio
+        angle = radians(p.rot)
+        x = abs(dx*cos(angle) - dy*sin(angle)) - p.w/2 + radius
+        y = abs(dx*sin(angle) + dy*cos(angle)) - p.h/2 + radius
+        return radius - hypot(max(x, 0), max(y, 0)) - min(max(x, y), 0)
+    point = Point(v.x, v.y)
+    geom = p.geom()
+    return point.distance(geom.boundary) if geom.covers(point) else -point.distance(geom)
+
+
+def drill_edges(board, pads, tree, res):
+    """Top-side individual land screen, independent of merged copper and via caps."""
+    rows = []
+    for v in board.vias:
+        if "F.Cu" not in v.layers:
+            continue
+        # A polygonal circle/oval approximation can miss shallow intersections.
+        for i in tree.query(Point(v.x, v.y).buffer(v.drill/2).envelope):
+            p = pads[i]
+            d = _inside(p, v)
+            if abs(d) < v.drill/2 - 1e-8:
+                rows.append(dict(pad=f"{p.ref}.{p.num}", via=v.uuid, x=v.x, y=v.y,
+                                 center_inside=d >= 0, crossing_mm=round(v.drill/2-abs(d), 7),
+                                 same_net=bool(v.net and v.net == p.net), shape=p.shape))
+    res.metrics["drill_edge_crossings"] = sorted(rows, key=lambda r: (r["pad"], r["via"]))
+    if rows:
+        res.error(f"[heuristic] {len(rows)} drill circles cross individual top SMD land edges",
+                  "F.Cu", "Review fill, merged copper and mask before accepting these locations")

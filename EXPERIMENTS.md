@@ -5652,3 +5652,16 @@ Tau Zero at 5 V, 550 mA external, 80% conversion, 150 mΩ total and 5 W useful
 load draws 1.874 A but misses a provisional 4.75 V floor by 31 mV. At 100 mΩ
 it has 65 mV headroom. The 7 W, 250 mΩ stress case reproduces 2.556 A.
 307 core tests pass including collapse, missing requirements and voltage-only failure.
+
+## v232 · Drill crossings at individual top SMD lands
+
+The center-in-pad review missed drills entering a land from outside. Both HDI
+reviews now record nominal edge crossings independently of the fill and annulus
+checks. Use signed distances for circles, rotated rectangles, obrounds and
+rounded rectangles, including the KiCad corner ratio. Complex shapes retain
+the polygon approximation. This is a heuristic requiring CAM disposition.
+
+Tau Zero D has 49 crossings (35 centers inside and 14 outside), G has 48
+(34 inside and 14 outside). The previous comparison found no outside centers.
+No existing fill rule changed. Core and tuning regression run passed 317 tests
+with one skip, including rotated C5, inside/outside and tangent cases.
