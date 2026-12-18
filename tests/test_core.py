@@ -6496,3 +6496,32 @@ def test_jlc_supplier_pad_angles_reject_wrong_pins_and_stale_parts(tmp_path):
     f.fields["LCSC"] = "C1"
     with pytest.raises(ValueError, match="stale"):
         jlc_rotations(tmp_path, "test", [f])
+
+
+def test_hdi_profile_geometry():
+    from types import SimpleNamespace as NS
+    from shapely import Point
+    from rea_hardware.gates import GateResult, hdi
+    profile = hdi.Profile(stack="JLCH10161HN1-1078", front_bgas={"IC": 1})
+    gaps = [.0784, .25, .0708, .25, .0708, .25, .0708, .25, .0784]
+    pad = NS(kind="smd", ref="IC", num="A1", net="P", x=0, y=0, w=.25, shape="circle",
+             on=lambda layer: True, geom=lambda: Point(0, 0).buffer(.125))
+    via = NS(net="P", layers=("F.Cu", "B.Cu"), size=.25, drill=.15, x=0, y=0, uuid="v")
+    track = NS(layer="F.Cu", a=(-1, .26), b=(1, .26), w=.09, net="Q")
+    stack = NS(cu_t=dict(enumerate([.035] + [.0152]*8 + [.035])), gaps=list(zip(gaps, [4]*9)))
+    b = NS(copper=range(10), stack=stack, pads=[pad], vias=[via], tracks=[track])
+    def check():
+        res = GateResult("hdi", "electrical", "test")
+        hdi.screen(b, profile, res)
+        return res
+    assert check().metrics["bga_trace_gap_mm"] == {"IC.A1": .09}
+    assert len(check().findings) == 2
+    track.net = "P"
+    via.size = .30
+    assert not check().findings
+    pad.w = .30
+    via.size = .25
+    assert check().metrics["host_land_support"] == [["v", ["IC.A1"]]]
+    stack.gaps[1] = (.075, 4)
+    via.layers = ("F.Cu", "In2.Cu")
+    assert len(check().findings) == 2
