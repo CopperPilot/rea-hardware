@@ -37,7 +37,7 @@ DESIGN_TURN_S = 90 * 60  # longest first design turn of a stage (real board desi
 AGENT_DEAD_TURNS = 3  # turns in a row the agent never started before the build stops (v152)
 FIT_GATES = ["integration.assembly", "integration.containment"]  # a build video is only made of a design that passes these
 SCH_GATES = ["schematic.plan", "schematic.drawing", "kicad.erc", "sourcing.bom"]  # what the schematic turn is held to
-PIPELINE_VERSION = "v249"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
+PIPELINE_VERSION = "v250"  # bump with every frozen pipeline change (see EXPERIMENTS.md)
 
 
 def _gates_child(ws: Path, stages, only, board) -> dict:

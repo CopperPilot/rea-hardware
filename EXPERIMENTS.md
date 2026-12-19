@@ -6094,3 +6094,32 @@ Those experiments stayed out.
 checks a drill grazing the feed, a buried island, top and inner intrusions,
 contact motion, a swapped net, aperture limits, width, branches, missing
 endpoint contact and an acute bend.
+
+## v250 · Measure uniform transmission lines on the routed stack
+
+A single median gap misses long narrow sections and can assign an impedance
+to two widely separated escape routes. Both release reviews can now opt into
+an independent quasi-static 2D calculation. It uses same-layer parallel
+intervals with equal widths and mutual nearest projections. Folded traces
+cannot spend one overlap twice. The screen reports both leg lengths, modeled
+length, the remainder, and the summed length outside the configured band.
+A pair with no measurable section fails. Keep the existing return, coupling,
+pin timing and link checks in force.
+
+Solve dielectric and vacuum electrostatic problems on the same graded mesh.
+Include conductor thickness, upper/lower dielectrics and optional coating or
+ground guards. Return capacitance and modal delay and impedance. See
+[Steer, Microstrip Transmission Lines](https://eng.libretexts.org/Bookshelves/Electrical_Engineering/Electronics/Fundamentals_of_Microwave_and_RF_Design_%28Steer%29/04%3A_Planar_Transmission_Lines/4.04%3A_Microstrip_Transmission_Lines).
+Rectangular copper and continuous reference planes are assumptions. Do not
+treat these numbers as supplier guarantees, actual channel impedance or eyes.
+
+Tau H19 at fixed copper gives 35 new screens on its saved dimensions. USB1
+has no eligible parallel interval. On the listed half-ounce stack, a 90 µm
+inner single estimates 71.73 Ω, compared with 47.42 Ω as saved. Swapping in
+the D dimensions in memory gives 51.94 Ω but still 13 findings overall. The
+trial does not authorize a copper weight, cost or process change.
+
+365 core and tuning tests pass with one skip, including a thin-line formula,
+vacuum and homogeneous dielectrics, scale invariance, mesh/domain checks,
+odd/even ordering, mask and guard effects, plane assignments, missing stack
+records, unequal widths, separated layers and folded routes.

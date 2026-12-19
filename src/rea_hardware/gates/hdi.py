@@ -17,21 +17,26 @@ class Profile(BaseModel):
     front_bgas: dict[str, int] = Field(min_length=1)
 
 
-def screen(board, profile, res):
+def dimensions(stack):
+    """Calculator gap and copper thicknesses in mm. No laminate Dk is implied."""
     outer, core, pp, center, inner = {
         "JLCH10161HN1-1078": (.0784, .25, .0708, .0708, .0152),
         "JLCH101611N1-1078": (.071, .2, .074, .178, .030),
         # Three plies per prepreg separation, 71 + 104 + 71 µm.
         "JLCH101611N1-1078D": (.071, .10, .246, .246, .030),
-    }[profile.stack]
+    }[stack]
+    return [outer, core, pp, core, center, core, pp, core, outer], [.035] + [inner]*8 + [.035]
+
+
+def screen(board, profile, res):
+    expected, weights = dimensions(profile.stack)
     _blind_clearance(board, res)
     _plated_slots(board, res)
     _slot_rings(board, res)
-    expected = [outer, core, pp, core, center, core, pp, core, outer]
     gaps = [g for g, _ in board.stack.gaps]
     copper = [board.stack.cu_t.get(layer) for layer in board.copper]
     res.metrics.update(stack=profile.stack, gaps_mm=gaps, expected_mm=expected, copper_mm=copper)
-    if gaps != expected or copper != [.035] + [inner]*8 + [.035]:
+    if gaps != expected or copper != weights:
         res.error("Stack dimensions differ from calculator", profile.stack)
     pads = [p for p in board.pads if p.kind == "smd" and p.on("F.Cu")]
     tree = STRtree([p.geom() for p in pads])
