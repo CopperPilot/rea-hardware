@@ -71,7 +71,7 @@ class Design(BaseModel):
     checklist_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid")
     jlc_hdi: hdi.Profile | None = None
-    ddr_rules: Literal["ti-am62x"]  # Comparative screen only on other controllers
+    ddr_rules: Literal["ti-am62x", "micron-tn4113-ddr3"]  # Comparative screen only on other controllers
     bodies: dict[str, Body] = Field(default_factory=dict)
     controller_family: Literal["h616"] | None = None
     groups: list[HighSpeedGroup] = Field(min_length=1)

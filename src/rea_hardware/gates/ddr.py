@@ -75,10 +75,34 @@ NAMED_RULES = {
                      return_via_mm=250 * MIL,  # 3.13: GND vias within +-250 mil of every layer transition
                      z_dq=(40, 40), z_ca=(40, 40), z_cke=(40, 40), z_diff=(80, 80)),
 }
+# v255 (tau-zero 6-layer DDR3L, 19 Dec): DDR3/DDR3L point-to-point, one x16 rank. Micron TN-41-13 rev B (DDR3
+# Point-to-Point Design Support, "Trace Length Matching") budgets matching as a share of the timing budget: 1% of the
+# clock period is +-1 mm at 800 MHz, "most designs tolerate a much greater variation", via counts kept equal (up to
+# 20 ps a via). This set allocates 3.5% of the 1600 MT/s bit time (625 ps) to DQ/DM vs their DQS (+-22 ps) and 3.5%
+# of the 800 MHz clock period to command/address/control vs CK (+-44 ps), P/N within 2 ps, DQS vs CK within the
+# no-leveling tDQSS window (+-0.25 tCK, 312 ps). Geometry from the Allwinner H616 hardware design guide v1.0 (DRAM
+# section): 50 ohm single-ended at a 2W gap (3w centre to centre), 100 ohm pairs, at most two vias, top traces
+# over GND and bottom traces over the VCC-DRAM plane (a DDR-supply reference is allowed).
+NAMED_RULES["micron-tn4113-ddr3"] = dict(
+    name="DDR3/DDR3L point-to-point (Micron TN-41-13 budget, Allwinner H616 guide geometry)",
+    src="Micron TN-41-13 rev B; Allwinner H616 HW design guide v1.0", unit="ps",
+    dq_dqs=22.0, ca_ck=44.0, dqs_pn=2.0, ck_pn=2.0, dqs_ck=312.0, odt_with_ca=True, supply_ref_ok=True,
+    data_via_diff=0, ca_via_diff=1,
+    space_same=3.0, space_other=3.0, space_min=2.0, space_relax_mm=12.7,
+    z_dq=(50, 50), z_ca=(50, 50), z_cke=(50, 50), z_diff=(100, 100))
+_DDR3 = re.compile(r"(?<!LP)DDR3|MT41[JK]|K4B\d|H5TC|NT5CC|W63\d|IS4[36]TR|AS4C\d+M\d+D3", re.I)
+
+
+def is_ddr3(text: str) -> bool:
+    return bool(_DDR3.search(text)) and not re.search("LPDDR", text, re.I)
+
+
 def rules_for(b, name: str | None = None) -> tuple[str, dict]:
     """(key, rule dict) for this board: a named rule set from the spec, else Rockchip's by DRAM type and vias."""
     if name is not None:
         return name, dict(NAMED_RULES[name])
+    if is_ddr3(" ".join(t for _, t in b.dram)):
+        return "micron-tn4113-ddr3", dict(NAMED_RULES["micron-tn4113-ddr3"])
     key = rules_key(b)[1]
     return key, dict(RULES[key])
 
@@ -98,6 +122,9 @@ ROLE_RES = [  # (role, regex on the upper-cased net name); first match wins
     ("wck", re.compile(_PRE + r"WCK(\d+)_?([PNTC])?" + _SEP)),
     ("dm", re.compile(_PRE + r"DMI?(\d+)" + _SEP)),
     ("dq", re.compile(_PRE + r"DQ(\d+)" + _SEP)),
+    ("vref", re.compile(_PRE + r"VREF\w*")),
+    ("ca", re.compile(_PRE + r"BA(\d)" + _SEP)),  # v255: DDR3 bank address
+    ("ca", re.compile(_PRE + r"(?:RAS|CAS|WE)(?:_?N|B)?" + _SEP)),  # v255: DDR3 commands
     ("cke", re.compile(_PRE + r"CKE(\d*)" + _SEP)),
     ("cs", re.compile(_PRE + r"CS(\d*)(?:_?N)?" + _SEP)),
     ("ck", re.compile(_PRE + r"C(?:L)?K(B|_?[PNTC])?" + _SEP)),
@@ -577,8 +604,8 @@ def check(res, b: BoardDDR, groups, rules_name: str | None = None) -> bool:
                  "electrical.high_speed group that holds it")
     if not b.dram and not any(d.role == "dq" for d in dn.values()):
         return False
-    if b.dram and _NOT_LP.search(text) and not re.search("LPDDR", text, re.I):
-        res.info(f"DRAM {text[:60]} is not LPDDR4/4X/5; board.ddr encodes only Rockchip's LPDDR rules")
+    if b.dram and _NOT_LP.search(text) and not re.search("LPDDR", text, re.I) and not is_ddr3(text):
+        res.info(f"DRAM {text[:60]} is not LPDDR4/4X/5 or DDR3; board.ddr has no rules for it")
         return False
     if not dn:
         res.error(f"the board carries DRAM ({', '.join(r for r, _ in b.dram)}) but no net on it is named as a DDR "
@@ -593,7 +620,8 @@ def check(res, b: BoardDDR, groups, rules_name: str | None = None) -> bool:
         res.warn("LPDDR5 on a board without HDI vias: Rockchip's LPDDR5 template is a 10-layer HDI board "
                  f"({GUIDE} §3.4.3); Table 3-7's length rules are applied")
     if key in NAMED_RULES:
-        res.info(f"DDR rules from the spec (electrical.ddr_rules: {key}): {R['name']}, {R['src']}")
+        how = f"from the spec (electrical.ddr_rules: {key})" if rules_name else f"for this DRAM ({key})"
+        res.info(f"DDR rules {how}: {R['name']}, {R['src']}")
     elif b.soc_text == "" and b.dram:
         res.info(f"no Rockchip RK35xx on this board: {GUIDE}'s LPDDR rules are applied as the default")
     if R["unit"] == "ps":
@@ -774,7 +802,7 @@ def _matching(res, dn, meas, R) -> None:
                     _cmp(res, R, "dq_wck", n, meas[n], wck_ref[lane][0], wck_ref[lane][1], R["dq_dqs"],
                          f"{d.role.upper()} vs its byte's WCK")
     for n, d in sorted(dn.items()):
-        if d.role in ("ca", "cs", "cke") and meas[n] is not None:
+        if (d.role in ("ca", "cs", "cke") or (d.role == "odt" and R.get("odt_with_ca"))) and meas[n] is not None:
             c = clock_for(d.chan)
             if c is None:
                 res.error(f"{hispeed.bare(n)} has no routed CK pair in its channel to match against", n,
@@ -864,7 +892,7 @@ def _planes(res, b: BoardDDR, dn, key) -> None:
                   f"extend or join the GND zone on {refs[0]} under that run (no split, void or other-net zone within "
                   f"{PLANE_EDGE_MM:.2f} mm of the track), or reroute {hispeed.bare(n)} over solid GND")
     res.metrics["ddr_plane_misses"] = len(worst)
-    if supply_only:
+    if supply_only and not NAMED_RULES.get(key, {}).get("supply_ref_ok"):
         res.warn(f"{len(supply_only)} DDR net/layer pairs are referenced only to a DDR supply plane, not GND "
                  f"({GUIDE} §3.4.3.2 item 4: DQ, DQS, CA and CK over complete GND on an 8-layer board; HDI allows "
                  f"one power reference for CA only, §3.4.3.1 item 4): {sorted(supply_only)[:6]}")
