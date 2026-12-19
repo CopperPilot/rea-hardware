@@ -6042,3 +6042,28 @@ separate from dimensioned requirements and manufacturing tolerances.
 Core and tuning pass 355 tests with one skip, covering rotation, wrong
 pitch, mirrored and stale packages, width, radial via lands, back copper,
 fill, margin classification and unsupported artwork.
+
+## v248 · Replay part-specific ceramic bias screens
+
+A 4.7 µF label could pass bypass selection even when voltage grade, package
+or tolerance differed from the controller table. In the Tau F5 radio, CW3
+was 6.3 V 0201 and CW6 was ±20%. CYW43438 Tables 35 and 36 specify 10 V
+0402 and the latter gives ±10%. Both reference and part must be explicit.
+
+The optional critical and prototype MLCC profile binds a fitted part,
+value, two electrodes and both anchor terminals. Check ratings and replay
+monotone, source-identified retention curves without extrapolation. Record
+typical or assumed provenance, each assumed additional loss, margin and
+minimum retention. Separate required and sensitivity cases. The check is
+per capacitor. Parallel capacitance, ESR, ESL and regulator stability still
+need independent analysis. The land-pattern gate checks physical dimensions.
+
+Tau G20 uses C368809 in both positions. The required assumption set gives
+2.036 and 1.025 µF against 2 and 1 µF. The extra-loss sensitivity falls to
+1.688 and 0.849 µF. These are engineering estimates from typical data with
+small margins. They cannot close downstream qualification. The G20 copper
+reduces L3 to CW3 from 15.51 to 4.06 mΩ at the same mesh and temperature.
+
+Core and tuning pass 358 tests with one skip. Regressions include wrong
+part, missing anchor, reversed return, bad curve, voltage rating, tolerance,
+zero-bias maximum, applied voltage outside data and a failed stress case.
