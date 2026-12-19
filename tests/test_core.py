@@ -7824,3 +7824,112 @@ def test_package_keepout_uses_saved_zone_and_fails_closed(tmp_path):
     ]:
         r = _keepout_sample(tmp_path, raw)
         assert r.status == "FAIL" and r.findings[0].message.startswith("[evidence]")
+
+
+def _ceramic_result(tmp_path, *, model=None, req=None, change=None):
+    from rea_hardware import kicad, routing
+    from rea_hardware.gates import GateResult, mlcc
+
+    pcb = tmp_path / "bias.kicad_pcb"
+    body = """(kicad_pcb
+        (footprint "controller" (layer "F.Cu") (at 0 0)
+            (property "Reference" "U1")
+            (pad "B7" smd circle (at .4 0) (size .2 .2) (layers "F.Cu") (net "VDD"))
+            (pad "A7" smd circle (at .4 .4) (size .2 .2) (layers "F.Cu") (net "GND")))
+        (footprint "X5R" (layer "F.Cu") (at 0 2)
+            (property "Reference" "C1") (property "Value" "4u7")
+            (property "LCSC" "C10") (property "MPN" "ABC")
+            (attr smd)
+            (pad "1" smd rect (at .0 0) (size .6 .6) (layers "F.Cu") (net "VDD"))
+            (pad "2" smd rect (at .8 0) (size .6 .6) (layers "F.Cu") (net "GND"))
+            (pad "" smd rect (at .8 0) (size .6 .6) (layers "F.Paste"))))"""
+    if change:
+        assert change[0] in body
+        body = body.replace(*change)
+    pcb.write_text(body)
+    part = dict(
+        source="Chart",
+        sha256="4" * 64,
+        basis="typical",
+        mpn="ABC",
+        rated_V=10,
+        nominal_uF=4.7,
+        tolerance=0.1,
+        bias=[[0, 1], [2, 0.6], [4, 0.4]],
+    )
+    condition = dict(notes="Assumed", role="required", aging=0.05, thermal=0.15, signal=0.2)
+    requirement = dict(
+        source="Table",
+        lcsc="C10",
+        electrodes=["1", "2"],
+        nets=["VDD", "GND"],
+        anchors=["U1.B7", "U1.A7"],
+        minimum_rating_V=10,
+        max_tolerance=0.1,
+        nominal_uF=4.7,
+        bias_V=3,
+        minimum_uF=1.3,
+        max_zero_bias_uF=5.64,
+        conditions={"low": condition, "hot": dict(condition, role="sensitivity", signal=0.5)},
+    )
+    profile = mlcc.Profile(
+        parts={"C10": {**part, **(model or {})}}, requirements={"C1": {**requirement, **(req or {})}}
+    )
+    r = GateResult("mlcc", "electrical", "ceramic")
+    mlcc.check(routing.load(pcb), kicad.load_board(pcb).footprints, profile, r)
+    return r
+
+
+def test_ceramic_bias_and_sensitivity_are_distinct(tmp_path):
+    r = _ceramic_result(tmp_path)
+    row = r.metrics["mlcc"]["C1"]
+    assert row["retained"] == pytest.approx(0.5)
+    assert row["max_zero_bias_uF"] == pytest.approx(5.17)
+    assert row["conditions"]["low"]["effective_uF"] == pytest.approx(4.7 * 0.9 * 0.95 * 0.85 * 0.8 * 0.5)
+    assert row["conditions"]["low"]["minimum_retained"] == pytest.approx(
+        1.3 / (4.7 * 0.9 * 0.95 * 0.85 * 0.8)
+    )
+    assert [f.severity for f in r.findings] == ["info"] and r.status == "PASS"
+    r = _ceramic_result(tmp_path, req={"minimum_uF": 1.37})
+    assert r.status == "FAIL" and r.findings[0].message.startswith("[heuristic]")
+    for req in (
+        {"bias_V": 4.01},
+        {"max_zero_bias_uF": 5.16},
+        {"max_tolerance": 0.09},
+        {"nominal_uF": 10},
+        {"minimum_rating_V": 16},
+    ):
+        assert _ceramic_result(tmp_path, req=req).status == "FAIL", req
+
+
+def test_ceramic_rejects_stale_part_or_wrong_return(tmp_path):
+    for change in [
+        ('"ABC"', '"XYZ"'),
+        ('"4u7"', '"1uF"'),
+        ('"C10"', '"C11"'),
+        ("(attr smd)", "(attr smd dnp)"),
+        ("(attr smd)", "(attr through_hole)"),
+        ('(net "GND")))', '(net "OTHER")))'),
+        ('"2" smd', '"1" smd'),
+        ('(net "GND"))\n            (pad ""', '(net "SNS"))\n            (pad ""'),
+    ]:
+        r = _ceramic_result(tmp_path, change=change)
+        assert r.status == "FAIL" and r.findings[0].message.startswith("[evidence]"), change
+
+
+def test_ceramic_no_extrapolation_and_required_corner(tmp_path):
+    for knots in [
+        [[0.1, 1], [1, 0.5]],
+        [[0, 1], [0, 1]],
+        [[0, 1], [1, 0.5], [2, 0.6]],
+        [[0, 1], [11, 0.4]],
+        [[0, 1], [3, 0]],
+    ]:
+        with pytest.raises(ValueError):
+            _ceramic_result(tmp_path, model={"bias": knots})
+    with pytest.raises(ValueError):
+        _ceramic_result(
+            tmp_path,
+            req={"conditions": {"s": dict(role="sensitivity", notes="Stress", aging=0, thermal=0, signal=0)}},
+        )
+    assert _ceramic_result(tmp_path, req={"anchors": ["C1.1", "U1.A7"]}).status == "FAIL"
