@@ -6527,6 +6527,17 @@ def test_hdi_profile_geometry():
     pad.w = .30
     via.size = .25
     assert check().metrics["host_land_support"] == [["v", ["IC.A1"]]]
+    # Check an in-range laser. Wrong layers and out-of-range holes
+    # short-circuit the comparison against the dielectric thickness.
+    from shapely import box
+    b.outline = box(-2,-2,2,2)
+    via.layers = ("F.Cu", "In1.Cu")
+    via.drill = .1
+    assert not check().findings
+    for diameter in (.075, .0784):
+        via.drill = diameter
+        assert any("drill profile" in f.message for f in check().findings)
+    via.drill = .15
     stack.gaps[1] = (.075, 4)
     via.layers = ("F.Cu", "In2.Cu")
     assert len(check().findings) == 2

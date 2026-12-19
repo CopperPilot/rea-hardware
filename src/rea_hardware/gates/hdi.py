@@ -64,7 +64,7 @@ def screen(board, profile, res):
                 target.append([v.uuid, sorted(p.ref + "." + p.num for p in land)])
         else:
             bad = (v.layers != ("F.Cu", "In1.Cu") or not .075 <= v.drill <= .125
-                   or v.drill < outer or v.size + 1e-8 < v.drill + .15)
+                   or v.drill <= expected[0] or v.size + 1e-8 < v.drill + .15)
         if bad:
             res.error("Outside front-only first-order drill profile", v.uuid)
     res.metrics["filled_land_review"] = undersized

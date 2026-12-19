@@ -6140,3 +6140,10 @@ changes a board or authorizes a process change.
 367 core and tuning tests pass with one skip. Regression coverage includes
 a 13-order conductance contrast, a recoverable solver perturbation and
 a persistent solver error that still fails closed.
+
+The independent Tau integration run also exposed an undefined outer-gap
+variable after v250 extracted stack dimensions. Use the selected profile's
+first gap directly. In-range front microvias now run this check, including
+the strict diameter-greater-than-dielectric boundary from the JLC HDI FAQ.
+The synthetic HDI regression exercises a 100 µm pass and 75 and 78.4 µm
+failures against a 78.4 µm outer gap.
