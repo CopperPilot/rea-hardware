@@ -8367,3 +8367,40 @@ def test_feedback_checks_low_high_and_fitted_terminals(issue):
         assert a["controller_minus_shunt_mV"] == -5
     if issue == "over":
         assert "high margin" in r.findings[0].message
+
+
+def test_smd_drawing_registered_stencil_and_mask():
+    from rea_hardware.gates import lands
+
+    fp, c = _smd_land_case()
+    aperture = '(pad "" smd roundrect (at -0.325 0 90) (size 0.21 0.21) (layers "F.Paste") (roundrect_rratio 0.2380952381))'
+    part = fp.replace('"F.Cu" "F.Paste" "F.Mask")', '"F.Cu" "F.Mask") (solder_mask_margin 0.025)', 1)
+    pcb = part[:-1] + aperture + ")"
+    stencil = dict(at=[-0.325, 0], size=[0.21, 0.21], shape="roundrect", corner_ratio=0.2380952381)
+    data = c.model_dump() | dict(mask_margin_mm={"1": 0.025}, separate_paste={"1": stencil})
+    spec = lands.Drawing(**data)
+    assert _check_smd(pcb, spec).status == "PASS"
+    assert _check_smd(pcb, c).status == "FAIL"
+    assert _check_smd(fp, spec).status == "FAIL"
+    for bad in (
+        part,
+        pcb[:-1] + aperture + ")",
+        pcb.replace("0.025", "-0.025"),
+        pcb.replace("0.025", "0.026"),
+        pcb.replace("(solder_mask_margin 0.025)", ""),
+        pcb.replace('"F.Cu" "F.Mask"', '"F.Cu" "F.Paste" "F.Mask"'),
+        pcb.replace("0.21 0.21", "0.2 0.21"),
+        pcb.replace("0.2380952381", "0.15"),
+        pcb.replace('(layers "F.Paste")', '(layers "F.Paste" "F.Cu")'),
+        pcb.replace('(layers "F.Paste")', '(layers "F.Paste")(net "GND")'),
+        pcb.replace("roundrect (at -0.325", "roundrect (at -0.3"),
+        pcb.replace("roundrect (at -0.325", "roundrect (at 0.325"),
+    ):
+        assert _check_smd(bad, spec).status == "FAIL"
+    for edit in (
+        dict(mask_margin_mm={"3": 0.025}),
+        dict(mask_margin_mm={"1": -0.18}),
+        dict(separate_paste={"2": stencil}),
+    ):
+        with pytest.raises(ValueError):
+            lands.Drawing(**(data | edit))
