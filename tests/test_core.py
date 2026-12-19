@@ -8614,3 +8614,41 @@ def test_v255_ddr3_point_to_point_rules():
     r = _Res()
     ddr.check(r, _ti_board(14.0, 14.0, gap=0.46, ck_len=15.0), [], None)  # LPDDR4 keeps the Rockchip default
     assert "TN-41-13" not in r.metrics["ddr_rules"]
+# ---------------------------------------------------------------------- v256 (19 Dec): rule areas are not keepouts
+def test_v256_freerouting_export_drops_rule_areas_that_forbid_nothing(tmp_path):
+    """A rule area that only scopes DRC rules must not reach FreeRouting as a keepout (tau-zero: 2444 fixed
+    violations, both BGA fields walled off); a real track/via keepout still does."""
+    import shutil
+    import subprocess
+
+    from rea_hardware import route
+
+    py = shutil.which("python3")
+    if not py or subprocess.run([py, "-c", "import pcbnew"], capture_output=True).returncode:
+        pytest.skip("no system pcbnew")
+    pcb = tmp_path / "b.kicad_pcb"
+    make = tmp_path / "make.py"
+    make.write_text(f'''
+import pcbnew
+b = pcbnew.BOARD()
+for (x0, y0), (x1, y1) in (((0, 0), (20, 0)), ((20, 0), (20, 20)), ((20, 20), (0, 20)), ((0, 20), (0, 0))):
+    s = pcbnew.PCB_SHAPE(b); s.SetShape(pcbnew.SHAPE_T_SEGMENT); s.SetLayer(pcbnew.Edge_Cuts)
+    s.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(x0), pcbnew.FromMM(y0)))
+    s.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(x1), pcbnew.FromMM(y1))); b.Add(s)
+for name, forbid in (("neck_U1", False), ("keepout_ant", True)):
+    z = pcbnew.ZONE(b); z.SetIsRuleArea(True); z.SetZoneName(name); z.SetLayer(pcbnew.F_Cu)
+    z.SetDoNotAllowTracks(forbid); z.SetDoNotAllowVias(forbid); z.SetDoNotAllowZoneFills(False)
+    z.SetDoNotAllowPads(False); z.SetDoNotAllowFootprints(False)
+    o = z.Outline(); o.NewOutline(); x = 2 if forbid else 10
+    for dx, dy in ((0, 0), (5, 0), (5, 5), (0, 5)):
+        o.Append(pcbnew.FromMM(x + dx), pcbnew.FromMM(2 + dy))
+    b.Add(z)
+pcbnew.SaveBoard("{pcb}", b)
+''')
+    subprocess.run([py, str(make)], check=True, capture_output=True)
+    script = tmp_path / "io.py"
+    script.write_text(route._PCBNEW)
+    dsn = tmp_path / "b.dsn"
+    subprocess.run([py, str(script), "export", str(pcb), str(dsn), "0"], capture_output=True)
+    text = dsn.read_text()
+    assert text.count("keepout") == 1, text[text.find("(structure"):][:1500]
