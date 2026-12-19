@@ -8179,3 +8179,43 @@ def test_same_inner_line_changes_with_declared_planes_and_hdi_spacing():
     assert near.height == 0.0708 and near.lid == 0.25
     assert quasitem.solve(near)["modal_ohm"] < quasitem.solve(far)["modal_ohm"] - 15
     assert hdi.dimensions("JLCH101611N1-1078D")[0][2] == 0.246
+
+
+def test_sheet_kcl_refines_once_and_still_rejects_unstable_solver(monkeypatch):
+    from rea_hardware.gates import dc_drop as dc
+
+    mesh = dc.Mesh()
+    mesh.barrel("start", "end", 1.5, 0.15, "test")
+    args = ({"start": -0.7, "end": 0.7}, "start", 85, 20)
+    good = mesh.solve(*args)
+    original = dc.spsolve
+    calls = []
+
+    def biased_once(mat, b):
+        calls.append(1)
+        return original(mat, b) + (1e-6 if len(calls) == 1 else 0)
+
+    monkeypatch.setattr(dc, "spsolve", biased_once)
+    recovered = mesh.solve(*args)
+    assert recovered["refinements"] == 1 and len(calls) == 2
+    assert recovered["drop_mV"] == pytest.approx(good["drop_mV"])
+    assert recovered["residual_A"] < 1e-6
+    monkeypatch.setattr(dc, "spsolve", lambda a, b: original(a, b) + 1e-6)
+    with pytest.raises(ValueError, match="unstable DC solve"):
+        mesh.solve(*args)
+
+
+def test_sheet_large_conductance_scale_and_dangling_branch():
+    import numpy as np
+    from rea_hardware.gates import dc_drop as dc
+
+    mesh = dc.Mesh()
+    for key in ("a", "b", "c"):
+        mesh._port(key)
+    # A 10 mOhm path and a near-perfect short at nearly equal potential.
+    mesh.edges.append((np.array([0, 1]), np.array([1, 2]), 1.7241e-5 * np.array([100.0, 1e15]), "L"))
+    r = mesh.solve({"a": -0.7, "b": 0.7}, "a", 20, 20)
+    assert r["residual_A"] < 1e-6
+    assert r["drop_mV"]["b"] == pytest.approx(7, rel=2e-6)
+    assert r["drop_mV"]["c"] == pytest.approx(7, rel=2e-6)
+    assert r["loss_mW"] == pytest.approx(4.9, rel=2e-6)

@@ -6123,3 +6123,20 @@ trial does not authorize a copper weight, cost or process change.
 vacuum and homogeneous dielectrics, scale invariance, mesh/domain checks,
 odd/even ordering, mask and guard effects, plane assignments, missing stack
 records, unequal widths, separated layers and folded routes.
+
+## v251 · Re-evaluate terminal current balance on thin copper meshes
+
+The four-case H19 stack experiment stopped on a DRAM-plane residual of
+1.571 µA with 30 µm inner copper. Nearly equal electrode potentials made
+a matrix product sensitive to cancellation. Form each edge current from
+its voltage difference first, sum by node and solve up to three corrections
+if needed. Keep the strict 1 µA threshold and independent power balance.
+
+The D case needed one correction. Its worst residual is 0.589 µA across
+12 rails. All four stack runs complete, including the other 30 µm case.
+Saved-board loss stays 201.297 mW. None of these in-memory alternatives
+changes a board or authorizes a process change.
+
+367 core and tuning tests pass with one skip. Regression coverage includes
+a 13-order conductance contrast, a recoverable solver perturbation and
+a persistent solver error that still fails closed.
