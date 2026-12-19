@@ -6181,3 +6181,25 @@ Core and tuning tests passed 381 with one skip. Regressions exercise polarity,
 arbitrary voltage references, TCR, missing contacts and solves, stale parts,
 extra junction loads, bias failure, and a high-voltage case hidden by copper
 drop at full load.
+
+## v253 · Check separate stencil openings against the component drawing
+
+On the same Y7 trial the v252 drawing gate rejected both port switches.
+Their six 0.20 mm copper lands each have 0.025 mm mask expansion and
+independent 0.21 mm square paste apertures with 0.05 mm corner radii.
+The older one-to-one model could flag a difference without saying whether
+the stencil actually followed TI SLVSFJ2B pp. 21–23.
+
+Register apertures by pin and local footprint coordinates. Require one
+unnumbered, electrically unassigned F.Paste pad for each separate opening.
+Check its shape, size, rounding and center, plus the mask margin on the
+numbered copper. Reject shifted, missing, merged, extra and duplicate
+apertures. Preserve one-to-one requirements for every undeclared exception.
+Mask manufacturing compensation and stencil thickness remain separate
+evidence. This check covers only the saved artwork.
+
+The two Y7 pattern findings resolve against twelve directly measured
+openings. The other 81 configured patterns continue to pass. Negative
+controls include moving an opening to another pad, changing rounding and
+enabling automatic paste over an explicit stencil. Core and tuning tests
+passed 382 with one skip.

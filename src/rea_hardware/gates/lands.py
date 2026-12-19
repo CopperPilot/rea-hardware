@@ -1,7 +1,8 @@
 """Check source-backed top SMD patterns in the saved KiCad board.
 
-Only the declared parts, numbered copper and one-to-one apertures are
-covered. Fabricator mask compensation and assembly accuracy are separate.
+Check numbered copper, registered mask expansion and either matching or
+independently specified stencil apertures for the declared parts.
+Fabricator mask compensation and assembly accuracy are separate.
 """
 
 from __future__ import annotations
@@ -42,6 +43,9 @@ class Drawing(_Model):
     basis: Literal["requirement", "recommendation", "engineering choice"]
     parts: dict[str, str] = Field(min_length=1)
     lands: dict[str, Land] = Field(min_length=1)
+    # Unspecified lands still require one-to-one mask and paste.
+    mask_margin_mm: dict[str, float] = Field(default_factory=dict)
+    separate_paste: dict[str, Land] = Field(default_factory=dict)
     tolerance_mm: float = Field(default=0.001, ge=0, le=0.025)
 
     @model_validator(mode="after")
@@ -50,6 +54,16 @@ class Drawing(_Model):
             raise ValueError("Require component, pin and supplier IDs")
         if len({p.at for p in self.lands.values()}) != len(self.lands):
             raise ValueError("Coincident SMD land centers")
+        if (self.mask_margin_mm.keys() | self.separate_paste.keys()) - self.lands.keys():
+            raise ValueError("Aperture references an undeclared pin")
+        for k, margin in self.mask_margin_mm.items():
+            if min(self.lands[k].size) + 2 * margin <= 0:
+                raise ValueError("Mask opening must have positive dimensions")
+        for k, p in self.separate_paste.items():
+            if p.at != self.lands[k].at:
+                raise ValueError("Only centered, one-aperture stencils are supported")
+            if any(j != k and math.dist(v.at, p.at) <= 2 * self.tolerance_mm for j, v in self.lands.items()):
+                raise ValueError("Ambiguous aperture centers")
         return self
 
 
@@ -83,7 +97,7 @@ def _audit(fp, spec):
     if _nonzero(fp, margins):
         issues.append("footprint aperture override")
     angle = sx.num(sx.child(fp, "at"), 3)
-    actual = {}
+    actual, apertures = {}, {}
     for item in sx.children(fp):
         if sx.head(item) != "pad":
             if sx.head(item) == "zone" or (
@@ -93,13 +107,26 @@ def _audit(fp, spec):
             continue
         pad = item
         num = pad[1]
-        if not num or num in actual or pad[2] != "smd" or sx.child(pad, "drill"):
+        stencil = not num and bool(spec.separate_paste)
+        if (not stencil and (not num or num in actual)) or pad[2] != "smd" or sx.child(pad, "drill"):
             issues.append(f"extra, duplicated or drilled pad {num!r}")
             continue
+        target = required_layers
+        if stencil:
+            target = {"F.Paste"}
+            if sx.child(pad, "net") or sx.child(pad, "pinfunction"):
+                issues.append("paste must be electrically unassigned")
+        elif num in spec.separate_paste:
+            target = {"F.Cu", "F.Mask"}
         layers = sx.child(pad, "layers")
-        if not layers or set(layers[1:]) != required_layers:
-            issues.append(f"{num} needs top copper, mask and paste")
-        if _nonzero(pad, margins) or any(
+        if not layers or set(layers[1:]) != target or len(layers) != len(target) + 1:
+            issues.append(f"{num or 'stencil'} incorrect layer set")
+        mask = list(sx.children(pad, "solder_mask_margin"))
+        expected = spec.mask_margin_mm.get(num, 0)
+        value = sx.num(mask[0], default=math.nan) if mask else 0.0
+        if len(mask) > 1 or not math.isclose(value, expected, abs_tol=1e-9):
+            issues.append(f"{num or 'stencil'} mask margin differs")
+        if _nonzero(pad, margins[:-1]) or any(
             sx.child(pad, k)
             for k in (
                 "chamfer",
@@ -113,16 +140,29 @@ def _audit(fp, spec):
         ):
             issues.append(f"{num} special pad or aperture override")
         try:
-            actual[num] = _geometry(pad, angle)
+            shape = _geometry(pad, angle)
+            if stencil:
+                keys = [
+                    k
+                    for k, v in spec.separate_paste.items()
+                    if math.dist(v.at, shape.at) <= spec.tolerance_mm + 1e-9
+                ]
+                if len(keys) != 1 or keys[0] in apertures:
+                    issues.append("extra, shifted or duplicated stencil aperture")
+                else:
+                    apertures[keys[0]] = shape
+            else:
+                actual[num] = shape
         except (ValueError, IndexError, TypeError) as e:
             issues.append(f"unsupported pad {num} ({str(e).splitlines()[0]})")
     if actual.keys() != spec.lands.keys():
         issues.append("changed pin set")
+    if apertures.keys() != spec.separate_paste.keys():
+        issues.append("missing stencil aperture")
     deltas = {}
-    for pin, want in spec.lands.items():
-        if pin not in actual:
-            continue
-        have = actual[pin]
+    pairs = [(k, v, actual[k]) for k, v in spec.lands.items() if k in actual]
+    pairs.extend((f"paste {k}", v, apertures[k]) for k, v in spec.separate_paste.items() if k in apertures)
+    for pin, want, have in pairs:
         center = math.dist(want.at, have.at)
         delta = [a - b for a, b in zip(have.size, want.size, strict=True)]
         if (
@@ -137,7 +177,10 @@ def _audit(fp, spec):
             )
     if deltas:
         issues.append("pad geometry differs at " + ", ".join(deltas))
-    return dict(issues=sorted(set(issues)), deltas=deltas, numbered_pads=len(actual))
+    record = dict(issues=sorted(set(issues)), deltas=deltas, numbered_pads=len(actual))
+    if spec.separate_paste or spec.mask_margin_mm:
+        record.update(stencil_pads=len(apertures), mask_margins_mm=spec.mask_margin_mm)
+    return record
 
 
 def check(root, drawings: dict[str, Drawing], result):
