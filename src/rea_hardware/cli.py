@@ -803,6 +803,16 @@ def cmd_via_spots(a) -> int:
     return 0 if spots else 1
 
 
+def cmd_plane_taps(a) -> int:
+    """v257: tap open GND/power pads down to their inner plane with a via and stub (planetap.tap)."""
+    from . import planetap
+
+    nets = [n.strip() for n in a.nets.split(",")] if a.nets else None
+    r = planetap.tap(Path(a.pcb), nets, radius=a.radius, passes=a.passes)
+    print(json.dumps(r))
+    return 0
+
+
 def cmd_stitch_ground(a) -> int:
     from . import openfix
     from .spec import load_spec
@@ -1585,6 +1595,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--count", type=int, default=8)
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_via_spots)
+
+    s = sub.add_parser("plane-taps", help="connect open GND/power pads to their inner plane: a through via beside "
+                       "each pad inside the net's fill and a stub; DRC-checked, offenders removed")
+    s.add_argument("pcb")
+    s.add_argument("--nets", help="globs (default: every net with inner-layer fill)")
+    s.add_argument("--radius", type=float, default=1.2)
+    s.add_argument("--passes", type=int, default=3)
+    s.set_defaults(fn=cmd_plane_taps)
 
     s = sub.add_parser("join", help="join named open nets; only the nets you name (--may-move, or 'auto') make way; "
                        "kept only if fewer joins stay open, DRC-checked")

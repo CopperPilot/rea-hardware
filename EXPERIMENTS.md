@@ -6277,3 +6277,27 @@ The remaining 172 are fan-out vias beside DDR traces at the BGA
 neck-down clearance (0.09 mm) against a 0.10 mm class clearance. The
 new test builds a board with one DRC-only rule area and one track keepout
 and checks that the DSN carries one keepout. It fails without the change.
+
+## v257 · Tap pads down to their inner plane on standard boards
+
+On a through-via board every GND and power pad reaches its inner plane through a via beside the pad.
+`stitch-ground` only joins outer GND islands with laser microvias and refuses boards without HDI. So
+Tau Zero's 6-layer board kept 174 GND and 151 power pads open after its planes and the In4 power split
+were in: a third of its 499 unconnected items.
+
+`rea-hw plane-taps` (planetap.py) works from KiCad's own unconnected report:
+1. Every open pad of a net with inner-layer fill gets the nearest legal through-via spot inside that
+   net's fill, a via and a stub. `via_spots` applies the exact clearance, hole and edge rules on every
+   layer.
+2. One refilled DRC follows. Every tap that takes part in a new error is removed, and the pass repeats.
+
+Same board, 101 s:
+- 251 taps
+- unconnected 499 → 342
+- GND opens 174 → 17
+- power opens 151 → 100
+- 0 DRC errors
+
+The 67 refused pads have no legal spot inside their plane within 1.2 mm (dense decoupling and the PMIC);
+they need routed stubs or a placement change. The test covers the candidate selection: the
+unconnected-pad parser, inner-fill plane nets, and that non-plane nets and non-pad items are skipped.

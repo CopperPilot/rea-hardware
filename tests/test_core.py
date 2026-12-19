@@ -8652,3 +8652,25 @@ pcbnew.SaveBoard("{pcb}", b)
     subprocess.run([py, str(script), "export", str(pcb), str(dsn), "0"], capture_output=True)
     text = dsn.read_text()
     assert text.count("keepout") == 1, text[text.find("(structure"):][:1500]
+
+
+# ---------------------------------------------------------------- v257 (19 Dec): plane taps on standard boards
+def test_v257_plane_taps_pick_open_plane_pads():
+    """KiCad's unconnected pads of nets that own inner-layer fill are the plane-tap candidates; other nets and
+    non-pad items are not."""
+    from shapely.geometry import box
+
+    from rea_hardware import planetap
+
+    assert planetap.parse_pad("Pad 2 [GND] of C11 on B.Cu") == ("C11", "2", "GND", "B.Cu")
+    assert planetap.parse_pad("Pad A9 [+1V35_VCC_DRAM] of UD1 on F.Cu") == ("UD1", "A9", "+1V35_VCC_DRAM", "F.Cu")
+    assert planetap.parse_pad("Track [GND] on F.Cu, length 1.0 mm") is None
+    zones = [("In1.Cu", "GND", box(0, 0, 10, 10), ""), ("In4.Cu", "+3V3", box(0, 0, 5, 5), ""),
+             ("F.Cu", "SIG", box(0, 0, 1, 1), ""), ("In2.Cu", "GND", box(20, 20, 21, 21), "not_allowed")]
+    planes = planetap.plane_nets(zones, {"In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu"})
+    assert set(planes) == {"GND", "+3V3"} and planes["GND"].area == 100
+    drc = {"unconnected_items": [
+        {"items": [{"description": "Pad 2 [GND] of C11 on B.Cu"}, {"description": "Pad 1 [GND] of C12 on F.Cu"}]},
+        {"items": [{"description": "Pad 2 [GND] of C11 on B.Cu"}, {"description": "Track [GND] on F.Cu"}]},
+        {"items": [{"description": "Pad 1 [SIG] of R1 on F.Cu"}, {"description": "Pad 2 [SIG] of R2 on F.Cu"}]}]}
+    assert planetap.open_pads(drc, set(planes)) == [("C11", "2", "GND", "B.Cu"), ("C12", "1", "GND", "F.Cu")]
