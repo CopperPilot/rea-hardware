@@ -146,3 +146,35 @@ A local patch can still affect impedance and coupling where it approaches a trac
 For boards with explicit KiCad power layer roles, the release check follows a capacitor land to a same-net via through copper inside the 0.7 mm search disk. For a power plane, that via must overlap the freshly refilled plane copper within its span. A signal-layer pour alone cannot establish this contact. For a routed rail with no dedicated plane, the via must also reach a different contact on another layer via copper. The gate records the entry coordinates, distance and the exit layer for routed feeds. Legacy boards without layer roles keep the existing filled-zone and proximity checks.
 
 The 0.7 mm radius is an engineering screen. A continuous feed to a second contact alone cannot establish inductance or rail impedance. Check the complete KiCad net, the electrical path to the load, the return path, capacitance under bias and transient performance independently.
+
+### Resistor-programmed load switches
+
+Use `protection` in the critical board profile when an input eFuse or port
+switch governs available current. Declare input and load connector contacts
+and sourcing identities, ordered switch chains, the output voltage floor
+and minimum currents on each additional load. Key the paths by the budget
+names in `dc_drop`. Include input and return currents at the same contacts.
+Each rail must have a single source. A port budget includes the complete
+return to the input connector. Its fixed loss in mV must equal the sum of
+each switch current in A times its own resistance in mΩ.
+
+Define `gain_A`, `exponent` and `domain_kohm` for each fitted switch. The
+law is gain × (resistance in kΩ) raised to the negative exponent. Use the
+controller data at the relevant voltage and temperature. Apply independent
+resistor tolerance and TCR to both endpoints before applying the device
+error fraction. Supply evidenced limits or label assumed bounds in
+`assumptions`. Declare an upper protection ceiling when the port has one.
+A separate supply model may be more conservative than the input device.
+It must cover all declared output currents. The gate assumes no quiescent
+current difference between switch terminals. Account for this in the
+allocation or use a different model for converters and shared feeds.
+
+Review `metrics.protection` for current headroom, the minimum voltage at
+the input connector and the equivalent extra series resistance at the
+solved current. These are fixed-current estimates. Re-solve the load line
+for constant-power loads and include cable, contacts, transient input,
+inrush, fault response, reverse current, temperatures and droop. ILIM length
+sums all segments on the isolated setting net. Bound its vias independently.
+Local bypass distance is between pad centers on the same side. Verify the
+actual path, ground loop and biased capacitance separately. A nominal
+capacitance screen alone cannot establish transient performance.

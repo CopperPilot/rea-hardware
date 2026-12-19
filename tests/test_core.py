@@ -8404,3 +8404,162 @@ def test_smd_drawing_registered_stencil_and_mask():
     ):
         with pytest.raises(ValueError):
             lands.Drawing(**(data | edit))
+
+
+def _power_path():
+    from types import SimpleNamespace as NS
+    from rea_hardware import routing as rt
+    from rea_hardware.gates import protection, GateResult, dc_drop
+
+    p = dict(lcsc="C11", mpn="port")
+    sw = dict(
+        lcsc="C12",
+        mpn="switch",
+        source="example",
+        assumptions="bounded",
+        vin="U.1",
+        vout="U.2",
+        ground="U.3",
+        control={"U.4": "ON"},
+        unused=["U.5"],
+        ilim="U.6",
+        resistor=dict(
+            lcsc="C13", mpn="resistor", outside="R.2", junction="R.1", ohm=1500, tolerance=0.01, tcr_ppm_K=200
+        ),
+        delta_K=60,
+        gain_A=1.18,
+        exponent=1.072,
+        error_fraction=0.27,
+        domain_kohm=[0.61, 19.2],
+        ron_mohm=54,
+        ceiling_A=1,
+        max_track_mm=2,
+        max_vias=0,
+        local={"U.1": dict(lcsc="C14", mpn="capacitor", hot="C.1", cold="C.2", min_nominal_uF=1, max_mm=2)},
+    )
+    cfg = protection.Profile(
+        input_pin="J.1",
+        return_pin="J.2",
+        ground_net="G",
+        connector=p,
+        supply_V=5,
+        switches={"U": sw},
+        paths={
+            "port": dict(
+                chain=["U"], output_pin="K.1", return_pin="K.2", loads_A={"K.1": 0.5}, min_V=4.75, connector=p
+            )
+        },
+    )
+    parts = {
+        r: NS(ref=r, value=val, fields=dict(LCSC=code, MPN=mpn), dnp=False, side="top")
+        for r, (val, code, mpn) in dict(
+            J=("J", "C11", "port"),
+            K=("K", "C11", "port"),
+            U=("sw", "C12", "switch"),
+            R=("1.5k", "C13", "resistor"),
+            C=("1uF", "C14", "capacitor"),
+        ).items()
+    }
+    pads = {
+        f"{ref}.{i}": NS(ref=ref, num=str(i), net=n, layers=["F.Cu"], x=0 if ref != "C" else 1, y=0)
+        for ref, nets in dict(J="A G ON", K="B G", U="A B G ON NC SET", R="SET G", C="A G").items()
+        for i, n in enumerate(nets.split(), 1)
+    }
+    board = NS(pads=list(pads.values()), tracks=[rt.Track("SET", "F.Cu", 0.1, (0, 0), (1, 0))], vias=[])
+    path = {"A": ("J.1", "U.1"), "B": ("U.2", "K.1"), "G": ("K.2", "J.2")}
+    budgets = [dc_drop.Budget(name="port", available_mV=250, fixed_mV=27, path=path)]
+    case = dc_drop.Case(
+        name="dc",
+        role="required",
+        copper_C=45,
+        wall_um=20,
+        currents_A={net: {s: -0.5, t: 0.5} for net, (s, t) in path.items()},
+        budgets=budgets,
+    )
+    solved = {"dc": {"budgets": {"port": dict(available_mV=250, fixed_mV=27, margin_mV=20)}}}
+
+    def check(supply=None):
+        result = GateResult("example", "electrical", "test")
+        result.metrics["dc_drop"] = solved
+        protection.check(board, list(parts.values()), cfg, NS(cases=[case]), result, supply)
+        return result
+
+    return NS(**locals())
+
+
+def test_protection_limits_and_source_headroom():
+    t = _power_path()
+    result = t.check()
+    assert result.status == "PASS"
+    row = result.metrics["protection"]["devices"]["U"]
+    assert row["min_A"] == pytest.approx(0.544815, abs=1e-6)
+    assert row["nominal_A"] == pytest.approx(0.764033, abs=1e-6)
+    assert row["max_A"] == pytest.approx(0.993609, abs=1e-6)
+    path = result.metrics["protection"]["paths"]["dc"]["port"]
+    assert path["extra_source_mohm"] == 40
+    assert path["minimum_connector_V"] == pytest.approx(4.98)
+    t.cfg.switches["U"].ceiling_A = 0.98
+    assert t.check().status == "FAIL"
+    t.cfg.switches["U"].ceiling_A = 1.1
+    t.cfg.switches["U"].error_fraction = 0.35
+    assert t.check().status == "FAIL"
+    t.case.role = "sensitivity"
+    assert t.check().status == "PASS" and t.check().findings
+
+
+def test_protection_fitted_parts_and_topology():
+    for pin in ("U.1", "U.2", "U.3", "U.4", "U.5", "U.6", "C.1", "C.2", "R.1", "R.2", "J.2", "K.1", "K.2"):
+        t = _power_path()
+        t.pads[pin].net = "SET" if pin == "U.5" else "OPEN"
+        assert t.check().status == "FAIL", pin
+    for mutate in (
+        lambda t: t.parts["U"].fields.update(MPN="other"),
+        lambda t: t.parts["R"].fields.update(JLC="C999"),
+        lambda t: setattr(t.parts["C"], "dnp", True),
+        lambda t: setattr(t.parts["C"], "value", "0.1uF"),
+        lambda t: setattr(t.parts["C"], "side", "bottom"),
+        lambda t: setattr(t.pads["C.1"], "x", 4),
+        lambda t: setattr(t.parts["R"], "value", "2k"),
+        lambda t: t.board.pads.append(t.pads["R.1"]),
+        lambda t: t.board.pads.append(t.NS(ref="TP", num="1", net="SET", layers=["F.Cu"])),
+        lambda t: t.board.vias.append(t.NS(net="SET")),
+        lambda t: t.board.tracks.clear(),
+    ):
+        t = _power_path()
+        mutate(t)
+        assert t.check().status == "FAIL"
+
+
+def test_protection_requires_loaded_case_and_valid_law():
+    for mutate in (
+        lambda t: t.solved.clear(),
+        lambda t: t.case.budgets.clear(),
+        lambda t: t.budgets[0].path.clear(),
+        lambda t: setattr(t.budgets[0], "fixed_mV", 24),
+        lambda t: setattr(t.budgets[0], "available_mV", 251),
+        lambda t: t.case.currents_A["B"].update({"K.1": 0.45}),
+        lambda t: t.case.currents_A["G"].update({"K.2": -0.4}),
+        lambda t: t.case.currents_A["B"].update({"U.2": -0.1}),
+        lambda t: t.case.currents_A["A"].update({"U.1": 0.51}),
+        lambda t: t.case.currents_A["A"].update({"X.1": -0.03}),
+    ):
+        t = _power_path()
+        mutate(t)
+        assert t.check().status == "FAIL"
+    t = _power_path()
+    for bad in (
+        dict(domain_kohm=[1.5, 2]),
+        dict(error_fraction=1),
+        dict(ground="U.1"),
+        dict(unused=["W.5"]),
+        dict(gain_A=float("inf")),
+    ):
+        with pytest.raises(ValueError):
+            t.protection.Switch(**(t.sw | bad))
+    s = t.NS(limit_A=0.55, source_V=5, external_A=0.5, limit_tolerance=0.1, resistor_tolerance=0.02)
+    assert t.check(s).status == "PASS"
+    s.external_A = 0.49
+    assert t.check(s).status == "FAIL"
+    s.external_A = 0.5
+    s.limit_A = 1
+    assert t.check(s).status == "FAIL"

@@ -19,6 +19,7 @@ from . import checklist, clock, dc_drop as dc, hdi, lands, loadline, mlcc as cer
 from . import rf_path as radio
 from . import line_sections as sections
 from . import feedback as divider
+from . import protection as protected
 from .. import routing as rt
 from ..smd_spacing import SpacingClass
 from ..spec import HighSpeedGroup
@@ -66,6 +67,7 @@ class Design(BaseModel):
     filled_reference: reference.Profile | None = None
     dc_drop: dc.Profile | None = None
     feedback: dict[str, divider.Divider] = Field(default_factory=dict)
+    protection: protected.Profile | None = None
     checklist_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model_config = ConfigDict(extra="forbid")
     jlc_hdi: hdi.Profile | None = None
@@ -269,6 +271,8 @@ def _measure(ctx, res, *, production):
             package_keepout.check(copper, root_pcb, footprints, cfg.package_keepouts, res)
     if cfg.feedback:
         divider.check(copper, footprints, cfg.feedback, res)
+    if cfg.protection:
+        protected.check(copper, footprints, cfg.protection, cfg.dc_drop, res, cfg.supply)
     if cfg.clock_paths:
         clock.check(copper, footprints, cfg.clock_paths, res)
     if cfg.controller_family == "h616":
