@@ -7933,3 +7933,119 @@ def test_ceramic_no_extrapolation_and_required_corner(tmp_path):
             req={"conditions": {"s": dict(role="sensitivity", notes="Stress", aging=0, thermal=0, signal=0)}},
         )
     assert _ceramic_result(tmp_path, req={"anchors": ["C1.1", "U1.A7"]}).status == "FAIL"
+
+
+def _antenna_layout():
+    from shapely import box
+    from rea_hardware import routing as rt, sexpr
+    from rea_hardware.gates import rf_path
+
+    profile = rf_path.Profile(
+        source="drawing",
+        sha256="c" * 64,
+        antenna="A1",
+        window_mm=(6, 0, 9, 2),
+        terminals={"1": ("TAIL", (6.5, 1.5)), "2": ("GND", (6.5, 0.5))},
+        launch_mm={"TAIL": (6, 1, 7, 2), "GND": (6, 0, 7, 1)},
+        line="RF",
+        endpoints=("R1.1", "F1.3"),
+        width_mm=0.2,
+        reference="In1.Cu",
+        ground="GND",
+        max_bend_deg=45,
+    )
+    board = rt.Board(
+        Path("sample.kicad_pcb"),
+        ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"],
+        [
+            rt.Pad(r, n, net, x, y, 0.2, 0.2, 0, "rect", "smd", ["F.Cu"])
+            for r, n, net, x, y in [
+                ("A1", "1", "TAIL", 6.5, 1.5),
+                ("A1", "2", "GND", 6.5, 0.5),
+                ("F1", "3", "RF", 1, 1.5),
+                ("R1", "1", "RF", 5, 1.5),
+            ]
+        ],
+        [
+            rt.Track("RF", "F.Cu", 0.2, (1, 1.5), (5, 1.5)),
+            rt.Track("TAIL", "F.Cu", 0.2, (5.5, 1.5), (6.5, 1.5)),
+        ],
+        [],
+        [],
+        box(0, 0, 10, 5),
+        {},
+        None,
+    )
+    root = sexpr.parse("""(kicad_pcb (zone(net "GND")(layer "In1.Cu")(filled_polygon(layer "In1.Cu")
+        (pts (xy 0 0)(xy 6 0)(xy 6 5)(xy 0 5)))))""")
+    return board, root, profile
+
+
+def _antenna_review(b, root, cfg):
+    from rea_hardware.gates import GateResult, rf_path
+
+    r = GateResult("t", "electrical", "antenna")
+    rf_path.check(b, root, cfg, r)
+    return r
+
+
+def test_rf_reference_measures_edges_and_disallows_buried_metal():
+    from rea_hardware import sexpr, routing as rt
+
+    b, root, cfg = _antenna_layout()
+    r = _antenna_review(b, root, cfg)
+    assert r.status == "PASS" and len(r.metrics["rf_path"]["aperture"]) == 4
+    # Hole misses the trace centerline but touches the shank. A separate
+    # pour in the antenna window must be found even if it is an island.
+    b.vias.append(rt.Via("GND", 2, 1.64, 0.3, 0.16))
+    root.append(
+        sexpr.parse("""(zone(net "+5V")(layer "In2.Cu")(filled_polygon(layer "In2.Cu")
+        (island yes)(pts(xy 6 1)(xy 10 1)(xy 10 3)(xy 6 3))))""")
+    )
+    r = _antenna_review(b, root, cfg)
+    row = r.metrics["rf_path"]
+    assert r.status == "FAIL" and len(r.findings) == 2
+    assert row["aperture"]["In2.Cu"]["unexpected_mm2"] == 3
+    assert row["centerline_gap_mm"] == 0 and row["uncovered_mm2"] > 0
+    assert row["edge_margin_mm"] == pytest.approx(-0.04)
+
+
+def test_rf_antenna_launch_does_not_exempt_a_whole_net_or_inner_layers():
+    from rea_hardware import routing as rt
+
+    b, root, cfg = _antenna_layout()
+    for net, layer, end in [
+        ("GND", "B.Cu", (6.5, 0.5)),
+        ("TAIL", "In2.Cu", (6.2, 1.5)),
+        ("TAIL", "F.Cu", (8, 1.5)),
+    ]:
+        b.tracks.append(rt.Track(net, layer, 0.1, (6.35, end[1]), end))
+        assert _antenna_review(b, root, cfg).status == "FAIL"
+        b.tracks.pop()
+    b.pads[0].net = "GND"
+    assert _antenna_review(b, root, cfg).status == "FAIL"
+    b.pads[0].net = "TAIL"
+    b.pads[0].x += 0.05
+    assert _antenna_review(b, root, cfg).status == "FAIL"
+    with pytest.raises(ValueError):
+        type(cfg).model_validate({**cfg.model_dump(), "window_mm": (6, 0, 6, 1)})
+
+
+def test_rf_line_rejects_changed_endpoints_unexpected_branches_and_acute_bends():
+    from rea_hardware import routing as rt
+
+    b, root, cfg = _antenna_layout()
+    b.tracks[0].w = 0.1
+    assert _antenna_review(b, root, cfg).status == "FAIL"
+    b.tracks[0].w = 0.2
+    b.tracks[0].b = (4, 1.5)
+    assert _antenna_review(b, root, cfg).status == "FAIL"
+    b.tracks.append(rt.Track("RF", "F.Cu", 0.2, (4, 1.5), (5, 1.5)))
+    assert _antenna_review(b, root, cfg).status == "PASS"
+    b.tracks.append(rt.Track("RF", "F.Cu", 0.2, (4, 1.5), (3, 2.5)))
+    assert _antenna_review(b, root, cfg).status == "FAIL"
+    b.tracks.pop()
+    b.tracks[0].b = (3, 4)
+    b.tracks[-1].a = (3, 4)
+    r = _antenna_review(b, root, cfg)
+    assert r.status == "FAIL" and r.metrics["rf_path"]["max_bend_deg"] > 90

@@ -6067,3 +6067,30 @@ reduces L3 to CW3 from 15.51 to 4.06 mΩ at the same mesh and temperature.
 Core and tuning pass 358 tests with one skip. Regressions include wrong
 part, missing anchor, reversed return, bad curve, voltage rating, tolerance,
 zero-bias maximum, applied voltage outside data and a failed stress case.
+
+## v249 · Check the full RF feed width and all copper in an antenna window
+
+G20 had continuous centerline support and a clean KiCad check, but a CC2
+antipad left 0.001643 mm² of the 0.108 mm feed off the reference plane.
+A 135° deflection doubled the line back on itself. In7 also brought 4.30 mm²
+of the 5 V distribution into the 5 × 3 mm antenna clearance. This escaped
+the top-only package checks and the reference centerline test.
+
+An optional RF layout profile on both board reviews binds window, board
+edge, named contacts, allowed top launch extents, line endpoints, width
+and adjacent ground. All copper layers reuse the package obstacle reader
+including saved fills and isolated copper. A simple series path is required
+with no branches, vias or layer changes. Measure full-width ground support,
+drills and deflections. RF tuning and efficiency still need separate evidence.
+
+Tau H19 reduces the feed from 35.504 to 35.147 mm, peak deflection to 45°,
+unexpected window metal to zero and nominal ground edge margin from
+−12.7 to +10.5 µm. This small margin still needs tolerance review. The new
+5 V outline reduces illustrative loss 69.55 to 69.16 mW on that net. H9
+overlapped the HDMI clock projection and H17 missed a drill clearance.
+Those experiments stayed out.
+
+361 core and tuning tests pass with one skip. The new synthetic board
+checks a drill grazing the feed, a buried island, top and inner intrusions,
+contact motion, a swapped net, aperture limits, width, branches, missing
+endpoint contact and an acute bend.
