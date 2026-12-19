@@ -6018,3 +6018,27 @@ remain across 12 plated slots. End registration and tab fit need CAM review.
 
 Core and tuning pass 352 tests, one skip, including axis reversal, 90°
 rotation, thresholds, offsets, custom padstacks and locked copper.
+
+## v247 · Check copper under a package against its drawing
+
+The CYW43438 bump map can have correct pin numbers and pitch while
+copper crosses the routing exclusions in Cypress 002-14796, Figure 39.
+Register an opt-in top view by rigid rotation and translation of named
+contacts. Require the fitted part number and the full grid within 1 µm.
+Inspect front tracks at full width, via lands reaching the face, pads and
+saved fills. Fail on unsupported front artwork and on missing top fills.
+Store the source identity, registration residual, region gaps, offending
+nets and feature IDs. Rounded corners and custom anchors are bounded
+conservatively. Drawing provenance must be checked by the project.
+
+Tau M19 had five intersected areas and two near misses inside a 10 µm
+review margin. A separate ground escape left an open. F5 joined E3 to
+H3 and moved the nearby returns, RESET and power escape. All 17 regions
+clear, minimum 21.526 µm. Saved and refilled KiCad checks are clean.
+A 25 µm review margin would still flag five areas. The source drawing
+is undimensioned. Its screen remains a heuristic at both release stages,
+separate from dimensioned requirements and manufacturing tolerances.
+
+Core and tuning pass 355 tests with one skip, covering rotation, wrong
+pitch, mirrored and stale packages, width, radial via lands, back copper,
+fill, margin classification and unsupported artwork.

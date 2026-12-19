@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
-from . import checklist, clock, dc_drop as dc, hdi, lands, loadline, reference, sequence
+from . import checklist, clock, dc_drop as dc, hdi, lands, loadline, package_keepout, reference, sequence
 from .. import routing as rt
 from ..smd_spacing import SpacingClass
 from ..spec import HighSpeedGroup
@@ -56,6 +56,7 @@ class Design(BaseModel):
     startup: sequence.Profile | None = None
     clock_paths: dict[str, clock.Clock] = Field(default_factory=dict)
     land_patterns: dict[str, lands.Drawing] = Field(default_factory=dict)
+    package_keepouts: dict[str, package_keepout.Drawing] = Field(default_factory=dict)
     filled_reference: reference.Profile | None = None
     dc_drop: dc.Profile | None = None
     checklist_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
@@ -246,9 +247,13 @@ def _measure(ctx, res, *, production):
 
     footprints = kicad.load_board(pcb).footprints
     _packages(res, footprints, cfg.bodies)
-    if cfg.land_patterns:
+    if cfg.land_patterns or cfg.package_keepouts:
         from .. import sexpr as sx
-        lands.check(sx.load(pcb), cfg.land_patterns, res)
+        root_pcb = sx.load(pcb)
+        if cfg.land_patterns:
+            lands.check(root_pcb, cfg.land_patterns, res)
+        if cfg.package_keepouts:
+            package_keepout.check(copper, root_pcb, footprints, cfg.package_keepouts, res)
     if cfg.clock_paths:
         clock.check(copper, footprints, cfg.clock_paths, res)
     if cfg.controller_family == "h616":

@@ -7738,3 +7738,89 @@ def test_fit_slot_major_axis_does_not_shadow_its_short_side(tmp_path):
         )
         m = ef._plan(b, plan, 5.0)
         assert (m["status"] == "proposed") == ok, m
+
+
+def _keepout_sample(tmp_path, copper="", *, extra="", code="C101", changes=None, basis="graphic"):
+    from rea_hardware import kicad, routing, sexpr
+    from rea_hardware.gates import GateResult, package_keepout
+
+    pcb = tmp_path / "wlcsp.kicad_pcb"
+    pcb.write_text(f"""(kicad_pcb
+      (footprint "ball" (layer "F.Cu") (at 20 10 90)
+        (property "Reference" "U1") (property "LCSC" "{code}") {extra}
+        (pad "A1" smd circle (at 0 0) (size .2 .2) (layers "F.Cu"))
+        (pad "A2" smd circle (at 2 0) (size .2 .2) (layers "F.Cu"))
+        (pad "B1" smd circle (at 0 2) (size .2 .2) (layers "F.Cu")))
+      {copper})""")
+    expected = dict(
+        lcsc="C101",
+        source="Figure 1",
+        sha256="3" * 64,
+        basis=basis,
+        margin_mm=0.01,
+        grid=dict(A1=(0, 0), A2=(2, 0), B1=(0, 2)),
+        regions={"a": [(0.8, 0.4), (1.2, 0.4), (1.2, 0.6), (0.8, 0.6)]},
+    )
+    drawing = package_keepout.Drawing.model_validate({**expected, **(changes or {})})
+    result = GateResult("copper", "electrical", "drawing")
+    package_keepout.check(
+        routing.load(pcb), sexpr.load(pcb), kicad.load_board(pcb).footprints, {"U1": drawing}, result
+    )
+    return result
+
+
+def test_package_keepout_rotates_width_and_drill_land_and_screens_margin(tmp_path):
+    back = '(segment (start 20.5 7) (end 20.5 11) (width .2) (layer "B.Cu") (uuid "b"))'
+    r = _keepout_sample(tmp_path, back)
+    assert r.status == "PASS"
+    a = r.metrics["package_keepouts"]["U1"]["regions"]["a"]
+    assert a["bounds_mm"] == pytest.approx([20.4, 8.8, 20.6, 9.2])
+    assert a["gap_mm"] == pytest.approx((0.8**2 + 0.4**2) ** 0.5 - 0.1)
+    via = '(via (at 20.745 9) (size .3) (drill .1) (layers "F.Cu" "B.Cu") (uuid "land"))'
+    copper = via + back.replace("B.Cu", "F.Cu").replace("20.5", "20.302")
+    r = _keepout_sample(tmp_path, copper)
+    assert r.status == "FAIL" and r.findings[0].message.startswith("[heuristic]")
+    hits = r.metrics["package_keepouts"]["U1"]["regions"]["a"]["findings"]
+    assert [(i["id"], i["contact"]) for i in hits] == [("b", True), ("land", True)]
+    r = _keepout_sample(tmp_path, via, basis="dimensions")
+    assert r.findings[0].message.startswith("[requirement]")
+    r = _keepout_sample(tmp_path, via.replace(".745", ".755"), basis="dimensions")
+    assert r.findings[0].message.startswith("[heuristic]")
+    assert r.metrics["package_keepouts"]["U1"]["regions"]["a"]["gap_mm"] == 0.005
+    assert _keepout_sample(tmp_path, via.replace(".745", ".760")).status == "PASS"
+
+
+def test_package_keepout_rejects_changed_or_distorted_parts(tmp_path):
+    for kw in [
+        dict(code="C102"),
+        dict(extra="(attr smd dnp)"),
+        dict(extra='(property "LCSC Part #" "C999")'),
+        dict(changes=dict(grid=dict(A1=(0, 0), A2=(2, 0), B1=(0, -2)))),
+        dict(changes=dict(grid=dict(A1=(0, 0), A2=(2.1, 0), B1=(0, 2)))),
+        dict(changes=dict(grid=dict(A1=(0, 0), A2=(2, 0), B2=(0, 2)))),
+    ]:
+        r = _keepout_sample(tmp_path, **kw)
+        assert r.status == "FAIL" and not r.metrics["package_keepouts"], kw
+    for k in [
+        dict(grid=dict(A1=(0, 0), A2=(1, 0), A3=(2, 0))),
+        dict(regions={"u": [(0, 0), (1, 0), (0, 1), (1, 1)]}),
+        dict(sha256="no"),
+        dict(margin_mm=-0.01),
+    ]:
+        with pytest.raises(ValueError):
+            _keepout_sample(tmp_path, changes=k)
+
+
+def test_package_keepout_uses_saved_zone_and_fails_closed(tmp_path):
+    zone = """(zone (net "GND") (layer "F.Cu") (uuid "z")
+             (filled_polygon (layer "F.Cu") (pts (xy 20 8) (xy 22 8) (xy 22 10) (xy 20 10))))"""
+    r = _keepout_sample(tmp_path, zone)
+    assert r.metrics["package_keepouts"]["U1"]["regions"]["a"]["findings"][0]["kind"] == "zone"
+    assert _keepout_sample(tmp_path, zone.replace("F.Cu", "B.Cu")).status == "PASS"
+    for raw in [
+        '(zone (net "GND") (layer "F.Cu"))',
+        '(gr_line (start 0 0) (end 20 20) (layer "F.Cu"))',
+        '(via (at 3 3) (size .2) (drill .1) (layers "F.Cu" "B.Cu") (padstack (mode custom)))',
+    ]:
+        r = _keepout_sample(tmp_path, raw)
+        assert r.status == "FAIL" and r.findings[0].message.startswith("[evidence]")
