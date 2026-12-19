@@ -6278,6 +6278,34 @@ neck-down clearance (0.09 mm) against a 0.10 mm class clearance. The
 new test builds a board with one DRC-only rule area and one track keepout
 and checks that the DSN carries one keepout. It fails without the change.
 
+## v258 · FreeRouting leaves ignored net classes alone again
+
+`rea-hw route` passes the high-speed classes to FreeRouting as classes to leave alone, so the planned
+DDR, HDMI and USB routing stays as hs-route drew it. On FreeRouting 2.5.0 that stopped working:
+- **Deprecated flag:** "-inc" is deprecated. FreeRouting warns and then routes every class. A Tau Zero
+  run that should have routed only the DDR command bus routed all 591 nets.
+- **Fan-out stage:** with the class list given through the supported setting
+  (`--router.autorouter.ignore_net_classes`), the autorouter skips those classes. Its BGA fan-out stage
+  does not check the list, though, and escaped every SMD pin, adding 189 Power and 240 Default stubs.
+
+v258 passes the setting and turns fan-out off whenever classes are ignored (`route.ignore_args`). This
+was measured on the Tau Zero 6-layer board, whole-board route, 6 passes, HS classes ignored:
+
+| | before (v257) | v258 |
+|---|---|---|
+| unconnected after (from 378) | 240 | 246 |
+| DRC errors from FreeRouting copper | 26 | 2 |
+| HDMI / USB tracks changed | 5 / 19 | 0 / 0 |
+
+Found on the way but not changed:
+- **Enlarged existing vias:** `dsn_rules` grows every via padstack, the board's existing vias too. On
+  Tau that shows up as 544 "pre-existing" via-to-via violations: FreeRouting reports them and
+  treats those spots as blocked.
+- **Opt-in workaround:** `REA_DSN_FIXED_VIAS` keeps the existing vias at real size and cuts the count to
+  341, but KiCad rejects the renamed padstacks on import.
+
+Test: `test_v258_freerouting_ignores_classes_by_setting_without_fanout`.
+
 ## v257 · Tap pads down to their inner plane on standard boards
 
 On a through-via board every GND and power pad reaches its inner plane through a via beside the pad.
