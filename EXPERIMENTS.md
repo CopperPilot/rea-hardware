@@ -5994,3 +5994,27 @@ This screen uses nominal outlines and pads and cannot clear factory DFM.
 
 Core and tuning pass 350 tests with one skip. Tests cover rename parity,
 missing and conflicting declarations, and all 55 matrix entries both ways.
+
+## v246 · Use the actual plated slot in placement and DC checks
+
+The old fit planner replaced a 0.65 × 1.70 mm USB shell slot with a
+1.70 mm circle. A legal 0.18 mm move beside a locked track was blocked.
+The DC mesh also guessed the drill orientation from the copper dimensions,
+hiding swapped axes. Preserve the KiCad drill axis, use a rotated centre
+line for placement and DC analysis, and flag unsupported registration.
+The same test now accepts 0.18 mm and still blocks 0.35 mm.
+
+Add separate side and end ring measurements for 1 oz multilayer HDI using
+[JLCPCB's PTH limits](https://jlcpcb.com/capabilities/Capabilities?type=1).
+Classify less than 0.15 mm as a requirement failure and less than 0.20 mm
+as a recommendation needing review. The strict board gates retain both.
+
+On Tau M15 the four long shell slots had 0.275 mm sides and only
+0.15 mm ends. M18 reached 0.20 mm ends but introduced 23 KiCad violations.
+M19 retained the original end rings and reached 0.205 mm sides on all
+eight slots, increasing the two nearest mask gaps from 0.09 to 0.16 mm
+with zero saved violations, parity errors or opens. Four recommendations
+remain across 12 plated slots. End registration and tab fit need CAM review.
+
+Core and tuning pass 352 tests, one skip, including axis reversal, 90°
+rotation, thresholds, offsets, custom padstacks and locked copper.

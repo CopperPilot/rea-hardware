@@ -589,9 +589,10 @@ def _plan(board, cfg, seconds):
                                  circle=circle))
             if pad.drill:
                 # Drill clearance starts at the hole, not at the perimeter of the copper.
-                # Bound oval slots by the major diameter. KiCad checks their exact profile.
-                obs.append(_Item("hole", pad.ref, Point(pad.x, pad.y), (lp.ids[pad.ref],),
-                                 pad.net, set(board.copper), 0., max(pad.drill, pad.slot_length)/2))
+                bore = (LineString(pad.slot_centerline()) if pad.slot_length > pad.drill
+                        else Point(pad.x, pad.y))
+                obs.append(_Item("hole", pad.ref, bore, (lp.ids[pad.ref],),
+                                 pad.net, set(board.copper), 0., pad.drill/2))
     for v in board.vias:
         pos = (v.x, v.y)
         i = node(pos)

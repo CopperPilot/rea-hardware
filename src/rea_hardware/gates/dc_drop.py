@@ -321,12 +321,8 @@ def extract(board, net, pitch_mm=0.15, *, root=None):
         layers = [layer for layer in st.copper if p.on(layer)]
         if p.kind == "thru_hole":
             if p.slot_length:
-                from shapely.affinity import rotate
-
                 half = (p.slot_length - p.drill) / 2
-                x, y = (half, 0) if p.w > p.h else (0, half)
-                line = sh.LineString([(p.x - x, p.y - y), (p.x + x, p.y + y)])
-                hole = rotate(line.buffer(p.drill / 2, 8), -p.rot, (p.x, p.y))
+                hole = sh.LineString(p.slot_centerline()).buffer(p.drill / 2, 8)
                 diameter = p.drill + 4 * half / math.pi
             else:
                 hole = sh.Point(p.x, p.y).buffer(p.drill / 2, 8)

@@ -26,6 +26,7 @@ def screen(board, profile, res):
     }[profile.stack]
     _blind_clearance(board, res)
     _plated_slots(board, res)
+    _slot_rings(board, res)
     expected = [outer, core, pp, core, center, core, pp, core, outer]
     gaps = [g for g, _ in board.stack.gaps]
     copper = [board.stack.cu_t.get(layer) for layer in board.copper]
@@ -122,6 +123,40 @@ def _plated_slots(board, res):
             res.error(f"Plated slot {p.drill:g} x {p.slot_length:g} mm outside JLC guidance",
                       f"{p.ref}.{p.num}", "Check tab fit, minimum 0.35 mm width and length at least twice width")
     res.metrics["plated_slots"] = slots
+
+
+def _slot_rings(board, res):
+    """JLCPCB PTH annular ring, multilayer 1 oz, https://jlcpcb.com/capabilities/Capabilities?type=1.
+
+    A slot is the union of drill discs along its centre line. A concentric
+    oval, round or rectangular land is convex, so the worst inset is at one
+    of that line's two endpoints. Rotation of the entire pad cancels out.
+    """
+    rings = []
+    for p in board.pads:
+        if p.kind != "thru_hole" or not p.slot_length:
+            continue
+        key = f"{p.ref}.{p.num}"
+        try:
+            p.slot_centerline()  # require supported registration
+        except ValueError as exc:
+            res.error(str(exc), key)
+            continue
+        if p.shape not in {"rect", "oval", "circle"} or (p.shape == "circle" and p.w != p.h):
+            res.error("Unsupported plated-slot land shape", key)
+            continue
+        # Swapped drill and land axes must not appear to have a healthy ring.
+        along, across = (p.w, p.h) if p.slot_axis == "x" else (p.h, p.w)
+        side = (across - p.drill) / 2
+        end = (along - p.slot_length) / 2
+        ring = min(side, end)
+        rings.append(dict(pad=key, drill_axis=p.slot_axis, end_mm=round(end, 7),
+                          side_mm=round(side, 7), minimum_mm=round(ring, 7)))
+        if ring + 1e-8 < .15:
+            res.error(f"[requirement] {ring:.4f} mm plated slot ring below 0.15 mm minimum", key)
+        elif ring + 1e-8 < .20:
+            res.warn(f"[recommendation] {ring:.4f} mm plated slot ring below 0.20 mm target", key)
+    res.metrics["plated_slot_rings"] = rings
 
 
 def _inside(p, v):
