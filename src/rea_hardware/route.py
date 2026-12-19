@@ -53,6 +53,12 @@ if mode == "export":
     if clear:
         for t in list(b.GetTracks()):
             b.Remove(t)
+    # v256: KiCad's Specctra export writes every rule area as a keepout on its layers. A rule area that forbids
+    # neither tracks nor vias only scopes custom DRC rules (tau-zero's neck-down areas round its BGAs): exported,
+    # FreeRouting saw 2444 "fixed via <-> obstacle" violations, walled off both BGA fields and routed nothing.
+    for z in list(b.Zones()):
+        if z.GetIsRuleArea() and not z.GetDoNotAllowTracks() and not z.GetDoNotAllowVias():
+            b.Remove(z)
     b.Save(pcb)
     b = pcbnew.LoadBoard(pcb)
     sys.exit(0 if pcbnew.ExportSpecctraDSN(b, path) else 3)

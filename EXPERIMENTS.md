@@ -6256,3 +6256,24 @@ reports 74 findings where v254 reported none: 47 via-count or via-limit,
 and 1 pair not routed side by side. Core, tuning and DDR tests passed 404
 with one skip. Regressions cover part detection, roles, both matching
 windows, ODT against CK and an LPDDR4 board keeping the Rockchip default.
+
+## v256 · Keep DRC-only rule areas out of the FreeRouting export
+
+KiCad's Specctra export writes every rule area as a keepout on its layers.
+Tau Zero's 6-layer board scopes a 0.09 mm neck-down rule with rule areas
+round its BGAs that forbid nothing. FreeRouting loaded them as obstacles:
+2444 "fixed via <-> obstacle" violations, the BGA fields walled off, and
+REA rolled the whole 28-minute run back.
+
+The export now drops a rule area that forbids neither tracks nor vias.
+Real keepouts (antenna, mechanical) still export.
+
+Same Tau board, same netlist, 3 passes:
+- violations on load: 2444 → 172
+- pins escaped by the fan-out stage: 220 → 470
+- unrouted after the first pass: 554 → 388
+
+The remaining 172 are fan-out vias beside DDR traces at the BGA
+neck-down clearance (0.09 mm) against a 0.10 mm class clearance. The
+new test builds a board with one DRC-only rule area and one track keepout
+and checks that the DSN carries one keepout. It fails without the change.
