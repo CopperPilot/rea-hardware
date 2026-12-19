@@ -78,6 +78,20 @@ class Pad:
     prims: list = field(default_factory=list)  # custom pads: ("poly", [(x, y)...], width) etc., in the pad's frame
     slot_length: float = 0.0  # major drill dimension of an oval hole
     corner_ratio: float | None = None
+    slot_axis: str | None = None  # drill major axis in pad-local coordinates
+    drill_offset: tuple[float, float] = (0., 0.)
+    has_padstack: bool = False
+
+    def slot_centerline(self):
+        """Board coordinates of a plated slot, without inferring its axis from the land."""
+        if not self.slot_length or self.slot_axis not in {"x", "y"}:
+            raise ValueError(f"missing slot orientation on {self.ref}.{self.num}")
+        if self.drill_offset != (0., 0.) or self.has_padstack:
+            raise ValueError(f"offset or per-layer padstack on {self.ref}.{self.num} needs separate review")
+        half = (self.slot_length - self.drill) / 2
+        angle = math.radians((90. if self.slot_axis == "y" else 0.) - self.rot)
+        dx, dy = half * math.cos(angle), half * math.sin(angle)
+        return ((self.x - dx, self.y - dy), (self.x + dx, self.y + dy))
 
     def geom(self, grow: float = 0.0):
         from shapely.affinity import rotate as srot
@@ -315,17 +329,22 @@ def load(pcb: str | Path, pro: str | Path | None = None) -> Board:
             lay = sx.child(p, "layers")
             dr = sx.child(p, "drill")
             drill = slot_length = 0.0
+            axis, offset = None, (0., 0.)
             if dr is not None and len(dr) > 1:
                 vals = [float(x) for x in dr[1:] if isinstance(x, (int, float)) or _isnum(x)]
                 drill = min(vals) if vals else 0.0
                 if str(dr[1]) == "oval" and len(vals) == 2:
                     slot_length = max(vals)
+                    axis = "x" if vals[0] > vals[1] else "y"
+                if off := sx.child(dr, "offset"):
+                    offset = sx.num(off), sx.num(off, 2)
             pads.append(Pad(ref, str(p[1]), _net_of(p, names), fx + px * c + py * s, fy - px * s + py * c,
                             sx.num(size, 1), sx.num(size, 2, sx.num(size, 1)),
                             sx.num(pat, 3) if len(pat) > 3 else fr, str(p[3]) if len(p) > 3 else "rect",
                             str(p[2]) if len(p) > 2 else "smd",
                             [str(x) for x in lay[1:]] if lay is not None else [], drill, _primitives(p), slot_length,
-                            sx.num(sx.child(p, "roundrect_rratio")) if sx.child(p, "roundrect_rratio") else None))
+                            sx.num(sx.child(p, "roundrect_rratio")) if sx.child(p, "roundrect_rratio") else None,
+                            axis, offset, sx.child(p, "padstack") is not None))
     tracks = []
     for t in sx.children(root, "segment"):
         a, b = sx.child(t, "start"), sx.child(t, "end")

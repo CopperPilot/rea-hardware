@@ -7679,3 +7679,62 @@ def test_jlc_spacing_matrix():
         for b, value in zip(kinds[i:], row, strict=True):
             a = kinds[i]
             assert _minimum(a, b) == _minimum(b, a) == value, (a, b)
+
+
+def test_slot_ring_and_dc_respect_actual_drill_axis(tmp_path):
+    from rea_hardware import routing
+    from rea_hardware.gates import GateResult, hdi
+
+    def audit(size, drill="0.65 1.7", additional=""):
+        pcb = tmp_path / "slot.kicad_pcb"
+        pcb.write_text(f"""(kicad_pcb (footprint "J" (at 4 2 90) (layer "F.Cu")
+            (property "Reference" "J1")
+            (pad "4" thru_hole oval (at 0 0 90) (size {size}) (drill oval {drill})
+                (layers "*.Cu") {additional})))""")
+        board = routing.load(pcb)
+        r = GateResult("hdi", "electrical", "slot")
+        hdi._slot_rings(board, r)
+        return board.pads[0], r
+
+    p, r = audit("1.06 2.1")
+    assert not r.findings
+    assert r.metrics["plated_slot_rings"] == [
+        dict(pad="J1.4", drill_axis="y", end_mm=0.2, side_mm=0.205, minimum_mm=0.2)
+    ]
+    left, right = p.slot_centerline()
+    assert left == pytest.approx((3.475, 2))
+    assert right == pytest.approx((4.525, 2))
+    p, r = audit("1.06 2")
+    assert [f.severity for f in r.findings] == ["warning"]
+    assert r.metrics["plated_slot_rings"][0]["minimum_mm"] == 0.15
+    p, r = audit("1.06 2.1", "1.7 .65")
+    assert r.metrics["plated_slot_rings"][0]["minimum_mm"] == -0.32
+    assert r.findings[0].severity == "error"
+    assert p.slot_centerline()[0] == pytest.approx((4, 2.525))
+    for drill, extra in [(".65 1.7 (offset .05 0)", ""), (".65 1.7", "(padstack (mode custom))")]:
+        p, r = audit("1.06 2.1", drill, extra)
+        assert r.status == "FAIL" and not r.metrics["plated_slot_rings"]
+        with pytest.raises(ValueError):
+            p.slot_centerline()
+
+
+def test_fit_slot_major_axis_does_not_shadow_its_short_side(tmp_path):
+    from rea_hardware import escape_fit as ef, routing
+
+    pcb = tmp_path / "slot.kicad_pcb"
+    raw = """(kicad_pcb (footprint "shell" (layer "F.Cu") (at 0 0) (property "Reference" "J1")
+            (pad "1" thru_hole oval (at 0 0) (size 1.06 2.1)
+                (drill oval .65 1.70) (layers "*.Cu") (net "GND")))
+            (segment (start 1 -2) (end 1 2) (width .1) (layer "F.Cu") (net "D") (uuid "t")))"""
+    pcb.write_text(raw)
+    b = routing.load(pcb)
+    for dx, ok in [(0.18, True), (0.35, False)]:
+        plan = ef.Plan(
+            region_mm=(-1, -1, 2, 3),
+            moves_mm={"J1": (dx, 0)},
+            copper_gap_mm=0.1,
+            hole_gap_mm=0.25,
+            lock_uuids={"t"},
+        )
+        m = ef._plan(b, plan, 5.0)
+        assert (m["status"] == "proposed") == ok, m
