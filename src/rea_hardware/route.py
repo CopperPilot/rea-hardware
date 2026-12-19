@@ -546,6 +546,19 @@ def ripup_rest(pcb: str | Path, groups: list, keep: set | None = None, max_secon
     return out
 
 
+def ignore_args(ignore_classes: list[str] | None) -> list[str]:
+    """FreeRouting arguments that leave whole net classes alone (v258).
+
+    - FreeRouting 2.5 no longer honours the deprecated "-inc": it warns and routes every class. A tau-zero trial
+      that should route the DDR command bus only routed all 591 nets; the settings path works.
+    - Its BGA fan-out stage does not check the exclusion and escapes every SMD pin, ignored classes too (that trial:
+      189 Power and 240 Default stubs). With fan-out off a whole-board run left 246 of 378 connections open (240 with
+      fan-out), 2 DRC errors instead of 26, and no HDMI or USB track changed (before: 19 USB, 5 HDMI)."""
+    if not ignore_classes:
+        return []
+    return ["--router.autorouter.ignore_net_classes=" + ",".join(ignore_classes), "--router.fanout.enabled=false"]
+
+
 def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int = 1800, refill: bool = False,
           memory: str | None = None, ignore_classes: list[str] | None = None) -> dict:
     """Route ``pcb`` in place. Returns {unrouted, violations, seconds, log}. ``memory`` runs FreeRouting in a
@@ -571,11 +584,7 @@ def route(pcb: str | Path, passes: int = 30, clear: bool = False, timeout: int =
                # v183: no automatic neck-down at pins (it drew 0.067 mm tracks against tau-zero's 0.09 mm minimum)
                "--router.automatic_neckdown=false",
                "--gui.enabled=false"]
-        if ignore_classes:
-            # v182: after the jar path (at a fixed index 3 it landed between "-jar" and the jar once "-Xmx" was added,
-            # and java took "-inc" for the jar: every route with high-speed classes ignored failed)
-            j = cmd.index("-jar") + 2
-            cmd[j:j] = ["-inc", ",".join(ignore_classes)]
+        cmd += ignore_args(ignore_classes)
         if memory:
             from .acp.client import memory_capped
 

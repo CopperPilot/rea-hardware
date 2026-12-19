@@ -4480,7 +4480,7 @@ def test_v170_freerouting_ignores_hs_classes(tmp_path, monkeypatch):
                                                             {"name": "HS_USB"}]}}))
     assert route.hs_classes(pro) == ["HS_DDR_BYTE0", "HS_USB"]
     src = Path(route.__file__).read_text()
-    assert '["-inc", ",".join(ignore_classes)]' in src and "ignore_classes=ignore" in src
+    assert "cmd += ignore_args(ignore_classes)" in src and "ignore_classes=ignore" in src  # v258: settings path
     assert "route_improves(before, after)" in src
 
 
@@ -4943,7 +4943,7 @@ def test_v182_freerouting_gets_the_ignored_classes_after_its_jar(monkeypatch, tm
         pass
     fr = next(c for c in seen if "-jar" in c)
     assert fr[fr.index("-jar") + 1] == "/x/freerouting.jar"  # the jar right after -jar (agent check, 6 Dec)
-    assert fr[fr.index("-inc") + 1] == "HS_DDR,HS_USB"
+    assert "--router.autorouter.ignore_net_classes=HS_DDR,HS_USB" in fr and "-inc" not in fr  # v258
 
 
 def test_v183_impedance_is_measured_to_the_real_planes():
@@ -8674,3 +8674,13 @@ def test_v257_plane_taps_pick_open_plane_pads():
         {"items": [{"description": "Pad 2 [GND] of C11 on B.Cu"}, {"description": "Track [GND] on F.Cu"}]},
         {"items": [{"description": "Pad 1 [SIG] of R1 on F.Cu"}, {"description": "Pad 2 [SIG] of R2 on F.Cu"}]}]}
     assert planetap.open_pads(drc, set(planes)) == [("C11", "2", "GND", "B.Cu"), ("C12", "1", "GND", "F.Cu")]
+
+
+def test_v258_freerouting_ignores_classes_by_setting_without_fanout():
+    from rea_hardware.route import ignore_args
+
+    assert ignore_args(None) == [] and ignore_args([]) == []
+    args = ignore_args(["HS_DDR_CA", "Power"])
+    assert "--router.autorouter.ignore_net_classes=HS_DDR_CA,Power" in args
+    assert "--router.fanout.enabled=false" in args  # the fan-out stage would stub the ignored classes
+    assert "-inc" not in args  # deprecated: FreeRouting 2.5 warns and routes every class
