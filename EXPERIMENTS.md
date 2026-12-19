@@ -6203,3 +6203,27 @@ openings. The other 81 configured patterns continue to pass. Negative
 controls include moving an opening to another pad, changing rounding and
 enabling automatic paste over an explicit stencil. Core and tuning tests
 passed 382 with one skip.
+
+## v254 · Bind current limits and switch losses to fitted power paths
+
+Tau Y16 had 89 passing DC voltage budgets at 5 V input. The gate could
+still pass a changed programming resistor, stale switch loss or omitted
+bleed current. The opt-in protection screen now binds the connector,
+switch, setting resistor and local capacitors, checks isolated pins, and
+traces every declared power and return segment through the DC case. It
+checks branch current, terminal loads, limit bounds, the supplied load
+line and losses, plus ILIM length and vias. See docs/checklist.md.
+
+Y16 at 1.896 A with independent resistor tolerance, 60 K TCR shift and
+assumed 11%, 27% and 34% limit errors has 287 mA of lower-bound input
+headroom, 39 mA on USB and 84 mA on HDMI. Its +24.06 mV USB margin at
+the specified board input is only 12.69 mΩ of additional source impedance.
+U5.B1 has 0.1 µF nominal near the pin against a 1 µF design target.
+Changing CC7 to 4.7 µF on trial Z3 removed that finding. The trial
+increased spacing flags from 39 to 42, so retain separate assembly review.
+Do not infer trip timing, cable behavior or bypass effectiveness from DC.
+
+Core and tuning tests passed 385 with one skip. Negative controls include
+part and net changes, tapping the programming resistor, unexpected vias,
+missing DC measurements, tolerance errors, omitted loads, inconsistent
+source and return currents and a second power source on the same rail.
