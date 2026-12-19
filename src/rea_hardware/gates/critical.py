@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validato
 
 from . import checklist, clock, dc_drop as dc, hdi, lands, loadline, mlcc as ceramic, package_keepout, reference, sequence
 from . import rf_path as radio
+from . import line_sections as sections
 from .. import routing as rt
 from ..smd_spacing import SpacingClass
 from ..spec import HighSpeedGroup
@@ -59,6 +60,7 @@ class Design(BaseModel):
     land_patterns: dict[str, lands.Drawing] = Field(default_factory=dict)
     package_keepouts: dict[str, package_keepout.Drawing] = Field(default_factory=dict)
     rf_path: radio.Profile | None = None
+    line_sections: sections.Profile | None = None
     mlcc: ceramic.Profile | None = None
     filled_reference: reference.Profile | None = None
     dc_drop: dc.Profile | None = None
@@ -201,6 +203,8 @@ def _measure(ctx, res, *, production):
     res.metrics["inputs_sha256"] = fingerprint
     board = ddr.load(pcb)
     copper = rt.load(pcb, proj.pro)
+    if cfg.line_sections is not None:
+        sections.check(copper, cfg.groups, cfg.line_sections, res)
     if cfg.dc_drop is not None:
         dc.check(copper, cfg.dc_drop, res)
     if cfg.filled_reference is not None:

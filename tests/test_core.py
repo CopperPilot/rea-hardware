@@ -8049,3 +8049,133 @@ def test_rf_line_rejects_changed_endpoints_unexpected_branches_and_acute_bends()
     b.tracks[-1].a = (3, 4)
     r = _antenna_review(b, root, cfg)
     assert r.status == "FAIL" and r.metrics["rf_path"]["max_bend_deg"] > 90
+
+
+def test_uniform_modal_fields_in_vacuum_and_buried_dielectric():
+    from dataclasses import replace
+    from rea_hardware.quasitem import Section, solve
+
+    air = Section(0.12, 0.018, 0.1, 1, lid=0.22)
+    for mode in ("single", "odd", "even"):
+        geom = replace(air, pair_gap=None if mode == "single" else 0.13)
+        u = solve(geom, mode)
+        d = solve(replace(geom, dk=4), mode)
+        assert u["effective_dk"] == pytest.approx(1)
+        assert d["effective_dk"] == pytest.approx(4)
+        assert d["modal_ohm"] == pytest.approx(u["modal_ohm"] / 2)
+        assert d["delay_ps_mm"] == pytest.approx(2e9 / 299792458)
+        assert d["cap_pF_m"] == pytest.approx(4 * u["vacuum_pF_m"])
+
+
+def test_thin_line_limit_scaling_symmetry_and_mask():
+    from dataclasses import replace
+    from rea_hardware.quasitem import Section, solve
+
+    # W/H=1, epsilon=4. Compare to thin-conductor Hammerstad-Jensen.
+    a = Section(0.1, 0.0001, 0.1, 4.0)
+    u, h = 1, 4
+    A = 1 + math.log((u**4 + (u / 52) ** 2) / (u**4 + 0.432)) / 49 + math.log(1 + (u / 18.1) ** 3.0) / 18.7
+    B = 0.564 * ((h - 0.9) / (h + 3)) ** 0.053
+    effective = (h + 1) / 2 + (h - 1) / 2 * (1 + 10 / u) ** (-A * B)
+    factor = 6 + (2 * math.pi - 6) * math.exp(-((30.666 / u) ** 0.7528))
+    impedance = 59.9585 * math.log(factor / u + math.sqrt(1 + (2 / u) ** 2)) / math.sqrt(effective)
+    row = solve(a, resolution=128)
+    assert row["modal_ohm"] == pytest.approx(impedance, rel=0.015)
+    assert row["effective_dk"] == pytest.approx(effective, rel=0.01)
+    b = Section(0.108, 0.035, 0.0764, 3.91)
+    m = replace(b, mask=0.01524, mask_base=0.03048)
+    assert solve(b)["modal_ohm"] > solve(m)["modal_ohm"] > solve(replace(m, guard_gap=0.15))["modal_ohm"]
+    assert solve(b)["modal_ohm"] == pytest.approx(solve(Section(1.08, 0.35, 0.764, 3.91))["modal_ohm"])
+    assert solve(m, resolution=96, extent=38)["modal_ohm"] == pytest.approx(
+        solve(m, resolution=48)["modal_ohm"], abs=0.25
+    )
+    p = replace(m, pair_gap=0.13)
+    assert solve(p, "odd")["modal_ohm"] < solve(m)["modal_ohm"] < solve(p, "even")["modal_ohm"]
+    with pytest.raises(ValueError):
+        solve(p)
+    with pytest.raises(ValueError):
+        solve(m, "odd")
+    for changes in (
+        dict(dk=0),
+        dict(guard_gap=-1),
+        dict(mask=float("nan")),
+        dict(mask_base=0.12),
+        dict(lid=0.1),
+    ):
+        with pytest.raises(ValueError):
+            replace(m, **changes)
+
+
+def test_parallel_trace_overlap_reports_unmodeled_length_and_fails_wrong_stack():
+    from types import SimpleNamespace as N
+    from rea_hardware import hispeed, routing as rt
+    from rea_hardware.gates import GateResult, line_sections as ls
+
+    st = hispeed.Stack(copper=["F.Cu", "B.Cu"], cu_t={"F.Cu": 0.035, "B.Cu": 0.035}, gaps=[(0.0764, 3.91)])
+    p = rt.Track("USB_DP", "F.Cu", 0.1, (0, 0), (6, 0))
+    q = rt.Track("USB_DM", "F.Cu", 0.1, (7, 0.21), (1, 0.21))
+    b = N(tracks=[p, q], stack=st)
+    cfg = ls.Profile(
+        groups=["USB"], basis="test", mask_mm=0.01, mask_dk=3.8, tolerance=0.1, report_length_mm=1
+    )
+    group = N(name="USB", kind="diff_pairs", nets=["USB_DP", "USB_DM"], diff_impedance_ohm=90)
+
+    def check():
+        r = GateResult("test", "electrical", "parallel")
+        ls.check(b, [group], cfg, r)
+        return r
+
+    r = check()
+    key = "USB_DP/USB_DM"
+    assert r.status == "PASS"
+    row = r.metrics["line_sections"]["paths"][key]
+    assert row["unmodeled_mm"] == [1, 1] and row["modeled_mm"] == 5
+    assert row["sections"][0]["geometry"]["pair_gap"] == pytest.approx(0.11)
+    # Second, folded P line faces the same N segment. The two overlaps
+    # must never be counted twice, including reversed directions.
+    b.tracks.append(rt.Track("USB_DP", "F.Cu", 0.1, (2, 0.4), (4, 0.4)))
+    r = check()
+    row = r.metrics["line_sections"]["paths"][key]
+    assert row["modeled_mm"] == 5 and len(row["sections"]) == 2
+    b.tracks.pop()
+    q.layer = "B.Cu"
+    assert check().status == "FAIL"
+    q.layer = "F.Cu"
+    q.w = 0.11
+    assert check().status == "FAIL"
+    q.w = 0.1
+    st.gaps = [(0.32, 3.91)]
+    assert check().status == "FAIL"
+    st.gaps = []
+    assert check().status == "FAIL"
+    group.name = "other"
+    assert check().status == "FAIL"
+
+
+def test_same_inner_line_changes_with_declared_planes_and_hdi_spacing():
+    from rea_hardware import hispeed, quasitem
+    from rea_hardware.gates import hdi, line_sections
+
+    cfg = line_sections.Profile(
+        basis="controlled comparison",
+        extra_ohm={"DQ": 50},
+        tolerance=0.1,
+        report_length_mm=1,
+        mask_mm=0.01524,
+        mask_dk=3.8,
+    )
+    layers = ["F.Cu", *(f"In{i}.Cu" for i in range(1, 9)), "B.Cu"]
+    gaps, copper = hdi.dimensions("JLCH10161HN1-1078")
+    st = hispeed.Stack(
+        copper=layers,
+        cu_t=dict(zip(layers, copper, strict=True)),
+        gaps=[(d, 4.2) for d in gaps],
+        power_layers={"In1.Cu", "In4.Cu"},
+    )
+    far = line_sections.section(st, "In2.Cu", 0.09, None, cfg)
+    assert far.height == 0.25 and far.lid == pytest.approx(0.336)
+    st.power_layers = {"In1.Cu", "In3.Cu"}
+    near = line_sections.section(st, "In2.Cu", 0.09, None, cfg)
+    assert near.height == 0.0708 and near.lid == 0.25
+    assert quasitem.solve(near)["modal_ohm"] < quasitem.solve(far)["modal_ohm"] - 15
+    assert hdi.dimensions("JLCH101611N1-1078D")[0][2] == 0.246
