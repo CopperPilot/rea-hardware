@@ -6278,6 +6278,43 @@ neck-down clearance (0.09 mm) against a 0.10 mm class clearance. The
 new test builds a board with one DRC-only rule area and one track keepout
 and checks that the DSN carries one keepout. It fails without the change.
 
+## v259 · DDR lanes tune into their window; join keeps copper and works on one inner layer
+
+Three fixes from tuning Tau Zero's DDR3. Its routing came from a working reference board, and the gate found 12
+skew errors on it.
+
+**1. The tuner aims the reference at a level its members can reach.** `rea-hw tune` set the DQS (or CK) pair
+`tol/2` below the longest member and then lengthened the short members up to it. When the short members have no
+room, they ended up outside the window:
+- **Byte 0:** members at -8..+29 ps against DQS0 became -26..+11 ps after tuning, putting DM0 out.
+
+The level is now `lane_target()`:
+- **Cap:** never higher than the shortest member + tol (10% margin).
+- **Floor:** never lower than the longest member - tol.
+- **Centring:** when both margins cannot be kept, centred on the spread. CA was -13..+72 ps against CK, ±44.
+- **Unchanged:** lanes that fit already, and spread rules (`lane_spread`).
+
+**2. `join --layers In2.Cu` crashed** with `KeyError: 'F.Cu'`. The pathfinder recorded contested cells on a pad's
+own layer, and the congestion grid only exists for the layers asked for.
+
+**3. `join --keep-copper`** keeps every track and via the named nets already have, and only adds copper. Without
+it, moving the CK run to In2 between its vias re-routed the fan-out too: those vias sit 2 mm from the balls, so
+they are not "fixed". The result had a via in a BGA ball (UD1 K7) and one in a 0201 pad.
+
+Tau Zero, `gates --only board.ddr` (rea's delay model; package delays not included):
+
+| | before | after |
+|---|---|---|
+| skew errors | 12 | 0 |
+| CA vs CK (±44 ps) | -27..+58 | -20..+31 |
+| byte 0 DQ/DM vs DQS0 (±22 ps) | -42..-18 | -20..+17 |
+| byte 1 DQ/DM vs DQS1 (±22 ps) | -13..+2, DQS1 P/N 15.1 | -21..-5, P/N 0.0 |
+| CK P/N (2 ps) | 4.7 | 0.1 |
+| DRC errors | 0 | 0 |
+
+The board-side moves (DQS0, CK, ODT and A0 onto the empty In2 between their vias) were done with these tools from
+tau's `tools/rescope/to_in2.py`. tests/test_core.py: `test_v259_lane_target_keeps_short_members_in_window_and_join_keeps_copper`.
+
 ## v258 · FreeRouting leaves ignored net classes alone again
 
 `rea-hw route` passes the high-speed classes to FreeRouting as classes to leave alone, so the planned
