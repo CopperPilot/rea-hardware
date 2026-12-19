@@ -8230,3 +8230,140 @@ def test_sheet_large_conductance_scale_and_dangling_branch():
     assert r["drop_mV"]["b"] == pytest.approx(7, rel=2e-6)
     assert r["drop_mV"]["c"] == pytest.approx(7, rel=2e-6)
     assert r["loss_mW"] == pytest.approx(4.9, rel=2e-6)
+
+
+def _feedback_design():
+    from rea_hardware.gates import feedback as f
+
+    divider = f.Divider(
+        source="Test IC",
+        assumptions="Independent corners",
+        regulator_lcsc="C1",
+        regulator_mpn="IC",
+        fb="U1.1",
+        ground="U1.2",
+        output_net="VCC",
+        ground_net="GND",
+        reference_V=(0.60, 0.60),
+        bias_nA=(-50, 50),
+        max_delta_K=0,
+        upper=f.Resistor(
+            lcsc="C2", mpn="Top", outside="R1.1", junction="R1.2", ohm=40000, tolerance=0, tcr_ppm_K=0
+        ),
+        lower=f.Resistor(
+            lcsc="C3", mpn="Bottom", outside="R2.2", junction="R2.1", ohm=10000, tolerance=0, tcr_ppm_K=0
+        ),
+        loads={
+            "device": f.Load(
+                lcsc="C4", source="fixture", contacts=("U2.1", "U2.2"), limits_V=(2.9, 3.1), reserve_mV=5
+            )
+        },
+    )
+    board = SimpleNamespace(
+        pads=[
+            SimpleNamespace(ref=ref, num=str(i), net=net, layers=["F.Cu"])
+            for ref, nets in [
+                ("U1", ["FB", "GND"]),
+                ("U2", ["VCC", "GND"]),
+                ("R1", ["VCC", "FB"]),
+                ("R2", ["FB", "GND"]),
+            ]
+            for i, net in enumerate(nets, 1)
+        ]
+    )
+    parts = [
+        SimpleNamespace(ref=ref, fields={"MPN": mpn, "LCSC": code}, value=value, dnp=False)
+        for ref, mpn, code, value in [
+            ("U1", "IC", "C1", "test"),
+            ("U2", "receiver", "C4", "test"),
+            ("R1", "Top", "C2", "40k"),
+            ("R2", "Bottom", "C3", "10k"),
+        ]
+    ]
+    drops = {
+        "VCC": {"drop_mV": {"R1.1": 10, "U2.1": 35}},
+        "GND": {"drop_mV": {"U1.2": -4, "R2.2": -9, "U2.2": -10}},
+    }
+    return divider, board, parts, drops
+
+
+def test_feedback_ground_reference_sign_tolerance_bias_and_gauge():
+    from rea_hardware.gates import feedback as f
+
+    c, _, _, d = _feedback_design()
+    load = c.loads["device"]
+    power = d["VCC"]["drop_mV"]
+    gnd = d["GND"]["drop_mV"]
+    v = f.interval(c, load, power, gnd)
+    # 3 V -25 mV supply loss -6 mV return -5 mV shunt rise *4 +/-2 mV bias.
+    assert v["min_V"] == pytest.approx(2.947)
+    assert v["max_V"] == pytest.approx(2.951)
+    assert v["low_margin_mV"] == pytest.approx(42)
+    assert (
+        f.interval(c, load, {k: x + 50 for k, x in power.items()}, {k: x - 90 for k, x in gnd.items()}) == v
+    )
+    c.max_delta_K = 60
+    c.lower.tcr_ppm_K = 200
+    c.upper.tolerance = 0.01
+    span = f.interval(c, load, power, gnd)
+    assert span["min_V"] < 2.90 and span["max_V"] > 3.0
+    c.lower.tcr_ppm_K = 20000
+    with pytest.raises(ValueError, match="TCR"):
+        f.interval(c, load, power, gnd)
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "none",
+        "bias",
+        "over",
+        "dc",
+        "shunt",
+        "supply",
+        "code",
+        "mpn",
+        "load",
+        "value",
+        "absent",
+        "extra",
+        "dnp",
+    ],
+)
+def test_feedback_checks_low_high_and_fitted_terminals(issue):
+    from rea_hardware.gates import GateResult, feedback
+
+    cfg, board, parts, drops = _feedback_design()
+    r = GateResult("test", "electrical", "limits")
+    if issue != "dc":
+        r.metrics["dc_drop"] = {"full": {"role": "required", "rails": drops}}
+    if issue == "bias":
+        cfg.bias_nA = (-1500, 0)
+    if issue == "over":
+        cfg.loads["device"].limits_V = (2.80, 3.0)  # passes under load, fails on flat copper
+    if issue == "shunt":
+        board.pads[-1].net = "FB"
+    if issue == "supply":
+        board.pads[2].net = "OTHER"
+    if issue == "code":
+        parts[0].fields["LCSC Part"] = "C77"
+    if issue == "mpn":
+        parts[2].fields["MPN"] = "unknown"
+    if issue == "load":
+        parts[1].fields["LCSC"] = "C400"
+    if issue == "dnp":
+        parts[-1].dnp = True
+    if issue == "value":
+        parts[-1].value = "1k"
+    if issue == "absent":
+        del drops["GND"]["drop_mV"]["U1.2"]
+    if issue == "extra":
+        board.pads.append(SimpleNamespace(ref="R3", num="1", net="FB", layers=["F.Cu"]))
+    feedback.check(board, parts, {"x": cfg}, r)
+    assert (r.status == "PASS") == (issue == "none"), r.findings
+    if issue == "none":
+        a = r.metrics["feedback"]["x"]["cases"]["full"]["device"]
+        assert a["flat_max_V"] == pytest.approx(3.002)
+        assert a["controller_minus_shunt_mV"] == -5
+    if issue == "over":
+        assert "high margin" in r.findings[0].message

@@ -6147,3 +6147,37 @@ first gap directly. In-range front microvias now run this check, including
 the strict diameter-greater-than-dielectric boundary from the JLC HDI FAQ.
 The synthetic HDI regression exercises a 100 µm pass and 75 and 78.4 µm
 failures against a 78.4 µm outer gap.
+
+## v252 · Bound the regulated voltage at the load
+
+The earlier DC screen used an available voltage at the resistor-divider
+terminals. Its return assumed the shunt and regulator grounds were identical.
+On the Tau H19 board those pins differ by 0.711 mV at the illustrative load.
+At a 100/22 gain even that small error matters. The original controller
+reference and room-temperature tolerance screen missed the CYW F7 budget
+by 23.82 mV. Including the shunt offset, ±50 nA bias assumption and the
+independent resistor extremes over a 60 K excursion gives 3.105 V compared
+with the 3.2 V optimal RF threshold.
+
+Optional critical and prototype feedback profiles bind both ends of two
+fitted resistors, their values, codes and MPNs, the exact regulator, the
+feedback net, supply and ground pins and each load code. Reject extra paths
+on the high-impedance junction. Use signed mesh voltage differences across
+each rail, plus the regulator ground relative to the shunt times the
+resistance ratio. Evaluate the independent endpoints of Vref, signed bias
+and both resistance intervals. Check flat copper and every solved DC case
+against both load limits, including any specified reserve. A missing solve
+or contact fails the review. Restrict this implementation to two-resistor
+junctions with negligible sense-lead current loss.
+
+A 47k/10k 0.1% 25 ppm/K trial measured 3.302 V at the same assumed load,
+with a 3.505 V upper flat-copper bound. Check the upper side too, especially
+for flash and SD. The Silergy reference limits apply at stated test
+conditions. Temperature extrapolation, input bias away from its test voltage
+and ripple allowance remain assumptions. No dynamic, thermal or factory
+signoff. Physical clearance and local bypass are separate checks.
+
+Core and tuning tests passed 381 with one skip. Regressions exercise polarity,
+arbitrary voltage references, TCR, missing contacts and solves, stale parts,
+extra junction loads, bias failure, and a high-voltage case hidden by copper
+drop at full load.
