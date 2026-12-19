@@ -8563,3 +8563,54 @@ def test_protection_requires_loaded_case_and_valid_law():
     s.external_A = 0.5
     s.limit_A = 1
     assert t.check(s).status == "FAIL"
+
+
+# ----------------------------------------------------------------------------- v255 (19 Dec): DDR3 point-to-point
+def _ddr3_board(dq_len=10.0, dqs_len=10.0, ck_len=10.0, ba_len=10.0, odt_len=10.0):
+    from rea_hardware import hispeed
+    from rea_hardware.gates import ddr
+
+    st = hispeed.Stack(copper=["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"],
+                       gaps=[(0.0994, 4.1), (0.55, 4.6), (0.1088, 4.16), (0.55, 4.6), (0.0994, 4.1)],
+                       cu_t={"F.Cu": 0.035, "In1.Cu": 0.0152, "In2.Cu": 0.0152, "In3.Cu": 0.0152, "In4.Cu": 0.0152,
+                             "B.Cu": 0.035})
+    S = hispeed.Seg
+    segs = [S("DDR_DQ0", "F.Cu", 0.12, (0, 0), (dq_len, 0), dq_len),
+            S("DDR_DQS0_P", "F.Cu", 0.1, (0, 1.0), (dqs_len, 1.0), dqs_len),
+            S("DDR_DQS0_N", "F.Cu", 0.1, (0, 1.25), (dqs_len, 1.25), dqs_len),
+            S("DDR_CK_P", "F.Cu", 0.1, (0, 3), (ck_len, 3), ck_len),
+            S("DDR_CK_N", "F.Cu", 0.1, (0, 3.25), (ck_len, 3.25), ck_len),
+            S("DDR_BA1", "F.Cu", 0.12, (0, 5), (ba_len, 5), ba_len),
+            S("DDR_ODT", "F.Cu", 0.12, (0, 6), (odt_len, 6), odt_len)]
+    nets = [s.net for s in segs]
+    pads = []
+    for s in segs:
+        pads += [ddr.Pad(s.net, s.a, {s.layer}, 0.15, "U1", False), ddr.Pad(s.net, s.b, {s.layer}, 0.15, "UD1", True)]
+    return ddr.BoardDDR(segs, st, [], pads, [], nets, dram=[("UD1", "K4B4G1646E-BYMA")], dram_nets=set(nets))
+
+
+def test_v255_ddr3_point_to_point_rules():
+    """v254 skipped DDR3 ('not LPDDR'). A K4B DDR3 now gets the Micron TN-41-13 budget set: BA/RAS/CAS/WE are
+    command/address, ODT is matched with them, DQ within 22 ps of its DQS, CA within 44 ps of CK."""
+    from rea_hardware.gates import ddr
+    from rea_hardware.gates.electrical import is_dram_part
+
+    assert is_dram_part("K4B4G1646E-BYMA") and is_dram_part("MT41K256M16TW-107 IT:P")
+    assert ddr.classify("DDR_BA1").role == "ca" and ddr.classify("DDR_WE_N").role == "ca"
+    assert ddr.classify("DDR_RAS_N").role == "ca" and ddr.classify("DDR_CAS_N").role == "ca"
+    assert ddr.classify("DDR_VREF").role == "vref" and ddr.classify("DDR_CS_N").role == "cs"
+    assert ddr.is_ddr3("K4B4G1646E-BYMA") and not ddr.is_ddr3("MT53E256M32D2DS LPDDR4")
+    r = _Res()
+    assert ddr.check(r, _ddr3_board(), [], None)
+    assert "TN-41-13" in r.metrics["ddr_rules"]
+    assert not [e for e in r.errors if "byte's DQS" in e or "vs CK" in e], r.errors
+    r = _Res()
+    ddr.check(r, _ddr3_board(dq_len=15.0), [], None)  # ~5 mm (> 22 ps) longer than its DQS
+    assert any("DDR_DQ0" in e and "byte's DQS" in e and "TN-41-13" in e for e in r.errors), r.errors
+    r = _Res()
+    ddr.check(r, _ddr3_board(ba_len=20.0, odt_len=20.0), [], None)  # 10 mm (> 44 ps) longer than CK
+    assert any("DDR_BA1" in e and "vs CK" in e for e in r.errors) and any("DDR_ODT" in e and "vs CK" in e
+                                                                        for e in r.errors), r.errors
+    r = _Res()
+    ddr.check(r, _ti_board(14.0, 14.0, gap=0.46, ck_len=15.0), [], None)  # LPDDR4 keeps the Rockchip default
+    assert "TN-41-13" not in r.metrics["ddr_rules"]

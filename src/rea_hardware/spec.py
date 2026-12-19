@@ -130,7 +130,7 @@ class Electrical(_M):
     blocks: list[Block]
     nets_must_connect: list[list[str]] = Field(default_factory=list)  # [["U1.IO4", "SW1.1"], ...]
     high_speed: list[HighSpeedGroup] = Field(default_factory=list)
-    ddr_rules: Literal["ti-am62x"] | None = None
+    ddr_rules: Literal["ti-am62x", "micron-tn4113-ddr3"] | None = None
 
 
 class Hole(_M):

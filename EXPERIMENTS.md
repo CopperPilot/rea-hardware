@@ -6227,3 +6227,32 @@ Core and tuning tests passed 385 with one skip. Negative controls include
 part and net changes, tapping the programming resistor, unexpected vias,
 missing DC measurements, tolerance errors, omitted loads, inconsistent
 source and return currents and a second power source on the same rail.
+
+## v255 · Check DDR3 point-to-point memory instead of skipping it
+
+Tau Zero moved from 10-layer HDI LPDDR4 to a standard JLC 6-layer board
+with one 16-bit DDR3L (Samsung K4B4G1646E). board.ddr saw no DRAM on it:
+the part detector knew no DDR3 MPNs, and a DDR3 value would have returned
+"not LPDDR" with no checks. The bank address and RAS/CAS/WE nets had no
+role, so a DDR3 group would have been reported as unnamed.
+
+Detect DDR3/DDR3L parts by MPN (MT41J/K, K4B, H5TC, NT5CC, W63, IS43/46TR,
+AS4C..D3). Classify BAn, RAS/CAS/WE as command/address and VREF as its own
+role. A DDR3 board gets a named rule set, `micron-tn4113-ddr3`, unless the
+spec chooses another. Micron TN-41-13 rev B budgets matching as a share of
+the timing budget (1% of the clock period is +-1 mm at 800 MHz; via counts
+kept equal, up to 20 ps a via). The set allocates 3.5% of a 1600 MT/s bit
+(+-22 ps) to DQ/DM against their DQS and 3.5% of an 800 MHz clock (+-44 ps)
+to command/address/control against CK, 2 ps P/N, DQS within the
+no-leveling tDQSS window of CK, ODT matched with CA. Geometry follows the
+Allwinner H616 hardware design guide v1.0: 50/100 ohm, a 2W gap (3w centre)
+single-ended, at most two vias, and a VCC-DRAM plane is an allowed
+reference for bottom-layer traces. The allocation is a project choice
+following Micron's method, not a vendor limit.
+
+On the Tau 6-layer board at its first full DDR routing pass the gate now
+reports 74 findings where v254 reported none: 47 via-count or via-limit,
+11 CA vs CK, 10 DQ vs DQS, 3 P/N, 2 nets outside any group (RESET, VREF)
+and 1 pair not routed side by side. Core, tuning and DDR tests passed 404
+with one skip. Regressions cover part detection, roles, both matching
+windows, ODT against CK and an LPDDR4 board keeping the Rockchip default.

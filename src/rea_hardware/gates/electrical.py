@@ -771,7 +771,8 @@ def review_gate(ctx: Context, res: GateResult) -> None:
                           (x.get("suggested_action") or "")[:300])
 
 
-_DDR_PART = re.compile(r"LPDDR|DDR[2-5]|MT53|MT40|K4U|K4F|CXDB|NT6AN|\bH9HCNNN8KUMLHR-NME\b", re.I)
+_DDR_PART = re.compile(r"LPDDR|DDR[2-5]|MT53|MT40|K4U|K4F|CXDB|NT6AN|\bH9HCNNN8KUMLHR-NME\b"
+                       r"|MT41[JK]|\bK4B\d|\bH5TC|\bNT5CC|\bW63\d|\bIS4[36]TR|\bAS4C\d+M\d+D3", re.I)  # v255: DDR3
 # A module or SoM names its built-in memory in its MPN ("SC200E-NA (3 GB LPDDR4X + 32 GB eMMC variant)", a CM5's
 # "4 GB LPDDR4X"), but that bus is routed inside the module, not on this board. pocket-companion i1 got RK3588
 # LPDDR rules applied to its camera and display clocks because of that MPN.
