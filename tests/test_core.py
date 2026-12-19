@@ -8684,3 +8684,28 @@ def test_v258_freerouting_ignores_classes_by_setting_without_fanout():
     assert "--router.autorouter.ignore_net_classes=HS_DDR_CA,Power" in args
     assert "--router.fanout.enabled=false" in args  # the fan-out stage would stub the ignored classes
     assert "-inc" not in args  # deprecated: FreeRouting 2.5 warns and routes every class
+
+
+def test_v259_lane_target_keeps_short_members_in_window_and_join_keeps_copper():
+    from rea_hardware.tune import lane_target
+
+    # tau-zero byte 0 after DQS0 moved to In2 (ps, DQS at 0): members -8..+29, no room to lengthen them
+    t = lane_target(0.0, 0.0, [-8, 1, 5, 6, 11, 12, 17, 20, 29], 22.0)
+    assert 29 - t <= 22 and t - (-8) <= 22  # every member inside +-22 without touching them
+    # members that fit easily: unchanged (reference stays at its own level)
+    assert lane_target(0.0, 0.0, [0, 4, 10], 22.0) == 0.0
+    # CA against CK, spread 85 ps over +-44 (both 10% margins cannot be kept): centred on the spread
+    assert abs(lane_target(0.0, 0.0, [-13, 20, 50, 72], 44.0) - 29.5) < 1e-9
+    # a spread rule (lane_spread) keeps the old level: longest member - spread
+    assert lane_target(0.0, 0.0, [-30, 40], 22.0, lane_spread=10.0) == 30.0
+    # never below the pair's own level
+    assert lane_target(50.0, 48.0, [-8, 29], 22.0) == 50.0
+
+    import inspect
+
+    from rea_hardware import cli, hsroute
+
+    # join --layers In2.Cu: the router's contested cells on a pad's own layer (F.Cu) have no grid
+    assert "g = grids.get(L)" in inspect.getsource(hsroute.negotiate_open)
+    src = inspect.getsource(cli)
+    assert '"--keep-copper"' in src and "keep=keep)" in inspect.getsource(cli.cmd_join)

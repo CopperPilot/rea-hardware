@@ -978,9 +978,19 @@ def cmd_join(a) -> int:
         shutil.copy2(pcb, backup)
         before = drc_counts(pro, pcb, Path(td) / "d0.json")
         keep_nets = [x for x in (a.keep_nets or "").split(",") if x] or None
+        keep = None
+        if getattr(a, "keep_copper", False):
+            # v259: only add copper. A route moved to an inner layer between its vias (tau-zero's DDR CK on In2)
+            # otherwise lost its fan-out vias 2 mm from the balls and came back with vias in a BGA ball and a 0201 pad
+            from . import routing as rt
+            from .route import copper_key
+
+            bd0 = rt.load(pcb)
+            want = openfix._match(bd0, [x for x in a.nets.split(",") if x]) or set()
+            keep = {copper_key(o) for o in bd0.tracks + bd0.vias if o.net in want}
         r = openfix.join(pcb, groups, [x for x in a.nets.split(",") if x], may_move=may,
                          layers=[x for x in (a.layers or "").split(",") if x] or None, max_seconds=a.max_seconds,
-                         log=lambda *x: print(*x, flush=True), keep_nets=keep_nets)
+                         log=lambda *x: print(*x, flush=True), keep_nets=keep_nets, keep=keep)
         if r.get("kept"):
             # v183 (15 Dec): the board's DRC decides, not the router's own count. On tau-zero a kept SPI1_MOSI join
             # took KiCad's unconnected 17 -> 18: a mover's DRC rollback left it open and the new tracks split the
@@ -1617,6 +1627,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--avoid", help="regions nets with no pad inside stay out of: 'x0,y0,x1,y1;...' (mm)")
     s.add_argument("--hdi", action="store_true", help="new vias may be blind (outer layer down two) where no through via fits")
     s.add_argument("--keep-nets", help="nets that must not move even with --may-move auto (globs), e.g. DDR_*")
+    s.add_argument("--keep-copper", action="store_true",
+                   help="keep every track and via the named nets already have; only add copper (v259)")
     s.set_defaults(fn=cmd_join)
     s = sub.add_parser("tidy", help="remove duplicate vias, unused signal vias and track stubs with KiCad DRC")
     s.add_argument("pcb")

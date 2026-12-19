@@ -2222,7 +2222,9 @@ def negotiate_open(pcb: str | Path, movable, fixed, max_seconds: float = 1500, l
                     new[m] = r
                     got += 1
                 for L, x, y in router.soft_cells:  # history: these cells were fought over
-                    g = grids[L]
+                    g = grids.get(L)
+                    if g is None:  # v259: a pad's own layer outside --layers (join --layers In2.Cu hit F.Cu)
+                        continue
                     j, i = int(round((y - oy) / res)), int(round((x - ox) / res))
                     if 0 <= j < g.shape[0] and 0 <= i < g.shape[1] and g[j, i] < 200:
                         g[max(0, j - 2):j + 3, max(0, i - 2):i + 3] += 1

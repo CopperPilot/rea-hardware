@@ -735,6 +735,25 @@ def clearance_of(pro: Path, override: float | None = None) -> float:
     return clr
 
 
+def lane_target(vp: float, vn: float, core: list[float], tol: float, lane_spread: float | None = None) -> float:
+    """Level the reference pair of a lane is tuned to; members are then lengthened up to it where they have room.
+
+    By default the reference sits ``tol / 2`` below the longest member (``lane_spread`` below it for a spread rule).
+    v259: with a +-tol rule it is never lifted past the shortest member's window (members get lengthened only where
+    they have room; tau-zero's byte 0, members over 37 ps and no room, went from -8..+29 ps to -26..+11 ps with DM0
+    out, and fits at -20..+17 ps under the cap), and never left below the longest member's window. When both cannot
+    be kept with a 10% margin (members spread over 1.8 tol: tau-zero's CA, -13..+72 ps against +-44) it is centred
+    on the spread. It never goes below the pair's own level (a reference is only lengthened)."""
+    member_window = lane_spread if lane_spread is not None else tol / 2
+    target = max(vp, vn, max(core, default=0.0) - member_window)
+    if lane_spread is None and core:
+        margin = 0.1 * tol
+        lo = max(core) - tol + margin
+        cap = min(core) + tol - margin
+        target = max(vp, vn, max(lo, min(target, cap)) if lo <= cap else (max(core) + min(core)) / 2)
+    return target
+
+
 def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, nets: list[str] | None = None,
                report_dir: str | Path | None = None, verify: bool = True, lanes: list[str] | None = None,
                straighten_first: bool = True, clearance: float | None = None, ddr_rules: str | None = None) -> dict:
@@ -836,8 +855,7 @@ def tune_board(pcb: str | Path, pro: str | Path, groups, dry_run: bool = False, 
             median = vals0[len(vals0) // 2] if vals0 else 0.0
             # an extreme detour (> 1.6x its straight line and well above the lane) must not drag the lane up
             core = {m: v for m, (v, _) in ms.items() if not ((detour(m) or 1.0) > 1.6 and v > median + 2 * ln.tol)}
-            member_window = ln.lane_spread if ln.lane_spread is not None else ln.tol / 2
-            target = max(vp, vn, max(core.values(), default=0.0) - member_window)
+            target = lane_target(vp, vn, list(core.values()), ln.tol, ln.lane_spread)
             ck = ck_level.get(ln.chan) if ln.kind == "dqs" else None
             if ck is not None and ln.dqs_ck:
                 window = 0.0 if ln.lane_spread is not None else (
