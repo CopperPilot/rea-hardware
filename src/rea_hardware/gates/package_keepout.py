@@ -72,19 +72,22 @@ def _register(board, ref, drawing):
     return regions, residual
 
 
-def _obstacles(board, root):
+def _obstacles(board, root, layer="F.Cu"):
     """Exact radial distances from tracks, via lands and round pads."""
+    layers_for = {layer, "*.Cu"}
+    if layer in ("F.Cu", "B.Cu"):
+        layers_for.add("F&B.Cu")
     for t in board.tracks:
-        if t.layer == "F.Cu":
+        if t.layer == layer:
             yield LineString([t.a, t.b]), t.w / 2, "track", t.uuid, t.net
     for v in board.vias:
-        if "F.Cu" in board.span(v):
+        if layer in board.span(v):
             yield Point(v.x, v.y), v.size / 2, "via", v.uuid, v.net
     for p in board.pads:
-        if not p.on("F.Cu") or p.kind == "np_thru_hole":
+        if not p.on(layer) or p.kind == "np_thru_hole":
             continue
         if p.has_padstack or p.shape not in {"rect", "roundrect", "circle", "custom", "oval"}:
-            raise ValueError(f"Unsupported F.Cu land on {p.ref}.{p.num}")
+            raise ValueError(f"Unsupported {layer} land on {p.ref}.{p.num}")
         if p.shape == "custom":
             # Enclose either circular or rectangular anchor and expand each
             # artwork polygon by its exact stroke radius when measuring gaps.
@@ -112,7 +115,7 @@ def _obstacles(board, root):
             if (
                 kind == "pad"
                 and element[3] == "custom"
-                and set((sx.child(element, "layers") or [])[1:]) & {"F.Cu", "*.Cu", "F&B.Cu"}
+                and set((sx.child(element, "layers") or [])[1:]) & layers_for
             ):
                 prims = sx.child(element, "primitives")
                 if (
@@ -127,35 +130,35 @@ def _obstacles(board, root):
                         for g in prims[1:]
                     )
                 ):
-                    raise ValueError("Unsupported F.Cu custom primitive")
-            if sx.value(sx.child(element, "layer")) == "F.Cu" and (
+                    raise ValueError(f"Unsupported {layer} custom primitive")
+            if sx.value(sx.child(element, "layer")) == layer and (
                 kind in ("arc", "bezier", "dimension", "image", "table") or kind.startswith(("gr_", "fp_"))
             ):
-                raise ValueError(f"Unsupported F.Cu object {kind}")
+                raise ValueError(f"Unsupported {layer} object {kind}")
         for zone in sx.children(owner, "zone"):
             if sx.child(zone, "keepout") is not None:
                 continue
             layers = (sx.child(zone, "layers") or sx.child(zone, "layer") or [])[1:]
-            if not set(layers) & {"F.Cu", "*.Cu", "F&B.Cu"}:
+            if not set(layers) & layers_for:
                 continue
             if owner is not root:
                 raise ValueError("Unsupported footprint copper zone")
             found = False
             for fill in sx.children(zone, "filled_polygon"):
-                if (sx.value(sx.child(fill, "layer")) or sx.value(sx.child(zone, "layer"))) != "F.Cu":
+                if (sx.value(sx.child(fill, "layer")) or sx.value(sx.child(zone, "layer"))) != layer:
                     continue
                 pts = sx.child(fill, "pts")
                 if not pts or len(pts) < 4 or any(len(t) != 3 or sx.head(t) != "xy" for t in pts[1:]):
-                    raise ValueError("Malformed top fill")
+                    raise ValueError("Malformed saved fill")
                 raw = Polygon([(float(x), float(y)) for _, x, y in pts[1:]])
                 # KiCad fractures an interior hole using a doubled segment.
                 shape = raw.buffer(0)
                 if shape.is_empty or abs(raw.area - shape.area) > 1e-6:
-                    raise ValueError("Cannot reconstruct saved top fill")
+                    raise ValueError("Cannot reconstruct saved fill")
                 found = True
                 yield shape, 0.0, "zone", sx.value(sx.child(zone, "uuid")), sx.zone_net(zone)
             if not found:
-                raise ValueError("Missing saved top fill")
+                raise ValueError("Missing saved fill")
 
 
 def check(board, root, footprints, drawings, res):

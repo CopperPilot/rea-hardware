@@ -16,6 +16,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
 from . import checklist, clock, dc_drop as dc, hdi, lands, loadline, mlcc as ceramic, package_keepout, reference, sequence
+from . import rf_path as radio
 from .. import routing as rt
 from ..smd_spacing import SpacingClass
 from ..spec import HighSpeedGroup
@@ -57,6 +58,7 @@ class Design(BaseModel):
     clock_paths: dict[str, clock.Clock] = Field(default_factory=dict)
     land_patterns: dict[str, lands.Drawing] = Field(default_factory=dict)
     package_keepouts: dict[str, package_keepout.Drawing] = Field(default_factory=dict)
+    rf_path: radio.Profile | None = None
     mlcc: ceramic.Profile | None = None
     filled_reference: reference.Profile | None = None
     dc_drop: dc.Profile | None = None
@@ -250,9 +252,11 @@ def _measure(ctx, res, *, production):
     _packages(res, footprints, cfg.bodies)
     if cfg.mlcc:
         ceramic.check(copper, footprints, cfg.mlcc, res)
-    if cfg.land_patterns or cfg.package_keepouts:
+    if cfg.land_patterns or cfg.package_keepouts or cfg.rf_path:
         from .. import sexpr as sx
         root_pcb = sx.load(pcb)
+        if cfg.rf_path:
+            radio.check(copper, root_pcb, cfg.rf_path, res)
         if cfg.land_patterns:
             lands.check(root_pcb, cfg.land_patterns, res)
         if cfg.package_keepouts:
