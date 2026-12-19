@@ -197,8 +197,18 @@ class Mesh:
         free[anchor] = False
         drops = np.zeros(n)
         if free.any():
-            drops[free] = spsolve(m[free, :][:, free], rhs[free])
-        residual = np.max(np.abs(m @ drops - rhs))
+            reduced = m[free, :][:, free]
+            drops[free] = spsolve(reduced, rhs[free])
+        # On a fine mesh, summing diagonal conductances and multiplying
+        # by a common voltage can lose small edge currents. Form KCL
+        # directly from voltage differences for the residual and refinement.
+        for attempt in range(4):
+            flux = g * (drops[i] - drops[j])
+            error = rhs - (np.bincount(i, flux, minlength=n) - np.bincount(j, flux, minlength=n))
+            residual = np.max(np.abs(error))
+            if residual < 1e-6 or attempt == 3 or not free.any():
+                break
+            drops[free] += spsolve(reduced, error[free])
         if not np.isfinite(drops).all() or not residual < 1e-6:
             raise ValueError(f"unstable DC solve, residual {residual} A")
         dv = drops[i] - drops[j]
@@ -227,6 +237,7 @@ class Mesh:
             "peak_barrel": peak,
             "nodes": int(live.sum()),
             "residual_A": float(residual),
+            "refinements": attempt,
         }
 
 
